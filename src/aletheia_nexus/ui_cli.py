@@ -133,6 +133,24 @@ def create_context(
     return context
 
 
+def _workspace_session_secret(workspace: Path) -> str:
+    """Persist a non-sensitive local salt so draft/basket cookies survive restarts."""
+    key_path = Path(workspace) / ".an-ui-session-key"
+    try:
+        if key_path.is_file() and not key_path.is_symlink():
+            existing = key_path.read_text(encoding="utf-8").strip()
+            if len(existing) >= 32:
+                return existing
+    except OSError:
+        pass
+    secret = secrets.token_urlsafe(32)
+    try:
+        key_path.write_text(secret, encoding="utf-8")
+    except OSError:
+        pass
+    return secret
+
+
 def main(argv=None) -> int:
     # Redirected Windows stdio may default to cp1252 even though the application
     # and local paths are Chinese. Configure only this optional UI entry point.
@@ -173,7 +191,7 @@ def main(argv=None) -> int:
         return 2
     from .storage_paths import PathPreferences
     from .workbench.security import LoopbackGuard
-    from .workbench.ui import build_ui
+    from .workbench.web import build_ui
 
     preferences = PathPreferences()
     context = None
@@ -213,7 +231,7 @@ def main(argv=None) -> int:
         show=not args.no_open,
         title=f"{DISPLAY_NAME} · 科研工作台",
         language="zh-CN",
-        storage_secret=secrets.token_urlsafe(32),
+        storage_secret=_workspace_session_secret(context.workspace),
         binding_refresh_interval=0.2,
     )
     return 0
