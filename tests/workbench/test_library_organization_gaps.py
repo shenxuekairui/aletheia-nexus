@@ -5,8 +5,8 @@ import pytest
 from pypdf import PdfWriter
 
 from aletheia_nexus.content.gate import sha256_file
+from aletheia_nexus.workbench.file_delivery import split_tags
 from aletheia_nexus.workbench.library import LibraryService
-from aletheia_nexus.workbench.ui_common import split_tags
 from aletheia_nexus.workbench.ui_library import (
     SELECTION_COLUMN,
     library_columns,

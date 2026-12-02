@@ -6,158 +6,63 @@ import inspect
 import os
 from pathlib import Path
 
+from .file_delivery import (
+    _existing_import_path as _base_existing_import_path,
+)
+from .file_delivery import (
+    _windows_drives,
+    import_folder_locations,
+)
+from .file_delivery import (
+    initial_import_folder as _base_initial_import_folder,
+)
+from .file_delivery import (
+    list_import_folders as _base_list_import_folders,
+)
+from .file_delivery import (
+    resolve_import_folder as _base_resolve_import_folder,
+)
 from .ui_folders import _is_reparse_point
 
-
-def _windows_drives():
-    """Read the OS drive inventory without probing every possible drive path."""
-    listdrives = getattr(os, "listdrives", None)
-    if listdrives is not None:
-        return list(listdrives())
-    import ctypes
-
-    get_drives = ctypes.windll.kernel32.GetLogicalDrives
-    get_drives.restype = ctypes.c_uint32
-    get_drives.argtypes = []
-    mask = get_drives()
-    return [f"{chr(65 + index)}:\\" for index in range(26) if mask & (1 << index)]
-
-
-def import_folder_locations():
-    """List shortcut names only; no stat, scan, cookie or file-content reads."""
-    home = Path.home()
-    places = [
-        {"label": "用户主目录", "path": str(home)},
-        {"label": "下载文件夹", "path": str(home / "Downloads")},
-        {"label": "文档文件夹", "path": str(home / "Documents")},
-        {"label": "桌面", "path": str(home / "Desktop")},
-    ]
-    if os.name == "nt":
-        try:
-            places.extend(
-                {"label": f"磁盘 {drive.rstrip(chr(92))}", "path": drive}
-                for drive in _windows_drives()
-            )
-        except (OSError, AttributeError):
-            # The home path is still a usable entry if OS inventory is unavailable.
-            pass
-    else:
-        places.append({"label": "文件系统根目录", "path": "/"})
-    return list({item["path"]: item for item in places}.values())
+__all__ = [
+    "_existing_import_path",
+    "_is_reparse_point",
+    "_windows_drives",
+    "choose_import_folder",
+    "import_folder_locations",
+    "initial_import_folder",
+    "list_import_folders",
+    "os",
+    "resolve_import_folder",
+]
 
 
 def _existing_import_path(value):
-    if not isinstance(value, (str, Path)) or not str(value).strip():
-        raise ValueError("请选择一个已有的来源文件夹。")
-    text = str(value).strip()
-    if len(text) >= 2 and text[0] == text[-1] and text[0] in {"'", '"'}:
-        text = text[1:-1].strip()
-    if not text:
-        raise ValueError("请选择一个已有的来源文件夹。")
-    path = Path(text).expanduser()
-    if not path.is_absolute():
-        raise ValueError("来源位置需要本机绝对路径，请使用常用位置或磁盘按钮选择。")
-    try:
-        for part in (path, *path.parents):
-            if _is_reparse_point(part):
-                raise ValueError("来源文件夹不能经过符号链接或 Windows 目录联接。")
-        return path.resolve(strict=True)
-    except FileNotFoundError as exc:
-        raise ValueError("来源文件夹已不存在，请返回上级或选择其他位置。") from exc
-    except PermissionError as exc:
-        raise ValueError("没有读取这个文件夹的权限，请选择可访问的位置。") from exc
-    except OSError as exc:
-        raise ValueError(
-            "暂时无法访问这个文件夹，请检查磁盘或网络位置后重试。"
-        ) from exc
+    return _base_existing_import_path(
+        value, reparse_check=lambda p: _is_reparse_point(p)
+    )
 
 
 def resolve_import_folder(value):
-    """Check an existing real directory; never create or traverse linked paths."""
-    path = _existing_import_path(value)
-    if not path.is_dir():
-        raise ValueError("所选位置不是文件夹，请选择一个已有目录。")
-    return path
+    return _base_resolve_import_folder(
+        value, reparse_check=lambda p: _is_reparse_point(p)
+    )
 
 
 def initial_import_folder(initial=""):
-    """Use a valid initial directory; unavailable initial paths fall back visibly."""
-    warning = ""
-    if initial:
-        try:
-            path = _existing_import_path(initial)
-            if path.is_file():
-                path = path.parent
-            return {"path": str(resolve_import_folder(path)), "warning": warning}
-        except ValueError:
-            warning = "原来源位置不可用，已改为显示用户主目录或本机根目录。"
-    for candidate in (Path.home(), Path(Path.home().anchor)):
-        try:
-            return {"path": str(resolve_import_folder(candidate)), "warning": warning}
-        except ValueError:
-            continue
-    raise ValueError("无法打开默认位置，请检查本机文件夹访问权限。")
+    return _base_initial_import_folder(
+        initial, reparse_check=lambda p: _is_reparse_point(p)
+    )
 
 
 def list_import_folders(value, *, offset=0, limit=200, max_entries=4000):
-    """Read one directory segment, without recursion or opening any files.
-
-    offset counts directory entries, including files. A bounded segment with no
-    folders can still have a next segment; this avoids unbounded scanning when a
-    source contains many thousands of files. Reparse points are never entered.
-    """
-    if type(offset) is not int or offset < 0:
-        raise ValueError("文件夹分页位置必须是非负整数。")
-    if type(limit) is not int or not 1 <= limit <= 200:
-        raise ValueError("每页文件夹数量必须是 1 到 200 之间的整数。")
-    if type(max_entries) is not int or not 1 <= max_entries <= 10000:
-        raise ValueError("单次目录项检查数量必须是 1 到 10000 之间的整数。")
-    path = resolve_import_folder(value)
-    items, examined, skipped = [], 0, 0
-    next_offset = None
-    try:
-        with os.scandir(path) as entries:
-            for index, entry in enumerate(entries):
-                if index < offset:
-                    continue
-                if len(items) >= limit or examined >= max_entries:
-                    next_offset = index
-                    break
-                examined += 1
-                try:
-                    if entry.is_symlink():
-                        skipped += 1
-                        continue
-                    if not entry.is_dir(follow_symlinks=False):
-                        continue
-                    candidate = Path(entry.path)
-                    if _is_reparse_point(candidate):
-                        skipped += 1
-                        continue
-                    items.append({"name": entry.name, "path": str(candidate)})
-                except OSError:
-                    skipped += 1
-    except PermissionError as exc:
-        raise ValueError(
-            "没有读取这个文件夹的权限，请返回上级或选择其他位置。"
-        ) from exc
-    except FileNotFoundError as exc:
-        raise ValueError("来源文件夹已消失，请返回上级或重新选择。") from exc
-    except OSError as exc:
-        raise ValueError(
-            "无法列出这个文件夹，请检查磁盘、网络位置或访问权限。"
-        ) from exc
-    items.sort(key=lambda item: item["name"].casefold())
-    return {
-        "path": str(path),
-        "parent": str(path.parent) if path.parent != path else None,
-        "items": items,
-        "offset": offset,
-        "next_offset": next_offset,
-        "has_more": next_offset is not None,
-        "examined": examined,
-        "skipped": skipped,
-    }
+    return _base_list_import_folders(
+        value,
+        offset=offset,
+        limit=limit,
+        max_entries=max_entries,
+        reparse_check=lambda p: _is_reparse_point(p),
+    )
 
 
 def choose_import_folder(on_select, *, initial=""):

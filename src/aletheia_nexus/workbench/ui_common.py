@@ -4,69 +4,22 @@ from __future__ import annotations
 
 import inspect
 import json
-import secrets
-from pathlib import Path
 
+from .file_delivery import FileRegistry, split_tags
 
-class FileRegistry:
-    """Serve only individually selected, root-checked files; never mount a tree."""
-
-    def __init__(self, roots):
-        self.roots = tuple(Path(p).resolve() for p in roots)
-        self.tokens = {}
-
-    def register(self, path):
-        from aletheia_nexus.content.gate import sha256_file
-
-        supplied = Path(path)
-        if any(p.is_symlink() for p in (supplied, *supplied.parents)):
-            raise ValueError("Symbolic links cannot be served")
-        target = supplied.resolve(strict=True)
-        if not target.is_file() or not any(
-            target.is_relative_to(p) for p in self.roots
-        ):
-            raise ValueError("File is outside the current workbench")
-        # Authorization grants never become downloadable, even if the output
-        # workspace itself was selected as a read root.
-        if any(part in {".authorizations", ".env"} for part in target.parts):
-            raise ValueError("Private credentials cannot be served")
-        token = secrets.token_urlsafe(32)
-        self.tokens[token] = (target, sha256_file(target))
-        return "/an-file/" + token
-
-    def resolve(self, token):
-        from aletheia_nexus.content.gate import sha256_file
-
-        stored = self.tokens.get(token)
-        if stored is None:
-            raise KeyError("Unknown file")
-        path, expected = stored
-        if any(p.is_symlink() for p in (path, *path.parents)):
-            raise ValueError("Selected path became a symbolic link")
-        target = path.resolve(strict=True)
-        if target != path or not any(target.is_relative_to(p) for p in self.roots):
-            raise ValueError("Selected file changed location")
-        if sha256_file(target) != expected:
-            raise ValueError("Selected file bytes changed")
-        return target
+__all__ = [
+    "FileRegistry",
+    "guard",
+    "json_text",
+    "json_view",
+    "parameter_editor",
+    "rows_table",
+    "split_tags",
+]
 
 
 def json_text(value):
     return json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False)
-
-
-def split_tags(value):
-    if value is None:
-        return []
-    if isinstance(value, (list, tuple)):
-        return list(dict.fromkeys(tag for item in value for tag in split_tags(item)))
-    if not isinstance(value, str):
-        raise ValueError("标签须为文字或文字列表")
-    return list(
-        dict.fromkeys(
-            t.strip() for t in value.replace("，", ",").split(",") if t.strip()
-        )
-    )
 
 
 def guard(callback):
