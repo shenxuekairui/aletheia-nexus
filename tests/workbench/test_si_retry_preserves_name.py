@@ -6,8 +6,8 @@ from types import SimpleNamespace
 from pypdf import PdfWriter
 
 from aletheia_nexus.workbench.acquisition import normalize_request
+from aletheia_nexus.workbench.acquisition_workflow import AcquisitionPostprocessor
 from aletheia_nexus.workbench.library import LibraryService
-from aletheia_nexus.workbench.ui_acquisition import AcquisitionPage
 
 
 def test_si_only_postprocess_keeps_existing_name_and_source_bytes(
@@ -33,10 +33,11 @@ def test_si_only_postprocess_keeps_existing_name_and_source_bytes(
             "items": [on_item(row) or row if on_item else row],
         }
 
-    page = AcquisitionPage()
-    page.ctx = SimpleNamespace(
-        library=library,
-        acquisition=SimpleNamespace(run=run),
+    processor = AcquisitionPostprocessor(
+        SimpleNamespace(
+            library=library,
+            acquisition=SimpleNamespace(run=run),
+        )
     )
     before_pdf = incoming.read_bytes()
     before_source = Path(paper["sidecar_path"]).read_bytes()
@@ -49,7 +50,7 @@ def test_si_only_postprocess_keeps_existing_name_and_source_bytes(
         "template": "{year}-{journal}-{title_zh}",
         "preserve_existing_names_for": [normalize_request(request).key],
     }
-    report = page.acquisition_worker([request], {"include_si": True}, postprocess)(
+    report = processor.worker([request], {"include_si": True}, postprocess)(
         SimpleNamespace(progress=lambda *a, **k: None)
     )
     assert report["status"] == "COMPLETED"

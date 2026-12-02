@@ -2,6 +2,8 @@
 
 from .revisions import revised_field, revision_history_rows
 
+__all__ = ["revised_field", "revision_history_rows", "render_revision_history"]
+
 
 def render_revision_history(result):
     from nicegui import ui

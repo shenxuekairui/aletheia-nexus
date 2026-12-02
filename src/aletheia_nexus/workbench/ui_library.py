@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 from collections import Counter
-from copy import deepcopy
 from pathlib import Path
 
 from .labels import GRID_LOCALE, field_label, value_label
@@ -203,150 +202,22 @@ def library_table_row(row, title):
     return result
 
 
-class _ImportPostprocessContext:
-    """A 'skip next file' request must never become a paid title-batch skip."""
-
-    def __init__(self, context):
-        self.context = context
-
-    def __getattr__(self, name):
-        return getattr(self.context, name)
-
-    def should_skip(self, *_):
-        if self.context.should_skip():
-            self.context.progress(
-                import_skip_notice="导入文件阶段已结束，跳过文件请求未影响后续标题处理或已登记文件。"
-            )
-        return False
-
-
 class LibraryPage:
     def import_worker(self, paths, *, title=None, folder="", tags=(), translation=None):
-        paths, tags, translation = (
-            tuple(paths),
-            tuple(tags),
-            deepcopy(translation or {}),
+        from .acquisition_workflow import import_papers_worker
+
+        return import_papers_worker(
+            self.ctx, paths, title=title, folder=folder, tags=tags, translation=translation
         )
-
-        def worker(context):
-            rows = []
-            for index, incoming in enumerate(paths):
-                context.checkpoint()
-                context.progress(
-                    index,
-                    len(paths),
-                    item=str(incoming),
-                    stage="导入文件",
-                    import_phase="files",
-                )
-                if context.should_skip(str(incoming)):
-                    rows.append(
-                        {
-                            "path": str(incoming),
-                            "status": "SKIPPED",
-                            "reason": "按用户请求在文件边界跳过，原始文件未改变。",
-                        }
-                    )
-                    context.record(
-                        str(incoming), "SKIPPED", reason="按用户请求跳过下一份文件"
-                    )
-                    continue
-                try:
-                    row = self.ctx.library.import_pdf(
-                        incoming, title=title or None, folder=folder, tags=tags
-                    )
-                    rows.append(
-                        {"path": str(incoming), "status": "REGISTERED", "paper": row}
-                    )
-                    context.record(str(incoming), "REGISTERED", path=row["pdf_path"])
-                except Exception as exc:
-                    rows.append(
-                        {
-                            "path": str(incoming),
-                            "status": "FAILED",
-                            "error": str(exc)[:500],
-                        }
-                    )
-                    context.record(str(incoming), "FAILED", error=str(exc)[:500])
-            unused_skip = context.should_skip()
-            context.progress(
-                len(paths),
-                len(paths),
-                stage="导入后处理",
-                import_phase="postprocess",
-                import_skip_notice="已无待导入文件，跳过请求未撤销已登记文件。"
-                if unused_skip
-                else None,
-            )
-            imported = [
-                row["paper"]["id"] for row in rows if row["status"] == "REGISTERED"
-            ]
-            translated = self.translate_missing_english(
-                imported, translation, _ImportPostprocessContext(context)
-            )
-            return {
-                "items": rows,
-                "translation": translated,
-                "status": "COMPLETED"
-                if all(row["status"] == "REGISTERED" for row in rows)
-                and translated["status"] in {"COMPLETED", "NOT_REQUESTED"}
-                else "PARTIAL",
-            }
-
-        return worker
 
     def attachment_import_worker(
         self, parent_id, path, *, role="SUPPLEMENT", title=None
     ):
-        def worker(context):
-            context.checkpoint()
-            context.progress(
-                0, 1, item=str(path), stage="导入文件", import_phase="files"
-            )
-            if context.should_skip(str(path)):
-                context.record(str(path), "SKIPPED", reason="按用户请求跳过下一份文件")
-                return {
-                    "status": "PARTIAL",
-                    "items": [
-                        {
-                            "path": str(path),
-                            "status": "SKIPPED",
-                            "document_role": role,
-                            "paper_id": parent_id,
-                        }
-                    ],
-                }
-            attachment = self.ctx.library.import_attachment(
-                parent_id, path, role=role, title=title
-            )
-            context.record(
-                str(path), "REGISTERED", path=attachment["path"], paper_id=parent_id
-            )
-            unused_skip = context.should_skip()
-            context.progress(
-                1,
-                1,
-                stage="附件登记完成",
-                import_phase="postprocess",
-                import_skip_notice="已无待导入文件，跳过请求未撤销已登记附件。"
-                if unused_skip
-                else None,
-            )
-            return {
-                "status": "COMPLETED",
-                "items": [
-                    {
-                        "path": attachment["path"],
-                        "original_path": str(path),
-                        "status": "REGISTERED",
-                        "document_role": role,
-                        "paper_id": parent_id,
-                        "attachment": attachment,
-                    }
-                ],
-            }
+        from .acquisition_workflow import import_attachment_worker
 
-        return worker
+        return import_attachment_worker(
+            self.ctx, parent_id, path, role=role, title=title
+        )
 
     def tag_input(self, label, value=(), *, allow_new=True):
         from nicegui import ui

@@ -5,113 +5,29 @@ from __future__ import annotations
 from copy import deepcopy
 from pathlib import Path
 
+from .acquisition_workflow import (
+    acquisition_postprocess_snapshot,
+    acquisition_recipe,
+    acquisition_workflow_preferences,
+    read_acquisition_preset,
+)
+from .acquisition_workflow import (
+    acquisition_worker as _acquisition_worker,
+)
+from .acquisition_workflow import (
+    translate_missing_english as _translate_missing_english,
+)
 from .labels import GRID_LOCALE, value_label
 from .ui_common import guard, json_view, parameter_editor, rows_table, split_tags
 from .ui_grids import read_edited_grid
 
-
-def acquisition_workflow_preferences(value=None, *, translation_defaults=None):
-    """Persist a workflow choice, never the permission granted for one request."""
-    from aletheia_nexus.core.organization import normalize_folder
-
-    from .library import LibraryService
-    from .translation import translation_options
-
-    value = {} if value is None else deepcopy(value)
-    if not isinstance(value, dict) or value.keys() - {
-        "template",
-        "folder",
-        "tags",
-        "collection",
-        "auto_parse",
-        "title_translation",
-    }:
-        raise ValueError("获取工作流偏好包含不支持的设置。")
-    template = value.get("template", "{title_original}")
-    LibraryService._check_template(template)
-    folder = normalize_folder(value.get("folder") or None) or ""
-    tags = value.get("tags", [])
-    if not isinstance(tags, (list, tuple)) or any(
-        not isinstance(t, str)
-        or not t.strip()
-        or len(t) > 80
-        or any(ord(c) < 32 for c in t)
-        for t in tags
-    ):
-        raise ValueError("标签必须是非空文本列表，每个标签最多80个字符。")
-    collection = value.get("collection", "")
-    if not isinstance(collection, str) or len(collection) > 120:
-        raise ValueError("固定研究集合名称必须是最多120个字符的文本。")
-    automatic = value.get("auto_parse", False)
-    translated = value.get("title_translation", {})
-    if translated is None:
-        translated = {}
-    if not isinstance(translated, dict) or translated.keys() - {
-        "enabled",
-        "options",
-        "consent",
-    }:
-        raise ValueError("标题翻译偏好包含不支持的设置。")
-    enabled = translated.get("enabled", False)
-    if type(automatic) is not bool or type(enabled) is not bool:
-        raise ValueError("自动解析和自动标题翻译偏好必须为开启或关闭。")
-    return {
-        "template": template,
-        "folder": folder,
-        "tags": list(dict.fromkeys(t.strip() for t in tags)),
-        "collection": collection.strip(),
-        "auto_parse": automatic,
-        "title_translation": {
-            "enabled": enabled,
-            "options": translation_options(
-                translated.get("options", translation_defaults)
-            ),
-        },
-    }
-
-
-def acquisition_recipe(parameters, workflow=None, *, translation_defaults=None):
-    from .acquisition import _options
-
-    return {
-        "parameters": _options(parameters),
-        "workflow": acquisition_workflow_preferences(
-            workflow, translation_defaults=translation_defaults
-        ),
-    }
-
-
-def read_acquisition_preset(
-    value, *, workflow_defaults=None, translation_defaults=None
-):
-    """Read new recipes and the previous flat engine-only preset format."""
-    if not isinstance(value, dict):
-        raise ValueError("获取预设必须是一组命名参数。")
-    if "parameters" in value or "workflow" in value:
-        if value.keys() - {"parameters", "workflow"}:
-            raise ValueError("获取预设包含不支持的设置。")
-        return acquisition_recipe(
-            value.get("parameters", {}),
-            value.get("workflow", workflow_defaults),
-            translation_defaults=translation_defaults,
-        )
-    return acquisition_recipe(
-        value, workflow_defaults, translation_defaults=translation_defaults
-    )
-
-
-def acquisition_postprocess_snapshot(workflow, parser_defaults, parser_overrides=None):
-    """Freeze local parsing scope at submission; keep it outside engine options."""
-    result = deepcopy(workflow)
-    if result.get("auto_parse"):
-        if not isinstance(parser_defaults, dict) or (
-            parser_overrides is not None and not isinstance(parser_overrides, dict)
-        ):
-            raise ValueError("自动解析设置必须是一组命名参数。")
-        result["parse_options"] = deepcopy(
-            {**parser_defaults, **(parser_overrides or {})}
-        )
-    return result
+__all__ = [
+    "AcquisitionPage",
+    "acquisition_postprocess_snapshot",
+    "acquisition_recipe",
+    "acquisition_workflow_preferences",
+    "read_acquisition_preset",
+]
 
 
 class AcquisitionPage:
@@ -204,319 +120,19 @@ class AcquisitionPage:
         return options
 
     def translate_missing_english(self, ids, configuration, context):
-        from aletheia_nexus.acquire.metadata.titles import contains_cjk
-
-        if not configuration.get("enabled"):
-            return {"status": "NOT_REQUESTED", "calls": []}
-        wanted = set(ids)
-        pending = [
-            r["id"]
-            for r in self.ctx.library.scan()["items"]
-            if r["id"] in wanted
-            and not r.get("title_zh")
-            and not contains_cjk(r.get("title_original") or r["title"])
-        ]
-        if not pending:
-            return {"status": "COMPLETED", "items": [], "calls": [], "pending": 0}
-        context.checkpoint()
-        context.progress(
-            0, len(pending), stage="仅翻译缺失英文标题", billing_uncertain=True
-        )
-        from .jobs import TaskCancelled
-
-        try:
-            report = self.ctx.translation.translate(
-                pending,
-                configuration.get("options"),
-                consent=bool(configuration.get("consent")),
-                context=context,
-            )
-        except TaskCancelled:
-            raise
-        except Exception as exc:
-            code = getattr(exc, "code", type(exc).__name__)
-            uncertain = code != "missing_api_key"
-            context.record("title_translation", "FAILED", code=code)
-            context.progress(
-                0,
-                len(pending),
-                stage="标题翻译失败，已入库文献保留",
-                billing_uncertain=uncertain,
-            )
-            return {
-                "status": "FAILED",
-                "code": code,
-                "billing_uncertain": uncertain,
-                "calls": None if uncertain else [],
-            }
-        context.progress(
-            len(pending),
-            len(pending),
-            stage="标题翻译完成",
-            billing_uncertain=report.get("billing_uncertain", False),
-        )
-        return report
+        return _translate_missing_english(self.ctx, ids, configuration, context)
 
     def acquisition_worker(
         self, requests, options, postprocess, *, checkpoint_path=None
     ):
         """One application path for initial acquisition and reviewed recovery."""
-        requests, options, postprocess = (
-            deepcopy(requests),
-            deepcopy(options),
-            deepcopy(postprocess),
+        return _acquisition_worker(
+            self.ctx,
+            requests,
+            options,
+            postprocess,
+            checkpoint_path=checkpoint_path,
         )
-
-        def worker(context):
-            from aletheia_nexus.acquire.metadata.titles import contains_cjk
-
-            from .acquisition import normalize_request
-            from .jobs import TaskCancelled
-            from .messages import error_record
-
-            reports = {"translation": [], "organization": [], "parsing": []}
-            budget, budget_path = None, None
-            warnings = []
-            partial = False
-
-            class PostprocessContext:
-                def __getattr__(self, name):
-                    return getattr(context, name)
-
-                def should_skip(self, *_args):
-                    # A skip queued during acquisition belongs to the next
-                    # paper, not to a title request or parsing file in this one.
-                    return False
-
-            post_context = PostprocessContext() if context is not None else None
-
-            def record(row):
-                if hasattr(context, "record"):
-                    context.record(
-                        row.get("id", row.get("paper_id", "acquired")),
-                        row["status"],
-                        **{k: v for k, v in row.items() if k not in {"id", "status"}},
-                    )
-
-            def update_paths(row, paper_id):
-                current = self.ctx.library.get(paper_id)
-                if not current:
-                    return
-                row.update(
-                    pdf=current["pdf_path"],
-                    sidecar=current["sidecar_path"],
-                    folder=str(Path(current["pdf_path"]).parent),
-                )
-                if "pdf_path" in row:
-                    row["pdf_path"] = current["pdf_path"]
-                attachments = {
-                    (a["sha256"], a["role"]): a for a in current.get("attachments", [])
-                }
-                supplements = row.get("supplements") or {}
-                for attachment in supplements.get("items", []):
-                    attached = attachments.get(
-                        (attachment.get("sha256"), attachment.get("role"))
-                    )
-                    if attached:
-                        attachment.setdefault(
-                            "original_retrieval_path", attachment.get("path")
-                        )
-                        attachment["path"] = attached["path"]
-                if current.get("attachments"):
-                    supplements["si_directory"] = str(
-                        Path(current["pdf_path"]).parent / "SI"
-                    )
-
-            def process_item(row):
-                nonlocal budget, budget_path, partial
-                if row.get("status") != "VERIFIED":
-                    return row
-                paper = next(
-                    (
-                        p
-                        for p in self.ctx.library.scan()["items"]
-                        if p["pdf_path"] == row.get("pdf_path", row.get("pdf"))
-                    ),
-                    None,
-                )
-                row["postprocess"] = details = {"status": "RUNNING"}
-                # A later paid/local failure cannot hide the delivered main.
-                record(row)
-                if paper is None:
-                    partial = True
-                    details.update(
-                        status="FAILED",
-                        message="正文已保存，但文库尚未能定位其稳定身份；请刷新文库核对。",
-                    )
-                    return row
-                paper_id = paper["id"]
-                row["paper_id"] = paper_id
-                if hasattr(context, "checkpoint"):
-                    context.checkpoint()
-                context.progress(
-                    stage="逐篇整理已入库论文", task_phase="postprocess", item=row
-                )
-
-                def step(name, operation):
-                    nonlocal partial
-                    try:
-                        result = operation()
-                    except TaskCancelled:
-                        record(row)
-                        raise
-                    except Exception as exc:
-                        result = {"status": "FAILED", "error": error_record(exc)}
-                    details[name] = result
-                    if name in reports:
-                        reports[name].append(result)
-                    if result.get("status") not in {"COMPLETED", "NOT_REQUESTED"}:
-                        partial = True
-                    return result
-
-                def translate():
-                    nonlocal budget, budget_path
-                    configuration = postprocess.get("title_translation", {})
-                    if not configuration.get("enabled"):
-                        return {"status": "NOT_REQUESTED", "calls": []}
-                    if paper.get("title_zh") or contains_cjk(
-                        paper.get("title_original") or paper["title"]
-                    ):
-                        return {"status": "COMPLETED", "items": [], "calls": []}
-                    if budget is None:
-                        budget, budget_path = self.ctx.translation.create_budget(
-                            configuration.get("options"), context=post_context
-                        )
-                    return self.ctx.translation.translate(
-                        [paper_id],
-                        configuration.get("options"),
-                        consent=bool(configuration.get("consent")),
-                        context=post_context,
-                        budget=budget,
-                    )
-
-                step("translation", translate)
-                template = postprocess.get("template")
-                preserve = set(postprocess.get("preserve_existing_names_for", []))
-                request = row.get("request") or {}
-                if (
-                    template
-                    and not request.get("filename")
-                    and (not preserve or normalize_request(request).key not in preserve)
-                ):
-
-                    def rename():
-                        context.checkpoint()
-                        context.progress(stage="自动命名当前正文与关联SI")
-                        preview = self.ctx.library.preview_rename(
-                            [paper_id], template, missing_translation="fallback"
-                        )
-                        result = self.ctx.library.execute_rename(preview)
-                        if preview["skipped"] and result.get("status") == "COMPLETED":
-                            result = {**result, "status": "PARTIAL"}
-                        return result
-
-                    step("organization", rename)
-                update_paths(row, paper_id)
-                record(row)  # Persist new locators before parsing or cancellation.
-                collection = postprocess.get("collection")
-                if collection:
-
-                    def collect():
-                        old = self.ctx.library.collections().get(collection, [])
-                        self.ctx.library.save_collection(
-                            collection, list(dict.fromkeys([*old, paper_id]))
-                        )
-                        return {"status": "COMPLETED"}
-
-                    step("collection", collect)
-                if postprocess.get("auto_parse"):
-
-                    def parse():
-                        context.checkpoint()
-                        parse_options = deepcopy(postprocess.get("parse_options"))
-                        if parse_options is None:
-                            warning = "历史任务未记录解析配置；本次仅使用内置解析默认，不读取运行中的全局设置。"
-                            if warning not in warnings:
-                                warnings.append(warning)
-                        return self.ctx.research.parse(
-                            [paper_id],
-                            options=parse_options,
-                            context=post_context,
-                            include_si=options["include_si"],
-                        )
-
-                    step("parsing", parse)
-                details["status"] = (
-                    "PARTIAL"
-                    if any(
-                        isinstance(v, dict)
-                        and v.get("status") not in {"COMPLETED", "NOT_REQUESTED"}
-                        for v in details.values()
-                    )
-                    else "COMPLETED"
-                )
-                return row
-
-            def on_item(value):
-                nonlocal partial
-                row = deepcopy(value)
-                try:
-                    return process_item(row)
-                except TaskCancelled:
-                    record(row)
-                    raise
-                except Exception as exc:
-                    partial = True
-                    row["postprocess"] = {
-                        "status": "FAILED",
-                        "error": error_record(exc),
-                    }
-                    record(row)
-                    return row
-
-            report = self.ctx.acquisition.run(
-                requests,
-                options,
-                context=context,
-                checkpoint_path=checkpoint_path,
-                on_item=on_item,
-            )
-            for name, values in reports.items():
-                if not values:
-                    if name == "translation":
-                        report[name] = {"status": "NOT_REQUESTED", "calls": []}
-                    continue
-                if len(values) == 1:
-                    report[name] = values[0]
-                else:
-                    report[name] = {
-                        "status": "COMPLETED"
-                        if all(
-                            v.get("status") in {"COMPLETED", "NOT_REQUESTED"}
-                            for v in values
-                        )
-                        else "PARTIAL",
-                        "items": [item for v in values for item in v.get("items", [])],
-                        "runs": values,
-                    }
-            if budget is not None:
-                from aletheia_nexus.processing.provider import accounted_cost
-
-                report["translation"].update(
-                    calls=deepcopy(budget.calls),
-                    accounted_cost=sum(accounted_cost(c) or 0 for c in budget.calls),
-                    billing_uncertain=any(
-                        c.get("estimated_cost") is None for c in budget.calls
-                    ),
-                    budget_receipt=str(budget_path),
-                )
-            if warnings:
-                report.setdefault("warnings", []).extend(warnings)
-            if partial and report.get("status") == "COMPLETED":
-                report["status"] = "PARTIAL"
-            return report
-
-        return worker
 
     def acquisition_page(self):
         from nicegui import ui

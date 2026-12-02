@@ -16,7 +16,9 @@ def _sample_field():
         "nature": "reported",
         "context": "measurement",
         "step_ids": ["s1"],
-        "citations": [{"source_id": "src1", "page": 1, "block_id": "b1", "quote": "25 C"}],
+        "citations": [
+            {"source_id": "src1", "page": 1, "block_id": "b1", "quote": "25 C"}
+        ],
     }
 
 
@@ -85,19 +87,37 @@ def test_revised_field_rejects_invalid_status_nature_or_non_integer():
         revised_field(
             original,
             "integer",
-            {"status": "reported", "context": "c", "value": 1.5, "raw_value": "1.5", "nature": "reported"},
+            {
+                "status": "reported",
+                "context": "c",
+                "value": 1.5,
+                "raw_value": "1.5",
+                "nature": "reported",
+            },
         )
     with pytest.raises(ValueError, match="小数"):
         revised_field(
             original,
             "integer",
-            {"status": "reported", "context": "c", "value": True, "raw_value": "true", "nature": "reported"},
+            {
+                "status": "reported",
+                "context": "c",
+                "value": True,
+                "raw_value": "true",
+                "nature": "reported",
+            },
         )
     with pytest.raises(ValueError, match="科学内容来自"):
         revised_field(
             original,
             "string",
-            {"status": "reported", "context": "c", "value": "x", "raw_value": "x", "nature": "guessed"},
+            {
+                "status": "reported",
+                "context": "c",
+                "value": "x",
+                "raw_value": "x",
+                "nature": "guessed",
+            },
         )
 
 
