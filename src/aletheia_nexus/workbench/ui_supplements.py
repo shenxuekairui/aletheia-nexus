@@ -8,6 +8,14 @@ from .ui_common import guard
 def independent_si_dialog(page):
     from nicegui import run, ui
 
+    from aletheia_nexus.acquire.access.browser import _validate_config
+    from aletheia_nexus.acquire.access.models import BrowserAccessConfig
+
+    from .acquisition import _options
+    from .defaults import browser_profile_choices
+
+    defaults = _options(page.ctx.settings.get("acquisition", {}))
+    profiles = browser_profile_choices(defaults["browser"])
     with ui.dialog() as dialog, ui.card().classes("w-[1000px] max-w-[96vw]"):
         ui.label("单独获取 SI").classes("text-xl font-semibold")
         ui.label(
@@ -28,8 +36,31 @@ def independent_si_dialog(page):
             ).classes("w-48")
             peer_review = ui.checkbox("同时获取审稿材料", value=False)
         ui.label(
-            "默认只尝试公开原生路线，不调用 AI；保存附件不等于已解析其内容。"
+            "默认不下载超过 100 MiB 的单个文件，并记录“文件过大，未下载”。"
+            "如需下载大文件，请主动调高单文件上限后重新获取；原有大小和格式校验仍生效。"
         ).classes("an-muted text-sm")
+        ui.label(
+            "优先尝试公开原生路线，不调用 AI；保存附件不等于已解析其内容。"
+        ).classes("an-muted text-sm")
+        browser_enabled = ui.checkbox("公开路线失败时使用 AN 浏览器会话", value=True)
+        with ui.row().classes("w-full").bind_visibility_from(browser_enabled, "value"):
+            profile = ui.select(
+                profiles["options"],
+                value=profiles["current"],
+                label="浏览器会话",
+                with_input=True,
+                new_value_mode="add-unique",
+            ).classes("w-64")
+            wait = ui.number(
+                "人工等待秒数（0 为持续等待）", value=0, min=0, step=30
+            ).classes("w-72")
+        automatic = ui.checkbox(
+            "验证通过后自动检查并继续", value=True
+        ).bind_visibility_from(browser_enabled, "value")
+        ui.label(
+            "需要登录或验证时任务会等待；请操作所选浏览器，程序确认通过后自动续取。"
+            "可在任务中心重新检查、跳过当前论文或取消；取消自动检查后需点击继续。"
+        ).classes("an-muted text-sm").bind_visibility_from(browser_enabled, "value")
 
         def start():
             preview = page.ctx.acquisition.preview_inputs(value.value or "")
@@ -49,17 +80,28 @@ def independent_si_dialog(page):
                 "max_bytes": int(maximum.value * 1024**2),
                 "include_peer_review": bool(peer_review.value),
             }
+            browser_values = None
+            browser_config = None
+            if browser_enabled.value:
+                browser_values = {**defaults["browser"], "profile_name": profile.value}
+                browser_values.update(headless=False, interactive=True)
+                browser_config = BrowserAccessConfig(**browser_values)
+                _validate_config(browser_config)
+                options["interaction_timeout"] = float(wait.value)
+                options["auto_resume_interaction"] = bool(automatic.value)
+            service = StandaloneSupplementService(page.ctx.library)
             page.submit(
                 "si_acquisition",
                 f"单独获取 {len(requests)} 篇论文的 SI",
                 [item["doi"] for item in requests],
-                lambda context: StandaloneSupplementService(
-                    page.ctx.library
-                ).acquire_many(requests, context=context, **options),
+                lambda context: service.acquire_many(
+                    requests, context=context, browser_config=browser_config, **options
+                ),
                 {
                     "library": str(page.ctx.library.root),
                     "requests": requests,
                     "options": options,
+                    "browser": browser_values,
                 },
             )
 

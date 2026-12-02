@@ -8,6 +8,18 @@ import pytest
 from aletheia_nexus.workbench.ui_tasks import continue_label, skip_control
 
 
+def test_independent_si_wait_exposes_real_skip_and_continue_controls():
+    job = {
+        "kind": "si_acquisition",
+        "status": "INTERACTION_REQUIRED",
+        "interaction": {"stage": "si_article_page"},
+    }
+    assert skip_control(job) == ("跳过当前论文", True)
+    assert continue_label(job) == "验证后继续"
+    job["status"] = "RUNNING"
+    assert not skip_control(job)[1]
+
+
 @pytest.mark.parametrize("kind", ["acquisition", "acquire"])
 def test_skip_does_not_pass_from_acquisition_into_parse_or_translation(kind):
     row = {"kind": kind, "status": "RUNNING"}

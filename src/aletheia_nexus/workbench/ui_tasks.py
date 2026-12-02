@@ -28,10 +28,13 @@ def skip_control(job):
         and job.get("task_phase") == "postprocess"
         or kind == "import"
         and job.get("import_phase") == "postprocess"
+        or kind == "si_acquisition"
+        and status != "INTERACTION_REQUIRED"
     )
     labels = {
         "acquisition": "跳过下一篇论文",
         "acquire": "跳过下一篇论文",
+        "si_acquisition": "跳过当前论文",
         "parse": "跳过下一份文件",
         "translation": "跳过下一批标题",
         "import": "跳过下一份文件",
@@ -132,7 +135,7 @@ def render_task_dialog(controller):
                         )
                     else:
                         ui.label(
-                            f"已交付 {counts['total']} 项 · 成功 {counts['success']} · 失败 {counts['failed']} · 等待人工 {counts['interaction']} · 部分 {counts['partial']} · 跳过/取消 {counts['skipped']} · 待处理 {counts['pending']}"
+                            f"已处理 {counts['total']} 项 · 成功 {counts['success']} · 未发现 SI {counts['not_found']} · 失败 {counts['failed']} · 等待人工 {counts['interaction']} · 部分 {counts['partial']} · 跳过/取消 {counts['skipped']} · 待处理 {counts['pending']}"
                         ).classes("font-medium")
                     fields = [
                         ("title", "文献 / 文件"),

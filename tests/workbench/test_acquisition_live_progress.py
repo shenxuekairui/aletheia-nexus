@@ -39,6 +39,7 @@ def test_paper_counts_ignore_later_parse_and_translation_file_records():
         "interaction": 0,
         "partial": 0,
         "skipped": 0,
+        "not_found": 0,
         "pending": 1,
     }
     assert progress["rows"][0]["si_status"] == "FAILED"
