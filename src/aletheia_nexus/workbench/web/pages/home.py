@@ -135,14 +135,14 @@ def render_home_page(app_ctx) -> None:
                 else:
                     for paper in snap["recent_papers"]:
                         with ui.row().classes(
-                            "w-full items-center justify-between gap-2 py-2 border-t border-[var(--an-border-subtle)]"
+                            "w-full items-center justify-between gap-3 flex-nowrap py-2 border-t border-[var(--an-border-subtle)]"
                         ):
-                            with ui.column().classes("gap-0 min-w-0 flex-1"):
+                            with ui.column().classes("gap-0.5 min-w-0 flex-1 overflow-hidden"):
                                 ui.label(paper["title"]).classes(
-                                    "text-sm font-semibold truncate"
-                                )
+                                    "text-sm font-semibold truncate w-full"
+                                ).tooltip(paper["title"])
                                 ui.label(paper["subtitle"]).classes(
-                                    "an-muted text-xs truncate"
+                                    "an-muted text-xs truncate w-full"
                                 )
                             with ui.row().classes("gap-1 items-center shrink-0"):
                                 status_chip("source", paper["source_spec"].code)
@@ -166,13 +166,15 @@ def render_home_page(app_ctx) -> None:
                 else:
                     for item in snap["recent_results"]:
                         with ui.row().classes(
-                            "w-full items-center justify-between gap-2 py-2 border-t border-[var(--an-border-subtle)]"
+                            "w-full items-center justify-between gap-3 flex-nowrap py-2 border-t border-[var(--an-border-subtle)]"
                         ):
-                            with ui.column().classes("gap-0 min-w-0 flex-1"):
+                            with ui.column().classes("gap-0.5 min-w-0 flex-1 overflow-hidden"):
                                 ui.label(item["title"]).classes(
-                                    "text-sm font-semibold truncate"
+                                    "text-sm font-semibold truncate w-full"
                                 )
-                                ui.label(item["summary"]).classes("an-muted text-xs")
+                                ui.label(item["summary"]).classes(
+                                    "an-muted text-xs truncate w-full"
+                                )
                             ui.button(
                                 "继续核对",
                                 icon="open_in_new",

@@ -34,6 +34,17 @@ def test_route_normalization_and_density_zones():
     assert route_density_class("/results/res-1") == "an-zone-compact"
 
 
+def test_sub_pages_route_handlers_preserve_real_page_arguments_annotations():
+    from nicegui import PageArguments
+    from nicegui.elements.sub_pages import builder_annotations
+
+    from aletheia_nexus.workbench.web.router import build_route_table
+
+    routes = build_route_table(None)
+    for route_key in ("/library", "/research/{task_id}", "/results/{artifact_id}"):
+        assert builder_annotations(routes[route_key]).get("args") is PageArguments
+
+
 def test_explicit_spa_routes_render_and_never_swallow_404_prefixes(tmp_path):
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))

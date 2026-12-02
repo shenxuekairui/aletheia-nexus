@@ -29,7 +29,7 @@ _PLACEHOLDER_DESCRIPTIONS: dict[str, str] = {
     "/acquire": "支持粘贴文献清单/DOI、机构浏览核验与本地批量 PDF 导入（含同名分类 SI 配对预览）。",
     "/search": "全文本地解析控制、关键词段落匹配检索，以及前后多段上下文与原页图预览。",
     "/research": "锁定选材篮材料快照、配置研究方案、本地规划与显式成本确认，或执行自定义规则。",
-    "/results": "左屏结构化成果表格、右屏原页对照核对、人工修订新版本保存，以及审计数 据导出。",
+    "/results": "左屏结构化成果表格、右屏原页对照核对、人工修订新版本保存，以及审计数据导出。",
     "/tasks": "所有获取、入库、解析与研究任务的安全暂停/恢复/取消、阶段进度与断点日志。",
     "/settings": "默认文库路径、数据存储切换、科研命名与 AI 模型配置管理。",
     "/guide": "本地零费用边界说明、共享 SI/ 目录规则与十分钟快速上手指南。",
@@ -79,11 +79,15 @@ def build_route_table(app_ctx) -> dict[str, Callable[..., Any]]:
         params = dict(args.query_parameters) if args and args.query_parameters else {}
         render_library_page(app_ctx, query_params=params)
 
+    library_view.__annotations__ = {"args": PageArguments, "return": None}
+
     routes: dict[str, Callable[..., Any]] = {
         "/": home_view,
         "/library": library_view,
     }
     for route_key, desc in _PLACEHOLDER_DESCRIPTIONS.items():
+        if route_key in routes:
+            continue
         placeholder = make_placeholder_page(route_key, desc)
 
         def _make_handler(fn=placeholder):
@@ -104,6 +108,9 @@ def build_route_table(app_ctx) -> dict[str, Callable[..., Any]]:
 
     def results_detail_view(args: PageArguments) -> None:  # noqa: ARG001
         results_ph(app_ctx)
+
+    research_detail_view.__annotations__ = {"args": PageArguments, "return": None}
+    results_detail_view.__annotations__ = {"args": PageArguments, "return": None}
 
     routes["/research/{task_id}"] = research_detail_view
     routes["/results/{artifact_id}"] = results_detail_view
