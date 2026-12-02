@@ -439,6 +439,7 @@ class TaskManager:
             if self._receipts[job_id]["kind"] in {
                 "acquisition",
                 "acquire",
+                "si_acquisition",
                 "parse",
                 "research",
                 "rename",
@@ -457,9 +458,18 @@ class TaskManager:
             with self._condition:
                 statuses = {r["status"] for r in self._receipts[job_id]["records"]}
             state = result.get("status") if isinstance(result, dict) else None
+            if (
+                self._receipts[job_id]["kind"] == "si_acquisition"
+                and state == "INTERACTION_REQUIRED"
+            ):
+                # The live wait has ended; keep the retained browser page and
+                # native reason in result, but never mark undelivered SI done.
+                state = "FAILED"
             if state == "ROLLBACK_REQUIRED":
                 self._update(job_id, needs_recovery=True)
                 state = "FAILED"
+            elif state == "SKIPPED_TOO_LARGE":
+                state = "PARTIAL"
             elif state == "ROLLED_BACK":
                 state = (
                     "COMPLETED"
@@ -469,7 +479,7 @@ class TaskManager:
             if state not in {"COMPLETED", "PARTIAL", "FAILED", "CANCELLED"}:
                 state = (
                     "PARTIAL"
-                    if statuses & {"FAILED", "SKIPPED", "PARTIAL"}
+                    if statuses & {"FAILED", "SKIPPED", "SKIPPED_TOO_LARGE", "PARTIAL"}
                     else "COMPLETED"
                 )
             self._update(job_id, status=state, result=result, finished_at=now())

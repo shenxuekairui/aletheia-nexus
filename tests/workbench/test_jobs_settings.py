@@ -18,6 +18,55 @@ def wait_for(manager, job_id, states, timeout=4):
     raise AssertionError(manager.get(job_id))
 
 
+def test_undelivered_independent_si_is_not_completed_and_uses_material_lock(tmp_path):
+    manager = TaskManager(tmp_path)
+    entered = Event()
+    manager._materials.acquire()
+    try:
+
+        def worker(context):
+            entered.set()
+            context.record("10.1000/si", "INTERACTION_REQUIRED")
+            return {"status": "INTERACTION_REQUIRED", "items": []}
+
+        job = manager.submit("si_acquisition", "SI", ["10.1000/si"], worker)
+        assert not entered.wait(0.1)
+        manager._materials.release()
+        assert entered.wait(2)
+        receipt = wait_for(manager, job["id"], {"FAILED"})
+        assert receipt["result"]["status"] == "INTERACTION_REQUIRED"
+    finally:
+        if manager._materials.locked():
+            manager._materials.release()
+        manager.close(wait=True)
+
+
+def test_size_policy_skip_is_persisted_as_partial_with_dedicated_result(tmp_path):
+    manager = TaskManager(tmp_path)
+    try:
+
+        def worker(context):
+            context.record("10.1000/si", "SKIPPED_TOO_LARGE")
+            return {
+                "status": "SKIPPED_TOO_LARGE",
+                "items": [
+                    {
+                        "status": "SKIPPED_TOO_LARGE",
+                        "size_bytes": 193367083,
+                        "limit_bytes": 104857600,
+                    }
+                ],
+            }
+
+        job = manager.submit("si_acquisition", "SI", ["10.1000/si"], worker)
+        receipt = wait_for(manager, job["id"], {"PARTIAL", "FAILED", "COMPLETED"})
+        assert receipt["status"] == "PARTIAL"
+        assert receipt["result"]["status"] == "SKIPPED_TOO_LARGE"
+        assert receipt["records"][0]["status"] == "SKIPPED_TOO_LARGE"
+    finally:
+        manager.close(wait=True)
+
+
 def test_control_waits_for_real_safe_boundary_and_persists_results(tmp_path):
     manager = TaskManager(tmp_path)
     started, release = Event(), Event()

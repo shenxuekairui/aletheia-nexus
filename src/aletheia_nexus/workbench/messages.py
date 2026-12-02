@@ -45,6 +45,14 @@ _add(
     "SI 单文件大小上限和网络超时必须为正数。",
 )
 _add(
+    ("SI interaction timeout must be non-negative or None",),
+    "SI 人工等待时间必须是非负秒数；设为 0 可持续等待人工决定。",
+)
+_add(
+    ("select either browser_config or browser_session",),
+    "请只选择一种浏览器入口：会话配置或已打开的 AN 会话。",
+)
+_add(
     (
         "select a registered main article with DOI",
         "main article is not in the selected library",
@@ -92,6 +100,7 @@ _add(
         "figshare_record_not_official_ACS",
         "figshare_record_not_official_publisher",
         "figshare_record_identity_mismatch",
+        "figshare_browser_metadata_scope_mismatch",
     ),
     "官方附件清单与当前父文的 DOI、题名或来源不一致，未自动关联；正文及原有附件保留。",
 )
@@ -339,6 +348,7 @@ _add(
         "the main article cannot be imported as its own attachment",
         "an article cannot be its own attachment",
         "attachment_duplicates_main_article",
+        "standalone_attachment_duplicates_main_article",
     ),
     "所选附件与正文是同一份文件。请改选真正的 SI 或其它附件，避免重复登记正文。",
 )
@@ -369,6 +379,14 @@ _add(
     "本地附件超过 200 MiB 上限。请保留原文件，并选用较小的受支持附件；系统未自动截断或解析它。",
 )
 _add(("empty_attachment",), "附件为空文件。请重新下载或选择完整文件后重试。")
+_add(
+    ("standalone receipt belongs to another DOI",),
+    "附件来源记录属于另一个 DOI。请核对所属论文后重新获取或关联，系统未改写原始记录。",
+)
+_add(
+    ("archive_member_crc_mismatch",),
+    "压缩包内部文件校验失败，附件可能未下载完整或已损坏。请从官方来源重新下载。",
+)
 _add(
     ("attachment_is_html_or_login_page",),
     "下载内容是网页或登录页面，并非真正的附件。请完成必要登录，或从官方页面手动取得附件后关联。",
