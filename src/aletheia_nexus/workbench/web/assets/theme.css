@@ -548,3 +548,10 @@ body {
     transition: none;
   }
 }
+
+/* 选材篮抽屉分层边框与柔和阴影 */
+.an-basket-drawer {
+  background: var(--an-bg-surface) !important;
+  border-left: 1px solid var(--an-border-strong) !important;
+  box-shadow: -8px 0 28px rgba(15, 42, 74, 0.14) !important;
+}

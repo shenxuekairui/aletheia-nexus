@@ -196,7 +196,7 @@ def build_library_columns(visible: list[str], *, wrap: bool = True) -> list[dict
     columns: list[dict[str, Any]] = [
         {
             "colId": SELECTION_COLUMN,
-            "headerName": "选择",
+            "headerName": "",
             "pinned": "left",
             "checkboxSelection": True,
             "headerCheckboxSelection": True,
@@ -222,7 +222,7 @@ def build_library_columns(visible: list[str], *, wrap: bool = True) -> list[dict
             if key == "source_badge"
             else 112
             if key == "si_badge"
-            else 126
+            else 138
             if key == "parse_badge"
             else 78
             if key == "year"
@@ -237,7 +237,7 @@ def build_library_columns(visible: list[str], *, wrap: bool = True) -> list[dict
             if key == "source_badge"
             else 104
             if key == "si_badge"
-            else 120
+            else 134
             if key == "parse_badge"
             else 72
             if key == "year"

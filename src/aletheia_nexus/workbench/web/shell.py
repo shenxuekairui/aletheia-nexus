@@ -67,9 +67,9 @@ class AppShell:
         apply_theme(density=density)
         ui.page_title(f"{BRAND_SHORT} · {BRAND_EN}")
 
-        with ui.right_drawer(value=False, fixed=True, elevated=False).props(
+        with ui.right_drawer(value=False, fixed=True, elevated=True).props(
             "bordered overlay width=360"
-        ) as drawer:
+        ).classes("an-basket-drawer") as drawer:
             self.basket_drawer = drawer
             self._build_basket_drawer_header()
             self.basket_body = ui.column().classes("w-full gap-3 p-4")
@@ -262,14 +262,22 @@ class AppShell:
                 ui.label(BASKET_COPY["empty"]).classes("an-info-banner w-full")
                 return
 
+            title_mode = str(
+                self.app_ctx.lease.settings.get("title_mode", "bilingual") or "bilingual"
+            )
             with ui.column().classes("w-full gap-2 max-h-[52vh] overflow-y-auto pr-1"):
+                from .presenters.library_presenter import view_title
+
                 for group in summary["groups"]:
                     group_ids = [str(group["id"]), *(str(s) for s in group.get("sibling_ids") or [])]
+                    display_title = view_title(
+                        group, {"title_mode": title_mode}, default_mode=title_mode
+                    ).replace("\n", " · ")
                     with ui.card().classes("an-card w-full p-2.5 gap-1"):
                         with ui.row().classes("w-full items-start justify-between gap-2 flex-nowrap"):
-                            ui.label(group.get("title") or group.get("id") or "未命名文献").classes(
-                                "text-xs font-semibold leading-snug grow min-w-0"
-                            )
+                            ui.label(display_title or group.get("id") or "未命名文献").classes(
+                                "text-xs font-semibold leading-snug grow min-w-0 line-clamp-2"
+                            ).tooltip(display_title)
                             ui.button(
                                 icon="close",
                                 on_click=action_guard(

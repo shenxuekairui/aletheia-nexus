@@ -296,7 +296,13 @@ def render_library_page(app_ctx, query_params=None) -> None:
                             ui.label(
                                 f"命中 {counts['matched_papers']} 篇论文 / {counts['matched_sources']} 条来源（库总 {counts['total_sources']}）"
                             ).classes("an-muted text-xs")
-                        with ui.row().classes("items-center gap-2 flex-wrap"):
+                        with ui.row().classes("items-center gap-2"):
+                            ui.button(
+                                "获取 / 导入",
+                                icon="cloud_download",
+                                on_click=lambda: ui.navigate.to("/acquire"),
+                            ).props("color=primary dense")
+                    with ui.row().classes("w-full items-center gap-2 flex-wrap"):
                             q_input = (
                                 ui.input(
                                     placeholder="搜索题名、DOI、作者、期刊…",
@@ -378,11 +384,6 @@ def render_library_page(app_ctx, query_params=None) -> None:
                             ).props("flat dense")
                         with ui.row().classes("items-center gap-2"):
                             ui.label(LIBRARY_COPY["selection_note"]).classes("an-muted text-xs")
-                            ui.button(
-                                "获取 / 导入",
-                                icon="cloud_download",
-                                on_click=lambda: ui.navigate.to("/acquire"),
-                            ).props("color=primary dense")
 
                 if result["warnings"]:
                     ui.label(f"索引提示：{result['warnings'][0]}").classes("an-warn-banner w-full")

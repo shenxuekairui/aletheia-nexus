@@ -196,7 +196,7 @@ for _code, _label, _tone, _icon, _exp in (
 for _code, _label, _tone, _icon, _exp in (
     ("PARSED", "已解析", "parse", "description", "全文与物理页块已解析（覆盖率不代表科学信息准确率）"),
     ("PARTIAL", "部分完成", "warn", "segment", "部分页面或块未能完整解析"),
-    ("UNPARSED", "未解析", "neutral", "draft", "尚未执行本地全文解析"),
+    ("UNPARSED", "未解析", "neutral", "radio_button_unchecked", "尚未执行本地全文解析"),
     ("FAILED", "解析失败", "danger", "error_outline", "本地解析过程中失败"),
     ("READY", "可执行", "parse", "check_circle_outline", "解析工件完整就绪"),
     ("TRANSLATED", "已翻译", "parse", "translate", "中文标题已翻译并缓存"),
