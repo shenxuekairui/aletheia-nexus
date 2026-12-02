@@ -2,6 +2,7 @@
 
 import io
 import json
+import socket
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -36,7 +37,7 @@ def spreadsheet():
 
 
 @pytest.mark.parametrize(
-    "case", ["complete", "one_failed", "limited", "main_mismatch", "disabled"]
+    "case", ["complete", "one_failed", "limited", "main_mismatch", "disabled", "no_si"]
 )
 def test_main_engine_through_multi_format_si_and_checkpoint_resume(
     tmp_path, monkeypatch, case
@@ -44,6 +45,8 @@ def test_main_engine_through_multi_format_si_and_checkpoint_resume(
     calls = []
     original_init = httpx.Client.__init__
     article = f'<meta name="citation_doi" content="{DOI}"><meta name="citation_title" content="{TITLE}"><a href="{MAIN}">Article PDF</a><section aria-label="Supplementary material"><a href="/files/si.pdf">S1</a><a href="/download?file=table">S2</a><a href="/files/data.csv">S3</a></section>'
+    if case == "no_si":
+        article = article.split("<section")[0]
     work = {
         "DOI": DOI,
         "title": [TITLE],
@@ -75,7 +78,9 @@ def test_main_engine_through_multi_format_si_and_checkpoint_resume(
                 ),
                 headers={"content-type": "application/pdf"},
             )
-        if url == PAGE or request.url.host == "doi.org":
+        if request.url.host == "doi.org":
+            return httpx.Response(302, headers={"location": PAGE})
+        if url == PAGE:
             return httpx.Response(
                 200, text=article, headers={"content-type": "text/html"}
             )
@@ -108,6 +113,15 @@ def test_main_engine_through_multi_format_si_and_checkpoint_resume(
         original_init(self, *args, **kwargs)
 
     monkeypatch.setattr(httpx.Client, "__init__", init)
+    # All HTTP is fulfilled above. Keep the real DNS safety gate deterministic
+    # on machines whose proxy resolves publisher names to reserved fake IPs.
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, **_: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))
+        ],
+    )
     for name in ("OPENALEX_API_KEY", "UNPAYWALL_EMAIL", "ELSEVIER_API_KEY"):
         monkeypatch.delenv(name, raising=False)
     library = LibraryService(tmp_path / "library")
@@ -135,6 +149,23 @@ def test_main_engine_through_multi_format_si_and_checkpoint_resume(
     if case == "disabled":
         assert not any("/files/" in url or "/download?" in url for url in calls)
         assert report["status"] == "COMPLETED"
+        return
+    if case == "no_si":
+        assert row["si_status"] == "SI_NOT_FOUND" and report["status"] == "COMPLETED", (
+            row.get("si_error"),
+            row.get("supplements"),
+        )
+        assert report["si_incomplete_count"] == 0 and not report["warnings"]
+        assert not any("/files/" in url or "/download?" in url for url in calls)
+        main_calls = calls.count(MAIN)
+        resumed = service.run(
+            [{"doi": DOI, "title": TITLE}],
+            options,
+            checkpoint_path=report["checkpoint"],
+        )
+        assert resumed["items"][0]["resumed"] and calls.count(MAIN) == main_calls
+        assert resumed["items"][0]["si_status"] == "SI_NOT_FOUND"
+        assert (sha256_file(main.pdf_path), main.sidecar_path.read_bytes()) == before
         return
     assert row["si_status"] == (
         "PARTIAL" if case in {"one_failed", "limited"} else "COMPLETED"

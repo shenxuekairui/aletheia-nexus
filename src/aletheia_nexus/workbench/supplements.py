@@ -19,6 +19,7 @@ from urllib.parse import parse_qs, unquote, urljoin, urlsplit
 
 import httpx
 
+from aletheia_nexus.acquire.fulltext.exceptions import AcquisitionTooLargeError
 from aletheia_nexus.acquire.fulltext.resolution.identity import (
     classify_page_type,
     validate_page_identity,
@@ -32,6 +33,16 @@ from aletheia_nexus.content.local import register_local_pdf
 from aletheia_nexus.core.artifact_paths import acquisition_sidecar_path
 from aletheia_nexus.core.identifiers.doi import normalize_doi
 from aletheia_nexus.core.urls import redact_url_for_record
+
+from .supplement_interaction import SIInteraction, SIWaitStopped
+from .supplement_inventory import (
+    candidate_id,
+    incomplete_discovery_errors,
+    reconcile_delivery,
+    reconcile_inventory,
+    record_delivery,
+    record_source,
+)
 
 _SCHEMA = "aletheia-nexus/attachment-source/v1"
 _SUFFIXES = {
@@ -130,6 +141,12 @@ def attachment_role(label: str, url: str = "") -> str | None:
         return "REPORTING_SUMMARY"
     if re.search(r"source[\s_-]*data|原始数据", text):
         return "SOURCE_DATA"
+    if re.fullmatch(
+        r"(?:electronic\s+)?supplement(?:ary|al)?(?:\s*(?:[s#]?\d+|\(?\s*(?:pdf|zip|docx?|xlsx?)\s*\)?))*",
+        label.strip(),
+        re.I,
+    ):
+        return "SUPPLEMENT"
     if re.search(
         r"supplement(?:ary|al)?[\s_-]*(?:information|materials?|data|files?|appendi(?:x|ces)|tables?|figures?|content|methods?|videos?|movies?|code)|supporting[\s_-]*(?:information|materials?|data)|additional[\s_-]*(?:files?|materials?|information)|补充(?:信息|材料)|(?:^|[/_])(?:moesm\d+[_-]esm|suppinfo|supporting_info|suppdata)",
         text,
@@ -269,10 +286,13 @@ def _attachment_details(link, url, *, page_url, doi, section_role):
     kind = (
         "page"
         if suffix in {".html", ".htm"}
-        or re.search(
-            r"/(?:s\d+|supplementary-materials?|supplementary-information|suppl)/?$",
-            parts.path,
-            re.I,
+        or (
+            not file_hint
+            and re.search(
+                r"/(?:s\d+|supplements?|supplementary-materials?|supplementary-information|suppl)(?:/|$)",
+                parts.path,
+                re.I,
+            )
         )
         else "file"
     )
@@ -299,7 +319,13 @@ def _attachment_details(link, url, *, page_url, doi, section_role):
 
 
 def discover_attachments(
-    html: str, page_url: str, *, doi: str, title: str | None = None
+    html: str,
+    page_url: str,
+    *,
+    doi: str,
+    title: str | None = None,
+    visible_text=None,
+    browser_access_clear=False,
 ) -> dict:
     from .supplement_markup import (
         SupplementMarkup,
@@ -327,8 +353,27 @@ def discover_attachments(
     identity = validate_page_identity(
         target_doi=doi, parsed=parsed, expected_title=title
     )
-    page_type = classify_page_type(parsed, identity)
-    if page_type.value in {"CHALLENGE", "LOGIN", "ACCESS_DENIED"}:
+    page_type = classify_page_type(
+        replace(parsed, visible_text=visible_text)
+        if visible_text is not None
+        else parsed,
+        identity,
+    )
+    if (
+        page_type.value == "LOGIN"
+        and browser_access_clear
+        and identity.metadata_dois == (doi,)
+        and identity.doi_match
+    ):
+        # A real clear article/abstract may advertise a main-text subscription
+        # while exposing public SI. Do not turn its ordinary access banner into
+        # an SI login gate. Real challenge/access-denied pages remain rejected.
+        page_type = None
+    if page_type is not None and page_type.value in {
+        "CHALLENGE",
+        "LOGIN",
+        "ACCESS_DENIED",
+    }:
         return {
             "status": "INTERACTION_REQUIRED",
             "items": [],
@@ -371,9 +416,10 @@ def discover_attachments(
             doi=doi,
             section_role=section_role,
         )
-        if (attachment is None and problem is None) or url in seen:
+        observation = (url, attachment["role"] if attachment else problem)
+        if (attachment is None and problem is None) or observation in seen:
             continue
-        seen.add(url)
+        seen.add(observation)
         if not _official_link(page_url, url):
             excluded.append(
                 {
@@ -453,7 +499,14 @@ def _validate_attachment(path: Path, suffix: str) -> dict:
                     != ("application/vnd.oasis.opendocument." + mime).encode()
                 ):
                     raise ValueError("invalid_office_attachment")
-        return {"type": suffix[1:], "parseable": False, "archive_extracted": False}
+            if archive.testzip() is not None:
+                raise ValueError("archive_member_crc_mismatch")
+        return {
+            "type": suffix[1:],
+            "parseable": False,
+            "archive_extracted": False,
+            "archive_crc_verified": True,
+        }
     if suffix in {
         ".txt",
         ".csv",
@@ -582,6 +635,11 @@ def _known_attachment(main, directory: Path, attachment: dict, library=None):
 
 
 def _attachment_url_allowed(source_page, url, attachment=None):
+    from .supplement_repositories import _BASIS as PMC_BASIS
+    from .supplement_repositories import file_url_allowed as pmc_file_allowed
+
+    if attachment and attachment.get("association_basis") == PMC_BASIS:
+        return pmc_file_allowed(url, attachment)
     if attachment and attachment.get("url"):
         from .supplement_plos import storage_url_allowed
 
@@ -684,6 +742,50 @@ def _source_page_candidates(sidecar, doi):
     return list(dict.fromkeys(pages))
 
 
+def _is_attachment_too_large(error):
+    return (
+        isinstance(error, AcquisitionTooLargeError)
+        or str(error) == "attachment_exceeds_byte_limit"
+    )
+
+
+def _oversized_attachment(attachment, *, max_bytes, size_bytes=None):
+    """A policy skip is recorded without pretending a file was downloaded."""
+    return {
+        "status": "SKIPPED_TOO_LARGE",
+        "role": attachment["role"],
+        "label": attachment.get("label"),
+        "size_bytes": size_bytes
+        if size_bytes is not None
+        else attachment.get("expected_size"),
+        "limit_bytes": max_bytes,
+        "source_url": redact_url_for_record(attachment["url"]),
+        "source_page": redact_url_for_record(attachment["page"]),
+        "error": "attachment_exceeds_byte_limit",
+        "downloaded": False,
+    }
+
+
+def supplement_outcome(items, errors, *, truncated=False):
+    """One completion contract for independent and article-bound acquisition."""
+    saved = sum(item["status"] in {"SAVED", "REUSED"} for item in items)
+    if saved:
+        return (
+            "COMPLETED"
+            if saved == len(items) and not errors and not truncated
+            else "PARTIAL"
+        )
+    if any(item.get("status") == "INTERACTION_REQUIRED" for item in [*items, *errors]):
+        return "INTERACTION_REQUIRED"
+    if truncated:
+        return "PARTIAL"
+    if items and not errors:
+        for status in ("SKIPPED_TOO_LARGE", "SKIPPED"):
+            if all(item["status"] == status for item in items):
+                return status
+    return "FAILED" if items or errors else "SI_NOT_FOUND"
+
+
 def validate_downloaded_attachment(resource, attachment, *, max_bytes, diagnostics=()):
     """One transport/format/manifest gate for bound and DOI-only attachments."""
     temporary = Path(resource.local_path)
@@ -759,13 +861,15 @@ def discover_supplement_candidates(
         if page_urls is not None
         else _source_page_candidates(sidecar, doi)
     )
-    discoveries, errors, seen, diagnostics = [], [], set(), []
+    discoveries, errors, diagnostics = [], [], []
+    inventory_sources = []
     parent_title = title
     page_fetch = page_fetch or retrieve_page
     from .supplement_pages import expand_supplement_pages
 
     discovery_truncated = False
     repository_provenance = None
+    repository_transport = "http"
     if page_urls is None:
         from .supplement_repositories import discover_pmc_attachments
 
@@ -775,10 +879,61 @@ def discover_supplement_candidates(
             repository = discover_pmc_version_attachments(
                 prefix=pmc_version_prefix, doi=doi, title=title, timeout=timeout
             )
+            if browser is not None and repository["status"] == "FAILED":
+                record_source(
+                    inventory_sources, "pmc", "official_repository", repository
+                )
+                from functools import partial
+
+                from .supplement_browser_repository import read_pmc_evidence
+
+                diagnostics.extend(repository.get("errors", []))
+                repository = discover_pmc_version_attachments(
+                    prefix=pmc_version_prefix,
+                    doi=doi,
+                    title=title,
+                    timeout=timeout,
+                    evidence_fetch=partial(
+                        read_pmc_evidence, browser, pmc_version_prefix
+                    ),
+                )
+                repository_transport = "browser"
         else:
             repository = discover_pmc_attachments(
                 sidecar, doi=doi, title=title, timeout=timeout
             )
+            if browser is not None and repository["status"] == "FAILED":
+                record_source(
+                    inventory_sources, "pmc", "official_repository", repository
+                )
+                from functools import partial
+
+                from .supplement_browser_repository import read_pmc_evidence
+                from .supplement_repositories import (
+                    _prefix,
+                    discover_pmc_version_attachments,
+                )
+
+                prefix = _prefix(sidecar)
+                if prefix:
+                    diagnostics.extend(repository.get("errors", []))
+                    repository = discover_pmc_version_attachments(
+                        prefix=prefix,
+                        doi=doi,
+                        title=title,
+                        timeout=timeout,
+                        source_record=sidecar,
+                        evidence_fetch=partial(read_pmc_evidence, browser, prefix),
+                    )
+                    repository_transport = "browser"
+        record_source(
+            inventory_sources,
+            "pmc",
+            "official_repository",
+            repository,
+            transport=repository_transport,
+        )
+        discovery_truncated |= repository.get("truncated", False)
         if repository["status"] != "NOT_SUPPORTED":
             parent_title = parent_title or (repository.get("provenance") or {}).get(
                 "title"
@@ -788,7 +943,6 @@ def discover_supplement_candidates(
                 discoveries.append(
                     {**item, "page": item.get("page") or repository["page_url"]}
                 )
-                seen.add(item["url"])
             for item in repository.get("diagnostics", []):
                 diagnostics.append(item)
             errors.extend(repository.get("errors", []))
@@ -800,45 +954,104 @@ def discover_supplement_candidates(
                 errors.append(
                     {"status": repository["status"], "source": "official_PMC_metadata"}
                 )
-        if not discoveries or (
-            doi.startswith(("10.1063/", "10.1098/", "10.1080/"))
-            and not any(item["role"] == "SUPPLEMENT" for item in discoveries)
-        ):
-            from .supplement_figshare import (
-                discover_acs_attachments,
-                discover_publisher_attachments,
-            )
+        from .supplement_figshare import (
+            discover_acs_attachments,
+            discover_publisher_attachments,
+        )
 
-            discover_native = (
-                discover_acs_attachments
-                if doi.startswith("10.1021/")
-                else discover_publisher_attachments
+        discover_native = (
+            discover_acs_attachments
+            if doi.startswith("10.1021/")
+            else discover_publisher_attachments
+        )
+        native = discover_native(
+            doi=doi,
+            title=title,
+            timeout=timeout,
+            max_bytes=max_bytes,
+            **({"allow_publisher_title": True} if allow_publisher_title else {}),
+        )
+        if (
+            browser is not None
+            and native.get("status") == "FAILED"
+            and not native.get("items")
+        ):
+            record_source(
+                inventory_sources, "publisher_manifest", "official_manifest", native
             )
+            from functools import partial
+
+            from .supplement_browser_repository import read_public_manifest
+
+            diagnostics.extend(native.get("diagnostics", []))
+            diagnostics.extend(native.get("errors", []))
             native = discover_native(
                 doi=doi,
                 title=title,
                 timeout=timeout,
                 max_bytes=max_bytes,
+                json_fetch=partial(read_public_manifest, browser),
                 **({"allow_publisher_title": True} if allow_publisher_title else {}),
             )
-            parent_title = parent_title or native.get("parent_title")
-            discoveries.extend(native.get("items", []))
-            seen.update(item["url"] for item in native.get("items", []))
-            diagnostics.extend(native.get("diagnostics", []))
-            if native.get("items"):
-                # A successful independent publisher route supersedes earlier
-                # discovery failures; its own partial manifest stays visible.
-                diagnostics.extend(errors)
-                errors = list(native.get("errors", []))
-                repository_provenance = None
-            else:
-                diagnostics.extend(native.get("errors", []))
-    for url in dict.fromkeys(candidates):
-        if discoveries:
-            break
+        record_source(
+            inventory_sources,
+            "publisher_manifest",
+            "official_manifest",
+            native,
+            transport="browser_public_API"
+            if any(
+                d.get("transport") == "browser_public_API"
+                for d in native.get("diagnostics", [])
+            )
+            else "http",
+        )
+        parent_title = parent_title or native.get("parent_title")
+        discovery_truncated |= native.get("truncated", False)
+        discoveries.extend(native.get("items", []))
+        diagnostics.extend(native.get("diagnostics", []))
+        if native.get("items"):
+            # A successful independent publisher route supersedes earlier
+            # discovery failures; its own partial manifest stays visible.
+            errors.extend(native.get("errors", []))
+        else:
+            diagnostics.extend(native.get("errors", []))
+    else:
+        for key, kind in (
+            ("pmc", "official_repository"),
+            ("publisher_manifest", "official_manifest"),
+        ):
+            record_source(
+                inventory_sources,
+                key,
+                kind,
+                {"status": "NOT_CHECKED", "reason": "EXPLICIT_PAGE_SCOPE"},
+            )
+    article_checked = False
+    repository_files_found = bool(discoveries)
+    repository_errors = list(errors)
+    article_urls = list(dict.fromkeys(candidates))
+    if len(article_urls) > 3:
+        record_source(
+            inventory_sources,
+            "article_limit",
+            "official_article",
+            {
+                "status": "NOT_CHECKED",
+                "reason": "ARTICLE_PAGE_LIMIT",
+                "truncated": True,
+            },
+        )
+        discovery_truncated = True
+    for url in article_urls[:3]:
         try:
             page = page_fetch(url, timeout=timeout, max_bytes=5 * 1024 * 1024)
             if not page.text or page.body_truncated:
+                record_source(
+                    inventory_sources,
+                    "article",
+                    "official_article",
+                    {"status": "INVALID_PAGE", "page_url": url},
+                )
                 errors.append(
                     {"status": "INVALID_PAGE", "page": redact_url_for_record(url)}
                 )
@@ -863,6 +1076,12 @@ def discover_supplement_candidates(
                 and hops[-1].to_url == page.final_url
             )
             if not official:
+                record_source(
+                    inventory_sources,
+                    "article",
+                    "official_article",
+                    {"status": "PUBLISHER_NOT_COVERED", "page_url": page.final_url},
+                )
                 errors.append(
                     {
                         "status": "PUBLISHER_NOT_COVERED",
@@ -871,7 +1090,12 @@ def discover_supplement_candidates(
                 )
                 continue
             discovery = discover_attachments(
-                page.text, page.final_url, doi=doi, title=title
+                page.text,
+                page.final_url,
+                doi=doi,
+                title=title,
+                visible_text=getattr(page, "visible_text", None),
+                browser_access_clear=getattr(page, "access_clear", False),
             )
             expanded = expand_supplement_pages(
                 discovery,
@@ -880,17 +1104,29 @@ def discover_supplement_candidates(
                 title=title,
                 timeout=timeout,
             )
+            record_source(
+                inventory_sources,
+                "article",
+                "official_article",
+                {
+                    **discovery,
+                    "page_url": page.final_url,
+                    "errors": expanded["errors"],
+                    "truncated": expanded["truncated"],
+                },
+                items=expanded["items"],
+            )
+            inventory_sources.extend(expanded.get("sources", []))
+            article_checked = discovery["status"] in {"DISCOVERED", "NOT_FOUND"}
             discovery_truncated |= expanded["truncated"]
             diagnostics.extend(expanded["diagnostics"])
             for attachment in expanded["items"]:
-                if attachment["url"] not in seen:
-                    seen.add(attachment["url"])
-                    discoveries.append(
-                        {
-                            **attachment,
-                            "page": attachment.get("page") or discovery["page_url"],
-                        }
-                    )
+                discoveries.append(
+                    {
+                        **attachment,
+                        "page": attachment.get("page") or discovery["page_url"],
+                    }
+                )
             diagnostics.append(
                 {
                     "status": discovery["status"],
@@ -905,12 +1141,22 @@ def discover_supplement_candidates(
                         "page": redact_url_for_record(page.final_url),
                     }
                 )
-            if discoveries:
+            if article_checked:
                 diagnostics.extend(errors)
                 errors = expanded["errors"]
                 break
             errors.extend(expanded["errors"])
         except Exception as exc:
+            record_source(
+                inventory_sources,
+                "article",
+                "official_article",
+                {
+                    "status": "PAGE_FAILED",
+                    "page_url": url,
+                    "errors": [{"status": "PAGE_FAILED", "error": type(exc).__name__}],
+                },
+            )
             errors.append(
                 {
                     "status": "PAGE_FAILED",
@@ -922,7 +1168,7 @@ def discover_supplement_candidates(
     # follows the existing normal launcher/lease and reuses that named profile.
     # Existing tabs are observed only; a missing article is loaded in an owned
     # temporary tab. Clear owned pages live until all attachment fetches finish.
-    if browser is not None and not discoveries:
+    if browser is not None and (not discoveries or not article_checked):
         try:
             page = browser.page_fetch(
                 candidates[0] if candidates else "https://doi.org/" + doi,
@@ -930,7 +1176,12 @@ def discover_supplement_candidates(
                 max_bytes=5 * 1024 * 1024,
             )
             discovery = discover_attachments(
-                page.text, page.final_url, doi=doi, title=title
+                page.text,
+                page.final_url,
+                doi=doi,
+                title=title,
+                visible_text=getattr(page, "visible_text", None),
+                browser_access_clear=getattr(page, "access_clear", False),
             )
             expanded = expand_supplement_pages(
                 discovery,
@@ -939,6 +1190,20 @@ def discover_supplement_candidates(
                 title=title,
                 timeout=timeout,
             )
+            record_source(
+                inventory_sources,
+                "article",
+                "official_article",
+                {
+                    **discovery,
+                    "page_url": page.final_url,
+                    "errors": expanded["errors"],
+                    "truncated": expanded["truncated"],
+                },
+                items=expanded["items"],
+                transport="browser",
+            )
+            inventory_sources.extend(expanded.get("sources", []))
             discovery_truncated |= expanded["truncated"]
             diagnostics.extend(errors)
             diagnostics.extend(expanded["diagnostics"])
@@ -951,20 +1216,29 @@ def discover_supplement_candidates(
                 }
             )
             for attachment in expanded["items"]:
-                if attachment["url"] not in seen:
-                    seen.add(attachment["url"])
-                    discoveries.append(
-                        {
-                            **attachment,
-                            "page": attachment.get("page") or discovery["page_url"],
-                            "transport": "browser_session",
-                        }
-                    )
+                discoveries.append(
+                    {
+                        **attachment,
+                        "page": attachment.get("page") or discovery["page_url"],
+                        "transport": "browser_session",
+                    }
+                )
             if discovery["status"] not in {"DISCOVERED", "NOT_FOUND"}:
                 errors.append(
                     {"status": discovery["status"], "transport": "browser_existing_DOM"}
                 )
         except Exception as exc:
+            record_source(
+                inventory_sources,
+                "article",
+                "official_article",
+                {
+                    "status": "INTERACTION_REQUIRED"
+                    if str(exc) == "attachment_interaction_required"
+                    else "BROWSER_PAGE_UNAVAILABLE"
+                },
+                transport="browser",
+            )
             errors.append(
                 {
                     "status": "INTERACTION_REQUIRED"
@@ -975,8 +1249,28 @@ def discover_supplement_candidates(
                     else type(exc).__name__,
                 }
             )
+    if not any(s["id"] == "article" for s in inventory_sources):
+        record_source(
+            inventory_sources, "article", "official_article", {"status": "NOT_CHECKED"}
+        )
+    inventory = reconcile_inventory(doi, inventory_sources, discoveries)
+    if repository_files_found:
+        # Additional route checks inform coverage; they do not invalidate the
+        # already verified manifest's delivery contract. Keep failures visible.
+        diagnostics.extend(errors)
+        errors = repository_errors
+    # Preserve all observations in the inventory, but fetch a same-role URL once.
+    unique = {}
+    for item in discoveries:
+        current = unique.setdefault(candidate_id(item), dict(item))
+        for field in ("expected_size", "expected_md5"):
+            if current.get(field) is None and item.get(field) is not None:
+                current[field] = item[field]
+    if not unique and not errors:
+        errors.extend(incomplete_discovery_errors(inventory))
     return {
-        "items": discoveries,
+        "items": list(unique.values()),
+        "inventory": inventory,
         "title": parent_title,
         "errors": errors,
         "diagnostics": diagnostics,
@@ -996,6 +1290,9 @@ def acquire_supplements(
     page_fetch=None,
     file_fetch=None,
     browser_session=None,
+    context=None,
+    auto_resume_interaction=False,
+    interaction_timeout=0,
 ) -> dict:
     """Save attachments in one classification-level SI directory.
 
@@ -1005,11 +1302,19 @@ def acquire_supplements(
     """
     main = validate_parser_input(main_pdf)
     browser = None
+    interaction = (
+        SIInteraction(context, main.doi, interaction_timeout)
+        if auto_resume_interaction
+        else None
+    )
     if browser_session is not None:
         from .supplements_browser import SupplementBrowserTransport
 
         browser = SupplementBrowserTransport(
-            browser_session, doi=main.doi, title=main.title
+            browser_session,
+            doi=main.doi,
+            title=main.title,
+            **({"interaction": interaction} if interaction is not None else {}),
         )
     result = None
     try:
@@ -1024,7 +1329,19 @@ def acquire_supplements(
             file_fetch=file_fetch,
             browser=browser,
         )
+    except SIWaitStopped as exc:
+        if exc.error is not None:
+            raise exc.error
+        result = {
+            "status": "SKIPPED",
+            "items": [],
+            "errors": [],
+            "diagnostics": [],
+            "main_status_unchanged": True,
+        }
     finally:
+        if interaction is not None:
+            interaction.close()
         if browser is not None:
             previous = len(browser.diagnostics)
             browser.close()
@@ -1088,10 +1405,16 @@ def _acquire_supplements(
     discovery_truncated = discovery["truncated"]
     repository_provenance = discovery["repository_provenance"]
     items = []
+    deliveries = []
     for attachment in discoveries[:max_files]:
+        if attachment.get("expected_size", 0) > max_bytes:
+            items.append(_oversized_attachment(attachment, max_bytes=max_bytes))
+            record_delivery(deliveries, attachment, items[-1])
+            continue
         known = _known_attachment(main, directory, attachment, library)
         if known:
             items.append(known)
+            record_delivery(deliveries, attachment, known)
             if library:
                 library.register_attachment(
                     main.pdf_path,
@@ -1120,6 +1443,7 @@ def _acquire_supplements(
                         max_bytes=max_bytes,
                         timeout=timeout,
                         diagnostics=file_diagnostics,
+                        attachment=attachment,
                     )
                 elif file_fetch is not None:
                     resource = file_fetch(
@@ -1152,13 +1476,12 @@ def _acquire_supplements(
                 # session does not require every file to use browser delivery.
                 resource, validation = retrieve_file(False)
             except Exception as exc:
+                if _is_attachment_too_large(exc):
+                    raise
                 if (
                     browser is None
                     or transport == "browser_session"
                     or file_fetch is not None
-                    or attachment.get("association_basis", "").startswith(
-                        "official_ACS_Figshare"
-                    )
                 ):
                     raise
                 file_diagnostics.append(
@@ -1274,6 +1597,13 @@ def _acquire_supplements(
                     else "OFFICIAL_LINK",
                 }
             )
+            record_delivery(deliveries, attachment, items[-1])
+        except SIWaitStopped as exc:
+            if exc.error is not None:
+                raise
+            items.append({"status": "SKIPPED", "role": attachment["role"]})
+            record_delivery(deliveries, attachment, items[-1])
+            break
         except Exception as exc:
             # Once a complete receipt exists, retain the durable downloaded
             # evidence even if optional mutable library registration failed.
@@ -1286,7 +1616,9 @@ def _acquire_supplements(
                 else type(exc).__name__
             )
             items.append(
-                {
+                _oversized_attachment(attachment, max_bytes=max_bytes)
+                if _is_attachment_too_large(exc)
+                else {
                     "status": "INTERACTION_REQUIRED"
                     if reason == "attachment_interaction_required"
                     else "FAILED",
@@ -1297,26 +1629,24 @@ def _acquire_supplements(
                     "diagnostics": file_diagnostics,
                 }
             )
+            record_delivery(deliveries, attachment, items[-1])
         finally:
             if temporary:
                 temporary.unlink(missing_ok=True)
-    saved = sum(i["status"] in {"SAVED", "REUSED"} for i in items)
     return {
-        "status": "COMPLETED"
-        if saved
-        and saved == len(items)
-        and len(discoveries) <= max_files
-        and not errors
-        and not discovery_truncated
-        else "PARTIAL"
-        if saved
-        else "INTERACTION_REQUIRED"
-        if any(item["status"] == "INTERACTION_REQUIRED" for item in [*items, *errors])
-        else "FAILED"
-        if items or errors
-        else "NOT_FOUND",
+        "status": supplement_outcome(
+            items, errors, truncated=discovery_truncated or len(discoveries) > max_files
+        ),
         "items": items,
         "discovered": len(discoveries),
+        "inventory": reconcile_delivery(
+            discovery["inventory"],
+            deliveries,
+            max_files=max_files,
+            stop_reason="INTERACTION_SKIPPED"
+            if any(i["status"] == "SKIPPED" for i in items)
+            else None,
+        ),
         "truncated": discovery_truncated or len(discoveries) > max_files,
         "errors": errors,
         "diagnostics": diagnostics

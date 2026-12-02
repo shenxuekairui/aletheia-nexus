@@ -32,6 +32,10 @@ def pdf_bytes(width=200):
 
 @pytest.fixture
 def official(monkeypatch):
+    def unavailable_article(*_a, **_k):
+        raise OSError("article fixture unavailable; manifest remains usable")
+
+    monkeypatch.setattr(supplements, "retrieve_page", unavailable_article)
     body = pdf_bytes()
     record = {
         "id": 123,
@@ -68,6 +72,29 @@ def official(monkeypatch):
 
 def discover():
     return module.discover_acs_attachments(doi=DOI, title=TITLE)
+
+
+def test_injected_browser_json_keeps_all_publisher_and_parent_gates(
+    official, monkeypatch
+):
+    def public_browser_read(url, *, search=None, **_):
+        data = [official["record"]] if search else official["record"]
+        return deepcopy(data), hashlib.sha256(json.dumps(data).encode()).hexdigest()
+
+    monkeypatch.setattr(
+        module,
+        "_read_json",
+        lambda *_a, **_k: pytest.fail("native route must not be used"),
+    )
+    result = module.discover_acs_attachments(
+        doi=DOI, title=TITLE, json_fetch=public_browser_read
+    )
+    assert result["status"] == "DISCOVERED"
+    assert result["diagnostics"][-1]["transport"] == "browser_public_API"
+    official["record"]["resource_doi"] = "10.1021/other"
+    assert not module.discover_acs_attachments(
+        doi=DOI, title=TITLE, json_fetch=public_browser_read
+    )["items"]
 
 
 def test_doi_only_uses_official_parent_title_without_weakening_default(official):
@@ -145,6 +172,42 @@ def test_explicit_manifest_preserves_parent_type_checksum_and_metadata_evidence(
     assert official["calls"][1][0] == module.API + "/123"
 
 
+def test_declared_but_unsupported_file_remains_visible_in_inventory(official):
+    from aletheia_nexus.workbench.supplement_inventory import (
+        reconcile_delivery,
+        reconcile_inventory,
+        record_delivery,
+        record_source,
+    )
+
+    unsupported = {
+        **official["record"]["files"][0],
+        "id": 457,
+        "name": "additional_data.exe",
+    }
+    official["record"]["files"].append(unsupported)
+    result = discover()
+    sources, deliveries = [], []
+    record_source(sources, "manifest", "official_manifest", result)
+    inventory = reconcile_inventory(DOI, sources, result["items"])
+    record_delivery(
+        deliveries, result["items"][0], {"status": "SAVED", "sha256": "a" * 64}
+    )
+    inventory = reconcile_delivery(inventory, deliveries)
+    manifest = inventory["manifests"][0]
+    assert manifest["status"] == "MISMATCH"
+    assert (
+        manifest["expected_count"],
+        manifest["discovered_count"],
+        manifest["delivered_count"],
+        manifest["unresolved_declared_count"],
+    ) == (2, 1, 1, 1)
+    unresolved = inventory["sources"][0]["attempts"][-1]["errors"][0]
+    assert unresolved["filename"] == "additional_data.exe"
+    assert unresolved["file_id"] == 457
+    assert unresolved["error"] == "figshare_file_not_supported"
+
+
 @pytest.mark.parametrize(
     "key,value",
     [
@@ -193,7 +256,6 @@ def test_nonpublic_or_invalid_detail_does_not_authorize_files(official, key, val
         ("id", False),
         ("is_link_only", True),
         ("size", -1),
-        ("size", 200 * 1024**2),
         ("computed_md5", "not-md5"),
         ("computed_md5", None),
         ("download_url", FILE.replace("456", "457")),
@@ -204,6 +266,65 @@ def test_invalid_file_identity_or_limits_are_rejected(official, key, value):
     official["record"]["files"][0][key] = value
     result = discover()
     assert not result["items"] and result["errors"]
+
+
+def test_oversized_official_file_remains_visible_as_a_policy_skip(official):
+    official["record"]["files"][0]["size"] = 200 * 1024**2
+    item = discover()["items"][0]
+    assert item["status"] == "SKIPPED_TOO_LARGE"
+    assert item["expected_size"] == 200 * 1024**2
+    assert item["limit_bytes"] == 100 * 1024**2
+
+
+@pytest.mark.parametrize("bound", [False, True])
+def test_default_size_skip_never_requests_file_and_explicit_higher_limit_allows_it(
+    official, tmp_path, bound
+):
+    from aletheia_nexus.workbench.standalone_supplements import (
+        StandaloneSupplementService,
+    )
+
+    library = LibraryService(tmp_path / "library")
+    if bound:
+        source = tmp_path / "main.pdf"
+        source.write_bytes(pdf_bytes(160))
+        parent = library.import_pdf(source, title=TITLE, doi=DOI)
+
+        def acquire(**opts):
+            return supplements.acquire_supplements(
+                Path(parent["pdf_path"]), library=library, **opts
+            )
+    else:
+        service = StandaloneSupplementService(library)
+
+        def acquire(**opts):
+            return service.acquire(DOI, pmc_lookup=lambda *_: None, **opts)
+
+    calls = []
+
+    def fetch(url, *, output_dir, max_bytes, **_):
+        calls.append(max_bytes)
+        path = Path(output_dir) / "fixture.part"
+        path.write_bytes(official["body"])
+        return SimpleNamespace(
+            local_path=path,
+            final_url=url,
+            sha256=hashlib.sha256(official["body"]).hexdigest(),
+        )
+
+    official["record"]["files"][0]["size"] = 100 * 1024**2 + 1
+    skipped = acquire(file_fetch=fetch)
+    assert skipped["status"] == "SKIPPED_TOO_LARGE" and not calls
+    item = skipped["items"][0]
+    assert item["size_bytes"] == 100 * 1024**2 + 1
+    assert item["limit_bytes"] == 100 * 1024**2 and item["downloaded"] is False
+    # A small fixture verifies the same explicit-limit path without allocating
+    # a 100 MiB synthetic payload or bypassing manifest checksum/size checks.
+    official["record"]["files"][0]["size"] = len(official["body"])
+    assert acquire(file_fetch=fetch, max_bytes=1)["status"] == "SKIPPED_TOO_LARGE"
+    assert not calls
+    delivered = acquire(file_fetch=fetch, max_bytes=256 * 1024**2)
+    assert delivered["status"] == "COMPLETED" and calls == [256 * 1024**2]
 
 
 def test_partial_manifest_retains_valid_file_but_reports_unavailable_parts(official):
@@ -289,10 +410,10 @@ def test_native_acquisition_registers_reuses_and_checks_manifest_before_save(
             sha256=hashlib.sha256(official["body"]).hexdigest(),
         )
 
-    def browser(*args, **kwargs):
-        pytest.fail("native public route must not need a browser")
+    def article_http(*args, **kwargs):
+        raise OSError("optional article route unavailable")
 
-    monkeypatch.setattr(supplements, "retrieve_page", browser)
+    monkeypatch.setattr(supplements, "retrieve_page", article_http)
     result = supplements.acquire_supplements(main, library=library, file_fetch=download)
     assert (main.read_bytes(), parent_record.read_bytes()) == original
     assert not list(main.parent.rglob("*.part"))

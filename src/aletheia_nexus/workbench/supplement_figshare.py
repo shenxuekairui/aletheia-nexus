@@ -19,6 +19,7 @@ from aletheia_nexus.acquire.fulltext.http import build_user_agent, raise_for_htt
 from aletheia_nexus.acquire.fulltext.resolution.parser import parse_html
 from aletheia_nexus.acquire.fulltext.safety import validate_safe_url
 from aletheia_nexus.core.identifiers.doi import normalize_doi
+from aletheia_nexus.core.urls import redact_url_for_record
 
 API = "https://api.figshare.com/v2/articles"
 BASIS = "official_ACS_Figshare_parent_DOI_title_and_file_manifest"
@@ -140,6 +141,7 @@ def discover_acs_attachments(
     timeout=30.0,
     max_bytes=100 * 1024 * 1024,
     allow_publisher_title=False,
+    json_fetch=None,
 ):
     return _discover_attachments(
         doi=doi,
@@ -148,6 +150,7 @@ def discover_acs_attachments(
         max_bytes=max_bytes,
         allow_publisher_title=allow_publisher_title,
         publisher="ACS",
+        json_fetch=json_fetch,
     )
 
 
@@ -170,15 +173,23 @@ def _discover_attachments(
     timeout=30.0,
     max_bytes=100 * 1024 * 1024,
     allow_publisher_title=False,
+    json_fetch=None,
 ):
     doi = normalize_doi(doi)
     if not doi.startswith(PUBLISHERS[publisher][0]) or (
         not title and not allow_publisher_title
     ):
         return {"status": "NOT_SUPPORTED", "items": []}
-    result = {"status": "NOT_FOUND", "items": [], "diagnostics": [], "errors": []}
+    result = {
+        "status": "NOT_FOUND",
+        "items": [],
+        "diagnostics": [],
+        "errors": [],
+        "manifests": [],
+    }
     try:
-        listing, search_hash = _read_json(
+        read_json = json_fetch or _read_json
+        listing, search_hash = read_json(
             API + "/search",
             timeout=timeout,
             search={"resource_doi": doi, "page": 1, "page_size": MAX_RECORDS + 1},
@@ -186,6 +197,7 @@ def _discover_attachments(
         if not isinstance(listing, list) or len(listing) > MAX_RECORDS + 1:
             raise ValueError("figshare_invalid_search_response")
         if len(listing) > MAX_RECORDS:
+            result["truncated"] = True
             result["errors"].append(
                 {"status": "PARTIAL", "error": "figshare_record_limit_reached"}
             )
@@ -205,7 +217,7 @@ def _discover_attachments(
                 seen_records.add(identifier)
                 expected_title = resolved_title or entry.get("resource_title")
                 _record(entry, identifier, doi, expected_title, publisher)
-                detail, metadata_hash = _read_json(
+                detail, metadata_hash = read_json(
                     API + f"/{identifier}", timeout=timeout
                 )
                 _record(detail, identifier, doi, expected_title, publisher)
@@ -222,6 +234,23 @@ def _discover_attachments(
                 files = detail.get("files")
                 if not isinstance(files, list) or len(files) > MAX_FILES:
                     raise ValueError("figshare_file_manifest_exceeds_limit")
+                from .supplement_inventory import candidate_id
+
+                valid_ids = all(
+                    isinstance(f, dict) and type(f.get("id")) is int and f["id"] > 0
+                    for f in files
+                )
+                manifest = {
+                    "id": f"figshare:{identifier}:v{detail.get('version')}",
+                    "scope": "OFFICIAL_RECORD_VERSION",
+                    "expected_count": len({f["id"] for f in files})
+                    if valid_ids
+                    else None,
+                    "listing_complete": valid_ids,
+                    "candidate_ids": [],
+                    "metadata_sha256": metadata_hash,
+                }
+                result["manifests"].append(manifest)
                 for file in files:
                     try:
                         if not isinstance(file, dict):
@@ -245,7 +274,7 @@ def _discover_attachments(
                             or extension not in _SUFFIXES
                         ):
                             raise ValueError("figshare_file_not_supported")
-                        if type(size) is not int or size < 1 or size > max_bytes:
+                        if type(size) is not int or size < 1:
                             raise ValueError("figshare_file_exceeds_byte_limit")
                         if not isinstance(checksum, str) or not re.fullmatch(
                             r"[a-fA-F0-9]{32}", checksum
@@ -292,15 +321,36 @@ def _discover_attachments(
                             item["url"], item
                         ):
                             raise ValueError("figshare_file_host_not_covered")
+                        manifest["candidate_ids"].append(candidate_id(item))
                         if file_id in seen_files:
                             continue
+                        if size > max_bytes:
+                            item.update(
+                                status="SKIPPED_TOO_LARGE", limit_bytes=max_bytes
+                            )
                         if len(result["items"]) >= MAX_FILES:
                             raise ValueError("figshare_file_limit_reached")
                         seen_files.add(file_id)
                         result["items"].append(item)
                     except (ValueError, TypeError) as exc:
                         result["errors"].append(
-                            {"status": "PARTIAL", "error": str(exc)}
+                            {
+                                "status": "PARTIAL",
+                                "error": str(exc),
+                                "file_id": file.get("id")
+                                if isinstance(file, dict)
+                                else None,
+                                "filename": file.get("name")
+                                if isinstance(file, dict)
+                                and isinstance(file.get("name"), str)
+                                else None,
+                                "source_url": redact_url_for_record(
+                                    file["download_url"]
+                                )
+                                if isinstance(file, dict)
+                                and isinstance(file.get("download_url"), str)
+                                else None,
+                            }
                         )
             except (ValueError, TypeError) as exc:
                 result["errors"].append(
@@ -324,7 +374,7 @@ def _discover_attachments(
     result["diagnostics"].append(
         {
             "status": result["status"],
-            "transport": "http",
+            "transport": "browser_public_API" if json_fetch is not None else "http",
             "source": f"official_{publisher}_Figshare",
             "discovered": len(result["items"]),
         }

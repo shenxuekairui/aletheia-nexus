@@ -19,11 +19,22 @@ from aletheia_nexus.content.gate import sha256_file, validate_parser_input
 from aletheia_nexus.core.identifiers.doi import normalize_doi
 from aletheia_nexus.core.urls import redact_url_for_record
 
+from .supplement_interaction import SIInteraction, SIWaitStopped
+from .supplement_inventory import (
+    candidate_id,
+    incomplete_discovery_errors,
+    reconcile_delivery,
+    reconcile_inventory,
+    record_delivery,
+)
 from .supplement_repositories import _title
 from .supplements import (
+    _is_attachment_too_large,
+    _oversized_attachment,
     _retrieve_official_file,
     _write_new_json,
     discover_supplement_candidates,
+    supplement_outcome,
     validate_downloaded_attachment,
 )
 
@@ -134,6 +145,24 @@ class StandaloneSupplementService:
             raise ValueError("standalone attachment is missing or ambiguous")
         return self._entry(records[0])
 
+    def _verified_doi_cache(self, doi):
+        """Acquisition checks this DOI's receipts once, without sweeping the library."""
+        directory = self.library.path(
+            ROOT / hashlib.sha256(doi.encode()).hexdigest()[:16]
+        )
+        items, warnings = [], []
+        for record in sorted(directory.glob("*.standalone.json")):
+            try:
+                item = self._entry(record)
+                if item["doi"] != doi:
+                    raise ValueError("standalone receipt belongs to another DOI")
+                items.append(item)
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                warnings.append(
+                    {"source_record": str(record), "error": type(exc).__name__}
+                )
+        return items, warnings
+
     def _pmc_prefix(self, doi, timeout):
         ids = _pmc_ids(discover_openalex(doi, timeout=timeout))
         if not ids:
@@ -147,6 +176,108 @@ class StandaloneSupplementService:
         self,
         doi,
         *,
+        browser_session=None,
+        interaction_timeout=None,
+        auto_resume_interaction=False,
+        **options,
+    ):
+        """Use only an explicitly selected session; public HTTP remains default.
+
+        A task context may wait for a manual Continue/Skip decision. Continuing
+        always reruns identity/file validation, never declares the page cleared.
+        """
+        if interaction_timeout is not None and (
+            isinstance(interaction_timeout, bool)
+            or not isinstance(interaction_timeout, (int, float))
+            or not math.isfinite(interaction_timeout)
+            or interaction_timeout < 0
+        ):
+            raise ValueError("SI interaction timeout must be non-negative or None")
+        browser = None
+        interaction = None
+        if type(auto_resume_interaction) is not bool:
+            raise ValueError("auto_resume_interaction must be boolean")
+        if browser_session is not None:
+            from .supplements_browser import SupplementBrowserTransport
+
+            if auto_resume_interaction:
+                interaction = SIInteraction(
+                    options.get("context"), normalize_doi(doi), interaction_timeout or 0
+                )
+            browser = SupplementBrowserTransport(
+                browser_session,
+                doi=normalize_doi(doi),
+                title=options.get("title"),
+                **({"interaction": interaction} if interaction is not None else {}),
+            )
+        result = None
+        try:
+            result = self._acquire(
+                doi,
+                browser=browser,
+                interaction_timeout=None
+                if auto_resume_interaction
+                else interaction_timeout,
+                **options,
+            )
+            return result
+        except SIWaitStopped as exc:
+            if exc.error is not None:
+                raise exc.error
+            return {
+                "status": "SKIPPED",
+                "doi": normalize_doi(doi),
+                "items": [],
+                "main_status": "NOT_REQUESTED",
+                "association_status": "DOI_ONLY",
+                "si_count": 0,
+                "diagnostics": [],
+                "interaction_skipped": True,
+            }
+        finally:
+            if interaction is not None:
+                interaction.close()
+            if browser is not None:
+                browser.close()
+                if result is not None:
+                    result["diagnostics"].extend(browser.diagnostics)
+
+    @staticmethod
+    def _wait_for_browser(browser, context, doi, stage, interaction_timeout):
+        if (
+            browser is None
+            or context is None
+            or interaction_timeout is None
+            or not callable(getattr(context, "wait_interaction", None))
+        ):
+            return None
+        gate = next(
+            (
+                item
+                for item in reversed(browser.diagnostics)
+                if item.get("needs_manual_check")
+            ),
+            {},
+        )
+        decision = context.wait_interaction(
+            {
+                "paper": {"doi": doi},
+                "stage": stage,
+                "source": gate.get("page") or gate.get("url"),
+                "challenge": gate.get("challenge"),
+                "auto_monitoring": False,
+                "resume_instruction": "请在所选 AN 浏览器完成登录或验证，然后在任务中点击继续；系统将重新核验附件。",
+            },
+            timeout=interaction_timeout or None,
+            pump=browser.session.pump_events,
+        )
+        context.checkpoint(pump=browser.session.pump_events)
+        return decision == "continue"
+
+    def _acquire(
+        self,
+        doi,
+        *,
         title=None,
         max_files=20,
         max_bytes=100 * 1024**2,
@@ -157,6 +288,8 @@ class StandaloneSupplementService:
         page_fetch=None,
         file_fetch=None,
         pmc_lookup=None,
+        browser=None,
+        interaction_timeout=None,
     ):
         doi = normalize_doi(doi)
         self.library.path(ROOT)
@@ -228,7 +361,49 @@ class StandaloneSupplementService:
             timeout=timeout,
             max_bytes=max_bytes,
             page_fetch=page_fetch,
+            browser=browser,
         )
+        interaction_skipped = False
+        while any(
+            error.get("status") == "INTERACTION_REQUIRED"
+            for error in discovery["errors"]
+        ):
+            decision = self._wait_for_browser(
+                browser, context, doi, "si_article_page", interaction_timeout
+            )
+            if decision is not True:
+                interaction_skipped = decision is False
+                break
+            diagnostics.extend(discovery["diagnostics"])
+            diagnostics.extend(discovery["errors"])
+            previous_discovery = discovery
+            # A manual retry reuses the retained page, without repeating public
+            # metadata/registry requests or crawling more publisher routes.
+            discovery = discover_supplement_candidates(
+                doi=doi,
+                title=title,
+                page_urls=[],
+                timeout=timeout,
+                browser=browser,
+            )
+            previous_sources = previous_discovery["inventory"]["sources"]
+            checked = {
+                s["id"] for s in previous_sources if s["status"] != "NOT_CHECKED"
+            }
+            sources = previous_sources + [
+                s
+                for s in discovery["inventory"]["sources"]
+                if s["status"] != "NOT_CHECKED" or s["id"] not in checked
+            ]
+            observations = previous_discovery["items"] + discovery["items"]
+            discovery["inventory"] = reconcile_inventory(doi, sources, observations)
+            discovery["items"] = list(
+                {candidate_id(i): i for i in observations}.values()
+            )
+            if not discovery["items"] and not discovery["errors"]:
+                discovery["errors"].extend(
+                    incomplete_discovery_errors(discovery["inventory"])
+                )
         diagnostics.extend(discovery["diagnostics"])
         title = (
             parse_html(discovery.get("title") or title or "").visible_text.strip()
@@ -254,19 +429,23 @@ class StandaloneSupplementService:
                 }
             )
         errors = discovery["errors"]
-        cached = self.list()
-        diagnostics.extend(cached["warnings"])
+        cached, cache_warnings = self._verified_doi_cache(doi)
+        diagnostics.extend(cache_warnings)
         by_url = {
-            (item["record"]["source_url_sha256"], item["role"]): item
-            for row in cached["items"]
-            for item in [self.get(row["id"])]
+            (item["record"]["source_url_sha256"], item["role"]): item for item in cached
         }
         directory = self.library.path(
             ROOT / hashlib.sha256(doi.encode()).hexdigest()[:16]
         )
+        by_content = {(item["role"], item["sha256"]): item for item in cached}
+        deliveries = []
         for attachment in candidates[:max_files]:
             if context is not None:
                 context.checkpoint()
+            if attachment.get("expected_size", 0) > max_bytes:
+                items.append(_oversized_attachment(attachment, max_bytes=max_bytes))
+                record_delivery(deliveries, attachment, items[-1])
+                continue
             source_hash = hashlib.sha256(attachment["url"].encode()).hexdigest()
             previous = by_url.get((source_hash, attachment["role"]))
             if previous:
@@ -283,32 +462,124 @@ class StandaloneSupplementService:
                         ):
                             previous = None
             if previous and previous["doi"] == doi:
-                previous.pop("record")
-                items.append({**previous, "status": "REUSED"})
+                if previous["size_bytes"] > max_bytes:
+                    items.append(
+                        _oversized_attachment(
+                            attachment,
+                            max_bytes=max_bytes,
+                            size_bytes=previous["size_bytes"],
+                        )
+                    )
+                    record_delivery(deliveries, attachment, items[-1])
+                    continue
+                if not any(item.get("id") == previous["id"] for item in items):
+                    items.append(
+                        {
+                            **{k: v for k, v in previous.items() if k != "record"},
+                            "status": "REUSED",
+                        }
+                    )
+                record_delivery(
+                    deliveries, attachment, {**previous, "status": "REUSED"}
+                )
                 continue
             resource, staged_receipt = None, None
             file_diagnostics = []
+            transport = "http"
             try:
                 directory.mkdir(parents=True, exist_ok=True)
-                fetch = file_fetch or _retrieve_official_file
-                kwargs = dict(
-                    output_dir=directory, max_bytes=max_bytes, timeout=timeout
-                )
-                if file_fetch is None:
-                    kwargs.update(
-                        source_page=attachment["page"],
-                        attachment=attachment,
-                        diagnostics=file_diagnostics,
-                    )
-                resource = fetch(attachment["url"], **kwargs)
-                validation = validate_downloaded_attachment(
-                    resource,
-                    attachment,
-                    max_bytes=max_bytes,
-                    diagnostics=file_diagnostics,
-                )
+                while True:
+                    try:
+                        if transport == "browser_session":
+                            resource = browser.file_fetch(
+                                attachment["url"],
+                                source_page=attachment["page"],
+                                extension=attachment["extension"],
+                                output_dir=directory,
+                                max_bytes=max_bytes,
+                                timeout=timeout,
+                                diagnostics=file_diagnostics,
+                                attachment=attachment,
+                            )
+                        else:
+                            kwargs = dict(
+                                output_dir=directory,
+                                max_bytes=max_bytes,
+                                timeout=timeout,
+                            )
+                            if file_fetch is None:
+                                kwargs.update(
+                                    source_page=attachment["page"],
+                                    attachment=attachment,
+                                    diagnostics=file_diagnostics,
+                                )
+                            resource = (file_fetch or _retrieve_official_file)(
+                                attachment["url"], **kwargs
+                            )
+                        validation = validate_downloaded_attachment(
+                            resource,
+                            attachment,
+                            max_bytes=max_bytes,
+                            diagnostics=file_diagnostics,
+                        )
+                        break
+                    except Exception as exc:
+                        from .jobs import TaskCancelled
+
+                        if isinstance(exc, TaskCancelled):
+                            raise
+                        if resource is not None:
+                            resource.local_path.unlink(missing_ok=True)
+                            resource = None
+                        if _is_attachment_too_large(exc):
+                            raise
+                        if (
+                            transport == "http"
+                            and browser is not None
+                            and file_fetch is None
+                        ):
+                            file_diagnostics.append(
+                                {
+                                    "status": "HTTP_DELIVERY_FAILED",
+                                    "error": type(exc).__name__,
+                                }
+                            )
+                            transport = "browser_session"
+                            continue
+                        if str(exc) == "attachment_interaction_required":
+                            decision = self._wait_for_browser(
+                                browser,
+                                context,
+                                doi,
+                                "si_attachment_file",
+                                interaction_timeout,
+                            )
+                            if decision is True:
+                                continue
+                            interaction_skipped = decision is False
+                        raise
                 if sha256_file(resource.local_path) != resource.sha256:
                     raise ValueError("attachment transport hash mismatch")
+                duplicate = by_content.get((attachment["role"], resource.sha256))
+                if duplicate:
+                    diagnostics.append(
+                        {
+                            "status": "DUPLICATE_ATTACHMENT_CONTENT",
+                            "id": duplicate["id"],
+                            "source_url": redact_url_for_record(attachment["url"]),
+                        }
+                    )
+                    if not any(item.get("id") == duplicate["id"] for item in items):
+                        items.append(
+                            {
+                                **{k: v for k, v in duplicate.items() if k != "record"},
+                                "status": "REUSED",
+                            }
+                        )
+                    record_delivery(
+                        deliveries, attachment, {**duplicate, "status": "REUSED"}
+                    )
+                    continue
                 identifier = _id(doi, attachment["role"], source_hash, resource.sha256)
                 stem = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", title or doi).strip(" .")[
                     :55
@@ -344,7 +615,7 @@ class StandaloneSupplementService:
                     "association_evidence": _redact(attachment.get("evidence")),
                     "repository_provenance": discovery["repository_provenance"],
                     "validation": {**validation, "parser_ready": False},
-                    "transport": "http",
+                    "transport": transport,
                     "transport_diagnostics": file_diagnostics,
                     "limits": {"max_bytes": max_bytes},
                 }
@@ -360,35 +631,53 @@ class StandaloneSupplementService:
                             [(resource.local_path, target), (staged_receipt, record)]
                         )
                         saved = self._entry(record)
-                        saved.pop("record")
-                        items.append({**saved, "status": "SAVED"})
+                        items.append(
+                            {
+                                **{k: v for k, v in saved.items() if k != "record"},
+                                "status": "SAVED",
+                            }
+                        )
+                        by_content[(attachment["role"], resource.sha256)] = saved
+                record_delivery(deliveries, attachment, items[-1])
+            except SIWaitStopped as exc:
+                if exc.error is not None:
+                    raise
+                interaction_skipped = True
+                items.append({"status": "SKIPPED", "role": attachment["role"]})
+                record_delivery(deliveries, attachment, items[-1])
             except Exception as exc:
+                from .jobs import TaskCancelled
+
+                if isinstance(exc, TaskCancelled):
+                    raise
                 items.append(
-                    {
-                        "status": "FAILED",
+                    _oversized_attachment(attachment, max_bytes=max_bytes)
+                    if _is_attachment_too_large(exc)
+                    else {
+                        "status": "INTERACTION_REQUIRED"
+                        if str(exc) == "attachment_interaction_required"
+                        else "FAILED",
                         "role": attachment["role"],
                         "source_url": redact_url_for_record(attachment["url"]),
-                        "error": type(exc).__name__,
+                        "error": str(exc)
+                        if isinstance(exc, ValueError)
+                        and re.fullmatch(r"[a-z_]+", str(exc))
+                        else type(exc).__name__,
+                        "error_type": type(exc).__name__,
                         "diagnostics": file_diagnostics,
                     }
                 )
+                record_delivery(deliveries, attachment, items[-1])
             finally:
                 if resource is not None:
                     resource.local_path.unlink(missing_ok=True)
                 if staged_receipt is not None:
                     staged_receipt.unlink(missing_ok=True)
-        saved = sum(item["status"] in {"SAVED", "REUSED"} for item in items)
+            if interaction_skipped:
+                break
         truncated = discovery["truncated"] or len(candidates) > max_files
         return {
-            "status": "COMPLETED"
-            if saved and saved == len(items) and not errors and not truncated
-            else "PARTIAL"
-            if saved
-            else "INTERACTION_REQUIRED"
-            if any(error.get("status") == "INTERACTION_REQUIRED" for error in errors)
-            else "FAILED"
-            if items or errors
-            else "NOT_FOUND",
+            "status": supplement_outcome(items, errors, truncated=truncated),
             "doi": doi,
             "title": title,
             "items": items,
@@ -396,21 +685,39 @@ class StandaloneSupplementService:
             "diagnostics": diagnostics,
             "truncated": truncated,
             "discovered": len(candidates),
+            "inventory": reconcile_delivery(
+                discovery["inventory"],
+                deliveries,
+                excluded_roles=() if include_peer_review else ("PEER_REVIEW",),
+                max_files=max_files,
+                stop_reason="INTERACTION_SKIPPED" if interaction_skipped else None,
+            ),
             "si_directory": str(directory) if directory.exists() else None,
             "association_status": "DOI_ONLY",
             "main_status": "NOT_REQUESTED",
+            "interaction_skipped": interaction_skipped,
             "si_count": sum(
                 item["status"] in {"SAVED", "REUSED"} and item["role"] == "SUPPLEMENT"
                 for item in items
             ),
         }
 
-    def acquire_many(self, requests, *, context=None, **options):
+    def acquire_many(self, requests, *, context=None, browser_config=None, **options):
         from .acquisition import normalize_request
 
         prepared = list(dict.fromkeys(normalize_request(value) for value in requests))
         if not prepared or any(not request.doi for request in prepared):
             raise ValueError("独立获取 SI 需要每篇论文的 DOI；请先核对输入。")
+        if browser_config is not None:
+            from aletheia_nexus.acquire.access.browser import BrowserSession
+
+            if options.get("browser_session") is not None:
+                raise ValueError("select either browser_config or browser_session")
+            # BrowserSession starts lazily, only if public acquisition needs it.
+            with BrowserSession(browser_config) as session:
+                return self.acquire_many(
+                    prepared, context=context, browser_session=session, **options
+                )
         items = []
         for index, request in enumerate(prepared, 1):
             if context is not None:
@@ -441,17 +748,27 @@ class StandaloneSupplementService:
             if context is not None:
                 context.record(request.doi, result["status"], result=result)
                 context.progress(index, len(prepared), stage="单独获取 SI", item=result)
-        complete = sum(item["status"] == "COMPLETED" for item in items)
+        complete = sum(
+            item["status"] in {"COMPLETED", "SI_NOT_FOUND"} for item in items
+        )
         saved = any(
             entry["status"] in {"SAVED", "REUSED"}
             for row in items
             for entry in row["items"]
         )
         return {
-            "status": "COMPLETED"
+            "status": "SI_NOT_FOUND"
+            if all(item["status"] == "SI_NOT_FOUND" for item in items)
+            else "COMPLETED"
             if complete == len(items)
             else "PARTIAL"
             if saved
+            else "INTERACTION_REQUIRED"
+            if any(item["status"] == "INTERACTION_REQUIRED" for item in items)
+            else "SKIPPED_TOO_LARGE"
+            if items and all(item["status"] == "SKIPPED_TOO_LARGE" for item in items)
+            else "SI_NOT_FOUND"
+            if items and all(item["status"] == "SI_NOT_FOUND" for item in items)
             else "FAILED",
             "items": items,
             "main_status": "NOT_REQUESTED",
@@ -474,15 +791,11 @@ class StandaloneSupplementService:
         )
         if paper is None:
             raise ValueError("main article is not in the selected library")
-        entries = (
-            [self.get(identifier) for identifier in identifiers]
-            if identifiers is not None
-            else [
-                self.get(item["id"])
-                for item in self.list()["items"]
-                if item["doi"] == main.doi
-            ]
-        )
+        warnings = []
+        if identifiers is not None:
+            entries = [self.get(identifier) for identifier in identifiers]
+        else:
+            entries, warnings = self._verified_doi_cache(main.doi)
         for entry in entries:
             self.validate_parent(entry, main)
         items = [
@@ -496,13 +809,22 @@ class StandaloneSupplementService:
             for entry in entries
         ]
         return {
-            "status": "COMPLETED" if items else "NOT_FOUND",
+            "status": "PARTIAL"
+            if items and warnings
+            else "FAILED"
+            if warnings
+            else "COMPLETED"
+            if items
+            else "NOT_FOUND",
             "items": items,
+            "warnings": warnings,
             "main_unchanged": True,
         }
 
     @staticmethod
     def validate_parent(entry, main):
+        if entry["sha256"] == main.pdf_sha256:
+            raise ValueError("standalone_attachment_duplicates_main_article")
         if entry["doi"] != main.doi or (
             entry.get("title")
             and main.title

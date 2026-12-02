@@ -63,13 +63,23 @@ class SupplementMarkup(HTMLParser):
             return
         if re.fullmatch(r"h[1-6]", tag):
             self.heading, self.heading_text = int(tag[1]), []
-        href = (
-            values.get("href")
-            if tag in {"a", "link"}
-            else values.get("data-href")
-            if tag == "button"
-            else None
-        )
+        href = values.get("href") if tag in {"a", "link"} else None
+        if tag in {"a", "button"} and (
+            not href or href.startswith(("#", "javascript:"))
+        ):
+            href = next(
+                (
+                    values.get(key)
+                    for key in (
+                        "data-download-url",
+                        "data-download-href",
+                        "data-href",
+                        "data-url",
+                    )
+                    if values.get(key)
+                ),
+                None,
+            )
         if not href or href.startswith(("#", "javascript:", "mailto:")):
             return
         if len(self.links) >= MAX_LINKS:
@@ -96,7 +106,7 @@ class SupplementMarkup(HTMLParser):
             "role": container or section or None,
         }
         self.links.append(entry)
-        if tag == "a":
+        if tag in {"a", "button"}:
             self.active.append(len(self.links) - 1)
 
     def handle_data(self, data):
@@ -119,7 +129,7 @@ class SupplementMarkup(HTMLParser):
                 False if _BOUNDARY.match(label) else self.role(label)
             )
             self.heading, self.heading_text = None, []
-        if tag == "a" and self.active:
+        if self.active and self.links[self.active[-1]]["tag"] == tag:
             self.active.pop()
         for index in range(len(self.stack) - 1, -1, -1):
             if self.stack[index][0] == tag:
@@ -200,21 +210,30 @@ def structured_links(articles, doi, role):
                 purpose = role(label) or (
                     "SUPPLEMENT" if field == "supplementaryMaterial" else None
                 )
-                url = entry.get("contentUrl")
-                if purpose and isinstance(url, str):
+                representations = [entry]
+                encoding = entry.get("encoding", [])
+                representations.extend(
+                    (encoding if isinstance(encoding, list) else [encoding])[:LIMIT]
+                )
+                for representation in representations:
+                    if not purpose or not isinstance(representation, dict):
+                        continue
+                    url = representation.get("contentUrl") or representation.get("url")
+                    if not isinstance(url, str):
+                        continue
                     candidates.append(
                         (
                             HtmlLink(
                                 tag="jsonld",
                                 url=url,
                                 text=label,
-                                type_attr=entry.get("encodingFormat")
-                                if isinstance(entry.get("encodingFormat"), str)
+                                type_attr=representation.get("encodingFormat")
+                                if isinstance(representation.get("encodingFormat"), str)
                                 else None,
                             ),
                             purpose,
                         )
                     )
-                if len(candidates) >= LIMIT:
-                    return candidates, True
+                    if len(candidates) >= LIMIT:
+                        return candidates, True
     return candidates, False

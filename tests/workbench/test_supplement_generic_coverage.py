@@ -33,6 +33,100 @@ def discover(body, page=PAGE):
     return supplements.discover_attachments(html(body), page, doi=DOI)
 
 
+@pytest.mark.parametrize(
+    "page",
+    [
+        PAGE,
+        "https://independent-journal.example/article/x",
+        "https://onlinelibrary.wiley.com/doi/x",
+    ],
+)
+@pytest.mark.parametrize(
+    "markup",
+    [
+        '<button data-download-url="/assets/s1.xlsx">Supplementary Data</button>',
+        '<a href="javascript:;" data-download-href="/assets/s1.xlsx" aria-label="Supplementary Data">Download</a>',
+        '<button data-url="/assets/s1.xlsx"><span>Supporting Information</span></button>',
+    ],
+)
+def test_explicit_download_controls_work_without_a_publisher_adapter(page, markup):
+    result = discover(markup, page)
+    assert result["status"] == "DISCOVERED"
+    assert len(result["items"]) == 1 and result["items"][0]["extension"] == ".xlsx"
+
+
+def test_data_url_controls_without_si_semantics_are_not_attachments():
+    assert not discover('<button data-url="/assets/user-guide.pdf">Help</button>')[
+        "items"
+    ]
+    assert not discover(
+        '<script><button data-url="/assets/x.pdf">Supplementary Data</button></script>'
+    )["items"]
+
+
+@pytest.mark.parametrize(
+    "url,role",
+    [
+        ("/peer-review.pdf", "PEER_REVIEW"),
+        ("/source-data.xlsx", "SOURCE_DATA"),
+        ("/reporting-summary.pdf", "REPORTING_SUMMARY"),
+    ],
+)
+def test_short_supplement_labels_do_not_override_more_specific_material_roles(
+    url, role
+):
+    assert supplements.attachment_role("Supplementary 1", url) == role
+
+
+def test_nested_encoding_requires_the_exact_parent_article_and_attachment_role():
+    article = {
+        "@type": "ScholarlyArticle",
+        "identifier": DOI,
+        "associatedMedia": {
+            "name": "Supplementary dataset",
+            "encoding": {
+                "@type": "DataDownload",
+                "contentUrl": "/assets/s1.csv",
+                "encodingFormat": "text/csv",
+            },
+        },
+    }
+    body = '<script type="application/ld+json">' + json.dumps(article) + "</script>"
+    result = discover(body)
+    assert result["items"][0]["extension"] == ".csv"
+    article["associatedMedia"]["name"] = "Ordinary article media"
+    assert not discover(
+        '<script type="application/ld+json">' + json.dumps(article) + "</script>"
+    )["items"]
+
+
+def test_explicit_supplement_directory_with_doi_is_a_page_but_its_binary_is_a_file():
+    result = discover(
+        '<a href="/suppl/10.1000/coverage">Supplementary Material</a><a href="/suppl/10.1000/coverage/s1.pdf">Supplementary PDF</a>'
+    )
+    assert [i["kind"] for i in result["items"]] == ["page", "file"]
+
+
+@pytest.mark.parametrize("suffix", [".zip", ".xlsx", ".docx"])
+def test_container_with_corrupt_payload_is_not_accepted_from_its_directory_alone(
+    tmp_path, suffix
+):
+    data = bytearray(office(suffix))
+    marker = b"<fixture/>" if suffix != ".zip" else b"name,value"
+    index = data.index(marker)
+    data[index] ^= 1
+    path = tmp_path / ("corrupt" + suffix)
+    path.write_bytes(data)
+    with pytest.raises(ValueError, match="archive_member_crc_mismatch"):
+        supplements._validate_attachment(path, suffix)
+
+
+def test_truncated_or_failed_discovery_never_becomes_no_si():
+    assert supplements.supplement_outcome([], [], truncated=True) == "PARTIAL"
+    assert supplements.supplement_outcome([], [{"status": "PAGE_FAILED"}]) == "FAILED"
+    assert supplements.supplement_outcome([], []) == "SI_NOT_FOUND"
+
+
 def pdf(width=200):
     writer, output = PdfWriter(), io.BytesIO()
     writer.add_blank_page(width=width, height=200)
@@ -531,6 +625,8 @@ def test_response_filename_is_only_a_type_hint(header, suffix):
 def test_extensionless_legacy_file_uses_header_without_saving_remote_filename(
     tmp_path, monkeypatch
 ):
+    import socket
+
     main = tmp_path / "main.pdf"
     main.write_bytes(pdf())
     register_local_pdf(main, output_dir=tmp_path, doi=DOI, title="Main fixture")
@@ -550,6 +646,14 @@ def test_extensionless_legacy_file_uses_header_without_saving_remote_filename(
         original_init(self, *args, **kwargs)
 
     monkeypatch.setattr(httpx.Client, "__init__", init)
+    # HTTP is a local MockTransport; DNS must also be a local fixture.
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, **_: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))
+        ],
+    )
     result = supplements.acquire_supplements(
         main,
         page_urls=[PAGE],

@@ -29,6 +29,28 @@ _MAX_DISCOVERY_CANDIDATES = 256
 _MAX_DISCOVERED_FILES = 64
 
 
+def file_url_allowed(url, attachment):
+    evidence = attachment.get("evidence") or {}
+    prefix = evidence.get("version_prefix", "")
+    parts = urlsplit(url)
+    original = urlsplit(attachment.get("url", ""))
+    query = parse_qs(parts.query, keep_blank_values=True)
+    return bool(
+        re.fullmatch(r"PMC[1-9]\d*\.[1-9]\d*", prefix)
+        and evidence.get("doi")
+        and evidence.get("parent_checks")
+        and all(evidence["parent_checks"].values())
+        and parts.scheme == "https"
+        and parts.netloc == _HOST
+        and not parts.fragment
+        and unquote(parts.path)
+        == unquote(original.path)
+        == "/" + prefix + "/" + evidence.get("relative_file", "")
+        and set(query) == {"md5"}
+        and query["md5"] == [attachment.get("expected_md5")]
+    )
+
+
 def _title(value):
     if not isinstance(value, str):
         return ""
@@ -220,6 +242,7 @@ def discover_pmc_version_attachments(
     max_metadata_bytes=1024 * 1024,
     max_xml_bytes=5 * 1024 * 1024,
     source_record=None,
+    evidence_fetch=None,
 ):
     """Official metadata/JATS identity, without claiming a main PDF was fetched."""
     if not isinstance(prefix, str) or not re.fullmatch(
@@ -256,9 +279,8 @@ def discover_pmc_version_attachments(
             ):
                 raise ValueError("官方 PMC 附件的请求题名与已验证正文原题不一致")
         with TemporaryDirectory(prefix="aletheia-pmc-si-") as directory:
-            data, metadata_evidence = _read(
-                page, directory, max_metadata_bytes, timeout
-            )
+            read = evidence_fetch or _read
+            data, metadata_evidence = read(page, directory, max_metadata_bytes, timeout)
             metadata = json.loads(data.decode("utf-8"))
             if not isinstance(metadata, dict):
                 raise ValueError("官方 PMC 官方元数据必须是单个对象")
@@ -285,7 +307,7 @@ def discover_pmc_version_attachments(
             name, xml_url, xml_md5 = _object(metadata.get("xml_url"), prefix)
             if name != prefix + ".xml":
                 raise ValueError("官方 PMC 元数据的文档地址与正文版本不一致")
-            xml, xml_evidence = _read(xml_url, directory, max_xml_bytes, timeout)
+            xml, xml_evidence = read(xml_url, directory, max_xml_bytes, timeout)
             if hashlib.md5(xml).hexdigest() != xml_md5:
                 raise ValueError("官方 PMC 文档内容与官方文件清单的校验值不一致")
             if b"<!ENTITY" in xml.upper():
@@ -437,6 +459,8 @@ def discover_pmc_version_attachments(
                         "page": page,
                     }
                 )
+        from .supplement_inventory import candidate_id
+
         return {
             "status": "PARTIAL"
             if truncated
@@ -455,6 +479,17 @@ def discover_pmc_version_attachments(
             "parent_identity": _BASIS,
             "provenance": provenance,
             "diagnostics": diagnostics,
+            "manifests": [
+                {
+                    "id": "pmc:" + prefix,
+                    "scope": "OFFICIAL_PMC_ARTICLE_VERSION",
+                    "expected_count": len(items)
+                    if not errors and not truncated
+                    else None,
+                    "listing_complete": not errors and not truncated,
+                    "candidate_ids": [candidate_id(item) for item in items],
+                }
+            ],
         }
     except (
         OSError,

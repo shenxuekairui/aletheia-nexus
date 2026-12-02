@@ -15,6 +15,39 @@ PREFIX = "PMC12922741.1"
 BUCKET = "https://pmc-oa-opendata.s3.amazonaws.com"
 
 
+def test_bound_main_browser_repository_fallback_keeps_verified_source_contract(
+    monkeypatch,
+):
+    from aletheia_nexus.workbench import supplements
+
+    sidecar = {"retrieval": {"final_url": f"{BUCKET}/{PREFIX}/{PREFIX}.pdf"}}
+    calls = []
+    monkeypatch.setattr(
+        module,
+        "discover_pmc_attachments",
+        lambda *a, **k: {"status": "FAILED", "errors": []},
+    )
+    monkeypatch.setattr(
+        module,
+        "discover_pmc_version_attachments",
+        lambda **k: (
+            calls.append(k) or {"status": "COMPLETED", "items": [], "errors": []}
+        ),
+    )
+    browser = SimpleNamespace(
+        page_fetch=lambda *a, **k: (_ for _ in ()).throw(ValueError("unavailable"))
+    )
+    supplements.discover_supplement_candidates(
+        doi=DOI,
+        title=TITLE,
+        source_record=sidecar,
+        browser=browser,
+        page_fetch=lambda *a, **k: (_ for _ in ()).throw(OSError()),
+    )
+    assert calls[0]["source_record"] is sidecar and calls[0]["prefix"] == PREFIX
+    assert callable(calls[0]["evidence_fetch"])
+
+
 def jats(links=None, extra_ids="", title=TITLE, tail="", attributes=""):
     links = ["si.pdf"] if links is None else links
     supplements = "".join(

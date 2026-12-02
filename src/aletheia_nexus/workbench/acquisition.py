@@ -1087,14 +1087,23 @@ class AcquisitionService:
                                 max_files=options["max_si_files"],
                                 max_bytes=options["si_max_bytes"],
                                 timeout=options["timeout"],
+                                context=context,
+                                auto_resume_interaction=automatic_wait,
+                                interaction_timeout=options["interaction_timeout"],
                             )
                             row.update(si_status=si["status"], supplements=si)
                         except Exception as exc:
                             # SI is independent: never rewrite successful main state.
+                            from .jobs import TaskCancelled
+
+                            if isinstance(exc, TaskCancelled):
+                                raise
                             row.update(si_status="FAILED", si_error=type(exc).__name__)
                         row["phase"] = (
                             "正文与附件获取结束"
                             if row["si_status"] == "COMPLETED"
+                            else "正文已验证，未发现 SI"
+                            if row["si_status"] == "SI_NOT_FOUND"
                             else "正文已验证，附件需核对"
                         )
                 connection = session.connection_diagnostic
@@ -1167,7 +1176,7 @@ class AcquisitionService:
             if options["include_si"]
             and row["status"] == "VERIFIED"
             and (
-                row.get("si_status") != "COMPLETED"
+                row.get("si_status") not in {"COMPLETED", "SI_NOT_FOUND"}
                 or (row.get("supplements") or {}).get("truncated", False)
             )
         ]

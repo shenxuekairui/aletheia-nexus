@@ -29,6 +29,7 @@ def native_fixture(
     root=None,
     finished=True,
     viewer=None,
+    mime="application/pdf",
 ):
     reads, scripts, captures = [], [], []
 
@@ -38,7 +39,8 @@ def native_fixture(
         _context_params = {}
 
         def __init__(self, *_):
-            self.session = SimpleNamespace(on=lambda *_: None)
+            self.handlers = {}
+            self.session = SimpleNamespace(on=self.handlers.__setitem__)
             captures.append(self)
 
         def close(self, *, remove_files):
@@ -74,7 +76,7 @@ def native_fixture(
                 request=request,
                 status=200,
                 headers={
-                    "content-type": "application/pdf;charset=UTF-8",
+                    "content-type": mime + ";charset=UTF-8",
                     "content-length": str(len(body) if declared is None else declared),
                 },
                 body=lambda: reads.append(True) or body,
@@ -154,6 +156,98 @@ def test_inline_pdf_response_returns_real_bytes_without_download_event(
         and d["reason"] == "PDF_BYTES_RECEIVED"
         for d in adapter.diagnostics
     )
+
+
+@pytest.mark.parametrize("owned", [True, False])
+def test_human_wait_finishes_only_for_completed_owned_download(
+    tmp_path, monkeypatch, owned
+):
+    adapter, page, _, _, captures = native_fixture(
+        monkeypatch, body=b"<h1>CAPTCHA</h1>", mime="text/html"
+    )
+    payload = tmp_path / "completed-native.pdf"
+    payload.write_bytes(PDF)
+
+    def resolve(target, *, completion_check, return_host, **_):
+        assert (
+            target is page and return_host == "chemistry-europe.onlinelibrary.wiley.com"
+        )
+        assert not completion_check()
+        capture = captures[0]
+        capture.handlers["Browser.downloadWillBegin"](
+            {
+                "guid": "owned-guid",
+                "url": FILE,
+                "frameId": "owned-frame" if owned else "another-frame",
+            }
+        )
+        capture.handlers["Browser.downloadProgress"](
+            {"guid": "owned-guid", "state": "completed"}
+        )
+        capture.wait = lambda *_a, **_k: (payload, FILE)
+        assert completion_check() is owned
+        return (
+            ChallengeReport(ChallengeKind.NONE if owned else ChallengeKind.CAPTCHA),
+            (),
+            True,
+        )
+
+    monkeypatch.setattr(module, "_resolve_page_challenge", resolve)
+    if owned:
+        resource = fetch(adapter, tmp_path)
+        assert resource.local_path.read_bytes() == PDF
+    else:
+        with pytest.raises(module.SupplementBrowserError, match="interaction_required"):
+            fetch(adapter, tmp_path)
+
+
+def test_inline_image_response_is_delivered_without_download_or_pdf_viewer(
+    tmp_path, monkeypatch
+):
+    body = b"\xff\xd8\xff-local-jpeg-fixture"
+    adapter, page, reads, scripts, _ = native_fixture(
+        monkeypatch, body=body, mime="image/jpeg"
+    )
+    resource = fetch(adapter, tmp_path)
+    assert resource.local_path.read_bytes() == body
+    assert resource.content_type.startswith("image/jpeg")
+    assert reads == [True] and not scripts and page.closed
+    assert any(
+        d["status"] == "BROWSER_NATIVE_FILE_RESPONSE" for d in adapter.diagnostics
+    )
+
+
+@pytest.mark.parametrize(
+    "case", ["other-frame", "other-root", "html", "no-length", "unfinished"]
+)
+def test_inline_non_pdf_never_adopts_unowned_html_or_incomplete_responses(
+    tmp_path, monkeypatch, case
+):
+    adapter, page, reads, _, _ = native_fixture(
+        monkeypatch,
+        body=b"\xff\xd8\xff-local-jpeg-fixture",
+        mime="text/html" if case == "html" else "image/jpeg",
+        declared=0 if case == "no-length" else None,
+        finished=case != "unfinished",
+        frame="other" if case == "other-frame" else "owned",
+        root=PAGE if case == "other-root" else None,
+    )
+    with pytest.raises(module.SupplementBrowserError):
+        fetch(adapter, tmp_path, timeout=0.001)
+    assert not reads and page.closed and not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("declared,body", [(1000, b"small"), (1, b"large" * 100)])
+def test_inline_non_pdf_size_cap_is_checked_before_and_after_read(
+    tmp_path, monkeypatch, declared, body
+):
+    adapter, page, reads, _, _ = native_fixture(
+        monkeypatch, body=body, mime="image/jpeg", declared=declared
+    )
+    with pytest.raises(AcquisitionTooLargeError):
+        fetch(adapter, tmp_path, max_bytes=100)
+    assert bool(reads) == (declared == 1)
+    assert page.closed and not list(tmp_path.iterdir())
 
 
 @pytest.mark.parametrize("case", ["other-frame", "other-root"])
@@ -257,7 +351,8 @@ def test_readable_pdf_response_uses_core_native_save_when_body_is_a_shell(
         return path, tmp_path
 
     monkeypatch.setattr(module, "trigger_pdf_viewer_save", save)
-    resource = fetch(adapter, tmp_path)
+    # Positive path assertions should not depend on a 100 ms host scheduling budget.
+    resource = fetch(adapter, tmp_path, timeout=5)
     assert resource.local_path.read_bytes() == PDF and page.closed
     assert calls == [True] and not scripts
     assert any(

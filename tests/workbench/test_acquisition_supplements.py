@@ -123,7 +123,7 @@ def test_si_shared_folder_independent_provenance_dedup_and_partial_failure(tmp_p
     [
         ("blocked", "FAILED"),
         ("wrong_identity", "FAILED"),
-        ("empty_official_page", "NOT_FOUND"),
+        ("empty_official_page", "SI_NOT_FOUND"),
     ],
 )
 def test_si_discovery_failure_is_not_reported_as_absent(tmp_path, case, expected):

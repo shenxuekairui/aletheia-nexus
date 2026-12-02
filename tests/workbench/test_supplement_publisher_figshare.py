@@ -59,6 +59,11 @@ def portal(request, monkeypatch):
         return deepcopy(value), hashlib.sha256(json.dumps(value).encode()).hexdigest()
 
     monkeypatch.setattr(module, "_read_json", read)
+
+    def unavailable_article(*_a, **_k):
+        raise OSError("article fixture unavailable; public manifest still works")
+
+    monkeypatch.setattr(supplements, "retrieve_page", unavailable_article)
     return state
 
 
@@ -93,6 +98,35 @@ def test_publisher_manifest_preserves_parent_checksum_and_file_scope(portal):
         url.replace(name, "other.pdf"),
     ]:
         assert not supplements._attachment_url_allowed(item["page"], bad, item)
+
+
+def test_browser_file_dispatch_requires_exact_manifest_and_parent_without_article_tab(
+    portal, monkeypatch, tmp_path
+):
+    from aletheia_nexus.workbench.supplements_browser import SupplementBrowserTransport
+
+    item = discover(portal)["items"][0]
+    browser = SupplementBrowserTransport(object(), doi=portal["doi"])
+    calls = []
+    monkeypatch.setattr(
+        browser, "_native_file", lambda *a, **k: calls.append((a, k)) or "file"
+    )
+    options = dict(
+        source_page=item["page"],
+        extension=item["extension"],
+        output_dir=tmp_path,
+        max_bytes=10000,
+        timeout=1,
+        attachment=item,
+    )
+    assert browser.file_fetch(item["url"], **options) == "file"
+    assert calls[0][1]["attachment"] == item
+    with pytest.raises(ValueError, match="attachment_host_not_covered"):
+        browser.file_fetch(item["url"].replace("/456", "/457"), **options)
+    item["evidence"]["resource_doi"] = "10.1000/other"
+    with pytest.raises(ValueError, match="attachment_host_not_covered"):
+        browser.file_fetch(item["url"], **options)
+    assert len(calls) == 1
 
 
 @pytest.mark.parametrize(
@@ -176,8 +210,19 @@ def test_review_only_repository_still_discovers_actual_si(portal, monkeypatch):
     result = supplements.discover_supplement_candidates(
         doi=portal["doi"],
         title=portal["title"],
-        page_fetch=lambda *_a, **_k: pytest.fail(
-            "official manifest already supplied SI"
+        page_fetch=lambda *_a, **_k: SimpleNamespace(
+            text=f'<meta name="citation_doi" content="{portal["doi"]}"><a href="/s2.csv">Supplementary Table</a>',
+            final_url={
+                "AIP": "https://pubs.aip.org/article",
+                "Royal_Society": "https://royalsocietypublishing.org/article",
+                "Taylor_Francis": "https://www.tandfonline.com/article",
+            }[portal["publisher"]],
+            body_truncated=False,
         ),
     )
-    assert [item["role"] for item in result["items"]] == ["PEER_REVIEW", "SUPPLEMENT"]
+    assert [item["role"] for item in result["items"]] == [
+        "PEER_REVIEW",
+        "SUPPLEMENT",
+        "SUPPLEMENT",
+    ]
+    assert result["inventory"]["counts"]["discovered_candidates"] == 3

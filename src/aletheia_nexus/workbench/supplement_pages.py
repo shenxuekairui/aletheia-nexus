@@ -9,11 +9,13 @@ import httpx
 from aletheia_nexus.acquire.fulltext.resolution.transport import retrieve_page
 from aletheia_nexus.core.urls import redact_url_for_record
 
+from .supplement_inventory import candidate_id, record_source
+
 
 def expand_supplement_pages(discovery, *, fetch, doi, title, timeout):
     from .supplements import _official_link, discover_attachments
 
-    files, errors, diagnostics, seen = [], [], [], set()
+    files, errors, diagnostics, seen, sources = [], [], [], set(), []
 
     def exclusions(page):
         for item in page.get("excluded", []):
@@ -31,7 +33,19 @@ def expand_supplement_pages(discovery, *, fetch, doi, title, timeout):
         if item.get("kind") != "page":
             files.append(item)
             continue
+        key = "directory:" + hashlib.sha256(item["url"].encode()).hexdigest()[:24]
         if pages >= 2:
+            record_source(
+                sources,
+                key,
+                "supplement_directory",
+                {
+                    "status": "NOT_CHECKED",
+                    "reason": "PAGE_LIMIT",
+                    "truncated": True,
+                    "page_url": item["url"],
+                },
+            )
             truncated = True
             errors.append(
                 {
@@ -70,6 +84,14 @@ def expand_supplement_pages(discovery, *, fetch, doi, title, timeout):
             child = discover_attachments(
                 page.text, page.final_url, doi=doi, title=title
             )
+            record_source(
+                sources,
+                key,
+                "supplement_directory",
+                child,
+                items=[i for i in child.get("items", []) if i.get("kind") != "page"],
+                transport=getattr(page, "transport", "http"),
+            )
             exclusions(child)
             diagnostics.append(
                 {
@@ -96,8 +118,8 @@ def expand_supplement_pages(discovery, *, fetch, doi, title, timeout):
                         }
                     )
                     truncated = True
-                elif candidate["url"] not in seen:
-                    seen.add(candidate["url"])
+                elif candidate_id(candidate) not in seen:
+                    seen.add(candidate_id(candidate))
                     files.append(
                         {
                             **candidate,
@@ -114,6 +136,16 @@ def expand_supplement_pages(discovery, *, fetch, doi, title, timeout):
                         }
                     )
         except Exception as exc:
+            record_source(
+                sources,
+                key,
+                "supplement_directory",
+                {
+                    "status": "PAGE_FAILED",
+                    "page_url": item["url"],
+                    "errors": [{"status": "PAGE_FAILED", "error": type(exc).__name__}],
+                },
+            )
             errors.append(
                 {
                     "status": "SUPPLEMENT_PAGE_FAILED",
@@ -121,7 +153,7 @@ def expand_supplement_pages(discovery, *, fetch, doi, title, timeout):
                     "error": type(exc).__name__,
                 }
             )
-    unique = {item["url"]: item for item in files}
+    unique = {candidate_id(item): item for item in files}
     if len(unique) > 256:
         truncated = True
     return {
@@ -129,4 +161,5 @@ def expand_supplement_pages(discovery, *, fetch, doi, title, timeout):
         "errors": errors,
         "diagnostics": diagnostics,
         "truncated": truncated,
+        "sources": sources,
     }
