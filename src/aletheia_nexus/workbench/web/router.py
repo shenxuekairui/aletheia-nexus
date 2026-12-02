@@ -7,11 +7,14 @@ from typing import Any
 
 from .copy import ROUTE_TITLES
 from .pages import (
-    make_placeholder_page,
     render_acquire_page,
     render_guide_page,
     render_home_page,
     render_library_page,
+    render_research_page,
+    render_results_page,
+    render_search_page,
+    render_settings_page,
     render_tasks_page,
 )
 
@@ -31,16 +34,6 @@ SPA_PAGE_PATHS: tuple[str, ...] = (
 
 COMFORTABLE_ROUTES = {"/", "/acquire", "/settings", "/guide"}
 COMPACT_ROUTES = {"/library", "/search", "/research", "/results", "/tasks"}
-
-_PLACEHOLDER_DESCRIPTIONS: dict[str, str] = {
-    "/acquire": "支持粘贴文献清单/DOI、机构浏览核验与本地批量 PDF 导入（含同名分类 SI 配对预览）。",
-    "/search": "全文本地解析控制、关键词段落匹配检索，以及前后多段上下文与原页图预览。",
-    "/research": "锁定选材篮材料快照、配置研究方案、本地规划与显式成本确认，或执行自定义规则。",
-    "/results": "左屏结构化成果表格、右屏原页对照核对、人工修订新版本保存，以及审计数据导出。",
-    "/tasks": "所有获取、入库、解析与研究任务的安全暂停/恢复/取消、阶段进度与断点日志。",
-    "/settings": "默认文库路径、数据存储切换、科研命名与 AI 模型配置管理。",
-    "/guide": "本地零费用边界说明、共享 SI/ 目录规则与十分钟快速上手指南。",
-}
 
 
 def normalize_route_base(path: str | None) -> str:
@@ -75,66 +68,73 @@ def route_density_class(path: str | None) -> str:
     return "an-zone-comfortable"
 
 
+def _qp(args) -> dict[str, Any]:
+    return dict(args.query_parameters) if args and args.query_parameters else {}
+
+
 def build_route_table(app_ctx) -> dict[str, Callable[..., Any]]:
-    """Build explicit ui.sub_pages route mapping for the SPA shell."""
+    """Build explicit ui.sub_pages route mapping for the full AN workbench."""
     from nicegui import PageArguments
 
     def home_view() -> None:
         render_home_page(app_ctx)
 
     def acquire_view(args: PageArguments) -> None:
-        params = dict(args.query_parameters) if args and args.query_parameters else {}
-        render_acquire_page(app_ctx, query_params=params)
+        render_acquire_page(app_ctx, query_params=_qp(args))
 
     def library_view(args: PageArguments) -> None:
-        params = dict(args.query_parameters) if args and args.query_parameters else {}
-        render_library_page(app_ctx, query_params=params)
+        render_library_page(app_ctx, query_params=_qp(args))
+
+    def search_view(args: PageArguments) -> None:
+        render_search_page(app_ctx, query_params=_qp(args))
+
+    def research_view(args: PageArguments) -> None:
+        render_research_page(app_ctx, query_params=_qp(args))
+
+    def research_detail_view(args: PageArguments) -> None:
+        tid = (args.path_parameters or {}).get("task_id") if args else None
+        render_research_page(app_ctx, query_params=_qp(args), task_id=tid)
+
+    def results_view(args: PageArguments) -> None:
+        render_results_page(app_ctx, query_params=_qp(args))
+
+    def results_detail_view(args: PageArguments) -> None:
+        aid = (args.path_parameters or {}).get("artifact_id") if args else None
+        render_results_page(app_ctx, query_params=_qp(args), artifact_id=aid)
 
     def tasks_view(args: PageArguments) -> None:
-        params = dict(args.query_parameters) if args and args.query_parameters else {}
-        render_tasks_page(app_ctx, query_params=params)
+        render_tasks_page(app_ctx, query_params=_qp(args))
+
+    def settings_view(args: PageArguments) -> None:
+        render_settings_page(app_ctx, query_params=_qp(args))
 
     def guide_view() -> None:
         render_guide_page(app_ctx)
 
-    acquire_view.__annotations__ = {"args": PageArguments, "return": None}
-    library_view.__annotations__ = {"args": PageArguments, "return": None}
-    tasks_view.__annotations__ = {"args": PageArguments, "return": None}
+    # Preserve runtime PageArguments type objects despite `from __future__ import annotations`.
+    for handler in (
+        acquire_view,
+        library_view,
+        search_view,
+        research_view,
+        research_detail_view,
+        results_view,
+        results_detail_view,
+        tasks_view,
+        settings_view,
+    ):
+        handler.__annotations__ = {"args": PageArguments, "return": None}
 
-    routes: dict[str, Callable[..., Any]] = {
+    return {
         "/": home_view,
         "/acquire": acquire_view,
         "/library": library_view,
+        "/search": search_view,
+        "/research": research_view,
+        "/research/{task_id}": research_detail_view,
+        "/results": results_view,
+        "/results/{artifact_id}": results_detail_view,
         "/tasks": tasks_view,
+        "/settings": settings_view,
         "/guide": guide_view,
     }
-    for route_key, desc in _PLACEHOLDER_DESCRIPTIONS.items():
-        if route_key in routes:
-            continue
-        placeholder = make_placeholder_page(route_key, desc)
-
-        def _make_handler(fn=placeholder):
-            def _view() -> None:
-                fn(app_ctx)
-
-            return _view
-
-        routes[route_key] = _make_handler()
-
-    research_ph = make_placeholder_page(
-        "/research", _PLACEHOLDER_DESCRIPTIONS["/research"]
-    )
-    results_ph = make_placeholder_page("/results", _PLACEHOLDER_DESCRIPTIONS["/results"])
-
-    def research_detail_view(args: PageArguments) -> None:  # noqa: ARG001
-        research_ph(app_ctx)
-
-    def results_detail_view(args: PageArguments) -> None:  # noqa: ARG001
-        results_ph(app_ctx)
-
-    research_detail_view.__annotations__ = {"args": PageArguments, "return": None}
-    results_detail_view.__annotations__ = {"args": PageArguments, "return": None}
-
-    routes["/research/{task_id}"] = research_detail_view
-    routes["/results/{artifact_id}"] = results_detail_view
-    return routes
