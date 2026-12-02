@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import shutil
 import time
 from dataclasses import dataclass
@@ -11,6 +12,35 @@ from uuid import uuid4
 
 class EmptyBrowserDownload(ValueError):
     """The transport exposed an empty placeholder, not a downloaded document."""
+
+
+def stage_completed_download(source, output_dir, *, max_bytes):
+    """Copy and hash a completed owned transfer in one bounded-memory pass."""
+    from aletheia_nexus.acquire.fulltext.exceptions import AcquisitionTooLargeError
+
+    source, directory = Path(source), Path(output_dir)
+    expected = source.stat().st_size
+    if expected > max_bytes:
+        raise AcquisitionTooLargeError("Browser download exceeds max_bytes")
+    if not expected:
+        raise EmptyBrowserDownload("Browser download contained zero bytes")
+    directory.mkdir(parents=True, exist_ok=True)
+    temporary = directory / f".an-browser-download-{uuid4().hex}.part"
+    size, digest = 0, hashlib.sha256()
+    try:
+        with source.open("rb") as incoming, temporary.open("xb") as outgoing:
+            for chunk in iter(lambda: incoming.read(1024 * 1024), b""):
+                size += len(chunk)
+                if size > max_bytes:
+                    raise AcquisitionTooLargeError("Browser download exceeds max_bytes")
+                digest.update(chunk)
+                outgoing.write(chunk)
+        if size != expected:
+            raise ValueError("native_download_changed_while_staging")
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+    return temporary, size, digest.hexdigest()
 
 
 def save_browser_download(download, destination: Path) -> None:

@@ -42,12 +42,14 @@ aletheia-nexus = "aletheia_nexus.cli:entrypoint"
 ui = [
     "nicegui>=3.18,<4",
     "playwright>=1.63,<2",
+    "websockets>=17,<18",
 ]
 mcp = [
     "mcp>=2.3,<3",
 ]
 browser = [
     "playwright>=1.63,<2",
+    "websockets>=17,<18",
 ]
 ocr = [
     "Pillow>=12.3,<13",

@@ -973,6 +973,7 @@ def entrypoint(argv: list[str] | None = None) -> int:
             "  aletheia-nexus research run TASK.json --output-dir RESULTS [--allow-remote]\n"
             "  aletheia-nexus doctor\n"
             "  aletheia-nexus browser-install\n"
+            "  aletheia-nexus browser-awake --profile NAME [--stop-file PATH]\n"
             "  aletheia-nexus library [DIRECTORY] [--folder NAME] [--tag TAG]\n"
             "  aletheia-nexus ui [--library DIRECTORY] [--workspace DIRECTORY]\n"
             "  aletheia-nexus --version\n\n"
@@ -1068,6 +1069,10 @@ def entrypoint(argv: list[str] | None = None) -> int:
         from aletheia_nexus.si_cli import main as si_main
 
         return si_main(args[1:])
+    if args[0] == "browser-awake":
+        from aletheia_nexus.browser_awake_cli import main as awake_main
+
+        return awake_main(args[1:])
     if args[0] == "acquire":
         return main(args[1:])
     if args[0] == "research":

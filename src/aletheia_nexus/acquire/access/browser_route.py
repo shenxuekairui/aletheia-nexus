@@ -14,7 +14,10 @@ from aletheia_nexus.acquire.access.browser_engine.downloads import (
 from aletheia_nexus.acquire.access.browser_engine.downloads import (
     LocalBrowserDownload as _LocalBrowserDownload,
 )
-from aletheia_nexus.acquire.access.browser_engine.downloads import save_browser_download
+from aletheia_nexus.acquire.access.browser_engine.downloads import (
+    save_browser_download,
+    stage_completed_download,
+)
 from aletheia_nexus.acquire.access.browser_engine.observation import (
     bounded_read,
     frame_visible,
@@ -337,8 +340,8 @@ _AUTH_KINDS = frozenset(
     {ChallengeKind.SSO, ChallengeKind.AUTHENTICATION, ChallengeKind.MFA}
 )
 _AUTH_PATH = re.compile(
-    r"/(?:login|signin|sign-in|sso(?:start|callback)?|shibboleth|openathens|"
-    r"oauth(?:2)?|authorize|authorization|saml(?:2)?|cas|account)(?:[;/]|$)",
+    r"/(?:login|institutional-login|signin|sign-in|sso(?:start|callback)?|shibboleth|openathens|"
+    r"oauth(?:2)?|authorize|authorization(?:\.oauth2)?|saml(?:2)?|cas|account)(?:[;/]|$)",
     re.IGNORECASE,
 )
 
@@ -642,6 +645,11 @@ def _resolve_page_challenge(
     # legitimate SSO, MFA, CAPTCHA or other account verification. AN never records
     # credentials or challenge answers; it only observes when the page becomes usable.
     if config.interaction_callback is not None:
+        try:
+            page.bring_to_front()
+        except Exception:
+            # Focus is best effort; its failure must not end authentication.
+            pass
         callback_url = redact_url_for_record(page.url) or ""
         config.interaction_callback(report, callback_url)
         wait_options["interaction_callback"] = config.interaction_callback
@@ -1107,32 +1115,33 @@ def _download_to_file_attempt(
                     method="browser_download",
                     error="NativeDownloadIncomplete",
                 )
-            download = _LocalBrowserDownload(saved[0], saved[1])
-        # Without CDP (e.g. unsupported browser), retain the standard transport,
-        # but explicitly reject its zero-byte placeholder before identity QA.
-        save_browser_download(download, temporary)
-
-        size = temporary.stat().st_size
-        if size > config.max_bytes:
-            temporary.unlink(missing_ok=True)
-            return BrowserFileAttempt(
-                candidate=candidate,
-                source_page_url=source_page_url,
-                method="browser_download",
-                error=f"Browser download exceeds max_bytes ({size} > {config.max_bytes})",
+            temporary, size, digest = stage_completed_download(
+                saved[0], directory, max_bytes=config.max_bytes
             )
-
-        body_hash = hashlib.sha256()
-        with temporary.open("rb") as handle:
-            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-                body_hash.update(chunk)
+        else:
+            # Unsupported CDP runtimes keep the standard browser transport.
+            save_browser_download(download, temporary)
+            size = temporary.stat().st_size
+            if size > config.max_bytes:
+                temporary.unlink(missing_ok=True)
+                return BrowserFileAttempt(
+                    candidate=candidate,
+                    source_page_url=source_page_url,
+                    method="browser_download",
+                    error=f"Browser download exceeds max_bytes ({size} > {config.max_bytes})",
+                )
+            body_hash = hashlib.sha256()
+            with temporary.open("rb") as handle:
+                for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                    body_hash.update(chunk)
+            digest = body_hash.hexdigest()
         resource = RetrievedResource(
             requested_url=candidate.url,
             final_url=resource_url,
             http_status=200,
             content_type="application/pdf",
             size_bytes=size,
-            sha256=body_hash.hexdigest(),
+            sha256=digest,
             local_path=temporary,
         )
         evidence = ["Captured a browser download event"]
