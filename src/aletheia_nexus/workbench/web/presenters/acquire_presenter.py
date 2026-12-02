@@ -1,0 +1,376 @@
+"""Pure Python presenter for /acquire: paper intake, disambiguation, placement, SI, and retry."""
+
+from __future__ import annotations
+
+import hashlib
+from copy import deepcopy
+from pathlib import Path
+from typing import Any
+
+from aletheia_nexus.workbench.acquisition_batch import apply_assignment, build_requests
+from aletheia_nexus.workbench.acquisition_recovery import (
+    recovery_checkpoint,
+    recovery_preview,
+    recovery_requests,
+)
+from aletheia_nexus.workbench.acquisition_workflow import (
+    acquisition_postprocess_snapshot,
+    acquisition_recipe,
+    acquisition_worker,
+    acquisition_workflow_preferences,
+    import_papers_worker,
+    read_acquisition_preset,
+)
+from aletheia_nexus.workbench.defaults import ui_acquisition_defaults
+from aletheia_nexus.workbench.file_delivery import (
+    resolve_library_folder,
+    scan_library_folders,
+    split_tags,
+)
+from aletheia_nexus.workbench.input_normalization import InputNormalizationService
+from aletheia_nexus.workbench.jobs import TERMINAL
+from aletheia_nexus.workbench.scientific_text import scientific_filename_text
+from aletheia_nexus.workbench.standalone_supplements import StandaloneSupplementService
+from aletheia_nexus.workbench.web.status_registry import status_spec
+
+LARGE_TEXT_BYTES = 6000
+LARGE_TEXT_LINES = 35
+
+
+def text_fingerprint(text: str) -> str:
+    return hashlib.sha256((text or "").encode("utf-8")).hexdigest()[:16]
+
+
+def is_large_normalization_input(text: str) -> bool:
+    raw = text or ""
+    return len(raw.encode("utf-8")) > LARGE_TEXT_BYTES or len(raw.splitlines()) > LARGE_TEXT_LINES
+
+
+def decorate_preview_rows(library, rows: list[dict[str, Any]], *, default_folder: str = "") -> list[dict[str, Any]]:
+    """Attach safe metadata-only directory readiness labels without reading any PDF bytes."""
+    folder_report = scan_library_folders(library)
+    existing_folders = {item["relative"] for item in folder_report.get("items") or []}
+    decorated = []
+    for row in rows:
+        item = deepcopy(row)
+        mode = item.get("folder_mode") or "inherit"
+        eff_folder = (
+            ""
+            if mode == "root"
+            else (item.get("folder") or "")
+            if mode == "custom"
+            else (default_folder or "")
+        )
+        folder_state = "已有目录（根目录）" if not eff_folder else (
+            "已有目录" if eff_folder in existing_folders else "下载时新建"
+        )
+        if eff_folder:
+            try:
+                resolve_library_folder(library, eff_folder, must_exist=False)
+            except Exception:
+                folder_state = "目录设置无效"
+        doi = str(item.get("doi") or "").strip()
+        title = str(item.get("title") or "").strip()
+        needs_doi = bool(not doi and title and item.get("resolve_status") not in {"RESOLVED", "CNKI_TITLE"})
+        item["effective_folder"] = eff_folder
+        item["folder_status"] = folder_state
+        item["needs_title_resolution"] = needs_doi
+        item["display_title"] = scientific_filename_text(title or doi or item.get("id") or "")
+        decorated.append(item)
+    return decorated
+
+
+class AcquirePresenter:
+    """Orchestrates /acquire workflows cleanly outside UI callbacks."""
+
+    def __init__(self, ctx):
+        self.ctx = ctx
+
+    def default_parameters(self) -> dict[str, Any]:
+        defaults = ui_acquisition_defaults()
+        saved = self.ctx.settings.get("acquisition") or {}
+        merged = {**defaults, **saved}
+        merged.pop("consent", None)
+        return merged
+
+    def default_workflow(self) -> dict[str, Any]:
+        trans_defaults = self.ctx.settings.get("translation") or {}
+        saved = self.ctx.settings.get("workflow") or {}
+        wf = acquisition_workflow_preferences(saved, translation_defaults=trans_defaults)
+        if isinstance(wf.get("translation"), dict):
+            wf["translation"]["consent"] = False
+        return wf
+
+    def build_preview(self, text: str, *, fmt: str | None = None, default_folder: str = "") -> dict[str, Any]:
+        raw = text or ""
+        if not raw.strip():
+            return {"items": [], "errors": [], "warnings": [], "conflicts": [], "ready": False, "rows": [], "request_map": {}}
+        report = self.ctx.acquisition.preview_inputs(raw, format=fmt)
+        rows = []
+        req_map = {}
+        for item in report["items"]:
+            row = {
+                "id": item["id"],
+                "line": item.get("line"),
+                "enabled": not item.get("duplicate") and not item.get("conflict"),
+                "doi": item.get("doi") or "",
+                "title": item.get("title") or "",
+                "folder": item.get("folder") or "",
+                "folder_mode": (item.get("assignment") or {}).get("folder_mode")
+                or ("custom" if item.get("folder") else "inherit"),
+                "tags": list(item.get("tags") or ()),
+                "tags_mode": (item.get("assignment") or {}).get("tags_mode")
+                or ("custom" if item.get("tags") else "inherit"),
+                "filename": item.get("filename") or "",
+                "resolve_status": "RESOLVED" if item.get("doi") else "PENDING",
+                "duplicate": bool(item.get("duplicate")),
+                "conflict": bool(item.get("conflict")),
+            }
+            rows.append(row)
+            req_map[item["id"]] = deepcopy(item)
+        decorated = decorate_preview_rows(self.ctx.library, rows, default_folder=default_folder)
+        return {**report, "rows": decorated, "request_map": req_map}
+
+    def resolve_title_candidates(self, row: dict[str, Any]) -> dict[str, Any]:
+        req = {
+            "title": row.get("title") or "",
+            "doi": row.get("doi") or None,
+        }
+        snapshot_pair = (str(row.get("doi") or ""), str(row.get("title") or ""))
+        result = self.ctx.acquisition.resolve_title(req)
+        return {
+            "row_id": row["id"],
+            "snapshot": snapshot_pair,
+            "result": result,
+        }
+
+    def apply_placement(
+        self,
+        rows: list[dict[str, Any]],
+        selected_ids: list[str],
+        *,
+        folder_action: str = "keep",
+        folder: str = "",
+        tag_action: str = "keep",
+        tags: list[str] | str = (),
+        default_folder: str = "",
+        default_tags: list[str] = (),
+    ) -> list[dict[str, Any]]:
+        clean_tags = split_tags(tags) if isinstance(tags, str) else list(tags)
+        updated = apply_assignment(
+            rows,
+            selected_ids,
+            folder_action=folder_action,
+            folder=folder,
+            tag_action=tag_action,
+            tags=clean_tags,
+            default_folder=default_folder or None,
+            default_tags=default_tags,
+        )
+        return decorate_preview_rows(self.ctx.library, updated, default_folder=default_folder)
+
+    def submit_paper_acquisition(
+        self,
+        rows: list[dict[str, Any]],
+        request_map: dict[str, Any],
+        *,
+        default_folder: str = "",
+        default_tags: list[str] | str = (),
+        parameters: dict[str, Any],
+        workflow: dict[str, Any],
+        preview_dirty: bool = False,
+        label: str = "论文获取",
+    ) -> dict[str, Any]:
+        if preview_dirty:
+            raise ValueError("输入文本已更改，请先点击“解析预览”后再启动获取。")
+        unresolved = [
+            r for r in rows if r.get("enabled") and not str(r.get("doi") or "").strip() and r.get("resolve_status") not in {"RESOLVED", "CNKI_TITLE"}
+        ]
+        if unresolved:
+            raise ValueError("仍有未解析 DOI 的无号标题行，请先选中对应行核对标题候选或取消勾选。")
+        tags_list = split_tags(default_tags) if isinstance(default_tags, str) else list(default_tags)
+        requests = build_requests(
+            rows,
+            request_map,
+            default_folder=default_folder or None,
+            default_tags=tags_list,
+        )
+        if not requests:
+            raise ValueError("没有已启用的待获取论文条目。")
+
+        trans_defaults = self.ctx.settings.get("translation") or {}
+        recipe = acquisition_recipe(
+            parameters,
+            workflow,
+            translation_defaults=trans_defaults,
+        )
+        parser_defaults = self.ctx.research.parser_options()
+        postprocess = acquisition_postprocess_snapshot(recipe["workflow"], parser_defaults)
+
+        params = recipe["parameters"]
+        ckpt = str(
+            (self.ctx.library.state_dir / f"acq_{text_fingerprint(str(len(requests)))}.checkpoint.json")
+        )
+        submit_params = {
+            **params,
+            "library": str(self.ctx.library.root),
+            "requests": requests,
+            "workflow": postprocess,
+            "checkpoint": ckpt,
+        }
+        return self.ctx.jobs.submit(
+            "acquisition",
+            f"{label}（{len(requests)} 篇）",
+            requests,
+            lambda job_ctx: acquisition_worker(
+                self.ctx,
+                requests,
+                params,
+                postprocess,
+                checkpoint_path=ckpt,
+            ),
+            parameters=submit_params,
+        )
+
+    def load_preset_for_ui(self, preset_name: str) -> dict[str, Any]:
+        raw = self.ctx.settings.load_preset("acquisition", preset_name)
+        trans_defaults = self.ctx.settings.get("translation") or {}
+        wf_defaults = self.ctx.settings.get("workflow") or {}
+        recipe = read_acquisition_preset(
+            raw,
+            workflow_defaults=wf_defaults,
+            translation_defaults=trans_defaults,
+        )
+        if isinstance(recipe.get("workflow"), dict) and isinstance(
+            recipe["workflow"].get("translation"), dict
+        ):
+            recipe["workflow"]["translation"]["consent"] = False
+        return recipe
+
+    def normalization_service(self) -> InputNormalizationService:
+        return self.ctx.input_normalization
+
+    def submit_standalone_si(
+        self,
+        doi_text: str,
+        *,
+        max_files: int = 20,
+        max_size_mib: int = 100,
+        include_peer_review: bool = False,
+        browser_session: str | None = None,
+        interaction_timeout: int = 0,
+        auto_resume_interaction: bool = False,
+    ) -> dict[str, Any]:
+        if not 1 <= int(max_files) <= 100:
+            raise ValueError("单篇 SI 数量上限须在 1 到 100 之间。")
+        if not 1 <= int(max_size_mib) <= 2048:
+            raise ValueError("单文件大小上限须在 1 到 2048 MiB 之间。")
+        report = self.ctx.acquisition.preview_inputs(doi_text)
+        items = [it for it in report["items"] if not it.get("duplicate")]
+        if not items or any(not (it.get("doi") or "").strip() for it in items):
+            raise ValueError("独立 SI 获取需要每条输入都包含有效的 DOI。")
+        requests = [{"doi": it["doi"], "title": it.get("title") or it["doi"]} for it in items]
+        svc = StandaloneSupplementService(self.ctx.library)
+        options = {
+            "max_files": int(max_files),
+            "max_bytes": int(max_size_mib) * 1024 * 1024,
+            "include_peer_review": bool(include_peer_review),
+            "browser_session": browser_session or None,
+            "interaction_timeout": int(interaction_timeout),
+            "auto_resume_interaction": bool(auto_resume_interaction),
+        }
+        return self.ctx.jobs.submit(
+            "si_acquisition",
+            f"独立 SI 获取（{len(requests)} 篇）",
+            requests,
+            lambda _ctx: svc.acquire_many(requests, context=_ctx, **options),
+            parameters={"requests": requests, **options},
+        )
+
+    def submit_local_import(
+        self,
+        paths: list[str | Path],
+        *,
+        folder: str = "",
+        tags: list[str] | str = (),
+        title: str | None = None,
+    ) -> dict[str, Any]:
+        if not paths:
+            raise ValueError("请先添加要导入的本地 PDF 文件。")
+        tags_list = split_tags(tags) if isinstance(tags, str) else list(tags)
+        clean_folder = ""
+        if folder.strip():
+            clean_folder = resolve_library_folder(self.ctx.library, folder, must_exist=False)["relative"]
+        resolved_paths = [Path(p) for p in paths]
+        return self.ctx.jobs.submit(
+            "import",
+            f"导入本地 PDF（{len(resolved_paths)} 份）",
+            [{"path": str(p)} for p in resolved_paths],
+            lambda _ctx: import_papers_worker(
+                self.ctx,
+                resolved_paths,
+                title=title,
+                folder=clean_folder,
+                tags=tuple(tags_list),
+            ),
+            parameters={"folder": clean_folder, "tags": tags_list, "count": len(resolved_paths)},
+        )
+
+    def standalone_si_pool(self) -> dict[str, Any]:
+        svc = StandaloneSupplementService(self.ctx.library)
+        entries = svc.list(pending_only=False)
+        pending = [e for e in entries if (e.get("association_status") or "DOI_ONLY") != "MAIN_LINKED"]
+        return {
+            "total": len(entries),
+            "pending_count": len(pending),
+            "entries": entries,
+            "status_spec": status_spec("supplement", "DOI_ONLY"),
+        }
+
+    def retry_preview(self, job_id: str) -> dict[str, Any]:
+        job = self.ctx.jobs.get(job_id)
+        return recovery_preview(job, self.ctx.library)
+
+    def submit_retry(
+        self,
+        preview: dict[str, Any],
+        selected_ids: list[str],
+        *,
+        parameters: dict[str, Any],
+        workflow: dict[str, Any],
+    ) -> dict[str, Any]:
+        reqs = recovery_requests(preview, selected_ids)
+        ckpt = recovery_checkpoint(preview, self.ctx.library)
+        trans_defaults = self.ctx.settings.get("translation") or {}
+        safe_wf = deepcopy(workflow)
+        if isinstance(safe_wf.get("translation"), dict):
+            safe_wf["translation"]["consent"] = False
+        recipe = acquisition_recipe(parameters, safe_wf, translation_defaults=trans_defaults)
+        postprocess = acquisition_postprocess_snapshot(
+            recipe["workflow"], self.ctx.research.parser_options()
+        )
+        return self.ctx.jobs.submit(
+            "acquisition",
+            f"恢复获取（{len(reqs)} 篇）",
+            reqs,
+            lambda _ctx: acquisition_worker(
+                self.ctx,
+                reqs,
+                recipe["parameters"],
+                postprocess,
+                checkpoint_path=str(ckpt),
+            ),
+            parameters={
+                **recipe["parameters"],
+                "library": str(self.ctx.library.root),
+                "requests": reqs,
+                "workflow": postprocess,
+                "checkpoint": str(ckpt),
+            },
+        )
+
+    def active_or_recent_acquisition_jobs(self, jobs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        acq_kinds = {"acquisition", "acquire", "si_acquisition", "import"}
+        relevant = [j for j in jobs if j.get("kind") in acq_kinds]
+        active = [j for j in relevant if j.get("status") not in TERMINAL]
+        return active if active else relevant[:3]

@@ -6,7 +6,14 @@ from collections.abc import Callable
 from typing import Any
 
 from .copy import ROUTE_TITLES
-from .pages import make_placeholder_page, render_home_page, render_library_page
+from .pages import (
+    make_placeholder_page,
+    render_acquire_page,
+    render_guide_page,
+    render_home_page,
+    render_library_page,
+    render_tasks_page,
+)
 
 SPA_PAGE_PATHS: tuple[str, ...] = (
     "/",
@@ -75,15 +82,31 @@ def build_route_table(app_ctx) -> dict[str, Callable[..., Any]]:
     def home_view() -> None:
         render_home_page(app_ctx)
 
+    def acquire_view(args: PageArguments) -> None:
+        params = dict(args.query_parameters) if args and args.query_parameters else {}
+        render_acquire_page(app_ctx, query_params=params)
+
     def library_view(args: PageArguments) -> None:
         params = dict(args.query_parameters) if args and args.query_parameters else {}
         render_library_page(app_ctx, query_params=params)
 
+    def tasks_view(args: PageArguments) -> None:
+        params = dict(args.query_parameters) if args and args.query_parameters else {}
+        render_tasks_page(app_ctx, query_params=params)
+
+    def guide_view() -> None:
+        render_guide_page(app_ctx)
+
+    acquire_view.__annotations__ = {"args": PageArguments, "return": None}
     library_view.__annotations__ = {"args": PageArguments, "return": None}
+    tasks_view.__annotations__ = {"args": PageArguments, "return": None}
 
     routes: dict[str, Callable[..., Any]] = {
         "/": home_view,
+        "/acquire": acquire_view,
         "/library": library_view,
+        "/tasks": tasks_view,
+        "/guide": guide_view,
     }
     for route_key, desc in _PLACEHOLDER_DESCRIPTIONS.items():
         if route_key in routes:
