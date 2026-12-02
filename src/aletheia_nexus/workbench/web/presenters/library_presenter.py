@@ -215,31 +215,48 @@ def build_library_columns(visible: list[str], *, wrap: bool = True) -> list[dict
     badge_renderer = status_pill_cell_renderer()
     data = []
     for key, label in COLUMNS.items():
+        width = (
+            320
+            if key == "title"
+            else 162
+            if key == "source_badge"
+            else 112
+            if key == "si_badge"
+            else 126
+            if key == "parse_badge"
+            else 78
+            if key == "year"
+            else 200
+            if key.startswith("title")
+            else 135
+        )
+        min_width = (
+            260
+            if key == "title"
+            else 158
+            if key == "source_badge"
+            else 104
+            if key == "si_badge"
+            else 120
+            if key == "parse_badge"
+            else 72
+            if key == "year"
+            else 100
+        )
         col: dict[str, Any] = {
             "field": key,
             "headerName": label,
             "hide": key not in visible,
             "sortable": key not in BADGE_COLUMNS,
             "resizable": True,
-            "minWidth": 100,
-            "width": (
-                340
-                if key == "title"
-                else 145
-                if key in BADGE_COLUMNS
-                else 200
-                if key.startswith("title")
-                else 135
-            ),
+            "minWidth": min_width,
+            "width": width,
         }
-        if key == "title":
-            col["pinned"] = "left"
         if key in {"title", "title_original", "title_zh"}:
             col["wrapText"] = wrap
             col["autoHeight"] = wrap
         if key in BADGE_COLUMNS:
             col[":cellRenderer"] = badge_renderer
-            col["minWidth"] = 132
         data.append(col)
     data.sort(key=lambda c: order.get(c["field"], len(order)))
     return [*columns, *data]

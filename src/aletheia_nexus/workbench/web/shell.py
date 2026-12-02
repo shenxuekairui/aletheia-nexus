@@ -266,9 +266,9 @@ class AppShell:
                 for group in summary["groups"]:
                     group_ids = [str(group["id"]), *(str(s) for s in group.get("sibling_ids") or [])]
                     with ui.card().classes("an-card w-full p-2.5 gap-1"):
-                        with ui.row().classes("w-full items-start justify-between gap-2"):
+                        with ui.row().classes("w-full items-start justify-between gap-2 flex-nowrap"):
                             ui.label(group.get("title") or group.get("id") or "未命名文献").classes(
-                                "text-xs font-semibold leading-snug grow"
+                                "text-xs font-semibold leading-snug grow min-w-0"
                             )
                             ui.button(
                                 icon="close",
@@ -277,7 +277,7 @@ class AppShell:
                                         ids, mode="remove"
                                     )
                                 ),
-                            ).props("flat round dense size=xs")
+                            ).props("flat round dense size=xs").classes("shrink-0")
                         meta = f"来源 {group.get('source_count', 1)} 份 · 分类：{group.get('folder') or '根目录'}"
                         ui.label(meta).classes("text-[11px] an-muted")
 
