@@ -53,6 +53,7 @@ def render_library_page(app_ctx, query_params=None) -> None:
         "visible_groups": [],
     }
 
+    header_row = ui.element("div").classes("an-page-header w-full")
     shell_container = ui.element("div").classes("an-library-shell w-full")
 
     def sync_url():
@@ -271,6 +272,26 @@ def render_library_page(app_ctx, query_params=None) -> None:
             return
         tree = result["tree"]
         counts = result["counts"]
+        header_row.clear()
+        with header_row:
+            with ui.row().classes("items-center gap-2.5 flex-wrap"):
+                ui.button(
+                    icon="filter_list",
+                    on_click=lambda: (
+                        state.update(tree_open=not state["tree_open"]),
+                        render_shell(),
+                    ),
+                ).props("outline dense").tooltip("展开/收起筛选树")
+                ui.label("文献索引工作台").classes("an-page-title")
+                ui.label(
+                    f"命中 {counts['matched_papers']} 篇 · {counts['matched_sources']} 来源（总 {counts['total_sources']}）"
+                ).classes("an-count-pill")
+            ui.button(
+                "获取 / 导入",
+                icon="cloud_download",
+                on_click=lambda: ui.navigate.to("/acquire"),
+            ).props("color=primary dense")
+
         shell_container.clear()
         if state["tree_open"]:
             shell_container.classes(remove="is-tree-collapsed")
@@ -280,8 +301,8 @@ def render_library_page(app_ctx, query_params=None) -> None:
         with shell_container:
             if state["tree_open"]:
                 with ui.card().classes("an-card an-filter-tree"):
-                    with ui.row().classes("w-full items-center justify-between"):
-                        ui.label("筛选树").classes("text-sm font-bold")
+                    with ui.row().classes("w-full items-center justify-between pb-1"):
+                        ui.label("筛选树").classes("text-xs font-bold an-muted uppercase tracking-wider")
                         ui.button(
                             "清空",
                             on_click=action_guard(clear_filters),
@@ -298,9 +319,9 @@ def render_library_page(app_ctx, query_params=None) -> None:
                     )
                     with ui.element("button").classes(all_cls).on("click", action_guard(clear_filters)):
                         ui.label(LIBRARY_COPY["tree_all"])
-                        ui.label(str(tree["all_count"])).classes("an-muted text-xs")
+                        ui.label(str(tree["all_count"])).classes("an-count-pill")
 
-                    ui.label(LIBRARY_COPY["tree_folders"]).classes("an-muted text-xs font-semibold mt-2")
+                    ui.label(LIBRARY_COPY["tree_folders"]).classes("an-tree-heading")
                     for folder in tree["folders"]:
                         sel = state["filters"]["folder"] == folder["value"] and folder["value"] != ""
                         cls = "an-filter-item" + (" is-selected" if sel else "")
@@ -313,10 +334,10 @@ def render_library_page(app_ctx, query_params=None) -> None:
                             ),
                         ):
                             ui.label(folder["name"]).classes("truncate")
-                            ui.label(str(folder["count"])).classes("an-muted text-xs")
+                            ui.label(str(folder["count"])).classes("an-count-pill")
 
                     if tree["collections"]:
-                        ui.label(LIBRARY_COPY["tree_collections"]).classes("an-muted text-xs font-semibold mt-2")
+                        ui.label(LIBRARY_COPY["tree_collections"]).classes("an-tree-heading")
                         for col in tree["collections"]:
                             sel = state["filters"]["collection"] == col["name"]
                             cls = "an-filter-item" + (" is-selected" if sel else "")
@@ -329,10 +350,10 @@ def render_library_page(app_ctx, query_params=None) -> None:
                                 ),
                             ):
                                 ui.label(col["name"]).classes("truncate")
-                                ui.label(str(col["count"])).classes("an-muted text-xs")
+                                ui.label(str(col["count"])).classes("an-count-pill")
 
                     if tree["tag_groups"]:
-                        ui.label(LIBRARY_COPY["tree_tag_groups"]).classes("an-muted text-xs font-semibold mt-2")
+                        ui.label(LIBRARY_COPY["tree_tag_groups"]).classes("an-tree-heading")
                         for grp in tree["tag_groups"]:
                             with ui.element("button").classes("an-filter-item").on(
                                 "click",
@@ -341,10 +362,10 @@ def render_library_page(app_ctx, query_params=None) -> None:
                                 ),
                             ):
                                 ui.label(grp["name"]).classes("truncate")
-                                ui.label(str(len(grp["tags"]))).classes("an-muted text-xs")
+                                ui.label(str(len(grp["tags"]))).classes("an-count-pill")
 
                     if tree["saved_filters"]:
-                        ui.label(LIBRARY_COPY["tree_saved_filters"]).classes("an-muted text-xs font-semibold mt-2")
+                        ui.label(LIBRARY_COPY["tree_saved_filters"]).classes("an-tree-heading")
                         for sf in tree["saved_filters"]:
                             with ui.element("button").classes("an-filter-item").on(
                                 "click",
@@ -364,85 +385,66 @@ def render_library_page(app_ctx, query_params=None) -> None:
 
             # Main right workbench column
             with ui.column().classes("w-full min-w-0 gap-3"):
-                # Header + quick search/filter toolbar
-                with ui.card().classes("an-card w-full p-3 gap-2"):
-                    with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap"):
-                        with ui.row().classes("items-center gap-2"):
-                            ui.button(
-                                icon="filter_list",
-                                on_click=lambda: (
-                                    state.update(tree_open=not state["tree_open"]),
-                                    render_shell(),
-                                ),
-                            ).props("flat dense").tooltip("展开/收起筛选树")
-                            ui.label(LIBRARY_COPY["heading"]).classes("text-base font-bold")
-                            ui.label(
-                                f"命中 {counts['matched_papers']} 篇论文 / {counts['matched_sources']} 条来源（库总 {counts['total_sources']}）"
-                            ).classes("an-muted text-xs")
-                        with ui.row().classes("items-center gap-2"):
-                            ui.button(
-                                "获取 / 导入",
-                                icon="cloud_download",
-                                on_click=lambda: ui.navigate.to("/acquire"),
-                            ).props("color=primary dense")
-                    with ui.row().classes("w-full items-center gap-2 flex-wrap"):
-                            q_input = (
-                                ui.input(
-                                    placeholder="搜索题名、DOI、作者、期刊…",
-                                    value=state["filters"]["query"],
-                                )
-                                .props("outlined dense clearable")
-                                .classes("w-60")
+                # Unified editorial toolbar surface
+                with ui.element("div").classes("an-toolbar-surface w-full"):
+                    with ui.row().classes("w-full items-center gap-2.5 flex-wrap"):
+                        q_input = (
+                            ui.input(
+                                placeholder="搜索题名、DOI、作者、期刊…",
+                                value=state["filters"]["query"],
                             )
-                            q_input.on(
-                                "keydown.enter",
-                                action_guard(lambda: apply_filter(query=q_input.value or "")),
-                            )
-                            (
-                                ui.select(
-                                    {
-                                        "": "全部解析状态",
-                                        "ANY_PARSED": "已解析 / 部分完成",
-                                        "PARSED": "仅已解析",
-                                        "PARTIAL": "部分完成",
-                                        "NOT_PARSED": "未解析 / 失败",
-                                    },
-                                    value=state["filters"]["parsed"] or "",
-                                    label="解析状态",
-                                    on_change=action_guard(
-                                        lambda e: apply_filter(parsed=e.value or None)
-                                    ),
-                                )
-                                .props("outlined dense")
-                                .classes("w-40")
-                            )
-                            view_options = list(dict.fromkeys(["默认视图", *result["views"].keys()]))
+                            .props("outlined dense clearable")
+                            .classes("w-64")
+                        )
+                        q_input.on(
+                            "keydown.enter",
+                            action_guard(lambda: apply_filter(query=q_input.value or "")),
+                        )
+                        (
                             ui.select(
-                                view_options,
-                                value=result["view_name"] if result["view_name"] in view_options else "默认视图",
-                                label="视图",
+                                {
+                                    "": "全部解析状态",
+                                    "ANY_PARSED": "已解析 / 部分完成",
+                                    "PARSED": "仅已解析",
+                                    "PARTIAL": "部分完成",
+                                    "NOT_PARSED": "未解析 / 失败",
+                                },
+                                value=state["filters"]["parsed"] or "",
+                                label="解析状态",
                                 on_change=action_guard(
-                                    lambda e: (
-                                        state.update(view_name=e.value),
-                                        app_ctx.lease.settings.set("active_view", e.value),
-                                        ui.timer(0.01, action_guard(refresh_data), once=True),
-                                    )
+                                    lambda e: apply_filter(parsed=e.value or None)
                                 ),
-                            ).props("outlined dense").classes("w-36")
-                            ui.checkbox(
-                                "按来源逐条",
-                                value=state["source_view"],
-                                on_change=action_guard(
-                                    lambda e: (
-                                        state.update(source_view=bool(e.value)),
-                                        ui.timer(0.01, action_guard(refresh_data), once=True),
-                                    )
-                                ),
-                            ).props("dense")
+                            )
+                            .props("outlined dense")
+                            .classes("w-40")
+                        )
+                        view_options = list(dict.fromkeys(["默认视图", *result["views"].keys()]))
+                        ui.select(
+                            view_options,
+                            value=result["view_name"] if result["view_name"] in view_options else "默认视图",
+                            label="视图",
+                            on_change=action_guard(
+                                lambda e: (
+                                    state.update(view_name=e.value),
+                                    app_ctx.lease.settings.set("active_view", e.value),
+                                    ui.timer(0.01, action_guard(refresh_data), once=True),
+                                )
+                            ),
+                        ).props("outlined dense").classes("w-36")
+                        ui.checkbox(
+                            "按来源逐条",
+                            value=state["source_view"],
+                            on_change=action_guard(
+                                lambda e: (
+                                    state.update(source_view=bool(e.value)),
+                                    ui.timer(0.01, action_guard(refresh_data), once=True),
+                                )
+                            ),
+                        ).props("dense")
 
-                    # Selection & batch action bar
-                    with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap pt-1 border-t border-[var(--an-border-subtle)]"):
-                        with ui.row().classes("items-center gap-2 flex-wrap"):
+                    # Selection & batch action bar (neutral hierarchy + single soft brand action)
+                    with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap pt-2 border-t border-[var(--an-border-hairline)]"):
+                        with ui.row().classes("items-center gap-1.5 flex-wrap"):
                             ui.button(
                                 "全选当前页",
                                 icon="select_all",
@@ -452,12 +454,13 @@ def render_library_page(app_ctx, query_params=None) -> None:
                                 "勾选加入选材篮",
                                 icon="playlist_add",
                                 on_click=action_guard(add_checked_to_basket),
-                            ).props("outline dense color=primary")
+                            ).props("outline dense").classes("an-btn-soft-primary")
                             ui.button(
                                 "加入全部筛选结果",
                                 icon="library_add_check",
                                 on_click=action_guard(add_all_filtered_to_basket),
                             ).props("outline dense")
+                            ui.element("span").classes("an-toolbar-sep")
                             ui.button(
                                 "检索已勾选",
                                 icon="manage_search",
@@ -485,8 +488,7 @@ def render_library_page(app_ctx, query_params=None) -> None:
                                 icon="bookmarks",
                                 on_click=action_guard(_open_org_manager),
                             ).props("flat dense")
-                        with ui.row().classes("items-center gap-2"):
-                            ui.label(LIBRARY_COPY["selection_note"]).classes("an-muted text-xs")
+                        ui.label(LIBRARY_COPY["selection_note"]).classes("an-muted text-[11.5px]")
 
                 if result["warnings"]:
                     ui.label(f"索引提示：{result['warnings'][0]}").classes("an-warn-banner w-full")
@@ -502,16 +504,23 @@ def render_library_page(app_ctx, query_params=None) -> None:
                                 on_click=lambda: ui.navigate.to("/acquire"),
                             ).props("color=primary")
                 else:
+                    compact_rows = len(result["grid_rows"]) <= 8
+                    grid_options = {
+                        "columnDefs": result["column_defs"],
+                        "rowData": result["grid_rows"],
+                        "rowSelection": "multiple",
+                        "suppressRowClickSelection": True,
+                        "pagination": True,
+                        "paginationPageSize": 50,
+                        ":getRowId": "(params) => params.data._view_row_key",
+                    }
+                    if compact_rows:
+                        grid_options["domLayout"] = "autoHeight"
                     grid = create_ag_table(
-                        {
-                            "columnDefs": result["column_defs"],
-                            "rowData": result["grid_rows"],
-                            "rowSelection": "multiple",
-                            "suppressRowClickSelection": True,
-                            "pagination": True,
-                            "paginationPageSize": 50,
-                            ":getRowId": "(params) => params.data._view_row_key",
-                        }
+                        grid_options,
+                        classes="an-ag-grid an-library-grid-auto"
+                        if compact_rows
+                        else "an-ag-grid an-library-grid",
                     )
                     state["grid"] = grid
                     grid.on(

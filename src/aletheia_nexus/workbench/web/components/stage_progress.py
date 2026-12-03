@@ -59,21 +59,40 @@ def compute_task_stages(job: dict[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
-def render_stage_progress(job: dict[str, Any]) -> None:
-    """Render the 4-stage segmented progress row inside a container."""
+def _stage_dot_class(stage: dict[str, Any]) -> str:
+    pct = int(stage.get("pct") or 0)
+    tone = stage.get("tone")
+    if tone == "warn":
+        return "an-stage-dot is-warn"
+    if pct >= 100:
+        return "an-stage-dot is-done"
+    if pct > 0:
+        return "an-stage-dot is-active"
+    return "an-stage-dot"
+
+
+def render_stages(stages: list[dict[str, Any]], *, compact: bool = False) -> None:
+    """Render precomputed 4-stage segmented progress cells with full-width visible fills."""
     from nicegui import ui
 
-    stages = compute_task_stages(job)
-    with ui.element("div").classes("an-stage-track w-full"):
+    track_cls = "an-stage-track is-compact w-full" if compact else "an-stage-track w-full"
+    with ui.element("div").classes(track_cls):
         for stage in stages:
-            with ui.column().classes("gap-1"):
-                with ui.row().classes("w-full items-center justify-between gap-1 flex-nowrap"):
+            pct = max(0, min(100, int(stage.get("pct") or 0)))
+            with ui.element("div").classes("an-stage-cell"):
+                with ui.row().classes("w-full items-center gap-1.5 flex-nowrap"):
+                    ui.element("span").classes(_stage_dot_class(stage))
                     ui.label(stage["name"]).classes("text-xs font-semibold shrink-0 whitespace-nowrap")
-                    ui.label(stage["state"]).classes("an-muted text-[11px] truncate min-w-0")
+                ui.label(stage["state"]).classes("an-muted text-[11px] truncate w-full leading-tight")
                 bar_cls = "an-stage-bar"
-                if stage["tone"] == "secondary":
+                if stage.get("tone") == "secondary":
                     bar_cls += " is-secondary"
-                elif stage["tone"] == "warn":
+                elif stage.get("tone") == "warn":
                     bar_cls += " is-warn"
                 with ui.element("div").classes(bar_cls):
-                    ui.element("span").style(f"width: {stage['pct']}%")
+                    ui.element("span").style(f"width: {pct}%")
+
+
+def render_stage_progress(job: dict[str, Any], *, compact: bool = False) -> None:
+    """Render the 4-stage segmented progress row inside a container."""
+    render_stages(compute_task_stages(job), compact=compact)

@@ -65,55 +65,54 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
 
         container.clear()
         with container:
-            # Top filter toolbar
-            with ui.card().classes("an-card w-full p-3 gap-2"):
-                with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap"):
-                    with ui.row().classes("items-center gap-2"):
-                        ui.label("任务中心").classes("text-base font-bold")
-                        ui.label(f"共 {len(jobs)} 项 · 当前显示 {len(filtered)} 项").classes(
-                            "an-muted text-xs"
+            # Canvas-native editorial header + search/filter controls
+            with ui.element("div").classes("an-page-header w-full"):
+                with ui.row().classes("items-center gap-2.5"):
+                    ui.label("任务执行与续取监控").classes("an-page-title")
+                    ui.label(f"共 {len(jobs)} 项 · 显示 {len(filtered)} 项").classes(
+                        "an-count-pill"
+                    )
+                with ui.row().classes("items-center gap-2 flex-wrap"):
+                    q_input = (
+                        ui.input(
+                            placeholder="搜索任务名称、ID、DOI、阶段…",
+                            value=state["query"],
                         )
-                    with ui.row().classes("items-center gap-2 flex-wrap"):
-                        q_input = (
-                            ui.input(
-                                placeholder="搜索任务名称、ID、DOI、阶段…",
-                                value=state["query"],
-                            )
-                            .props("outlined dense clearable")
-                            .classes("w-60")
-                        )
-                        q_input.on(
-                            "keydown.enter",
-                            lambda: (state.update(query=q_input.value or ""), render_body()),
-                        )
-                        ui.select(
-                            {
-                                "all": "全部任务",
-                                "running": "运行中",
-                                "attention": "需关注 / 异常",
-                                "done": "已结束历史",
-                            },
-                            value=state["filter"],
-                            on_change=lambda e: (
-                                state.update(filter=e.value),
+                        .props("outlined dense clearable")
+                        .classes("w-60")
+                    )
+                    q_input.on(
+                        "keydown.enter",
+                        lambda: (state.update(query=q_input.value or ""), render_body()),
+                    )
+                    ui.select(
+                        {
+                            "all": "全部任务",
+                            "running": "运行中",
+                            "attention": "需关注 / 异常",
+                            "done": "已结束历史",
+                        },
+                        value=state["filter"],
+                        on_change=lambda e: (
+                            state.update(filter=e.value),
+                            render_body(),
+                        ),
+                    ).props("outlined dense").classes("w-40")
+                    ui.button(
+                        "刷新",
+                        icon="refresh",
+                        on_click=action_guard(
+                            lambda: (
+                                state.update(jobs=ctx.jobs.list()),
                                 render_body(),
-                            ),
-                        ).props("outlined dense").classes("w-40")
-                        ui.button(
-                            "刷新",
-                            icon="refresh",
-                            on_click=action_guard(
-                                lambda: (
-                                    state.update(jobs=ctx.jobs.list()),
-                                    render_body(),
-                                )
-                            ),
-                        ).props("flat dense")
+                            )
+                        ),
+                    ).props("outline dense")
 
             # Dual pane: left task list | right live details
-            with ui.element("div").classes("an-library-shell w-full"):
-                with ui.card().classes("an-card an-filter-tree"):
-                    ui.label("任务列表").classes("text-sm font-bold")
+            with ui.element("div").classes("an-tasks-shell w-full"):
+                with ui.card().classes("an-card an-task-list"):
+                    ui.label("任务队列").classes("an-tree-heading pt-0")
                     if not filtered:
                         ui.label("当前筛选下无任务。").classes("an-muted text-xs py-2")
                     else:
@@ -122,7 +121,7 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                             sel = card["id"] == state["selected_id"]
                             cls = "an-filter-item" + (" is-selected" if sel else "")
                             with ui.element("button").classes(
-                                f"{cls} flex-col items-start gap-1"
+                                f"{cls} flex-col items-start gap-1.5 py-2.5"
                             ).on(
                                 "click",
                                 lambda jid=card["id"]: (
@@ -130,17 +129,19 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                                     render_body(),
                                 ),
                             ):
-                                with ui.row().classes("w-full items-center justify-between gap-1"):
-                                    ui.label(card["label"]).classes("text-xs font-semibold truncate")
+                                ui.label(card["label"]).classes(
+                                    "text-[13px] font-semibold leading-snug text-left line-clamp-2 w-full"
+                                )
+                                with ui.row().classes("w-full items-center gap-1.5 flex-nowrap"):
                                     status_chip(
                                         "human"
                                         if card["status"] == "INTERACTION_REQUIRED"
                                         else "acquisition",
                                         card["status"],
                                     )
-                                ui.label(card["stage_text"]).classes(
-                                    "an-muted text-[11px] truncate w-full text-left"
-                                )
+                                    ui.label(card["stage_text"]).classes(
+                                        "an-muted text-[11px] truncate min-w-0 flex-1 text-left"
+                                    )
 
                 with ui.column().classes("w-full min-w-0 gap-3"):
                     if selected_job is None:
@@ -210,7 +211,7 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                                         on_click=lambda r=jid: ui.navigate.to(
                                             f"/acquire?retry={r}"
                                         ),
-                                    ).props("outline dense color=primary")
+                                    ).props("outline dense")
                                 if controls["is_atomic_rename"]:
                                     ui.label(
                                         "正在执行文件改名/回滚原子事务，运行期间禁止强行暂停或取消。"

@@ -31,6 +31,45 @@ def status_pill_cell_renderer() -> str:
     }"""
 
 
+def title_cell_renderer() -> str:
+    """XSS-safe AG Grid bilingual title hierarchy renderer (zh headline + muted subtitle + count pill)."""
+    return """(params) => {
+        const raw = String(params.value ?? '');
+        if (!raw) return '';
+        const lines = raw.split('\\n').map(s => s.trim()).filter(Boolean);
+        const wrap = document.createElement('div');
+        wrap.className = 'an-title-cell';
+        const metaLines = [];
+        const textLines = [];
+        for (const line of lines) {
+            if (line.startsWith('〔') && line.endsWith('〕')) {
+                metaLines.push(line.slice(1, -1));
+            } else {
+                textLines.push(line);
+            }
+        }
+        if (textLines.length > 0) {
+            const primary = document.createElement('div');
+            primary.className = 'an-title-cell-zh';
+            primary.textContent = textLines[0];
+            wrap.appendChild(primary);
+        }
+        for (const sub of textLines.slice(1)) {
+            const secondary = document.createElement('div');
+            secondary.className = 'an-title-cell-en';
+            secondary.textContent = sub;
+            wrap.appendChild(secondary);
+        }
+        for (const meta of metaLines) {
+            const badge = document.createElement('span');
+            badge.className = 'an-title-cell-meta';
+            badge.textContent = meta;
+            wrap.appendChild(badge);
+        }
+        return wrap;
+    }"""
+
+
 def create_ag_table(
     options: dict,
     *,

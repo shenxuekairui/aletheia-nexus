@@ -31,21 +31,31 @@ def render_si_inventory_panel(inventory: dict[str, Any] | None) -> None:
 
         ui.label(summary["completeness_notice"]).classes("an-info-banner w-full text-xs")
 
-        with ui.row().classes("w-full gap-4 flex-wrap text-xs"):
-            expected = (
-                f"{summary['expected_count']} 份"
-                if summary["expected_count"] is not None
-                else "未声明"
-            )
-            ui.label(f"官方清单声明数：{expected}").classes("font-semibold")
-            ui.label(f"发现候选：{summary['discovered_candidates']} 项")
-            ui.label(f"唯一交付文件：{summary['unique_delivered_files']} 份")
+        expected = (
+            f"{summary['expected_count']} 份"
+            if summary["expected_count"] is not None
+            else "未声明"
+        )
+        with ui.element("div").classes("an-metric-strip w-full"):
+            with ui.element("div").classes("an-metric-cell"):
+                ui.label("官方清单声明").classes("an-metric-label")
+                ui.label(expected).classes("an-metric-val")
+            with ui.element("div").classes("an-metric-cell"):
+                ui.label("发现候选").classes("an-metric-label")
+                ui.label(f"{summary['discovered_candidates']} 项").classes("an-metric-val")
+            with ui.element("div").classes("an-metric-cell"):
+                ui.label("唯一交付文件").classes("an-metric-label")
+                ui.label(f"{summary['unique_delivered_files']} 份").classes("an-metric-val")
             if summary["skipped_too_large_count"]:
-                ui.label(f"超限跳过（≥单文件上限）：{summary['skipped_too_large_count']} 项").classes(
-                    "text-[var(--an-tone-warn-fg)] font-medium"
-                )
+                with ui.element("div").classes("an-metric-cell"):
+                    ui.label("超限跳过 (≥单文件上限)").classes("an-metric-label")
+                    ui.label(f"{summary['skipped_too_large_count']} 项").classes(
+                        "an-metric-val text-[var(--an-tone-warn-fg)]"
+                    )
             if summary["excluded_count"]:
-                ui.label(f"按范围排除（如审稿材料）：{summary['excluded_count']} 项")
+                with ui.element("div").classes("an-metric-cell"):
+                    ui.label("按范围排除 (审稿等)").classes("an-metric-label")
+                    ui.label(f"{summary['excluded_count']} 项").classes("an-metric-val")
 
         if summary["incomplete_errors"]:
             with ui.column().classes("w-full gap-1"):

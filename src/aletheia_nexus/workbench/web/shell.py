@@ -68,7 +68,7 @@ class AppShell:
         ui.page_title(f"{BRAND_SHORT} · {BRAND_EN}")
 
         with ui.right_drawer(value=False, fixed=True, elevated=True).props(
-            "bordered overlay width=360"
+            "bordered overlay behavior=mobile width=360"
         ).classes("an-basket-drawer") as drawer:
             self.basket_drawer = drawer
             self._build_basket_drawer_header()
@@ -160,8 +160,8 @@ class AppShell:
                     icon="pending_actions",
                     on_click=lambda: ui.navigate.to("/tasks"),
                 )
-                .props("outline dense color=primary")
-                .classes("text-xs")
+                .props("outline dense")
+                .classes("an-topbar-btn")
             )
             self.topbar_task_chip.set_visibility(False)
 
@@ -171,19 +171,19 @@ class AppShell:
                     icon="shopping_basket",
                     on_click=self._toggle_basket,
                 )
-                .props("outline dense color=primary")
-                .classes("text-xs")
+                .props("outline dense")
+                .classes("an-topbar-btn")
             )
 
     def _build_basket_drawer_header(self) -> None:
         from nicegui import ui
 
         with ui.row().classes(
-            "w-full items-center justify-between px-4 py-3 border-b border-slate-200 bg-slate-50"
+            "w-full items-center justify-between px-4 py-3 border-b border-[var(--an-border-hairline)] bg-[var(--an-bg-subtle)]"
         ):
             with ui.row().classes("items-center gap-2"):
-                ui.icon("shopping_basket", color="primary", size="20px")
-                ui.label(BASKET_COPY["title"]).classes("font-bold text-base")
+                ui.icon("shopping_basket", color="primary", size="18px")
+                ui.label(BASKET_COPY["title"]).classes("font-bold text-sm")
             ui.button(
                 icon="close",
                 on_click=lambda: self.basket_drawer.hide(),
@@ -238,6 +238,10 @@ class AppShell:
                 suffix = f"（{interaction} 项待确认）" if interaction > 0 else ""
                 self.topbar_task_chip.set_text(f"运行任务 {active}{suffix}")
                 self.topbar_task_chip.set_visibility(True)
+                if interaction > 0:
+                    self.topbar_task_chip.classes(add="is-attention")
+                else:
+                    self.topbar_task_chip.classes(remove="is-attention")
             else:
                 self.topbar_task_chip.set_visibility(False)
 
@@ -256,7 +260,7 @@ class AppShell:
         with self.basket_body:
             ui.label(BASKET_COPY["subtitle"]).classes("text-xs an-muted")
             ui.label(f"已选 {paper_count} 篇文献 · {source_count} 份本地来源").classes(
-                "text-sm font-semibold"
+                "text-sm font-semibold tabular-nums"
             )
             if not summary["groups"]:
                 ui.label(BASKET_COPY["empty"]).classes("an-info-banner w-full")
@@ -265,7 +269,7 @@ class AppShell:
             title_mode = str(
                 self.app_ctx.lease.settings.get("title_mode", "bilingual") or "bilingual"
             )
-            with ui.column().classes("w-full gap-2 max-h-[52vh] overflow-y-auto pr-1"):
+            with ui.column().classes("w-full gap-2 max-h-[52vh] overflow-y-auto pr-1 an-scroll-soft"):
                 from .presenters.library_presenter import view_title
 
                 for group in summary["groups"]:
@@ -273,7 +277,7 @@ class AppShell:
                     display_title = view_title(
                         group, {"title_mode": title_mode}, default_mode=title_mode
                     ).replace("\n", " · ")
-                    with ui.card().classes("an-card w-full p-2.5 gap-1"):
+                    with ui.card().classes("an-card w-full p-2.5 gap-1 shadow-none"):
                         with ui.row().classes("w-full items-start justify-between gap-2 flex-nowrap"):
                             ui.label(display_title or group.get("id") or "未命名文献").classes(
                                 "text-xs font-semibold leading-snug grow min-w-0 line-clamp-2"
@@ -308,7 +312,7 @@ class AppShell:
                     "保存为固定研究集合",
                     icon="bookmark_add",
                     on_click=action_guard(save_collection),
-                ).props("outline dense color=primary").classes("w-full")
+                ).props("outline dense").classes("w-full")
                 with ui.row().classes("w-full gap-2"):
                     ui.button(
                         "清空选材篮",

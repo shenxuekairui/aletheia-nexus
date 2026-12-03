@@ -42,6 +42,10 @@ class StatusSpec:
 
     @property
     def badge_text(self) -> str:
+        prefix = f"{self.dimension_label} "
+        if self.label.startswith(prefix) or self.label.startswith(f"{self.dimension_label}·"):
+            trimmed = self.label[len(self.dimension_label):].lstrip(" ·")
+            return f"{self.dimension_label} · {trimmed}"
         return f"{self.dimension_label} · {self.label}"
 
 

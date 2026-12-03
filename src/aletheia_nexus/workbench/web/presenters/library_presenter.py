@@ -17,6 +17,7 @@ from aletheia_nexus.workbench.web.components.ag_table import (
     SELECTION_COLUMN,
     metadata_column_state,
     status_pill_cell_renderer,
+    title_cell_renderer,
 )
 from aletheia_nexus.workbench.web.status_registry import status_spec
 
@@ -213,33 +214,34 @@ def build_library_columns(visible: list[str], *, wrap: bool = True) -> list[dict
     ]
     order = {key: n for n, key in enumerate(visible)}
     badge_renderer = status_pill_cell_renderer()
+    title_renderer = title_cell_renderer()
     data = []
     for key, label in COLUMNS.items():
         width = (
-            320
+            310
             if key == "title"
-            else 162
+            else 158
             if key == "source_badge"
-            else 112
+            else 106
             if key == "si_badge"
-            else 138
+            else 134
             if key == "parse_badge"
-            else 78
+            else 76
             if key == "year"
             else 200
             if key.startswith("title")
             else 135
         )
         min_width = (
-            260
+            240
             if key == "title"
-            else 158
+            else 154
             if key == "source_badge"
-            else 104
+            else 100
             if key == "si_badge"
-            else 134
+            else 130
             if key == "parse_badge"
-            else 72
+            else 70
             if key == "year"
             else 100
         )
@@ -255,6 +257,10 @@ def build_library_columns(visible: list[str], *, wrap: bool = True) -> list[dict
         if key in {"title", "title_original", "title_zh"}:
             col["wrapText"] = wrap
             col["autoHeight"] = wrap
+        if key == "title":
+            col[":cellRenderer"] = title_renderer
+        if key == "tags":
+            col["flex"] = 1
         if key in BADGE_COLUMNS:
             col[":cellRenderer"] = badge_renderer
         data.append(col)

@@ -29,8 +29,18 @@ def format_result_summary(result: dict[str, Any]) -> str:
 
 def summarize_tasks_for_home(jobs: list[dict[str, Any]]) -> dict[str, Any]:
     active = [j for j in jobs if j.get("status") not in TERMINAL]
-    interaction = [j for j in active if j.get("status") == "INTERACTION_REQUIRED"]
-    shown = (active if active else jobs)[:4]
+    active_sorted = sorted(
+        active,
+        key=lambda j: (
+            0
+            if j.get("status") == "INTERACTION_REQUIRED"
+            else 1
+            if j.get("status") == "RUNNING"
+            else 2
+        ),
+    )
+    interaction = [j for j in active_sorted if j.get("status") == "INTERACTION_REQUIRED"]
+    shown = (active_sorted if active_sorted else jobs)[:4]
     cards = []
     for job in shown:
         spec = status_spec(

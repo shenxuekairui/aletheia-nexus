@@ -61,22 +61,22 @@ def render_interaction_console(
         if on_control is not None:
             on_control(action)
 
-    with ui.card().classes("an-card an-warn-banner w-full p-4 gap-2"):
+    with ui.card().classes("an-console-card w-full p-4 gap-3"):
         with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap"):
             with ui.row().classes("items-center gap-2"):
-                ui.icon("pan_tool", size="20px")
+                ui.icon("pan_tool", color="warning", size="18px")
                 ui.label("人工验证与续取控制台").classes("font-bold text-sm")
                 status_chip("human", state["challenge_code"])
             ui.label(
                 "自动监测已开启" if state["auto_resume"] else "手动触发检查"
             ).classes("an-status-chip tone-neutral")
 
-        with ui.row().classes("w-full gap-4 flex-wrap text-xs"):
-            ui.label(f"目标站点：{state['site']}")
-            ui.label(f"当前条目：{state['doi']}")
-            ui.label(f"浏览器会话：{state['browser_session']}")
+        with ui.row().classes("w-full gap-2 flex-wrap text-xs"):
+            ui.label(f"目标站点：{state['site']}").classes("an-meta-pill")
+            ui.label(f"当前条目：{state['doi']}").classes("an-meta-pill tabular-nums")
+            ui.label(f"浏览器会话：{state['browser_session']}").classes("an-meta-pill")
 
-        ui.label(state["message"]).classes("text-xs font-medium")
+        ui.label(state["message"]).classes("text-xs font-medium leading-relaxed")
         if state["recheck_requested"]:
             ui.label("已发送重新检查请求，正在核对最新页面与文件状态…").classes(
                 "text-xs an-muted"
