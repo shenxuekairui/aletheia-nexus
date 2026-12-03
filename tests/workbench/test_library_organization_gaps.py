@@ -7,12 +7,6 @@ from pypdf import PdfWriter
 from aletheia_nexus.content.gate import sha256_file
 from aletheia_nexus.workbench.file_delivery import split_tags
 from aletheia_nexus.workbench.library import LibraryService
-from aletheia_nexus.workbench.ui_library import (
-    SELECTION_COLUMN,
-    library_columns,
-    metadata_column_state,
-    view_title,
-)
 
 
 def add_paper(library, directory, name, width=200):
@@ -84,31 +78,6 @@ def test_parse_status_filter_can_be_saved_reopened_and_keeps_bool_compatibility(
     assert again.scan(parsed="PARTIAL")["items"][0]["id"] == ids["PARTIAL"]
 
 
-def test_scenario_ten_view_never_hides_selection_control():
-    visible = [
-        "title_original",
-        "title_zh",
-        "authors",
-        "journal",
-        "tags",
-        "si_count",
-        "parse_status",
-    ]
-    columns = library_columns(visible)
-    controls = [c for c in columns if c.get("checkboxSelection")]
-    assert len(controls) == 1
-    assert controls[0]["colId"] == SELECTION_COLUMN and controls[0]["lockVisible"]
-    assert controls[0]["headerCheckboxSelectionCurrentPageOnly"]
-    assert next(c for c in columns if c.get("field") == "title")["hide"]
-    # A stale/manually edited saved view cannot hide the selection control.
-    saved = [
-        {"colId": SELECTION_COLUMN, "hide": True},
-        {"colId": "title_original", "width": 321},
-    ]
-    assert metadata_column_state(saved) == [{"colId": "title_original", "width": 321}]
-    assert next(c for c in columns if c.get("field") == "title_original")["wrapText"]
-
-
 def test_tag_selection_accepts_existing_and_new_values_without_breaking_text_import():
     assert split_tags(["已有标签", "新标签", "已有标签", "追加一，追加二"]) == [
         "已有标签",
@@ -142,31 +111,3 @@ def test_file_operations_show_newest_creation_time_instead_of_random_id(tmp_path
             encoding="utf-8",
         )
     assert [op["id"] for op in library.operations()] == ["rename_aanew", "rename_zzold"]
-
-
-def test_named_views_restore_their_title_preference_independently(tmp_path):
-    library = LibraryService(tmp_path / "library")
-    row = {
-        "title_original": "Original title",
-        "title_zh": "中文译名",
-        "custom_name": "短名称",
-    }
-    library.save_view(
-        "双语阅读", {"columns": ["title"], "title_mode": "bilingual", "wrap": True}
-    )
-    library.save_view(
-        "整理文件",
-        {"columns": ["title", "filename"], "title_mode": "custom", "wrap": False},
-    )
-    reopened = LibraryService(library.root)
-    assert (
-        view_title(row, reopened.views()["双语阅读"], default_mode="original")
-        == "中文译名\nOriginal title"
-    )
-    assert (
-        view_title(row, reopened.views()["整理文件"], default_mode="original")
-        == "短名称"
-    )
-    assert view_title(row, {"title_mode": "zh"}) == "中文译名"
-    assert view_title(row, {"title_mode": "original"}) == "Original title"
-    assert view_title(row, {}, default_mode="zh") == "中文译名"

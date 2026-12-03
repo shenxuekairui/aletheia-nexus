@@ -26,7 +26,7 @@ def open_rename_dialog(
     presenter = RenamePresenter(ctx)
     templates = presenter.saved_templates()
     naming_defaults = ctx.settings.get("naming") or {}
-    default_tpl = str(naming_defaults.get("template") or "{year}-{first_author}-{title_zh_or_title}")
+    default_tpl = str(naming_defaults.get("template") or "{year}-{first_author}-{title_zh}")
 
     state: dict[str, Any] = {
         "preview_bundle": None,

@@ -115,3 +115,37 @@ def test_library_presenter_query_and_six_dim_badges(tmp_path):
         )
     finally:
         ctx.jobs.close(wait=True)
+
+
+def test_selection_column_locked_and_view_title_modes():
+    from aletheia_nexus.workbench.web.components.ag_table import (
+        SELECTION_COLUMN,
+        metadata_column_state,
+    )
+    from aletheia_nexus.workbench.web.presenters.library_presenter import (
+        COLUMNS,
+        build_library_columns,
+        view_title,
+    )
+
+    cols = build_library_columns(["title_original", "title_zh", "tags"])
+    controls = [c for c in cols if c.get("checkboxSelection")]
+    assert len(controls) == 1
+    assert controls[0]["colId"] == SELECTION_COLUMN
+    assert controls[0]["headerName"] == ""
+    assert controls[0]["lockVisible"] is True
+    assert controls[0]["headerCheckboxSelectionCurrentPageOnly"] is True
+
+    saved = [
+        {"colId": SELECTION_COLUMN, "hide": True},
+        {"colId": "title_original", "width": 321},
+    ]
+    assert metadata_column_state(saved, set(COLUMNS)) == [
+        {"colId": "title_original", "width": 321}
+    ]
+
+    row = {"title_original": "Orig", "title_zh": "中文", "custom_name": "短名"}
+    assert view_title(row, {"title_mode": "bilingual"}) == "中文\nOrig"
+    assert view_title(row, {"title_mode": "custom"}) == "短名"
+    assert view_title(row, {"title_mode": "zh"}) == "中文"
+    assert view_title(row, {"title_mode": "original"}) == "Orig"

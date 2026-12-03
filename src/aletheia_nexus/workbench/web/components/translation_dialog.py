@@ -7,6 +7,7 @@ from typing import Any
 
 from aletheia_nexus.workbench.web.presenters.translation_presenter import (
     TranslationPresenter,
+    _est_count,
 )
 
 from .action_guard import action_guard
@@ -70,7 +71,7 @@ def open_translation_dialog(
                 f"本次范围：可处理 {len(analysis['eligible_ids'])} 篇 · "
                 f"受人工保护跳过 {len(analysis['protected_ids'])} 篇 · "
                 f"已有译名/中文原题 {len(analysis['skipped_existing_ids'])} 篇 · "
-                f"待调模型 {est.get('pending', 0)} 篇（本地命中缓存 {est.get('cached', 0)} 篇）"
+                f"待调模型 {_est_count(est.get('pending'))} 篇（本地命中缓存 {_est_count(est.get('cached'))} 篇）"
             ).classes("text-xs an-muted")
             consent_cb = ui.checkbox(
                 "我明确授权本次对未缓存英文原题调用外部模型翻译并承担相应费用",

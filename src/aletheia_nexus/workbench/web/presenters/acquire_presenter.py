@@ -97,8 +97,8 @@ class AcquirePresenter:
         trans_defaults = self.ctx.settings.get("translation") or {}
         saved = self.ctx.settings.get("workflow") or {}
         wf = acquisition_workflow_preferences(saved, translation_defaults=trans_defaults)
-        if isinstance(wf.get("translation"), dict):
-            wf["translation"]["consent"] = False
+        if isinstance(wf.get("title_translation"), dict):
+            wf["title_translation"]["consent"] = False
         return wf
 
     def build_preview(self, text: str, *, fmt: str | None = None, default_folder: str = "") -> dict[str, Any]:
@@ -109,25 +109,30 @@ class AcquirePresenter:
         rows = []
         req_map = {}
         for item in report["items"]:
+            req = item.get("request") if isinstance(item.get("request"), dict) else item
+            doi_val = str(req.get("doi") or "").strip()
+            title_val = str(req.get("title") or "").strip()
+            folder_val = str(req.get("folder") or "").strip()
+            tags_val = list(req.get("tags") or ())
             row = {
                 "id": item["id"],
                 "line": item.get("line"),
                 "enabled": not item.get("duplicate") and not item.get("conflict"),
-                "doi": item.get("doi") or "",
-                "title": item.get("title") or "",
-                "folder": item.get("folder") or "",
+                "doi": doi_val,
+                "title": title_val,
+                "folder": folder_val,
                 "folder_mode": (item.get("assignment") or {}).get("folder_mode")
-                or ("custom" if item.get("folder") else "inherit"),
-                "tags": list(item.get("tags") or ()),
+                or ("custom" if folder_val else "inherit"),
+                "tags": tags_val,
                 "tags_mode": (item.get("assignment") or {}).get("tags_mode")
-                or ("custom" if item.get("tags") else "inherit"),
-                "filename": item.get("filename") or "",
-                "resolve_status": "RESOLVED" if item.get("doi") else "PENDING",
+                or ("custom" if tags_val else "inherit"),
+                "filename": str(req.get("filename") or ""),
+                "resolve_status": "RESOLVED" if doi_val else "PENDING",
                 "duplicate": bool(item.get("duplicate")),
                 "conflict": bool(item.get("conflict")),
             }
             rows.append(row)
-            req_map[item["id"]] = deepcopy(item)
+            req_map[item["id"]] = deepcopy(req)
         decorated = decorate_preview_rows(self.ctx.library, rows, default_folder=default_folder)
         return {**report, "rows": decorated, "request_map": req_map}
 
@@ -242,9 +247,9 @@ class AcquirePresenter:
             translation_defaults=trans_defaults,
         )
         if isinstance(recipe.get("workflow"), dict) and isinstance(
-            recipe["workflow"].get("translation"), dict
+            recipe["workflow"].get("title_translation"), dict
         ):
-            recipe["workflow"]["translation"]["consent"] = False
+            recipe["workflow"]["title_translation"]["consent"] = False
         return recipe
 
     def normalization_service(self) -> InputNormalizationService:
@@ -266,10 +271,17 @@ class AcquirePresenter:
         if not 1 <= int(max_size_mib) <= 2048:
             raise ValueError("单文件大小上限须在 1 到 2048 MiB 之间。")
         report = self.ctx.acquisition.preview_inputs(doi_text)
-        items = [it for it in report["items"] if not it.get("duplicate")]
-        if not items or any(not (it.get("doi") or "").strip() for it in items):
+        requests = []
+        for it in report["items"]:
+            if it.get("duplicate"):
+                continue
+            req = it.get("request") if isinstance(it.get("request"), dict) else it
+            doi = str(req.get("doi") or "").strip()
+            if not doi:
+                raise ValueError("独立 SI 获取需要每条输入都包含有效的 DOI。")
+            requests.append({"doi": doi, "title": str(req.get("title") or doi)})
+        if not requests:
             raise ValueError("独立 SI 获取需要每条输入都包含有效的 DOI。")
-        requests = [{"doi": it["doi"], "title": it.get("title") or it["doi"]} for it in items]
         svc = StandaloneSupplementService(self.ctx.library)
         options = {
             "max_files": int(max_files),
@@ -318,12 +330,32 @@ class AcquirePresenter:
 
     def standalone_si_pool(self) -> dict[str, Any]:
         svc = StandaloneSupplementService(self.ctx.library)
-        entries = svc.list(pending_only=False)
-        pending = [e for e in entries if (e.get("association_status") or "DOI_ONLY") != "MAIN_LINKED"]
+        report = svc.list(pending_only=False)
+        if isinstance(report, dict):
+            entries = [e for e in (report.get("items") or []) if isinstance(e, dict)]
+            pending_count = int(
+                report.get("pending")
+                if report.get("pending") is not None
+                else sum(
+                    1
+                    for e in entries
+                    if (e.get("association_status") or "DOI_ONLY") != "MAIN_LINKED"
+                )
+            )
+            warnings = list(report.get("warnings") or [])
+        else:
+            entries = [e for e in (report or []) if isinstance(e, dict)]
+            pending_count = sum(
+                1
+                for e in entries
+                if (e.get("association_status") or "DOI_ONLY") != "MAIN_LINKED"
+            )
+            warnings = []
         return {
             "total": len(entries),
-            "pending_count": len(pending),
+            "pending_count": pending_count,
             "entries": entries,
+            "warnings": warnings,
             "status_spec": status_spec("supplement", "DOI_ONLY"),
         }
 
@@ -343,8 +375,8 @@ class AcquirePresenter:
         ckpt = recovery_checkpoint(preview, self.ctx.library)
         trans_defaults = self.ctx.settings.get("translation") or {}
         safe_wf = deepcopy(workflow)
-        if isinstance(safe_wf.get("translation"), dict):
-            safe_wf["translation"]["consent"] = False
+        if isinstance(safe_wf.get("title_translation"), dict):
+            safe_wf["title_translation"]["consent"] = False
         recipe = acquisition_recipe(parameters, safe_wf, translation_defaults=trans_defaults)
         postprocess = acquisition_postprocess_snapshot(
             recipe["workflow"], self.ctx.research.parser_options()

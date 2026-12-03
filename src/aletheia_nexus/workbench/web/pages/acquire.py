@@ -260,12 +260,19 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                             value=bool(state["workflow"].get("auto_parse", True)),
                             on_change=lambda e: state["workflow"].__setitem__("auto_parse", bool(e.value)),
                         ).props("dense")
-                        ui.checkbox(
-                            "入库后自动按模板改名（含共享 SI/）",
-                            value=bool(state["workflow"].get("auto_rename", False)),
-                            on_change=lambda e: state["workflow"].__setitem__("auto_rename", bool(e.value)),
-                        ).props("dense")
-                        trans_cfg = state["workflow"].setdefault("translation", {})
+                        ui.select(
+                            {
+                                "{title_original}": "保留原题命名",
+                                "{title_zh}": "按中文译名命名（缺译名回退原题）",
+                                "{year}-{title_zh}": "年份-中文译名",
+                                "{first_author}-{year}-{title_zh}": "第一作者-年份-中文译名",
+                            },
+                            value=str(state["workflow"].get("template") or "{title_original}"),
+                            label="入库自动命名模板",
+                            on_change=lambda e: state["workflow"].__setitem__("template", e.value),
+                        ).props("outlined dense").classes("w-60")
+                        trans_cfg = state["workflow"].setdefault("title_translation", {})
+                        trans_opts = trans_cfg.setdefault("options", {})
                         ui.checkbox(
                             "英文原题自动补中文译名（跳过人工保护项）",
                             value=bool(trans_cfg.get("enabled", False)),
@@ -278,11 +285,11 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                         ).props("dense")
                         ui.number(
                             "翻译上限 (CNY)",
-                            value=float(trans_cfg.get("max_cost", 0.50) or 0.50),
+                            value=float(trans_opts.get("max_cost", 0.50) or 0.50),
                             min=0.01,
                             max=50.0,
                             step=0.1,
-                            on_change=lambda e: trans_cfg.__setitem__("max_cost", float(e.value or 0.5)),
+                            on_change=lambda e: trans_opts.__setitem__("max_cost", float(e.value or 0.5)),
                         ).props("outlined dense").classes("w-36")
 
                     with ui.row().classes("w-full justify-end gap-2 pt-2"):
@@ -576,10 +583,16 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                         ).props("dense")
                         with ui.column().classes("gap-0 min-w-0 flex-1"):
                             ui.label(r["display_title"]).classes("font-semibold truncate w-full")
+                            raw_tags = r.get("tags")
+                            tags_disp = (
+                                raw_tags
+                                if isinstance(raw_tags, str)
+                                else ", ".join(raw_tags or [])
+                            )
                             meta = (
                                 f"DOI: {r.get('doi') or '未填'} · "
                                 f"分类: {r.get('effective_folder') or '文库根目录'}（{r.get('folder_status')}） · "
-                                f"标签: {', '.join(r.get('tags') or []) or '沿用/无'}"
+                                f"标签: {tags_disp or '沿用/无'}"
                             )
                             ui.label(meta).classes("an-muted text-[11px] truncate w-full")
                         with ui.row().classes("gap-1 shrink-0 items-center"):

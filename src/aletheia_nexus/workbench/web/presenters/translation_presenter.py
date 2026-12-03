@@ -42,6 +42,12 @@ def title_translation_scope(
     }
 
 
+def _est_count(value: Any) -> int:
+    if isinstance(value, (list, tuple, set)):
+        return len(value)
+    return int(value or 0)
+
+
 class TranslationPresenter:
     """Manages offline single-paper title edits and consent-gated batch translations."""
 
@@ -85,7 +91,7 @@ class TranslationPresenter:
             raise ValueError("所选论文均已有人工确认或缓存中文标题，无需发起翻译。")
         opts = analysis["options"]
         est = analysis["estimate"]
-        needs_remote = int(est.get("pending") or 0) > 0
+        needs_remote = _est_count(est.get("pending")) > 0
         if needs_remote and not consent:
             raise ValueError("存在未缓存英文标题待调用模型翻译，请先明确勾选授权并确认费用上限。")
 
