@@ -1,0 +1,1475 @@
+{
+  "schema": "aletheia-nexus/si-benchmark-selection/v1",
+  "name": "SI-20-20261202",
+  "date": "2026-12-02",
+  "selection_rule": "Two new articles per publisher, selected from official pages declaring SI before evaluating AN; retain all 20 regardless of availability or outcome.",
+  "reference_label": "Assistant-checked official evidence, not human/expert gold or exhaustive article completeness.",
+  "limits": {
+    "max_bytes": 104857600,
+    "max_files": 20,
+    "timeout_seconds": 30
+  },
+  "cases": [
+    {
+      "id": "nature-01",
+      "publisher": "Springer_Nature",
+      "doi": "10.1038/s41467-025-56189-y",
+      "title": "Atomically thin high-entropy oxides via naked metal ion self-assembly for proton exchange membrane electrolysis",
+      "article_url": "https://www.nature.com/articles/s41467-025-56189-y",
+      "page_family": "article_with_cdn_and_source_data",
+      "reference": {
+        "status": "KNOWN_POSITIVE",
+        "scope": "OFFICIAL_RENDERED_SUPPLEMENTARY_AND_SOURCE_DATA_LIST",
+        "files": [
+          {
+            "id": "ref_534ef43a592a6c7171c3",
+            "urls": [
+              "https://static-content.springer.com/esm/art%3A10.1038%2Fs41467-025-56189-y/MediaObjects/41467_2025_56189_MOESM1_ESM.pdf"
+            ],
+            "label": "Supplementary Information",
+            "role": "SUPPLEMENT",
+            "size_bytes": null,
+            "md5": null,
+            "attachment": null
+          },
+          {
+            "id": "ref_eab778842b78e9d4fb69",
+            "urls": [
+              "https://static-content.springer.com/esm/art%3A10.1038%2Fs41467-025-56189-y/MediaObjects/41467_2025_56189_MOESM2_ESM.pdf"
+            ],
+            "label": "Peer Review file",
+            "role": "PEER_REVIEW",
+            "size_bytes": null,
+            "md5": null,
+            "attachment": null
+          },
+          {
+            "id": "ref_8b80fef70f9e17741918",
+            "urls": [
+              "https://static-content.springer.com/esm/art%3A10.1038%2Fs41467-025-56189-y/MediaObjects/41467_2025_56189_MOESM3_ESM.zip"
+            ],
+            "label": "Source Data",
+            "role": "SOURCE_DATA",
+            "size_bytes": null,
+            "md5": null,
+            "attachment": null
+          }
+        ],
+        "evidence": [
+          {
+            "url": "https://www.nature.com/articles/s41467-025-56189-y",
+            "method": "independent_metadata_and_SI_link_projection",
+            "parent_doi": "10.1038/s41467-025-56189-y",
+            "si_count": 1,
+            "source_data_count": 1,
+            "peer_review_count": 1
+          }
+        ],
+        "errors": [],
+        "complete_article_gold": false
+      },
+      "reference_counts": {
+        "si_files": 1,
+        "source_data_files": 1,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 1,
+        "downloadable_files": 2
+      }
+    },
+    {
+      "id": "nature-02",
+      "publisher": "Springer_Nature",
+      "doi": "10.1038/s41467-025-61356-2",
+      "title": "Scalable synthesis of NiFe-layered double hydroxide for efficient anion exchange membrane electrolysis",
+      "article_url": "https://www.nature.com/articles/s41467-025-61356-2",
+      "page_family": "multiple_supplements_source_data_peer_review",
+      "reference": {
+        "status": "KNOWN_POSITIVE",
+        "scope": "OBSERVED_OFFICIAL_PAGE_LINKS",
+        "files": [
+          {
+            "id": "ref_0d6921528696101e78ee",
+            "urls": [
+              "https://static-content.springer.com/esm/art%3A10.1038%2Fs41467-025-61356-2/MediaObjects/41467_2025_61356_MOESM1_ESM.pdf"
+            ],
+            "label": "Supplementary Information (download PDF  ) Supplementary information",
+            "role": "SUPPLEMENT",
+            "size_bytes": null,
+            "md5": null,
+            "attachment": null
+          },
+          {
+            "id": "ref_0bffcd5f939fa1fce44e",
+            "urls": [
+              "https://static-content.springer.com/esm/art%3A10.1038%2Fs41467-025-61356-2/MediaObjects/41467_2025_61356_MOESM2_ESM.pdf"
+            ],
+            "label": "Description of Additional Supplementary Files (download PDF  ) Supplementary Information (download PDF  )",
+            "role": "SUPPLEMENT",
+            "size_bytes": null,
+            "md5": null,
+            "attachment": null
+          },
+          {
+            "id": "ref_7a186cd27fe34aa95f3a",
+            "urls": [
+              "https://static-content.springer.com/esm/art%3A10.1038%2Fs41467-025-61356-2/MediaObjects/41467_2025_61356_MOESM3_ESM.zip"
+            ],
+            "label": "Supplementary Data 1 (download ZIP  ) Description of Additional Supplementary Files (download PDF  )",
+            "role": "SUPPLEMENT",
+            "size_bytes": null,
+            "md5": null,
+            "attachment": null
+          },
+          {
+            "id": "ref_52c9c4d5ddc78e47e077",
+            "urls": [
+              "https://static-content.springer.com/esm/art%3A10.1038%2Fs41467-025-61356-2/MediaObjects/41467_2025_61356_MOESM4_ESM.pdf"
+            ],
+            "label": "Transparent Peer Review file (download PDF  ) Supplementary Data 1 (download ZIP  )",
+            "role": "PEER_REVIEW",
+            "size_bytes": null,
+            "md5": null,
+            "attachment": null
+          },
+          {
+            "id": "ref_2a874d23a9e851aaa29e",
+            "urls": [
+              "https://static-content.springer.com/esm/art%3A10.1038%2Fs41467-025-61356-2/MediaObjects/41467_2025_61356_MOESM5_ESM.xlsx"
+            ],
+            "label": "Source Data (download XLSX  ) Source data",
+            "role": "SOURCE_DATA",
+            "size_bytes": null,
+            "md5": null,
+            "attachment": null
+          }
+        ],
+        "evidence": [
+          {
+            "page": "https://www.nature.com/articles/s41467-025-61356-2",
+            "html_sha256": "10b046dc531a52f38e3420e22e254798568853a72743b1346fb791eed27e5433",
+            "parent_doi": "10.1038/s41467-025-61356-2",
+            "enumerated_links": 1141
+          }
+        ],
+        "errors": [],
+        "complete_article_gold": false,
+        "label_author": "assistant_independent_rendered_listing"
+      },
+      "reference_counts": {
+        "si_files": 3,
+        "source_data_files": 1,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 1,
+        "downloadable_files": 4
+      }
+    },
+    {
+      "id": "rsc-01",
+      "publisher": "RSC",
+      "doi": "10.1039/d5se00541h",
+      "title": "Enhanced activity and chlorine protection in prolonged seawater electrolysis using MoS2/sulfonated reduced graphene oxide",
+      "article_url": "https://pubs.rsc.org/en/content/articlelanding/2025/se/d5se00541h",
+      "page_family": "landing_page_and_download_endpoint",
+      "reference": {
+        "status": "KNOWN_POSITIVE",
+        "scope": "OFFICIAL_SUPPLEMENTARY_FILES_SECTION",
+        "files": [
+          {
+            "id": "ref_a9386361dd9b8ea80812",
+            "urls": [
+              "https://www.rsc.org/suppdata/d5/se/d5se00541h/d5se00541h1.pdf"
+            ],
+            "label": "Supplementary information PDF",
+            "role": "SUPPLEMENT",
+            "size_bytes": null,
+            "md5": null,
+            "attachment": null,
+            "reported_size": "2973K"
+          }
+        ],
+        "evidence": [
+          {
+            "url": "https://pubs.rsc.org/en/content/articlelanding/2025/se/d5se00541h",
+            "declared_si_count": 1
+          }
+        ],
+        "complete_article_gold": false,
+        "label_author": "assistant_checked_official_listing"
+      },
+      "reference_counts": {
+        "si_files": 1,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 1
+      }
+    },
+    {
+      "id": "rsc-02",
+      "publisher": "RSC",
+      "doi": "10.1039/d4ta08326a",
+      "title": "Data-driven insights into protonic-ceramic fuel cell and electrolysis performance",
+      "article_url": "https://pubs.rsc.org/en/content/articlelanding/2025/ta/d4ta08326a",
+      "page_family": "landing_page_and_download_endpoint",
+      "reference": {
+        "status": "KNOWN_POSITIVE",
+        "scope": "OBSERVED_OFFICIAL_PAGE_LINKS",
+        "files": [
+          {
+            "id": "ref_c4bd023f0341fd85d574",
+            "urls": [
+              "https://pubs.rsc.org/ta/article-supplement/875497/pdf/d4ta08326a1_suppl/"
+            ],
+            "label": "Supplementary information (PDF)  Download Supplementary information (PDF) ",
+            "role": "SUPPLEMENT",
+            "size_bytes": null,
+            "md5": null,
+            "attachment": null,
+            "extension": ".pdf"
+          }
+        ],
+        "evidence": [
+          {
+            "page": "https://pubs.rsc.org/ta/article/13/15/10863/875497/Data-driven-insights-into-protonic-ceramic-fuel",
+            "html_sha256": "c98a5363954e68a0718a529616190db903d9b6f71138b77ad8ce954028ff20c3",
+            "parent_doi": "10.1039/d4ta08326a",
+            "enumerated_links": 840
+          }
+        ],
+        "errors": [],
+        "complete_article_gold": false,
+        "label_author": "assistant_independent_rendered_listing"
+      },
+      "reference_counts": {
+        "si_files": 1,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 1
+      }
+    },
+    {
+      "id": "acs-01",
+      "publisher": "ACS",
+      "doi": "10.1021/acs.nanolett.5c01235",
+      "title": "Interfacial-Free-Water-Enhanced Mass Transfer to Boost Current Density of Hydrogen Evolution",
+      "article_url": "https://pubs.acs.org/doi/10.1021/acs.nanolett.5c01235",
+      "page_family": "publisher_plus_official_figshare",
+      "reference": {
+        "status": "KNOWN_POSITIVE",
+        "scope": "OFFICIAL_RECORD_VERSIONS",
+        "files": [
+          {
+            "id": "ref_bd7d4247f852e019802f",
+            "urls": [
+              "https://ndownloader.figshare.com/files/53638149"
+            ],
+            "label": "nl5c01235_si_001.pdf",
+            "role": "SUPPLEMENT",
+            "size_bytes": 1037887,
+            "md5": "22e698108e74b614a97ab9583045df15",
+            "attachment": {
+              "url": "https://ndownloader.figshare.com/files/53638149",
+              "page": "https://acs.figshare.com/articles/journal_contribution/Interfacial-Free-Water-Enhanced_Mass_Transfer_to_Boost_Current_Density_of_Hydrogen_Evolution/28787586",
+              "label": "nl5c01235_si_001.pdf",
+              "role": "SUPPLEMENT",
+              "extension": ".pdf",
+              "expected_size": 1037887,
+              "expected_md5": "22e698108e74b614a97ab9583045df15",
+              "association_basis": "official_ACS_Figshare_parent_DOI_title_and_file_manifest",
+              "evidence": {
+                "record_id": 28787586,
+                "version": 1,
+                "file_id": 53638149,
+                "filename": "nl5c01235_si_001.pdf",
+                "computed_md5": "22e698108e74b614a97ab9583045df15",
+                "size_bytes": 1037887,
+                "resource_doi": "10.1021/acs.nanolett.5c01235",
+                "supplement_doi": "10.1021/acs.nanolett.5c01235.s001",
+                "metadata_url": "https://api.figshare.com/v2/articles/28787586",
+                "metadata_sha256": "800cf0eb4d09ede6a8410ca4e32ec59497dbbeab15bba531cb70b5ffe1677a49",
+                "publisher": "ACS"
+              }
+            }
+          }
+        ],
+        "evidence": [
+          {
+            "url": "https://api.figshare.com/v2/articles/search",
+            "sha256": "eddeb7974aa74c81ffd059da18b9d700486f3d35f0f1aab783e9694f88fe69ba",
+            "record_ids": [
+              28787586
+            ]
+          },
+          {
+            "url": "https://api.figshare.com/v2/articles/28787586",
+            "sha256": "800cf0eb4d09ede6a8410ca4e32ec59497dbbeab15bba531cb70b5ffe1677a49",
+            "version": 1,
+            "declared_file_count": 1,
+            "parent_doi": "10.1021/acs.nanolett.5c01235"
+          }
+        ],
+        "errors": [],
+        "complete_article_gold": false,
+        "label_author": "assistant_independent_reference_capture"
+      },
+      "reference_counts": {
+        "si_files": 1,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 1
+      }
+    },
+    {
+      "id": "acs-02",
+      "publisher": "ACS",
+      "doi": "10.1021/acssuschemeng.5c04687",
+      "title": "Enhanced Mass Transport in the Electrical Double Layer for Hydrogen Electrocatalysis toward Long-Life Ni-H2 Batteries",
+      "article_url": "https://pubs.acs.org/doi/10.1021/acssuschemeng.5c04687",
+      "page_family": "publisher_plus_official_figshare",
+      "reference": {
+        "status": "KNOWN_POSITIVE",
+        "scope": "OFFICIAL_RECORD_VERSIONS",
+        "files": [
+          {
+            "id": "ref_7b964a3c578d9de08a09",
+            "urls": [
+              "https://ndownloader.figshare.com/files/56886579"
+            ],
+            "label": "sc5c04687_si_001.pdf",
+            "role": "SUPPLEMENT",
+            "size_bytes": 1806190,
+            "md5": "2c454cede00e9c562674f8a2201a8a3a",
+            "attachment": {
+              "url": "https://ndownloader.figshare.com/files/56886579",
+              "page": "https://acs.figshare.com/articles/journal_contribution/Enhanced_Mass_Transport_in_the_Electrical_Double_Layer_for_Hydrogen_Electrocatalysis_toward_Long-Life_Ni_H_sub_2_sub_Batteries/29820849",
+              "label": "sc5c04687_si_001.pdf",
+              "role": "SUPPLEMENT",
+              "extension": ".pdf",
+              "expected_size": 1806190,
+              "expected_md5": "2c454cede00e9c562674f8a2201a8a3a",
+              "association_basis": "official_ACS_Figshare_parent_DOI_title_and_file_manifest",
+              "evidence": {
+                "record_id": 29820849,
+                "version": 1,
+                "file_id": 56886579,
+                "filename": "sc5c04687_si_001.pdf",
+                "computed_md5": "2c454cede00e9c562674f8a2201a8a3a",
+                "size_bytes": 1806190,
+                "resource_doi": "10.1021/acssuschemeng.5c04687",
+                "supplement_doi": "10.1021/acssuschemeng.5c04687.s001",
+                "metadata_url": "https://api.figshare.com/v2/articles/29820849",
+                "metadata_sha256": "3e22dbf40d5da2eba2d11701be4cd3dd09a575b37beafae5b2c982594ea0da4f",
+                "publisher": "ACS"
+              }
+            }
+          }
+        ],
+        "evidence": [
+          {
+            "url": "https://api.figshare.com/v2/articles/search",
+            "sha256": "cfd186002ee17ff20f132b37fe9674e433ac2349cf356b06ddbb62f86a024352",
+            "record_ids": [
+              29820849
+            ]
+          },
+          {
+            "url": "https://api.figshare.com/v2/articles/29820849",
+            "sha256": "3e22dbf40d5da2eba2d11701be4cd3dd09a575b37beafae5b2c982594ea0da4f",
+            "version": 1,
+            "declared_file_count": 1,
+            "parent_doi": "10.1021/acssuschemeng.5c04687"
+          }
+        ],
+        "errors": [],
+        "complete_article_gold": false,
+        "label_author": "assistant_independent_reference_capture"
+      },
+      "reference_counts": {
+        "si_files": 1,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 1
+      }
+    },
+    {
+      "id": "aip-01",
+      "publisher": "AIP",
+      "doi": "10.1063/5.0310051",
+      "title": "Nature of hydrogen bond and its lifetime in alkali hydroxides (LiOH, NaOH, KOH) in water",
+      "article_url": "https://pubs.aip.org/aip/adv/article/16/11/115040/3409070/Nature-of-hydrogen-bond-and-its-lifetime-in-alkali",
+      "page_family": "article_supplement_section_and_official_repository",
+      "reference": {
+        "status": "KNOWN_POSITIVE",
+        "scope": "OFFICIAL_RECORD_VERSIONS",
+        "files": [
+          {
+            "id": "ref_2deceeb651f6b3fbf515",
+            "urls": [
+              "https://ndownloader.figshare.com/files/71081385"
+            ],
+            "label": "Ruru_NaOH-Lifetime-SI_1Nov2026V1.docx",
+            "role": "SUPPLEMENT",
+            "size_bytes": 1317493,
+            "md5": "c7954d9df93a298dd3123af119335e28",
+            "attachment": {
+              "url": "https://ndownloader.figshare.com/files/71081385",
+              "page": "https://aip.figshare.com/articles/figure/Nature_of_hydrogen_bond_and_its_lifetime_in_alkali_hydroxides_LiOH_NaOH_KOH_in_water/34913118",
+              "label": "Ruru_NaOH-Lifetime-SI_1Nov2026V1.docx",
+              "role": "SUPPLEMENT",
+              "extension": ".docx",
+              "expected_size": 1317493,
+              "expected_md5": "c7954d9df93a298dd3123af119335e28",
+              "association_basis": "official_publisher_Figshare_parent_DOI_title_and_file_manifest",
+              "evidence": {
+                "record_id": 34913118,
+                "version": 1,
+                "file_id": 71081385,
+                "filename": "Ruru_NaOH-Lifetime-SI_1Nov2026V1.docx",
+                "computed_md5": "c7954d9df93a298dd3123af119335e28",
+                "size_bytes": 1317493,
+                "resource_doi": "10.1063/5.0310051",
+                "supplement_doi": "10.60893/figshare.adv.34913118.v1",
+                "metadata_url": "https://api.figshare.com/v2/articles/34913118",
+                "metadata_sha256": "cdd58015c8ab6bf93a6b55e9050ba4cadf5fe1071da48a3c9cbfbc5bfae8ae28",
+                "publisher": "AIP"
+              }
+            }
+          }
+        ],
+        "evidence": [
+          {
+            "url": "https://api.figshare.com/v2/articles/search",
+            "sha256": "4e91c944c23297c3645c13fea01d3bc350e6de9230d6151c55915a46ece1aec2",
+            "record_ids": [
+              34913118
+            ]
+          },
+          {
+            "url": "https://api.figshare.com/v2/articles/34913118",
+            "sha256": "cdd58015c8ab6bf93a6b55e9050ba4cadf5fe1071da48a3c9cbfbc5bfae8ae28",
+            "version": 1,
+            "declared_file_count": 1,
+            "parent_doi": "10.1063/5.0310051"
+          }
+        ],
+        "errors": [],
+        "complete_article_gold": false,
+        "label_author": "assistant_independent_reference_capture"
+      },
+      "reference_counts": {
+        "si_files": 1,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 1
+      }
+    },
+    {
+      "id": "aip-02",
+      "publisher": "AIP",
+      "doi": "10.1063/5.0359709",
+      "title": "Ab initio-based intermolecular potential for normal hydrogen, orthohydrogen, and parahydrogen: Prediction of thermodynamic behavior",
+      "article_url": "https://pubs.aip.org/aip/jcp/article/165/17/174503/3408198/Ab-initio-based-intermolecular-potential-for",
+      "page_family": "article_supplement_section_and_official_repository",
+      "reference": {
+        "status": "KNOWN_POSITIVE",
+        "scope": "OFFICIAL_RECORD_VERSIONS",
+        "files": [
+          {
+            "id": "ref_32df19bf22a96b0f059e",
+            "urls": [
+              "https://ndownloader.figshare.com/files/71126358"
+            ],
+            "label": "jcpH2IsomersSimData.zip",
+            "role": "SUPPLEMENT",
+            "size_bytes": 48373,
+            "md5": "b674db38ab933dd5f5568d52ea0b9535",
+            "attachment": {
+              "url": "https://ndownloader.figshare.com/files/71126358",
+              "page": "https://aip.figshare.com/articles/dataset/Supplementary_Material_Data/34528122",
+              "label": "jcpH2IsomersSimData.zip",
+              "role": "SUPPLEMENT",
+              "extension": ".zip",
+              "expected_size": 48373,
+              "expected_md5": "b674db38ab933dd5f5568d52ea0b9535",
+              "association_basis": "official_publisher_Figshare_parent_DOI_title_and_file_manifest",
+              "evidence": {
+                "record_id": 34528122,
+                "version": 1,
+                "file_id": 71126358,
+                "filename": "jcpH2IsomersSimData.zip",
+                "computed_md5": "b674db38ab933dd5f5568d52ea0b9535",
+                "size_bytes": 48373,
+                "resource_doi": "10.1063/5.0359709",
+                "supplement_doi": "10.60893/figshare.jcp.34528122.v1",
+                "metadata_url": "https://api.figshare.com/v2/articles/34528122",
+                "metadata_sha256": "8495fed773b79a827d8a2939e420e07540b1bc32863b6c7cc0b3e96b49984d50",
+                "publisher": "AIP"
+              }
+            }
+          },
+          {
+            "id": "ref_77b887816100ad7b34f6",
+            "urls": [
+              "https://ndownloader.figshare.com/files/71126355"
+            ],
+            "label": "JCP26-AR-04112SM.pdf",
+            "role": "SUPPLEMENT",
+            "size_bytes": 1423230,
+            "md5": "78aa5057eed754120a468634730684b8",
+            "attachment": {
+              "url": "https://ndownloader.figshare.com/files/71126355",
+              "page": "https://aip.figshare.com/articles/figure/Supplementary_Material_File/34528113",
+              "label": "JCP26-AR-04112SM.pdf",
+              "role": "SUPPLEMENT",
+              "extension": ".pdf",
+              "expected_size": 1423230,
+              "expected_md5": "78aa5057eed754120a468634730684b8",
+              "association_basis": "official_publisher_Figshare_parent_DOI_title_and_file_manifest",
+              "evidence": {
+                "record_id": 34528113,
+                "version": 1,
+                "file_id": 71126355,
+                "filename": "JCP26-AR-04112SM.pdf",
+                "computed_md5": "78aa5057eed754120a468634730684b8",
+                "size_bytes": 1423230,
+                "resource_doi": "10.1063/5.0359709",
+                "supplement_doi": "10.60893/figshare.jcp.34528113.v1",
+                "metadata_url": "https://api.figshare.com/v2/articles/34528113",
+                "metadata_sha256": "d2d069c515a80878953953e69c1123fc9919a5c644adf2d5dbd3636f88dda062",
+                "publisher": "AIP"
+              }
+            }
+          }
+        ],
+        "evidence": [
+          {
+            "url": "https://api.figshare.com/v2/articles/search",
+            "sha256": "4472b2b258de12b377c858a6eab6e771bf2041fa09abb0a607e4bb0f3ec22e5b",
+            "record_ids": [
+              34528122,
+              34528113
+            ]
+          },
+          {
+            "url": "https://api.figshare.com/v2/articles/34528122",
+            "sha256": "8495fed773b79a827d8a2939e420e07540b1bc32863b6c7cc0b3e96b49984d50",
+            "version": 1,
+            "declared_file_count": 1,
+            "parent_doi": "10.1063/5.0359709"
+          },
+          {
+            "url": "https://api.figshare.com/v2/articles/34528113",
+            "sha256": "d2d069c515a80878953953e69c1123fc9919a5c644adf2d5dbd3636f88dda062",
+            "version": 1,
+            "declared_file_count": 1,
+            "parent_doi": "10.1063/5.0359709"
+          }
+        ],
+        "errors": [],
+        "complete_article_gold": false,
+        "label_author": "assistant_independent_reference_capture"
+      },
+      "reference_counts": {
+        "si_files": 2,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 2
+      }
+    },
+    {
+      "id": "wiley-01",
+      "publisher": "Wiley",
+      "doi": "10.1002/anie.202522380",
+      "title": "Surface Modulated Platinum Electrocatalyst via Single Atom Nickel Promoter for Durable Non-aqueous Hydrogen Oxidation",
+      "article_url": "https://onlinelibrary.wiley.com/doi/10.1002/anie.202522380",
+      "page_family": "supporting_information_table_docx",
+      "reference": {
+        "status": "KNOWN_POSITIVE",
+        "scope": "OFFICIAL_SUPPORTING_INFORMATION_TABLE",
+        "files": [
+          {
+            "id": "ref_c4060f00100c0bc5aff9",
+            "urls": [
+              "https://onlinelibrary.wiley.com/action/downloadSupplement?doi=10.1002%2Fanie.202522380&file=anie71157-sup-0001-SuppMat.docx"
+            ],
+            "label": "anie71157-sup-0001-SuppMat.docx",
+            "role": "SUPPLEMENT",
+            "size_bytes": null,
+            "md5": null,
+            "attachment": null,
+            "reported_size": "29.2 MB"
+          }
+        ],
+        "evidence": [
+          {
+            "url": "https://onlinelibrary.wiley.com/doi/10.1002/anie.202522380",
+            "declared_si_count": 1
+          }
+        ],
+        "complete_article_gold": false,
+        "label_author": "assistant_checked_official_listing"
+      },
+      "reference_counts": {
+        "si_files": 1,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 1
+      }
+    },
+    {
+      "id": "wiley-02",
+      "publisher": "Wiley",
+      "doi": "10.1002/anie.202425402",
+      "title": "Hydrogen Binding Energy Is Insufficient for Describing Hydrogen Evolution on Single-Atom Catalysts",
+      "article_url": "https://onlinelibrary.wiley.com/doi/10.1002/anie.202425402",
+      "page_family": "supporting_information_table_docx",
+      "reference": {
+        "status": "KNOWN_POSITIVE",
+        "scope": "OFFICIAL_SUPPORTING_INFORMATION_TABLE",
+        "files": [
+          {
+            "id": "ref_4b593d8ef035d72809b6",
+            "urls": [
+              "https://onlinelibrary.wiley.com/action/downloadSupplement?doi=10.1002%2Fanie.202425402&file=anie202425402-sup-0001-SuppMat.docx"
+            ],
+            "label": "anie202425402-sup-0001-SuppMat.docx",
+            "role": "SUPPLEMENT",
+            "size_bytes": null,
+            "md5": null,
+            "attachment": null,
+            "reported_size": "5.8 MB"
+          }
+        ],
+        "evidence": [
+          {
+            "url": "https://onlinelibrary.wiley.com/doi/10.1002/anie.202425402",
+            "declared_si_count": 1
+          }
+        ],
+        "complete_article_gold": false,
+        "label_author": "assistant_checked_official_listing"
+      },
+      "reference_counts": {
+        "si_files": 1,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 1
+      }
+    },
+    {
+      "id": "elsevier-01",
+      "publisher": "Elsevier",
+      "doi": "10.1016/j.jpowsour.2026.241587",
+      "title": "Entropy-interface coupling in graphene-confined ZnNiFeCoCu high-entropy alloys for ampere-scale oxygen evolution",
+      "article_url": "https://www.sciencedirect.com/science/article/pii/S0378775326023372",
+      "page_family": "dynamic_article_and_cdn_mmc",
+      "reference": {
+        "status": "KNOWN_POSITIVE",
+        "scope": "OBSERVED_OFFICIAL_PAGE_LINKS",
+        "files": [
+          {
+            "id": "ref_15ce92d77aec7f1fbc50",
+            "urls": [
+              "https://ars.els-cdn.com/content/image/1-s2.0-S0378775326023372-mmc1.docx"
+            ],
+            "label": "Download Word document (7MB)  Download:  Download Word document (7MB) Appendix B. Supplementary data",
+            "role": "SUPPLEMENT",
+            "size_bytes": null,
+            "md5": null,
+            "attachment": null
+          }
+        ],
+        "evidence": [
+          {
+            "page": "https://www.sciencedirect.com/science/article/pii/S0378775326023372",
+            "html_sha256": "7dbb00ceb2925c1e69b556614e359f1201fc27b3f0cadc50521838b8b61bdfd6",
+            "parent_doi": "10.1016/j.jpowsour.2026.241587",
+            "enumerated_links": 328
+          }
+        ],
+        "errors": [],
+        "complete_article_gold": false,
+        "label_author": "assistant_independent_rendered_listing"
+      },
+      "reference_counts": {
+        "si_files": 1,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 1
+      }
+    },
+    {
+      "id": "elsevier-02",
+      "publisher": "Elsevier",
+      "doi": "10.1016/j.nxener.2026.101057",
+      "title": "EIS of an efficient W-Fe-C electrocatalyst prepared via ball milling and magnetic pulse compaction for the hydrogen evolution reaction: DRT and ECM comparative analysis",
+      "article_url": "https://www.sciencedirect.com/science/article/pii/S2949821X26005478",
+      "page_family": "dynamic_article_and_cdn_mmc",
+      "reference": {
+        "status": "KNOWN_POSITIVE",
+        "scope": "OBSERVED_OFFICIAL_PAGE_LINKS",
+        "files": [
+          {
+            "id": "ref_1eee68e3a33b2f4cf4ae",
+            "urls": [
+              "https://ars.els-cdn.com/content/image/1-s2.0-S2949821X26005478-mmc1.pdf"
+            ],
+            "label": "Download Acrobat PDF file (10MB)  Download:  Download Acrobat PDF file (10MB) Appendix A. Supplementary material",
+            "role": "SUPPLEMENT",
+            "size_bytes": null,
+            "md5": null,
+            "attachment": null
+          }
+        ],
+        "evidence": [
+          {
+            "page": "https://www.sciencedirect.com/science/article/pii/S2949821X26005478",
+            "html_sha256": "634173a398fedcbd4b89416dd86069f4d89412b19b841f3cb5da480b988d00ed",
+            "parent_doi": "10.1016/j.nxener.2026.101057",
+            "enumerated_links": 547
+          }
+        ],
+        "errors": [],
+        "complete_article_gold": false,
+        "label_author": "assistant_independent_rendered_listing"
+      },
+      "reference_counts": {
+        "si_files": 1,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 1
+      }
+    },
+    {
+      "id": "royal-01",
+      "publisher": "Royal_Society",
+      "doi": "10.1098/rsos.242151",
+      "title": "Lack of significant effect of gut microbiota on weight gain in newly emerged worker honeybee",
+      "article_url": "https://royalsocietypublishing.org/doi/10.1098/rsos.242151",
+      "page_family": "article_and_figshare_collection",
+      "reference": {
+        "status": "KNOWN_POSITIVE",
+        "scope": "OFFICIAL_RECORD_VERSIONS",
+        "files": [
+          {
+            "id": "ref_5d1402b17bba3d5c7c30",
+            "urls": [
+              "https://ndownloader.figshare.com/files/53145857"
+            ],
+            "label": "rsos242151_si_004.xlsx",
+            "role": "SUPPLEMENT",
+            "size_bytes": 12476,
+            "md5": "b71361b1b7d153d476400010898733a3",
+            "attachment": {
+              "url": "https://ndownloader.figshare.com/files/53145857",
+              "page": "https://rs.figshare.com/articles/dataset/Table_S3_from_Lack_of_significant_effect_of_gut_microbiota_on_weight_gain_in_newly_emerged_worker_honey_bees/28639547",
+              "label": "rsos242151_si_004.xlsx",
+              "role": "SUPPLEMENT",
+              "extension": ".xlsx",
+              "expected_size": 12476,
+              "expected_md5": "b71361b1b7d153d476400010898733a3",
+              "association_basis": "official_publisher_Figshare_parent_DOI_title_and_file_manifest",
+              "evidence": {
+                "record_id": 28639547,
+                "version": 1,
+                "file_id": 53145857,
+                "filename": "rsos242151_si_004.xlsx",
+                "computed_md5": "b71361b1b7d153d476400010898733a3",
+                "size_bytes": 12476,
+                "resource_doi": "10.1098/rsos.242151",
+                "supplement_doi": "10.6084/m9.figshare.28639547.v1",
+                "metadata_url": "https://api.figshare.com/v2/articles/28639547",
+                "metadata_sha256": "fd24909fddfe593f44a78db871623b9ce85674df829f2a99803ec9462eeda346",
+                "publisher": "Royal_Society"
+              }
+            }
+          },
+          {
+            "id": "ref_c272a075a81d413b8dbc",
+            "urls": [
+              "https://ndownloader.figshare.com/files/53145854"
+            ],
+            "label": "rsos242151_si_006.xlsx",
+            "role": "SUPPLEMENT",
+            "size_bytes": 108770,
+            "md5": "0e68958848ac5c091fe660a1e946b21c",
+            "attachment": {
+              "url": "https://ndownloader.figshare.com/files/53145854",
+              "page": "https://rs.figshare.com/articles/dataset/Supplementary_Material_from_Lack_of_significant_effect_of_gut_microbiota_on_weight_gain_in_newly_emerged_worker_honey_bees/28639544",
+              "label": "rsos242151_si_006.xlsx",
+              "role": "SUPPLEMENT",
+              "extension": ".xlsx",
+              "expected_size": 108770,
+              "expected_md5": "0e68958848ac5c091fe660a1e946b21c",
+              "association_basis": "official_publisher_Figshare_parent_DOI_title_and_file_manifest",
+              "evidence": {
+                "record_id": 28639544,
+                "version": 1,
+                "file_id": 53145854,
+                "filename": "rsos242151_si_006.xlsx",
+                "computed_md5": "0e68958848ac5c091fe660a1e946b21c",
+                "size_bytes": 108770,
+                "resource_doi": "10.1098/rsos.242151",
+                "supplement_doi": "10.6084/m9.figshare.28639544.v1",
+                "metadata_url": "https://api.figshare.com/v2/articles/28639544",
+                "metadata_sha256": "498bbc2b260cfa86d627e8af8db323508cb3e08d4d1eb5d18ed2f34afef87744",
+                "publisher": "Royal_Society"
+              }
+            }
+          },
+          {
+            "id": "ref_571df666ad239741d69b",
+            "urls": [
+              "https://ndownloader.figshare.com/files/53145851"
+            ],
+            "label": "rsos242151_si_002.xlsx",
+            "role": "SUPPLEMENT",
+            "size_bytes": 10562,
+            "md5": "85907ed5c95ce3eed0313ffdd48001c2",
+            "attachment": {
+              "url": "https://ndownloader.figshare.com/files/53145851",
+              "page": "https://rs.figshare.com/articles/dataset/Table_S1_from_Lack_of_significant_effect_of_gut_microbiota_on_weight_gain_in_newly_emerged_worker_honey_bees/28639541",
+              "label": "rsos242151_si_002.xlsx",
+              "role": "SUPPLEMENT",
+              "extension": ".xlsx",
+              "expected_size": 10562,
+              "expected_md5": "85907ed5c95ce3eed0313ffdd48001c2",
+              "association_basis": "official_publisher_Figshare_parent_DOI_title_and_file_manifest",
+              "evidence": {
+                "record_id": 28639541,
+                "version": 1,
+                "file_id": 53145851,
+                "filename": "rsos242151_si_002.xlsx",
+                "computed_md5": "85907ed5c95ce3eed0313ffdd48001c2",
+                "size_bytes": 10562,
+                "resource_doi": "10.1098/rsos.242151",
+                "supplement_doi": "10.6084/m9.figshare.28639541.v1",
+                "metadata_url": "https://api.figshare.com/v2/articles/28639541",
+                "metadata_sha256": "93b3f7c977a35938f1cf09649f9ba7173ce0ef8e99005ac4ba6f10d2608a18a6",
+                "publisher": "Royal_Society"
+              }
+            }
+          },
+          {
+            "id": "ref_1dfe80768463129d9a47",
+            "urls": [
+              "https://ndownloader.figshare.com/files/53145848"
+            ],
+            "label": "rsos242151_si_003.xlsx",
+            "role": "SUPPLEMENT",
+            "size_bytes": 37145,
+            "md5": "5eaf4986014854fffabc3cf022af1132",
+            "attachment": {
+              "url": "https://ndownloader.figshare.com/files/53145848",
+              "page": "https://rs.figshare.com/articles/dataset/Table_S2_from_Lack_of_significant_effect_of_gut_microbiota_on_weight_gain_in_newly_emerged_worker_honey_bees/28639538",
+              "label": "rsos242151_si_003.xlsx",
+              "role": "SUPPLEMENT",
+              "extension": ".xlsx",
+              "expected_size": 37145,
+              "expected_md5": "5eaf4986014854fffabc3cf022af1132",
+              "association_basis": "official_publisher_Figshare_parent_DOI_title_and_file_manifest",
+              "evidence": {
+                "record_id": 28639538,
+                "version": 1,
+                "file_id": 53145848,
+                "filename": "rsos242151_si_003.xlsx",
+                "computed_md5": "5eaf4986014854fffabc3cf022af1132",
+                "size_bytes": 37145,
+                "resource_doi": "10.1098/rsos.242151",
+                "supplement_doi": "10.6084/m9.figshare.28639538.v1",
+                "metadata_url": "https://api.figshare.com/v2/articles/28639538",
+                "metadata_sha256": "855e2e4d63b2abc7f2c79bc8bccf1a816396a2c95899ce065b505599525e05a9",
+                "publisher": "Royal_Society"
+              }
+            }
+          },
+          {
+            "id": "ref_6f8937a5c3cb1a2fba8b",
+            "urls": [
+              "https://ndownloader.figshare.com/files/53145842"
+            ],
+            "label": "rsos242151_si_001.docx",
+            "role": "SUPPLEMENT",
+            "size_bytes": 981312,
+            "md5": "614132fb476518e24a864df897aec42f",
+            "attachment": {
+              "url": "https://ndownloader.figshare.com/files/53145842",
+              "page": "https://rs.figshare.com/articles/journal_contribution/Supporting_Information_Figures_from_Lack_of_significant_effect_of_gut_microbiota_on_weight_gain_in_newly_emerged_worker_honey_bees/28639532",
+              "label": "rsos242151_si_001.docx",
+              "role": "SUPPLEMENT",
+              "extension": ".docx",
+              "expected_size": 981312,
+              "expected_md5": "614132fb476518e24a864df897aec42f",
+              "association_basis": "official_publisher_Figshare_parent_DOI_title_and_file_manifest",
+              "evidence": {
+                "record_id": 28639532,
+                "version": 1,
+                "file_id": 53145842,
+                "filename": "rsos242151_si_001.docx",
+                "computed_md5": "614132fb476518e24a864df897aec42f",
+                "size_bytes": 981312,
+                "resource_doi": "10.1098/rsos.242151",
+                "supplement_doi": "10.6084/m9.figshare.28639532.v1",
+                "metadata_url": "https://api.figshare.com/v2/articles/28639532",
+                "metadata_sha256": "812a56bb0641a5f9ab10f7e17ea443eea56050f09a232981f6aad1d14e2fa4b4",
+                "publisher": "Royal_Society"
+              }
+            }
+          },
+          {
+            "id": "ref_b4b4cafae79b6e5edec7",
+            "urls": [
+              "https://ndownloader.figshare.com/files/53145845"
+            ],
+            "label": "rsos242151_si_005.xlsx",
+            "role": "SUPPLEMENT",
+            "size_bytes": 131547,
+            "md5": "1919df957ccdab558c74c0c82faa4e7e",
+            "attachment": {
+              "url": "https://ndownloader.figshare.com/files/53145845",
+              "page": "https://rs.figshare.com/articles/dataset/Table_S4_from_Lack_of_significant_effect_of_gut_microbiota_on_weight_gain_in_newly_emerged_worker_honey_bees/28639535",
+              "label": "rsos242151_si_005.xlsx",
+              "role": "SUPPLEMENT",
+              "extension": ".xlsx",
+              "expected_size": 131547,
+              "expected_md5": "1919df957ccdab558c74c0c82faa4e7e",
+              "association_basis": "official_publisher_Figshare_parent_DOI_title_and_file_manifest",
+              "evidence": {
+                "record_id": 28639535,
+                "version": 1,
+                "file_id": 53145845,
+                "filename": "rsos242151_si_005.xlsx",
+                "computed_md5": "1919df957ccdab558c74c0c82faa4e7e",
+                "size_bytes": 131547,
+                "resource_doi": "10.1098/rsos.242151",
+                "supplement_doi": "10.6084/m9.figshare.28639535.v1",
+                "metadata_url": "https://api.figshare.com/v2/articles/28639535",
+                "metadata_sha256": "f9db348a8388df28ac52823589f3eb67c2deff8160842a6467b07e2b87805f25",
+                "publisher": "Royal_Society"
+              }
+            }
+          }
+        ],
+        "evidence": [
+          {
+            "url": "https://api.figshare.com/v2/articles/search",
+            "sha256": "fdf9e1cc68914bfabc0df8200654ad09df7de1b5bbf09a7f7be5c616d358a4b0",
+            "record_ids": [
+              28639547,
+              28639544,
+              28639541,
+              28639538,
+              28639532,
+              28639535
+            ]
+          },
+          {
+            "url": "https://api.figshare.com/v2/articles/28639547",
+            "sha256": "fd24909fddfe593f44a78db871623b9ce85674df829f2a99803ec9462eeda346",
+            "version": 1,
+            "declared_file_count": 1,
+            "parent_doi": "10.1098/rsos.242151"
+          },
+          {
+            "url": "https://api.figshare.com/v2/articles/28639544",
+            "sha256": "498bbc2b260cfa86d627e8af8db323508cb3e08d4d1eb5d18ed2f34afef87744",
+            "version": 1,
+            "declared_file_count": 1,
+            "parent_doi": "10.1098/rsos.242151"
+          },
+          {
+            "url": "https://api.figshare.com/v2/articles/28639541",
+            "sha256": "93b3f7c977a35938f1cf09649f9ba7173ce0ef8e99005ac4ba6f10d2608a18a6",
+            "version": 1,
+            "declared_file_count": 1,
+            "parent_doi": "10.1098/rsos.242151"
+          },
+          {
+            "url": "https://api.figshare.com/v2/articles/28639538",
+            "sha256": "855e2e4d63b2abc7f2c79bc8bccf1a816396a2c95899ce065b505599525e05a9",
+            "version": 1,
+            "declared_file_count": 1,
+            "parent_doi": "10.1098/rsos.242151"
+          },
+          {
+            "url": "https://api.figshare.com/v2/articles/28639532",
+            "sha256": "812a56bb0641a5f9ab10f7e17ea443eea56050f09a232981f6aad1d14e2fa4b4",
+            "version": 1,
+            "declared_file_count": 1,
+            "parent_doi": "10.1098/rsos.242151"
+          },
+          {
+            "url": "https://api.figshare.com/v2/articles/28639535",
+            "sha256": "f9db348a8388df28ac52823589f3eb67c2deff8160842a6467b07e2b87805f25",
+            "version": 1,
+            "declared_file_count": 1,
+            "parent_doi": "10.1098/rsos.242151"
+          }
+        ],
+        "errors": [],
+        "complete_article_gold": false,
+        "label_author": "assistant_independent_reference_capture"
+      },
+      "reference_counts": {
+        "si_files": 6,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 6
+      }
+    },
+    {
+      "id": "royal-02",
+      "publisher": "Royal_Society",
+      "doi": "10.1098/rsbl.2025.0319",
+      "title": "Kinship as a double-edged sword: relatedness among burying beetle larvae enhances growth but increases mortality",
+      "article_url": "https://royalsocietypublishing.org/doi/10.1098/rsbl.2025.0319",
+      "page_family": "article_and_figshare_collection",
+      "reference": {
+        "status": "KNOWN_POSITIVE",
+        "scope": "OFFICIAL_RECORD_VERSIONS",
+        "files": [
+          {
+            "id": "ref_4f7eca7b0f0e902ff760",
+            "urls": [
+              "https://ndownloader.figshare.com/files/57260500"
+            ],
+            "label": "rsbl20250319_si_001.docx",
+            "role": "SUPPLEMENT",
+            "size_bytes": 549982,
+            "md5": "2a2e954b3e919cb67030300a2194ade9",
+            "attachment": {
+              "url": "https://ndownloader.figshare.com/files/57260500",
+              "page": "https://rs.figshare.com/articles/journal_contribution/Supplemental_Material_Figure_S1_from_Kinship_as_a_double-edged_sword_Relatedness_among_burying_beetle_larvae_enhances_growth_but_increases_mortality/29931289",
+              "label": "rsbl20250319_si_001.docx",
+              "role": "SUPPLEMENT",
+              "extension": ".docx",
+              "expected_size": 549982,
+              "expected_md5": "2a2e954b3e919cb67030300a2194ade9",
+              "association_basis": "official_publisher_Figshare_parent_DOI_title_and_file_manifest",
+              "evidence": {
+                "record_id": 29931289,
+                "version": 1,
+                "file_id": 57260500,
+                "filename": "rsbl20250319_si_001.docx",
+                "computed_md5": "2a2e954b3e919cb67030300a2194ade9",
+                "size_bytes": 549982,
+                "resource_doi": "10.1098/rsbl.2025.0319",
+                "supplement_doi": "10.6084/m9.figshare.29931289.v1",
+                "metadata_url": "https://api.figshare.com/v2/articles/29931289",
+                "metadata_sha256": "76dae8792be38746b939b87937021c8a14ecaad34e9cde2e88fe63a51e97229c",
+                "publisher": "Royal_Society"
+              }
+            }
+          },
+          {
+            "id": "ref_81a434c6421d2f82a79d",
+            "urls": [
+              "https://ndownloader.figshare.com/files/57260497"
+            ],
+            "label": "rsbl20250319_si_002.docx",
+            "role": "SUPPLEMENT",
+            "size_bytes": 72968,
+            "md5": "0085789ddeddc35222e8cf2e96f41766",
+            "attachment": {
+              "url": "https://ndownloader.figshare.com/files/57260497",
+              "page": "https://rs.figshare.com/articles/journal_contribution/Supplementary_Material_from_Kinship_as_a_double-edged_sword_Relatedness_among_burying_beetle_larvae_enhances_growth_but_increases_mortality/29931286",
+              "label": "rsbl20250319_si_002.docx",
+              "role": "SUPPLEMENT",
+              "extension": ".docx",
+              "expected_size": 72968,
+              "expected_md5": "0085789ddeddc35222e8cf2e96f41766",
+              "association_basis": "official_publisher_Figshare_parent_DOI_title_and_file_manifest",
+              "evidence": {
+                "record_id": 29931286,
+                "version": 1,
+                "file_id": 57260497,
+                "filename": "rsbl20250319_si_002.docx",
+                "computed_md5": "0085789ddeddc35222e8cf2e96f41766",
+                "size_bytes": 72968,
+                "resource_doi": "10.1098/rsbl.2025.0319",
+                "supplement_doi": "10.6084/m9.figshare.29931286.v1",
+                "metadata_url": "https://api.figshare.com/v2/articles/29931286",
+                "metadata_sha256": "8c5fd046af47b64065d014c1e3e67deadaafb9a44adf486260f8f010123e40a7",
+                "publisher": "Royal_Society"
+              }
+            }
+          }
+        ],
+        "evidence": [
+          {
+            "url": "https://api.figshare.com/v2/articles/search",
+            "sha256": "ea946d3e6aa925d653b1590c4b6f9f78f84a0294139b0bd28ba7626bfff5fe8b",
+            "record_ids": [
+              29931289,
+              29931286
+            ]
+          },
+          {
+            "url": "https://api.figshare.com/v2/articles/29931289",
+            "sha256": "76dae8792be38746b939b87937021c8a14ecaad34e9cde2e88fe63a51e97229c",
+            "version": 1,
+            "declared_file_count": 1,
+            "parent_doi": "10.1098/rsbl.2025.0319"
+          },
+          {
+            "url": "https://api.figshare.com/v2/articles/29931286",
+            "sha256": "8c5fd046af47b64065d014c1e3e67deadaafb9a44adf486260f8f010123e40a7",
+            "version": 1,
+            "declared_file_count": 1,
+            "parent_doi": "10.1098/rsbl.2025.0319"
+          }
+        ],
+        "errors": [],
+        "complete_article_gold": false,
+        "label_author": "assistant_independent_reference_capture"
+      },
+      "reference_counts": {
+        "si_files": 2,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 2
+      }
+    },
+    {
+      "id": "tandf-01",
+      "publisher": "Taylor_Francis",
+      "doi": "10.1080/14686996.2025.2502324",
+      "title": "Understanding cross-talk-induced anode slippage in high-voltage mid-Ni NCM/graphite full cells",
+      "article_url": "https://www.tandfonline.com/doi/full/10.1080/14686996.2025.2502324",
+      "page_family": "supplemental_material_docx_and_repository",
+      "reference": {
+        "status": "KNOWN_POSITIVE",
+        "scope": "OFFICIAL_RECORD_VERSIONS",
+        "files": [
+          {
+            "id": "ref_40b3044d4b27fbfc92c6",
+            "urls": [
+              "https://ndownloader.figshare.com/files/54596290"
+            ],
+            "label": "tsta_a_2502324_sm6416.docx",
+            "role": "SUPPLEMENT",
+            "size_bytes": 10577381,
+            "md5": "1ffcfb00ac914f05fc92058f9db242ba",
+            "attachment": {
+              "url": "https://ndownloader.figshare.com/files/54596290",
+              "page": "https://tandf.figshare.com/articles/journal_contribution/Understanding_cross-talk_induced_anode_slippage_in_high-voltage_mid-Ni_NCM_graphite_full_cells/29086537",
+              "label": "tsta_a_2502324_sm6416.docx",
+              "role": "SUPPLEMENT",
+              "extension": ".docx",
+              "expected_size": 10577381,
+              "expected_md5": "1ffcfb00ac914f05fc92058f9db242ba",
+              "association_basis": "official_publisher_Figshare_parent_DOI_title_and_file_manifest",
+              "evidence": {
+                "record_id": 29086537,
+                "version": 2,
+                "file_id": 54596290,
+                "filename": "tsta_a_2502324_sm6416.docx",
+                "computed_md5": "1ffcfb00ac914f05fc92058f9db242ba",
+                "size_bytes": 10577381,
+                "resource_doi": "10.1080/14686996.2025.2502324",
+                "supplement_doi": "10.6084/m9.figshare.29086537.v2",
+                "metadata_url": "https://api.figshare.com/v2/articles/29086537",
+                "metadata_sha256": "0bdf72e830f7e7e1bdd77ea4cb3100f82d44b3694f592655bc6e99da9980c5e6",
+                "publisher": "Taylor_Francis"
+              }
+            }
+          }
+        ],
+        "evidence": [
+          {
+            "url": "https://api.figshare.com/v2/articles/search",
+            "sha256": "0af46de832b9b75adc0ab8bc89dd4deb52c9b6bf6bb2fb8e7fbaba98e13e758f",
+            "record_ids": [
+              29086537
+            ]
+          },
+          {
+            "url": "https://api.figshare.com/v2/articles/29086537",
+            "sha256": "0bdf72e830f7e7e1bdd77ea4cb3100f82d44b3694f592655bc6e99da9980c5e6",
+            "version": 2,
+            "declared_file_count": 1,
+            "parent_doi": "10.1080/14686996.2025.2502324"
+          }
+        ],
+        "errors": [],
+        "complete_article_gold": false,
+        "label_author": "assistant_independent_reference_capture"
+      },
+      "reference_counts": {
+        "si_files": 1,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 1
+      }
+    },
+    {
+      "id": "tandf-02",
+      "publisher": "Taylor_Francis",
+      "doi": "10.1080/00032719.2026.2733498",
+      "title": "Electrochemical Monitoring of Tacrolimus in Whole Blood: A Step Toward Decentralized Therapeutic Drug Monitoring",
+      "article_url": "https://www.tandfonline.com/doi/full/10.1080/00032719.2026.2733498",
+      "page_family": "supplemental_material_docx_and_repository",
+      "reference": {
+        "status": "KNOWN_POSITIVE",
+        "scope": "OFFICIAL_RECORD_VERSIONS",
+        "files": [
+          {
+            "id": "ref_7bba9db10a8f4b79ae05",
+            "urls": [
+              "https://ndownloader.figshare.com/files/69337086"
+            ],
+            "label": "lanl_a_2733498_sm9555.docx",
+            "role": "SUPPLEMENT",
+            "size_bytes": 686507,
+            "md5": "c01e2160bb3a9b6dfad475cf6022424d",
+            "attachment": {
+              "url": "https://ndownloader.figshare.com/files/69337086",
+              "page": "https://tandf.figshare.com/articles/journal_contribution/Electrochemical_Monitoring_of_Tacrolimus_in_Whole_Blood_A_Step_Toward_Decentralized_Therapeutic_Drug_Monitoring/33994278",
+              "label": "lanl_a_2733498_sm9555.docx",
+              "role": "SUPPLEMENT",
+              "extension": ".docx",
+              "expected_size": 686507,
+              "expected_md5": "c01e2160bb3a9b6dfad475cf6022424d",
+              "association_basis": "official_publisher_Figshare_parent_DOI_title_and_file_manifest",
+              "evidence": {
+                "record_id": 33994278,
+                "version": 1,
+                "file_id": 69337086,
+                "filename": "lanl_a_2733498_sm9555.docx",
+                "computed_md5": "c01e2160bb3a9b6dfad475cf6022424d",
+                "size_bytes": 686507,
+                "resource_doi": "10.1080/00032719.2026.2733498",
+                "supplement_doi": "10.6084/m9.figshare.33994278.v1",
+                "metadata_url": "https://api.figshare.com/v2/articles/33994278",
+                "metadata_sha256": "c708fba41d660fea0a1fc71a8c32ef5454ab58c605b3e9f5c21be3cf14d803de",
+                "publisher": "Taylor_Francis"
+              }
+            }
+          }
+        ],
+        "evidence": [
+          {
+            "url": "https://api.figshare.com/v2/articles/search",
+            "sha256": "86e961e2f2ef1726121a25463c6df10109567d780af5bf8d7fb0da1e35a453d0",
+            "record_ids": [
+              33994278
+            ]
+          },
+          {
+            "url": "https://api.figshare.com/v2/articles/33994278",
+            "sha256": "c708fba41d660fea0a1fc71a8c32ef5454ab58c605b3e9f5c21be3cf14d803de",
+            "version": 1,
+            "declared_file_count": 1,
+            "parent_doi": "10.1080/00032719.2026.2733498"
+          }
+        ],
+        "errors": [],
+        "complete_article_gold": false,
+        "label_author": "assistant_independent_reference_capture"
+      },
+      "reference_counts": {
+        "si_files": 1,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 1
+      }
+    },
+    {
+      "id": "plos-01",
+      "publisher": "PLOS",
+      "doi": "10.1371/journal.pone.0315974",
+      "title": "Electrochemically reduced graphene oxide integrated with carboxylated-8-carboxamidoquinoline: A platform for highly sensitive voltammetric detection of Zn(II) ion by screen-printed carbon electrode",
+      "article_url": "https://journals.plos.org/plosone/article?id=10.1371/journal.pone.0315974",
+      "page_family": "supporting_information_numbered_query_links",
+      "reference": {
+        "status": "KNOWN_POSITIVE",
+        "scope": "OBSERVED_OFFICIAL_PAGE_LINKS",
+        "files": [
+          {
+            "id": "ref_93ba87cbe0b894f0c5dc",
+            "urls": [
+              "https://journals.plos.org/plosone/article/file?type=supplementary&id=10.1371/journal.pone.0315974.s001"
+            ],
+            "label": "S1 Appendix. Supporting information",
+            "role": "SUPPLEMENT",
+            "size_bytes": null,
+            "md5": null,
+            "attachment": null
+          }
+        ],
+        "evidence": [
+          {
+            "url": "https://journals.plos.org/plosone/article?id=10.1371/journal.pone.0315974",
+            "sha256": "aff189b25d0a7105c05da2116a96b63570961c0447ef1ef6a4b5a7f4e5dd2fa7",
+            "parent_doi": "10.1371/journal.pone.0315974",
+            "observed_links": 481
+          }
+        ],
+        "errors": [],
+        "complete_article_gold": false,
+        "label_author": "assistant_independent_reference_capture"
+      },
+      "reference_counts": {
+        "si_files": 1,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 1
+      }
+    },
+    {
+      "id": "plos-02",
+      "publisher": "PLOS",
+      "doi": "10.1371/journal.pone.0320227",
+      "title": "A simple and low-cost electrode based on Nafion-stabilized silver nanoparticles supported on FTO for the electrochemical determination of Pb (II) and Cu (II)",
+      "article_url": "https://journals.plos.org/plosone/article?id=10.1371/journal.pone.0320227",
+      "page_family": "supporting_information_numbered_query_links",
+      "reference": {
+        "status": "KNOWN_POSITIVE",
+        "scope": "OBSERVED_OFFICIAL_PAGE_LINKS",
+        "files": [
+          {
+            "id": "ref_03b3f033a9127374af0d",
+            "urls": [
+              "https://journals.plos.org/plosone/article/file?type=supplementary&id=10.1371/journal.pone.0320227.s001"
+            ],
+            "label": "S1 Table. Supporting information",
+            "role": "SUPPLEMENT",
+            "size_bytes": null,
+            "md5": null,
+            "attachment": null
+          }
+        ],
+        "evidence": [
+          {
+            "url": "https://journals.plos.org/plosone/article?id=10.1371/journal.pone.0320227",
+            "sha256": "2cbaedbc4ed79f08f6ec06b68dc1f25f7bb7239a7444c32954b625af09ee9fa2",
+            "parent_doi": "10.1371/journal.pone.0320227",
+            "observed_links": 341
+          }
+        ],
+        "errors": [],
+        "complete_article_gold": false,
+        "label_author": "assistant_independent_reference_capture"
+      },
+      "reference_counts": {
+        "si_files": 1,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 1
+      }
+    },
+    {
+      "id": "mdpi-01",
+      "publisher": "MDPI",
+      "doi": "10.3390/s26144528",
+      "title": "Fabrication of Low-Cost and Customizable Planar Electrochemical Devices Using Multi-Material 3D Printing and Platinum Leaves",
+      "article_url": "https://www.mdpi.com/1424-8220/26/14/4528",
+      "page_family": "supplement_directory_s1",
+      "reference": {
+        "status": "KNOWN_POSITIVE",
+        "scope": "OBSERVED_OFFICIAL_PAGE_LINKS",
+        "files": [
+          {
+            "id": "ref_4e340b83b89990293a39",
+            "urls": [
+              "https://www.mdpi.com/1424-8220/26/14/4528/s1",
+              "https://www.mdpi.com/article/10.3390/s26144528/s1"
+            ],
+            "label": "sensors-26-04528-s001.zip",
+            "role": "SUPPLEMENT",
+            "size_bytes": null,
+            "md5": null,
+            "attachment": null,
+            "extension": ".zip"
+          }
+        ],
+        "evidence": [
+          {
+            "parent_doi": "10.3390/s26144528",
+            "official_directory": "https://www.mdpi.com/article/10.3390/s26144528/s1",
+            "download_filename": "sensors-26-04528-s001.zip",
+            "count_unit": "delivered_file_not_archive_members"
+          }
+        ],
+        "errors": [],
+        "complete_article_gold": false,
+        "label_author": "assistant_independent_rendered_listing"
+      },
+      "reference_counts": {
+        "si_files": 1,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 1
+      }
+    },
+    {
+      "id": "mdpi-02",
+      "publisher": "MDPI",
+      "doi": "10.3390/batteries11060205",
+      "title": "Synergistic Cationic-Anionic Regulation in Ni-Doped FeSe@C Anodes with Se Vacancies for High-Efficiency Sodium Storage",
+      "article_url": "https://www.mdpi.com/2313-0105/11/6/205",
+      "page_family": "supplement_directory_s1",
+      "reference": {
+        "status": "KNOWN_POSITIVE",
+        "scope": "OBSERVED_OFFICIAL_PAGE_LINKS",
+        "files": [
+          {
+            "id": "ref_3fd9a6c9f97dfd90158e",
+            "urls": [
+              "https://www.mdpi.com/2313-0105/11/6/205/s1",
+              "https://www.mdpi.com/article/10.3390/batteries11060205/s1"
+            ],
+            "label": "batteries-11-00205-s001.zip",
+            "role": "SUPPLEMENT",
+            "size_bytes": null,
+            "md5": null,
+            "attachment": null,
+            "extension": ".zip"
+          }
+        ],
+        "evidence": [
+          {
+            "parent_doi": "10.3390/batteries11060205",
+            "official_directory": "https://www.mdpi.com/article/10.3390/batteries11060205/s1",
+            "download_filename": "batteries-11-00205-s001.zip",
+            "count_unit": "delivered_file_not_archive_members"
+          }
+        ],
+        "errors": [],
+        "complete_article_gold": false,
+        "label_author": "assistant_independent_rendered_listing"
+      },
+      "reference_counts": {
+        "si_files": 1,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 1
+      }
+    }
+  ],
+  "reference_policy": {
+    "label_author": "assistant independent official-source review; not human or expert gold",
+    "count_unit": "delivered file; archive members and figures are not separate files",
+    "discovery_scope": "SI, source data, reporting summary; peer review excluded",
+    "completeness": "Observed official listings or exact publisher repository record versions, not whole-article exhaustive gold",
+    "newness_scope": "No DOI matches in pre-existing repository benchmarks, docs/validation, or tests",
+    "selection": "All 20 selected before evaluation; retain failed cases; no success-based replacement"
+  }
+}

@@ -535,7 +535,7 @@ def test_service_exposes_parent_gate_as_si_interaction_without_changing_main(tmp
     ) == before
 
 
-def test_source_page_candidates_exclude_extensionless_main_pdf_routes():
+def test_source_page_candidates_recover_article_instead_of_extensionless_main_pdf():
     assert supplements._source_page_candidates(
         {
             "access": {
@@ -548,7 +548,7 @@ def test_source_page_candidates_exclude_extensionless_main_pdf_routes():
             },
         },
         DOI,
-    ) == [RESOLVER]
+    ) == ["https://www.sciencedirect.com/science/article/pii/FILE", RESOLVER]
 
 
 def test_official_resolver_refresh_reuses_core_routes_and_final_doi_gate():

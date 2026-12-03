@@ -1,0 +1,1799 @@
+{
+  "dataset": "PAPER-SI-HOLDOUT-20-20261203",
+  "manifest_sha256": "2e67cd54ac71452ce4a566b1035d20084233c2843c45e7187079d32a536f5513",
+  "engine_revision": "b3f7c6d7461384cfe302697605546d6c2d10f8d91de7307f40f85489625bd9a6",
+  "production_modules": 237,
+  "planned_cases": 20,
+  "main_verified": 20,
+  "joint_listed_scope_pass": 18,
+  "strict_workflow_completed": 16,
+  "known_reference_targets": 36,
+  "si_reference_discovered": 35,
+  "coupled_reference_files_delivered": 34,
+  "diagnostic_only_reference_files_delivered": 0,
+  "warm_validated_reuse_cases": 7,
+  "warm_payload_unchanged_cases": 8,
+  "audit_failures": 0,
+  "cases": [
+    {
+      "id": "nature-01",
+      "doi": "10.1038/s41467-025-63181-z",
+      "publisher": "Springer_Nature",
+      "si_files": 3,
+      "source_data_files": 1,
+      "reporting_summary_files": 0,
+      "peer_review_files_excluded": 1,
+      "downloadable_files": 4,
+      "main_status": "VERIFIED",
+      "si_status": "COMPLETED",
+      "joint_listed_scope_pass": true,
+      "strict_workflow_complete": true,
+      "si_discovery_score": {
+        "matched_reference_ids": [
+          "ref_f48647763e0285595075",
+          "ref_fea00ca77d82dfcfb231",
+          "ref_e58ee0468d6ba1659659",
+          "ref_aac9d666dbf466f43b8a"
+        ],
+        "missing_reference_ids": [],
+        "extra_candidate_indices": [
+          3
+        ],
+        "known_reference_files": 4,
+        "matched_known_references": 4,
+        "known_reference_recall": 1.0,
+        "precision": null,
+        "extra_unadjudicated": 1,
+        "false_positives": null,
+        "reference_status": "KNOWN_POSITIVE",
+        "reference_scope": "OBSERVED_OFFICIAL_RENDERED_LISTING",
+        "not_article_completeness": true
+      },
+      "si_delivery_score": {
+        "matched_reference_ids": [
+          "ref_f48647763e0285595075",
+          "ref_fea00ca77d82dfcfb231",
+          "ref_e58ee0468d6ba1659659",
+          "ref_aac9d666dbf466f43b8a"
+        ],
+        "missing_reference_ids": [],
+        "extra_candidate_indices": [
+          3
+        ],
+        "known_reference_files": 4,
+        "matched_known_references": 4,
+        "known_reference_recall": 1.0,
+        "precision": null,
+        "extra_unadjudicated": 1,
+        "false_positives": null,
+        "reference_status": "KNOWN_POSITIVE",
+        "reference_scope": "OBSERVED_OFFICIAL_RENDERED_LISTING",
+        "not_article_completeness": true
+      },
+      "diagnostic_si_status": "NOT_REQUIRED",
+      "diagnostic_si_delivery_score": null,
+      "warm_main_status": "VERIFIED",
+      "warm_si_status": "COMPLETED",
+      "warm_reuse_valid": false,
+      "warm_listed_scope_pass": true,
+      "warm_payloads_unchanged": true,
+      "audit_errors": [],
+      "cold_active_seconds": 78.48360769997817,
+      "warm_active_seconds": 39.091413499903865,
+      "artifact_count": 6,
+      "expected_targets": 4,
+      "engine_main_status": "VERIFIED",
+      "main_reason": "正文已通过来源、文件内容与论文身份核验。",
+      "main_reason_code": "VERIFIED",
+      "si_failed_items": [],
+      "si_errors": []
+    },
+    {
+      "id": "nature-02",
+      "doi": "10.1038/s41467-025-63844-x",
+      "publisher": "Springer_Nature",
+      "si_files": 3,
+      "source_data_files": 1,
+      "reporting_summary_files": 0,
+      "peer_review_files_excluded": 1,
+      "downloadable_files": 4,
+      "main_status": "VERIFIED",
+      "si_status": "COMPLETED",
+      "joint_listed_scope_pass": true,
+      "strict_workflow_complete": true,
+      "si_discovery_score": {
+        "matched_reference_ids": [
+          "ref_6830329e74987660f22c",
+          "ref_0b13a25a00ba90589687",
+          "ref_cb71e76256857418f7e2",
+          "ref_eb86f954f5ef20d88753"
+        ],
+        "missing_reference_ids": [],
+        "extra_candidate_indices": [
+          3
+        ],
+        "known_reference_files": 4,
+        "matched_known_references": 4,
+        "known_reference_recall": 1.0,
+        "precision": null,
+        "extra_unadjudicated": 1,
+        "false_positives": null,
+        "reference_status": "KNOWN_POSITIVE",
+        "reference_scope": "OBSERVED_OFFICIAL_RENDERED_LISTING",
+        "not_article_completeness": true
+      },
+      "si_delivery_score": {
+        "matched_reference_ids": [
+          "ref_6830329e74987660f22c",
+          "ref_0b13a25a00ba90589687",
+          "ref_cb71e76256857418f7e2",
+          "ref_eb86f954f5ef20d88753"
+        ],
+        "missing_reference_ids": [],
+        "extra_candidate_indices": [
+          3
+        ],
+        "known_reference_files": 4,
+        "matched_known_references": 4,
+        "known_reference_recall": 1.0,
+        "precision": null,
+        "extra_unadjudicated": 1,
+        "false_positives": null,
+        "reference_status": "KNOWN_POSITIVE",
+        "reference_scope": "OBSERVED_OFFICIAL_RENDERED_LISTING",
+        "not_article_completeness": true
+      },
+      "diagnostic_si_status": "NOT_REQUIRED",
+      "diagnostic_si_delivery_score": null,
+      "warm_main_status": "VERIFIED",
+      "warm_si_status": "COMPLETED",
+      "warm_reuse_valid": true,
+      "warm_listed_scope_pass": true,
+      "warm_payloads_unchanged": true,
+      "audit_errors": [],
+      "cold_active_seconds": 71.70374040002935,
+      "warm_active_seconds": 16.89421639998909,
+      "artifact_count": 6,
+      "expected_targets": 4,
+      "engine_main_status": "VERIFIED",
+      "main_reason": "正文已通过来源、文件内容与论文身份核验。",
+      "main_reason_code": "VERIFIED",
+      "si_failed_items": [],
+      "si_errors": []
+    },
+    {
+      "id": "rsc-01",
+      "doi": "10.1039/d5sc04541j",
+      "publisher": "RSC",
+      "si_files": 1,
+      "source_data_files": 0,
+      "reporting_summary_files": 0,
+      "peer_review_files_excluded": 0,
+      "downloadable_files": 1,
+      "main_status": "VERIFIED",
+      "si_status": "COMPLETED",
+      "joint_listed_scope_pass": true,
+      "strict_workflow_complete": true,
+      "si_discovery_score": {
+        "matched_reference_ids": [
+          "ref_ffda29b5b8cce0488e9d"
+        ],
+        "missing_reference_ids": [],
+        "extra_candidate_indices": [],
+        "known_reference_files": 1,
+        "matched_known_references": 1,
+        "known_reference_recall": 1.0,
+        "precision": null,
+        "extra_unadjudicated": 0,
+        "false_positives": null,
+        "reference_status": "KNOWN_POSITIVE",
+        "reference_scope": "OBSERVED_OFFICIAL_RENDERED_LISTING",
+        "not_article_completeness": true
+      },
+      "si_delivery_score": {
+        "matched_reference_ids": [
+          "ref_ffda29b5b8cce0488e9d"
+        ],
+        "missing_reference_ids": [],
+        "extra_candidate_indices": [],
+        "known_reference_files": 1,
+        "matched_known_references": 1,
+        "known_reference_recall": 1.0,
+        "precision": null,
+        "extra_unadjudicated": 0,
+        "false_positives": null,
+        "reference_status": "KNOWN_POSITIVE",
+        "reference_scope": "OBSERVED_OFFICIAL_RENDERED_LISTING",
+        "not_article_completeness": true
+      },
+      "diagnostic_si_status": "NOT_REQUIRED",
+      "diagnostic_si_delivery_score": null,
+      "warm_main_status": "VERIFIED",
+      "warm_si_status": "COMPLETED",
+      "warm_reuse_valid": true,
+      "warm_listed_scope_pass": true,
+      "warm_payloads_unchanged": true,
+      "audit_errors": [],
+      "cold_active_seconds": 50.74723939993419,
+      "warm_active_seconds": 23.814389999955893,
+      "artifact_count": 2,
+      "expected_targets": 1,
+      "engine_main_status": "VERIFIED",
+      "main_reason": "正文已通过来源、文件内容与论文身份核验。",
+      "main_reason_code": "VERIFIED",
+      "si_failed_items": [],
+      "si_errors": []
+    },
+    {
+      "id": "rsc-02",
+      "doi": "10.1039/d4sc01841a",
+      "publisher": "RSC",
+      "si_files": 1,
+      "source_data_files": 0,
+      "reporting_summary_files": 0,
+      "peer_review_files_excluded": 0,
+      "downloadable_files": 1,
+      "main_status": "VERIFIED",
+      "si_status": "COMPLETED",
+      "joint_listed_scope_pass": true,
+      "strict_workflow_complete": true,
+      "si_discovery_score": {
+        "matched_reference_ids": [
+          "ref_c4afdc34869d5c07ee3f"
+        ],
+        "missing_reference_ids": [],
+        "extra_candidate_indices": [],
+        "known_reference_files": 1,
+        "matched_known_references": 1,
+        "known_reference_recall": 1.0,
+        "precision": null,
+        "extra_unadjudicated": 0,
+        "false_positives": null,
+        "reference_status": "KNOWN_POSITIVE",
+        "reference_scope": "OBSERVED_OFFICIAL_RENDERED_LISTING",
+        "not_article_completeness": true
+      },
+      "si_delivery_score": {
+        "matched_reference_ids": [
+          "ref_c4afdc34869d5c07ee3f"
+        ],
+        "missing_reference_ids": [],
+        "extra_candidate_indices": [],
+        "known_reference_files": 1,
+        "matched_known_references": 1,
+        "known_reference_recall": 1.0,
+        "precision": null,
+        "extra_unadjudicated": 0,
+        "false_positives": null,
+        "reference_status": "KNOWN_POSITIVE",
+        "reference_scope": "OBSERVED_OFFICIAL_RENDERED_LISTING",
+        "not_article_completeness": true
+      },
+      "diagnostic_si_status": "NOT_REQUIRED",
+      "diagnostic_si_delivery_score": null,
+      "warm_main_status": "VERIFIED",
+      "warm_si_status": "COMPLETED",
+      "warm_reuse_valid": true,
+      "warm_listed_scope_pass": true,
+      "warm_payloads_unchanged": true,
+      "audit_errors": [],
+      "cold_active_seconds": 29.00831309997011,
+      "warm_active_seconds": 31.135504900012165,
+      "artifact_count": 2,
+      "expected_targets": 1,
+      "engine_main_status": "VERIFIED",
+      "main_reason": "正文已通过来源、文件内容与论文身份核验。",
+      "main_reason_code": "VERIFIED",
+      "si_failed_items": [],
+      "si_errors": []
+    },
+    {
+      "id": "acs-01",
+      "doi": "10.1021/acsomega.4c11115",
+      "publisher": "ACS",
+      "si_files": 1,
+      "source_data_files": 0,
+      "reporting_summary_files": 0,
+      "peer_review_files_excluded": 0,
+      "downloadable_files": 1,
+      "main_status": "VERIFIED",
+      "si_status": "COMPLETED",
+      "joint_listed_scope_pass": true,
+      "strict_workflow_complete": true,
+      "si_discovery_score": {
+        "matched_reference_ids": [
+          "ref_0e93d5e3fb9e61eb785a"
+        ],
+        "missing_reference_ids": [],
+        "extra_candidate_indices": [],
+        "known_reference_files": 1,
+        "matched_known_references": 1,
+        "known_reference_recall": 1.0,
+        "precision": null,
+        "extra_unadjudicated": 0,
+        "false_positives": null,
+        "reference_status": "KNOWN_POSITIVE",
+        "reference_scope": "OFFICIAL_RECORD_VERSIONS",
+        "not_article_completeness": true
+      },
+      "si_delivery_score": {
+        "matched_reference_ids": [
+          "ref_0e93d5e3fb9e61eb785a"
+        ],
+        "missing_reference_ids": [],
+        "extra_candidate_indices": [],
+        "known_reference_files": 1,
+        "matched_known_references": 1,
+        "known_reference_recall": 1.0,
+        "precision": null,
+        "extra_unadjudicated": 0,
+        "false_positives": null,
+        "reference_status": "KNOWN_POSITIVE",
+        "reference_scope": "OFFICIAL_RECORD_VERSIONS",
+        "not_article_completeness": true
+      },
+      "diagnostic_si_status": "NOT_REQUIRED",
+      "diagnostic_si_delivery_score": null,
+      "warm_main_status": "VERIFIED",
+      "warm_si_status": "COMPLETED",
+      "warm_reuse_valid": false,
+      "warm_listed_scope_pass": true,
+      "warm_payloads_unchanged": false,
+      "audit_errors": [],
+      "cold_active_seconds": 46.91328049998265,
+      "warm_active_seconds": 40.23063100001309,
+      "artifact_count": 3,
+      "expected_targets": 1,
+      "engine_main_status": "VERIFIED",
+      "main_reason": "正文已通过来源、文件内容与论文身份核验。",
+      "main_reason_code": "VERIFIED",
+      "si_failed_items": [],
+      "si_errors": []
+    },
+    {
+      "id": "acs-02",
+      "doi": "10.1021/acsomega.4c05968",
+      "publisher": "ACS",
+      "si_files": 1,
+      "source_data_files": 0,
+      "reporting_summary_files": 0,
+      "peer_review_files_excluded": 0,
+      "downloadable_files": 1,
+      "main_status": "VERIFIED",
+      "si_status": "COMPLETED",
+      "joint_listed_scope_pass": true,
+      "strict_workflow_complete": true,
+      "si_discovery_score": {
+        "matched_reference_ids": [
+          "ref_a005d99a9fc2c9a9598f"
+        ],
+        "missing_reference_ids": [],
+        "extra_candidate_indices": [],
+        "known_reference_files": 1,
+        "matched_known_references": 1,
+        "known_reference_recall": 1.0,
+        "precision": null,
+        "extra_unadjudicated": 0,
+        "false_positives": null,
+        "reference_status": "KNOWN_POSITIVE",
+        "reference_scope": "OFFICIAL_RECORD_VERSIONS",
+        "not_article_completeness": true
+      },
+      "si_delivery_score": {
+        "matched_reference_ids": [
+          "ref_a005d99a9fc2c9a9598f"
+        ],
+        "missing_reference_ids": [],
+        "extra_candidate_indices": [],
+        "known_reference_files": 1,
+        "matched_known_references": 1,
+        "known_reference_recall": 1.0,
+        "precision": null,
+        "extra_unadjudicated": 0,
+        "false_positives": null,
+        "reference_status": "KNOWN_POSITIVE",
+        "reference_scope": "OFFICIAL_RECORD_VERSIONS",
+        "not_article_completeness": true
+      },
+      "diagnostic_si_status": "NOT_REQUIRED",
+      "diagnostic_si_delivery_score": null,
+      "warm_main_status": "VERIFIED",
+      "warm_si_status": "COMPLETED",
+      "warm_reuse_valid": false,
+      "warm_listed_scope_pass": true,
+      "warm_payloads_unchanged": false,
+      "audit_errors": [],
+      "cold_active_seconds": 43.413323599961586,
+      "warm_active_seconds": 39.608047900139354,
+      "artifact_count": 3,
+      "expected_targets": 1,
+      "engine_main_status": "VERIFIED",
+      "main_reason": "正文已通过来源、文件内容与论文身份核验。",
+      "main_reason_code": "VERIFIED",
+      "si_failed_items": [],
+      "si_errors": []
+    },
+    {
+      "id": "aip-01",
+      "doi": "10.1063/5.0345451",
+      "publisher": "AIP",
+      "si_files": 1,
+      "source_data_files": 0,
+      "reporting_summary_files": 0,
+      "peer_review_files_excluded": 0,
+      "downloadable_files": 1,
+      "main_status": "VERIFIED",
+      "si_status": "COMPLETED",
+      "joint_listed_scope_pass": true,
+      "strict_workflow_complete": true,
+      "si_discovery_score": {
+        "matched_reference_ids": [
+          "ref_64b38c7980b763be08c8"
+        ],
+        "missing_reference_ids": [],
+        "extra_candidate_indices": [],
+        "known_reference_files": 1,
+        "matched_known_references": 1,
+        "known_reference_recall": 1.0,
+        "precision": null,
+        "extra_unadjudicated": 0,
+        "false_positives": null,
+        "reference_status": "KNOWN_POSITIVE",
+        "reference_scope": "OFFICIAL_RECORD_VERSIONS",
+        "not_article_completeness": true
+      },
+      "si_delivery_score": {
+        "matched_reference_ids": [
+          "ref_64b38c7980b763be08c8"
+        ],
+        "missing_reference_ids": [],
+        "extra_candidate_indices": [],
+        "known_reference_files": 1,
+        "matched_known_references": 1,
+        "known_reference_recall": 1.0,
+        "precision": null,
+        "extra_unadjudicated": 0,
+        "false_positives": null,
+        "reference_status": "KNOWN_POSITIVE",
+        "reference_scope": "OFFICIAL_RECORD_VERSIONS",
+        "not_article_completeness": true
+      },
+      "diagnostic_si_status": "NOT_REQUIRED",
+      "diagnostic_si_delivery_score": null,
+      "warm_main_status": "VERIFIED",
+      "warm_si_status": "COMPLETED",
+      "warm_reuse_valid": false,
+      "warm_listed_scope_pass": true,
+      "warm_payloads_unchanged": false,
+      "audit_errors": [],
+      "cold_active_seconds": 49.155886200023815,
+      "warm_active_seconds": 53.2530213999562,
+      "artifact_count": 3,
+      "expected_targets": 1,
+      "engine_main_status": "VERIFIED",
+      "main_reason": "正文已通过来源、文件内容与论文身份核验。",
+      "main_reason_code": "VERIFIED",
+      "si_failed_items": [],
+      "si_errors": []
+    },
+    {
+      "id": "aip-02",
+      "doi": "10.1063/5.0335085",
+      "publisher": "AIP",
+      "si_files": 1,
+      "source_data_files": 0,
+      "reporting_summary_files": 0,
+      "peer_review_files_excluded": 0,
+      "downloadable_files": 1,
+      "main_status": "VERIFIED",
+      "si_status": "COMPLETED",
+      "joint_listed_scope_pass": true,
+      "strict_workflow_complete": true,
+      "si_discovery_score": {
+        "matched_reference_ids": [
+          "ref_9a0cb64ef8235a143312"
+        ],
+        "missing_reference_ids": [],
+        "extra_candidate_indices": [],
+        "known_reference_files": 1,
+        "matched_known_references": 1,
+        "known_reference_recall": 1.0,
+        "precision": null,
+        "extra_unadjudicated": 0,
+        "false_positives": null,
+        "reference_status": "KNOWN_POSITIVE",
+        "reference_scope": "OFFICIAL_RECORD_VERSIONS",
+        "not_article_completeness": true
+      },
+      "si_delivery_score": {
+        "matched_reference_ids": [
+          "ref_9a0cb64ef8235a143312"
+        ],
+        "missing_reference_ids": [],
+        "extra_candidate_indices": [],
+        "known_reference_files": 1,
+        "matched_known_references": 1,
+        "known_reference_recall": 1.0,
+        "precision": null,
+        "extra_unadjudicated": 0,
+        "false_positives": null,
+        "reference_status": "KNOWN_POSITIVE",
+        "reference_scope": "OFFICIAL_RECORD_VERSIONS",
+        "not_article_completeness": true
+      },
+      "diagnostic_si_status": "NOT_REQUIRED",
+      "diagnostic_si_delivery_score": null,
+      "warm_main_status": "VERIFIED",
+      "warm_si_status": "COMPLETED",
+      "warm_reuse_valid": false,
+      "warm_listed_scope_pass": true,
+      "warm_payloads_unchanged": false,
+      "audit_errors": [],
+      "cold_active_seconds": 32.84509810002055,
+      "warm_active_seconds": 28.46820130001288,
+      "artifact_count": 3,
+      "expected_targets": 1,
+      "engine_main_status": "VERIFIED",
+      "main_reason": "正文已通过来源、文件内容与论文身份核验。",
+      "main_reason_code": "VERIFIED",
+      "si_failed_items": [],
+      "si_errors": []
+    },
+    {
+      "id": "wiley-01",
+      "doi": "10.1002/cey2.608",
+      "publisher": "Wiley",
+      "si_files": 1,
+      "source_data_files": 0,
+      "reporting_summary_files": 0,
+      "peer_review_files_excluded": 0,
+      "downloadable_files": 1,
+      "main_status": "VERIFIED",
+      "si_status": "COMPLETED",
+      "joint_listed_scope_pass": true,
+      "strict_workflow_complete": true,
+      "si_discovery_score": {
+        "matched_reference_ids": [
+          "ref_1093cbadcf25a9e51bb5"
+        ],
+        "missing_reference_ids": [],
+        "extra_candidate_indices": [],
+        "known_reference_files": 1,
+        "matched_known_references": 1,
+        "known_reference_recall": 1.0,
+        "precision": null,
+        "extra_unadjudicated": 0,
+        "false_positives": null,
+        "reference_status": "KNOWN_POSITIVE",
+        "reference_scope": "OBSERVED_OFFICIAL_RENDERED_LISTING",
+        "not_article_completeness": true
+      },
+      "si_delivery_score": {
+        "matched_reference_ids": [
+          "ref_1093cbadcf25a9e51bb5"
+        ],
+        "missing_reference_ids": [],
+        "extra_candidate_indices": [],
+        "known_reference_files": 1,
+        "matched_known_references": 1,
+        "known_reference_recall": 1.0,
+        "precision": null,
+        "extra_unadjudicated": 0,
+        "false_positives": null,
+        "reference_status": "KNOWN_POSITIVE",
+        "reference_scope": "OBSERVED_OFFICIAL_RENDERED_LISTING",
+        "not_article_completeness": true
+      },
+      "diagnostic_si_status": "NOT_REQUIRED",
+      "diagnostic_si_delivery_score": null,
+      "warm_main_status": "VERIFIED",
+      "warm_si_status": "COMPLETED",
+      "warm_reuse_valid": false,
+      "warm_listed_scope_pass": true,
+      "warm_payloads_unchanged": false,
+      "audit_errors": [],
+      "cold_active_seconds": 39.543287799926475,
+      "warm_active_seconds": 33.208326900028624,
+      "artifact_count": 3,
+      "expected_targets": 1,
+      "engine_main_status": "VERIFIED",
+      "main_reason": "正文已通过来源、文件内容与论文身份核验。",
+      "main_reason_code": "VERIFIED",
+      "si_failed_items": [],
+      "si_errors": []
+    },
+    {
+      "id": "wiley-02",
+      "doi": "10.1002/adsu.202300475",
+      "publisher": "Wiley",
+      "si_files": 1,
+      "source_data_files": 0,
+      "reporting_summary_files": 0,
+      "peer_review_files_excluded": 0,
+      "downloadable_files": 1,
+      "main_status": "VERIFIED",
+      "si_status": "COMPLETED",
+      "joint_listed_scope_pass": true,
+      "strict_workflow_complete": true,
+      "si_discovery_score": {
+        "matched_reference_ids": [
+          "ref_e8e5a6f67724915df281"
+        ],
+        "missing_reference_ids": [],
+        "extra_candidate_indices": [],
+        "known_reference_files": 1,
+        "matched_known_references": 1,
+        "known_reference_recall": 1.0,
+        "precision": null,
+        "extra_unadjudicated": 0,
+        "false_positives": null,
+        "reference_status": "KNOWN_POSITIVE",
+        "reference_scope": "OBSERVED_OFFICIAL_RENDERED_LISTING",
+        "not_article_completeness": true
+      },
+      "si_delivery_score": {
+        "matched_reference_ids": [
+          "ref_e8e5a6f67724915df281"
+        ],
+        "missing_reference_ids": [],
+        "extra_candidate_indices": [],
+        "known_reference_files": 1,
+        "matched_known_references": 1,
+        "known_reference_recall": 1.0,
+        "precision": null,
+        "extra_unadjudicated": 0,
+        "false_positives": null,
+        "reference_status": "KNOWN_POSITIVE",
+        "reference_scope": "OBSERVED_OFFICIAL_RENDERED_LISTING",
+        "not_article_completeness": true
+      },
+      "diagnostic_si_status": "NOT_REQUIRED",
+      "diagnostic_si_delivery_score": null,
+      "warm_main_status": "VERIFIED",
+      "warm_si_status": "COMPLETED",
+      "warm_reuse_valid": false,
+      "warm_listed_scope_pass": true,
+      "warm_payloads_unchanged": false,
+      "audit_errors": [],
+      "cold_active_seconds": 34.27112290007062,
+      "warm_active_seconds": 24.375909499940462,
+      "artifact_count": 3,
+      "expected_targets": 1,
+      "engine_main_status": "VERIFIED",
+      "main_reason": "正文已通过来源、文件内容与论文身份核验。",
+      "main_reason_code": "VERIFIED",
+      "si_failed_items": [],
+      "si_errors": []
+    },
+    {
+      "id": "elsevier-01",
+      "doi": "10.1016/j.electacta.2024.144193",
+      "publisher": "Elsevier",
+      "si_files": 1,
+      "source_data_files": 0,
+      "reporting_summary_files": 0,
+      "peer_review_files_excluded": 0,
+      "downloadable_files": 1,
+      "main_status": "VERIFIED",
+      "si_status": "COMPLETED",
+      "joint_listed_scope_pass": true,
+      "strict_workflow_complete": true,
+      "si_discovery_score": {
+        "matched_reference_ids": [
+          "ref_f9a2b1aa4ac9ed8e5db9"
+        ],
+        "missing_reference_ids": [],
+        "extra_candidate_indices": [],
+        "known_reference_files": 1,
+        "matched_known_references": 1,
+        "known_reference_recall": 1.0,
+        "precision": null,
+        "extra_unadjudicated": 0,
+        "false_positives": null,
+        "reference_status": "KNOWN_POSITIVE",
+        "reference_scope": "OBSERVED_OFFICIAL_RENDERED_LISTING",
+        "not_article_completeness": true
+      },
+      "si_delivery_score": {
+        "matched_reference_ids": [
+          "ref_f9a2b1aa4ac9ed8e5db9"
+        ],
+        "missing_reference_ids": [],
+        "extra_candidate_indices": [],
+        "known_reference_files": 1,
+        "matched_known_references": 1,
+        "known_reference_recall": 1.0,
+        "precision": null,
+        "extra_unadjudicated": 0,
+        "false_positives": null,
+        "reference_status": "KNOWN_POSITIVE",
+        "reference_scope": "OBSERVED_OFFICIAL_RENDERED_LISTING",
+        "not_article_completeness": true
+      },
+      "diagnostic_si_status": "NOT_REQUIRED",
+      "diagnostic_si_delivery_score": null,
+      "warm_main_status": "VERIFIED",
+      "warm_si_status": "COMPLETED",
+      "warm_reuse_valid": false,
+      "warm_listed_scope_pass": true,
+      "warm_payloads_unchanged": false,
+      "audit_errors": [],
+      "cold_active_seconds": 55.97362639999483,
+      "warm_active_seconds": 43.55678019998595,
+      "artifact_count": 3,
+      "expected_targets": 1,
+      "engine_main_status": "VERIFIED",
+      "main_reason": "正文已通过来源、文件内容与论文身份核验。",
+      "main_reason_code": "VERIFIED",
+      "si_failed_items": [],
+      "si_errors": []
+    },
+    {
+      "id": "elsevier-02",
+      "doi": "10.1016/j.bios.2024.116124",
+      "publisher": "Elsevier",
+      "si_files": 2,
+      "source_data_files": 0,
+      "reporting_summary_files": 0,
+      "peer_review_files_excluded": 0,
+      "downloadable_files": 2,
+      "main_status": "VERIFIED",
+      "si_status": "PARTIAL",
+      "joint_listed_scope_pass": false,
+      "strict_workflow_complete": false,
+      "si_discovery_score": {
+        "matched_reference_ids": [
+          "ref_1ea76122f5e6ccd71698",
+          "ref_1be001e982ee8249d5b6"
+        ],
+        "missing_reference_ids": [],
+        "extra_candidate_indices": [],
+        "known_reference_files": 2,
+        "matched_known_references": 2,
+        "known_reference_recall": 1.0,
+        "precision": null,
+        "extra_unadjudicated": 0,
+        "false_positives": null,
+        "reference_status": "KNOWN_POSITIVE",
+        "reference_scope": "OBSERVED_OFFICIAL_RENDERED_LISTING",
+        "not_article_completeness": true
+      },
+      "si_delivery_score": {
+        "matched_reference_ids": [
+          "ref_1ea76122f5e6ccd71698"
+        ],
+        "missing_reference_ids": [
+          "ref_1be001e982ee8249d5b6"
+        ],
+        "extra_candidate_indices": [],
+        "known_reference_files": 2,
+        "matched_known_references": 1,
+        "known_reference_recall": 0.5,
+        "precision": null,
+        "extra_unadjudicated": 0,
+        "false_positives": null,
+        "reference_status": "KNOWN_POSITIVE",
+        "reference_scope": "OBSERVED_OFFICIAL_RENDERED_LISTING",
+        "not_article_completeness": true
+      },
+      "diagnostic_si_status": "NOT_REQUIRED",
+      "diagnostic_si_delivery_score": null,
+      "warm_main_status": "VERIFIED",
+      "warm_si_status": "PARTIAL",
+      "warm_reuse_valid": false,
+      "warm_listed_scope_pass": false,
+      "warm_payloads_unchanged": false,
+      "audit_errors": [],
+      "cold_active_seconds": 76.14697090000845,
+      "warm_active_seconds": 70.94065619993489,
+      "artifact_count": 3,
+      "expected_targets": 2,
+      "engine_main_status": "VERIFIED",
+      "main_reason": "正文已通过来源、文件内容与论文身份核验。",
+      "main_reason_code": "VERIFIED",
+      "si_failed_items": [
+        {
+          "status": "FAILED",
+          "role": "SUPPLEMENT",
+          "source_url": "https://ars.els-cdn.com/content/image/1-s2.0-S0956566324001295-mmc2.mp4",
+          "error": "browser_attachment_delivery_not_completed",
+          "error_type": "SupplementBrowserError",
+          "reason": null,
+          "diagnostics": [
+            {
+              "status": "HTTP_DELIVERY_FAILED",
+              "error": "AcquisitionUnsafeUrlError"
+            },
+            {
+              "status": "NATIVE_ATTACHMENT_RESPONSE",
+              "http_status": 200,
+              "content_type": "video/mp4",
+              "content_length": "1888417",
+              "url": "https://ars.els-cdn.com/content/image/1-s2.0-S0956566324001295-mmc2.mp4"
+            },
+            {
+              "status": "NATIVE_ATTACHMENT_NAVIGATION",
+              "http_status": 200,
+              "error_type": null,
+              "error_code": null
+            },
+            {
+              "status": "NATIVE_ATTACHMENT_PAGE",
+              "challenge": "NONE",
+              "content_type": "video/mp4",
+              "title": "",
+              "url": "https://ars.els-cdn.com/content/image/1-s2.0-S0956566324001295-mmc2.mp4",
+              "page_retained": false
+            },
+            {
+              "status": "NATIVE_ATTACHMENT_RESPONSE",
+              "http_status": 206,
+              "content_type": "video/mp4",
+              "content_length": "1888417",
+              "url": "https://ars.els-cdn.com/content/image/1-s2.0-S0956566324001295-mmc2.mp4"
+            },
+            {
+              "status": "NATIVE_ATTACHMENT_RESPONSE",
+              "http_status": 206,
+              "content_type": "video/mp4",
+              "content_length": "53409",
+              "url": "https://ars.els-cdn.com/content/image/1-s2.0-S0956566324001295-mmc2.mp4"
+            },
+            {
+              "status": "NATIVE_ATTACHMENT_RESPONSE",
+              "http_status": 206,
+              "content_type": "video/mp4",
+              "content_length": "1822881",
+              "url": "https://ars.els-cdn.com/content/image/1-s2.0-S0956566324001295-mmc2.mp4"
+            },
+            {
+              "status": "BROWSER_NATIVE_INCOMPLETE",
+              "owned_downloads": 0,
+              "completed_downloads": 0,
+              "cancelled_downloads": 0,
+              "reason": "NO_OWNED_DOWNLOAD_STARTED",
+              "elapsed_seconds": 30.070940000005066,
+              "received_bytes": 0,
+              "idle_seconds": 30.0709447999252
+            }
+          ]
+        }
+      ],
+      "si_errors": []
+    },
+    {
+      "id": "royal-01",
+      "doi": "10.1098/rsos.240601",
+      "publisher": "Royal_Society",
+      "si_files": 2,
+      "source_data_files": 0,
+      "reporting_summary_files": 0,
+      "peer_review_files_excluded": 0,
+      "downloadable_files": 2,
+      "main_status": "VERIFIED",
+      "si_status": "PARTIAL",
+      "joint_listed_scope_pass": true,
+      "strict_workflow_complete": false,
+      "si_discovery_score": {
+        "matched_reference_ids": [
+          "ref_c70bdfaa2c33838b3565",
+          "ref_f6a0fd16b5641d5f2def"
+        ],
+        "missing_reference_ids": [],
+        "extra_candidate_indices": [
+          2
+        ],
+        "known_reference_files": 2,
+        "matched_known_references": 2,
+        "known_reference_recall": 1.0,
+        "precision": null,
+        "extra_unadjudicated": 1,
+        "false_positives": null,
+        "reference_status": "KNOWN_POSITIVE",
+        "reference_scope": "OFFICIAL_RECORD_VERSIONS",
+        "not_article_completeness": true
+      },
+      "si_delivery_score": {
+        "matched_reference_ids": [
+          "ref_c70bdfaa2c33838b3565",
+          "ref_f6a0fd16b5641d5f2def"
+        ],
+        "missing_reference_ids": [],
+        "extra_candidate_indices": [],
+        "known_reference_files": 2,
+        "matched_known_references": 2,
+        "known_reference_recall": 1.0,
+        "precision": null,
+        "extra_unadjudicated": 0,
+        "false_positives": null,
+        "reference_status": "KNOWN_POSITIVE",
+        "reference_scope": "OFFICIAL_RECORD_VERSIONS",
+        "not_article_completeness": true
+      },
+      "diagnostic_si_status": "NOT_REQUIRED",
+      "diagnostic_si_delivery_score": null,
+      "warm_main_status": "VERIFIED",
+      "warm_si_status": "PARTIAL",
+      "warm_reuse_valid": false,
+      "warm_listed_scope_pass": true,
+      "warm_payloads_unchanged": false,
+      "audit_errors": [],
+      "cold_active_seconds": 59.64740670006722,
+      "warm_active_seconds": 70.2107415999053,
+      "artifact_count": 4,
+      "expected_targets": 2,
+      "engine_main_status": "VERIFIED",
+      "main_reason": "正文已通过来源、文件内容与论文身份核验。",
+      "main_reason_code": "VERIFIED",
+      "si_failed_items": [
+        {
+          "status": "FAILED",
+          "role": "SUPPLEMENT",
+          "source_url": "https://royalsocietypublishing.org/rsos/article-supplement/66492/zip/rsos.240601/",
+          "error": "attachment_archive_contains_only_external_references",
+          "error_type": "ValueError",
+          "reason": null,
+          "diagnostics": [
+            {
+              "status": "HTTP_DELIVERY_FAILED",
+              "error": "AcquisitionUnsafeUrlError"
+            },
+            {
+              "status": "NATIVE_ATTACHMENT_RESPONSE",
+              "http_status": 200,
+              "content_type": "application/x-zip-compressed",
+              "content_length": "229",
+              "url": "https://royalsocietypublishing.org/rsos/article-supplement/66492/zip/rsos.240601/"
+            },
+            {
+              "status": "NATIVE_ATTACHMENT_NAVIGATION",
+              "http_status": null,
+              "error_type": "Error",
+              "error_code": null
+            },
+            {
+              "status": "NATIVE_ATTACHMENT_PAGE",
+              "challenge": "NONE",
+              "content_type": "text/html",
+              "title": "",
+              "url": "about:blank",
+              "page_retained": false
+            },
+            {
+              "status": "BROWSER_NATIVE_FILE_RESPONSE",
+              "reason": "BODY_UNAVAILABLE",
+              "error_type": "Error"
+            },
+            {
+              "status": "BROWSER_NATIVE_COMPLETED",
+              "received_bytes": 229,
+              "owned_downloads": 1
+            }
+          ]
+        }
+      ],
+      "si_errors": []
+    },
+    {
+      "id": "royal-02",
+      "doi": "10.1098/rsos.240274",
+      "publisher": "Royal_Society",
+      "si_files": 3,
+      "source_data_files": 0,
+      "reporting_summary_files": 0,
+      "peer_review_files_excluded": 0,
+      "downloadable_files": 3,
+      "main_status": "VERIFIED",
+      "si_status": "COMPLETED",
+      "joint_listed_scope_pass": true,
+      "strict_workflow_complete": true,
+      "si_discovery_score": {
+        "matched_reference_ids": [
+          "ref_c811f21eeba710dd9d3c",
+          "ref_9aec6e1727404a735fcb",
+          "ref_44f778359314a5e810de"
+        ],
+        "missing_reference_ids": [],
+        "extra_candidate_indices": [],
+        "known_reference_files": 3,
+        "matched_known_references": 3,
+        "known_reference_recall": 1.0,
+        "precision": null,
+        "extra_unadjudicated": 0,
+        "false_positives": null,
+        "reference_status": "KNOWN_POSITIVE",
+        "reference_scope": "OFFICIAL_RECORD_VERSIONS",
+        "not_article_completeness": true
+      },
+      "si_delivery_score": {
+        "matched_reference_ids": [
+          "ref_c811f21eeba710dd9d3c",
+          "ref_9aec6e1727404a735fcb",
+          "ref_44f778359314a5e810de"
+        ],
+        "missing_reference_ids": [],
+        "extra_candidate_indices": [],
+        "known_reference_files": 3,
+        "matched_known_references": 3,
+        "known_reference_recall": 1.0,
+        "precision": null,
+        "extra_unadjudicated": 0,
+        "false_positives": null,
+        "reference_status": "KNOWN_POSITIVE",
+        "reference_scope": "OFFICIAL_RECORD_VERSIONS",
+        "not_article_completeness": true
+      },
+      "diagnostic_si_status": "NOT_REQUIRED",
+      "diagnostic_si_delivery_score": null,
+      "warm_main_status": "VERIFIED",
+      "warm_si_status": "COMPLETED",
+      "warm_reuse_valid": false,
+      "warm_listed_scope_pass": true,
+      "warm_payloads_unchanged": false,
+      "audit_errors": [],
+      "cold_active_seconds": 61.701982800033875,
+      "warm_active_seconds": 46.24684859998524,
+      "artifact_count": 5,
+      "expected_targets": 3,
+      "engine_main_status": "VERIFIED",
+      "main_reason": "正文已通过来源、文件内容与论文身份核验。",
+      "main_reason_code": "VERIFIED",
+      "si_failed_items": [],
+      "si_errors": []
+    },
+    {
+      "id": "tandf-01",
+      "doi": "10.1080/14686996.2024.2327274",
+      "publisher": "Taylor_Francis",
+      "si_files": 1,
+      "source_data_files": 0,
+      "reporting_summary_files": 0,
+      "peer_review_files_excluded": 0,
+      "downloadable_files": 1,
+      "main_status": "VERIFIED",
+      "si_status": "COMPLETED",
+      "joint_listed_scope_pass": true,
+      "strict_workflow_complete": true,
+      "si_discovery_score": {
+        "matched_reference_ids": [
+          "ref_3e3d14f09246bd970ced"
+        ],
+        "missing_reference_ids": [],
+        "extra_candidate_indices": [
+          1,
+          2
+        ],
+        "known_reference_files": 1,
+        "matched_known_references": 1,
+        "known_reference_recall": 1.0,
+        "precision": null,
+        "extra_unadjudicated": 2,
+        "false_positives": null,
+        "reference_status": "KNOWN_POSITIVE",
+        "reference_scope": "OFFICIAL_RECORD_VERSIONS",
+        "not_article_completeness": true
+      },
+      "si_delivery_score": {
+        "matched_reference_ids": [
+          "ref_3e3d14f09246bd970ced"
+        ],
+        "missing_reference_ids": [],
+        "extra_candidate_indices": [],
+        "known_reference_files": 1,
+        "matched_known_references": 1,
+        "known_reference_recall": 1.0,
+        "precision": null,
+        "extra_unadjudicated": 0,
+        "false_positives": null,
+        "reference_status": "KNOWN_POSITIVE",
+        "reference_scope": "OFFICIAL_RECORD_VERSIONS",
+        "not_article_completeness": true
+      },
+      "diagnostic_si_status": "NOT_REQUIRED",
+      "diagnostic_si_delivery_score": null,
+      "warm_main_status": "VERIFIED",
+      "warm_si_status": "COMPLETED",
+      "warm_reuse_valid": true,
+      "warm_listed_scope_pass": true,
+      "warm_payloads_unchanged": true,
+      "audit_errors": [],
+      "cold_active_seconds": 102.07256130001042,
+      "warm_active_seconds": 70.3471079999581,
+      "artifact_count": 2,
+      "expected_targets": 1,
+      "engine_main_status": "VERIFIED",
+      "main_reason": "正文已通过来源、文件内容与论文身份核验。",
+      "main_reason_code": "VERIFIED",
+      "si_failed_items": [],
+      "si_errors": []
+    },
+    {
+      "id": "tandf-02",
+      "doi": "10.1080/14686996.2024.2309912",
+      "publisher": "Taylor_Francis",
+      "si_files": 1,
+      "source_data_files": 0,
+      "reporting_summary_files": 0,
+      "peer_review_files_excluded": 0,
+      "downloadable_files": 1,
+      "main_status": "VERIFIED",
+      "si_status": "PARTIAL",
+      "joint_listed_scope_pass": true,
+      "strict_workflow_complete": false,
+      "si_discovery_score": {
+        "matched_reference_ids": [
+          "ref_90df6b9602916dc08a2e"
+        ],
+        "missing_reference_ids": [],
+        "extra_candidate_indices": [
+          1,
+          2
+        ],
+        "known_reference_files": 1,
+        "matched_known_references": 1,
+        "known_reference_recall": 1.0,
+        "precision": null,
+        "extra_unadjudicated": 2,
+        "false_positives": null,
+        "reference_status": "KNOWN_POSITIVE",
+        "reference_scope": "OFFICIAL_RECORD_VERSIONS",
+        "not_article_completeness": true
+      },
+      "si_delivery_score": {
+        "matched_reference_ids": [
+          "ref_90df6b9602916dc08a2e"
+        ],
+        "missing_reference_ids": [],
+        "extra_candidate_indices": [],
+        "known_reference_files": 1,
+        "matched_known_references": 1,
+        "known_reference_recall": 1.0,
+        "precision": null,
+        "extra_unadjudicated": 0,
+        "false_positives": null,
+        "reference_status": "KNOWN_POSITIVE",
+        "reference_scope": "OFFICIAL_RECORD_VERSIONS",
+        "not_article_completeness": true
+      },
+      "diagnostic_si_status": "NOT_REQUIRED",
+      "diagnostic_si_delivery_score": null,
+      "warm_main_status": "VERIFIED",
+      "warm_si_status": "COMPLETED",
+      "warm_reuse_valid": false,
+      "warm_listed_scope_pass": true,
+      "warm_payloads_unchanged": false,
+      "audit_errors": [],
+      "cold_active_seconds": 130.35347299999557,
+      "warm_active_seconds": 56.73814070003573,
+      "artifact_count": 3,
+      "expected_targets": 1,
+      "engine_main_status": "VERIFIED",
+      "main_reason": "正文已通过来源、文件内容与论文身份核验。",
+      "main_reason_code": "VERIFIED",
+      "si_failed_items": [
+        {
+          "status": "INTERACTION_REQUIRED",
+          "role": "SUPPLEMENT",
+          "source_url": "https://www.tandfonline.com/action/downloadSupplement?doi=%5Bredacted%5D&file=%5Bredacted%5D",
+          "error": "attachment_interaction_required",
+          "error_type": "SupplementBrowserError",
+          "reason": null,
+          "diagnostics": [
+            {
+              "status": "HTTP_DELIVERY_FAILED",
+              "error": "AcquisitionUnsafeUrlError"
+            },
+            {
+              "status": "NATIVE_ATTACHMENT_RESPONSE",
+              "http_status": 200,
+              "content_type": "application/pdf;charset=UTF-8",
+              "content_length": "2808687",
+              "url": "https://www.tandfonline.com/action/downloadSupplement?doi=%5Bredacted%5D&file=%5Bredacted%5D"
+            },
+            {
+              "status": "NATIVE_ATTACHMENT_NAVIGATION",
+              "http_status": 200,
+              "error_type": null,
+              "error_code": null
+            },
+            {
+              "status": "NATIVE_ATTACHMENT_PAGE",
+              "challenge": "NONE",
+              "content_type": "application/pdf",
+              "title": "",
+              "url": "https://www.tandfonline.com/action/downloadSupplement?doi=%5Bredacted%5D&file=%5Bredacted%5D",
+              "page_retained": false
+            },
+            {
+              "status": "BROWSER_NATIVE_PDF_RESPONSE",
+              "reason": "VIEWER_PLACEHOLDER_OR_NON_PDF"
+            },
+            {
+              "status": "BROWSER_NATIVE_VIEWER_SAVE",
+              "reason": "OWNED_SAVE_CONTROL_NOT_CONFIRMED",
+              "owned_page_only": true
+            },
+            {
+              "status": "NATIVE_ATTACHMENT_RESPONSE",
+              "http_status": 200,
+              "content_type": "application/pdf;charset=UTF-8",
+              "content_length": "2808687",
+              "url": "https://www.tandfonline.com/action/downloadSupplement?doi=%5Bredacted%5D&file=%5Bredacted%5D"
+            },
+            {
+              "status": "BROWSER_NATIVE_VIEWER_FETCH",
+              "reason": "BODY_UNAVAILABLE",
+              "error_type": "TimeoutError"
+            },
+            {
+              "status": "BROWSER_PDF_VIEWER_MANUAL_SAVE_REQUIRED",
+              "stage": "si_attachment_file",
+              "page_retained": true,
+              "needs_manual_check": true,
+              "message": "附件已在独立 PDF 阅读页打开，但尚未取得可验证的保存文件。请在保留的附件页人工保存或完成验证后，继续或仅补取 SI。"
+            }
+          ]
+        }
+      ],
+      "si_errors": []
+    },
+    {
+      "id": "plos-01",
+      "doi": "10.1371/journal.pone.0293734",
+      "publisher": "PLOS",
+      "si_files": 1,
+      "source_data_files": 0,
+      "reporting_summary_files": 0,
+      "peer_review_files_excluded": 0,
+      "downloadable_files": 1,
+      "main_status": "VERIFIED",
+      "si_status": "COMPLETED",
+      "joint_listed_scope_pass": true,
+      "strict_workflow_complete": true,
+      "si_discovery_score": {
+        "matched_reference_ids": [
+          "ref_0138950a7aa31c2935c5"
+        ],
+        "missing_reference_ids": [],
+        "extra_candidate_indices": [],
+        "known_reference_files": 1,
+        "matched_known_references": 1,
+        "known_reference_recall": 1.0,
+        "precision": null,
+        "extra_unadjudicated": 0,
+        "false_positives": null,
+        "reference_status": "KNOWN_POSITIVE",
+        "reference_scope": "OBSERVED_OFFICIAL_RENDERED_LISTING",
+        "not_article_completeness": true
+      },
+      "si_delivery_score": {
+        "matched_reference_ids": [
+          "ref_0138950a7aa31c2935c5"
+        ],
+        "missing_reference_ids": [],
+        "extra_candidate_indices": [],
+        "known_reference_files": 1,
+        "matched_known_references": 1,
+        "known_reference_recall": 1.0,
+        "precision": null,
+        "extra_unadjudicated": 0,
+        "false_positives": null,
+        "reference_status": "KNOWN_POSITIVE",
+        "reference_scope": "OBSERVED_OFFICIAL_RENDERED_LISTING",
+        "not_article_completeness": true
+      },
+      "diagnostic_si_status": "NOT_REQUIRED",
+      "diagnostic_si_delivery_score": null,
+      "warm_main_status": "VERIFIED",
+      "warm_si_status": "COMPLETED",
+      "warm_reuse_valid": true,
+      "warm_listed_scope_pass": true,
+      "warm_payloads_unchanged": true,
+      "audit_errors": [],
+      "cold_active_seconds": 27.34405620000325,
+      "warm_active_seconds": 26.184568400029093,
+      "artifact_count": 2,
+      "expected_targets": 1,
+      "engine_main_status": "VERIFIED",
+      "main_reason": "正文已通过来源、文件内容与论文身份核验。",
+      "main_reason_code": "VERIFIED",
+      "si_failed_items": [],
+      "si_errors": []
+    },
+    {
+      "id": "plos-02",
+      "doi": "10.1371/journal.pone.0315779",
+      "publisher": "PLOS",
+      "si_files": 7,
+      "source_data_files": 0,
+      "reporting_summary_files": 0,
+      "peer_review_files_excluded": 0,
+      "downloadable_files": 7,
+      "main_status": "VERIFIED",
+      "si_status": "COMPLETED",
+      "joint_listed_scope_pass": true,
+      "strict_workflow_complete": true,
+      "si_discovery_score": {
+        "matched_reference_ids": [
+          "ref_4d72212b7f3417cf53b8",
+          "ref_49e9b8cac55d9bf908f1",
+          "ref_a6dd30381ea04f81f717",
+          "ref_947e4a67e3e69b461da8",
+          "ref_983325818303eb8b0013",
+          "ref_e76ef01038833d579856",
+          "ref_5d362234e21c749838bc"
+        ],
+        "missing_reference_ids": [],
+        "extra_candidate_indices": [],
+        "known_reference_files": 7,
+        "matched_known_references": 7,
+        "known_reference_recall": 1.0,
+        "precision": null,
+        "extra_unadjudicated": 0,
+        "false_positives": null,
+        "reference_status": "KNOWN_POSITIVE",
+        "reference_scope": "OBSERVED_OFFICIAL_RENDERED_LISTING",
+        "not_article_completeness": true
+      },
+      "si_delivery_score": {
+        "matched_reference_ids": [
+          "ref_4d72212b7f3417cf53b8",
+          "ref_49e9b8cac55d9bf908f1",
+          "ref_a6dd30381ea04f81f717",
+          "ref_947e4a67e3e69b461da8",
+          "ref_983325818303eb8b0013",
+          "ref_e76ef01038833d579856",
+          "ref_5d362234e21c749838bc"
+        ],
+        "missing_reference_ids": [],
+        "extra_candidate_indices": [],
+        "known_reference_files": 7,
+        "matched_known_references": 7,
+        "known_reference_recall": 1.0,
+        "precision": null,
+        "extra_unadjudicated": 0,
+        "false_positives": null,
+        "reference_status": "KNOWN_POSITIVE",
+        "reference_scope": "OBSERVED_OFFICIAL_RENDERED_LISTING",
+        "not_article_completeness": true
+      },
+      "diagnostic_si_status": "NOT_REQUIRED",
+      "diagnostic_si_delivery_score": null,
+      "warm_main_status": "VERIFIED",
+      "warm_si_status": "COMPLETED",
+      "warm_reuse_valid": true,
+      "warm_listed_scope_pass": true,
+      "warm_payloads_unchanged": true,
+      "audit_errors": [],
+      "cold_active_seconds": 33.87194820004515,
+      "warm_active_seconds": 24.44450570002664,
+      "artifact_count": 8,
+      "expected_targets": 7,
+      "engine_main_status": "VERIFIED",
+      "main_reason": "正文已通过来源、文件内容与论文身份核验。",
+      "main_reason_code": "VERIFIED",
+      "si_failed_items": [],
+      "si_errors": []
+    },
+    {
+      "id": "mdpi-01",
+      "doi": "10.3390/molecules29071518",
+      "publisher": "MDPI",
+      "si_files": 1,
+      "source_data_files": 0,
+      "reporting_summary_files": 0,
+      "peer_review_files_excluded": 0,
+      "downloadable_files": 1,
+      "main_status": "VERIFIED",
+      "si_status": "FAILED",
+      "joint_listed_scope_pass": false,
+      "strict_workflow_complete": false,
+      "si_discovery_score": {
+        "matched_reference_ids": [],
+        "missing_reference_ids": [
+          "ref_3bbc415aebd154c6ad14"
+        ],
+        "extra_candidate_indices": [],
+        "known_reference_files": 1,
+        "matched_known_references": 0,
+        "known_reference_recall": 0.0,
+        "precision": null,
+        "extra_unadjudicated": 0,
+        "false_positives": null,
+        "reference_status": "KNOWN_POSITIVE",
+        "reference_scope": "OBSERVED_OFFICIAL_RENDERED_LISTING",
+        "not_article_completeness": true
+      },
+      "si_delivery_score": {
+        "matched_reference_ids": [],
+        "missing_reference_ids": [
+          "ref_3bbc415aebd154c6ad14"
+        ],
+        "extra_candidate_indices": [],
+        "known_reference_files": 1,
+        "matched_known_references": 0,
+        "known_reference_recall": 0.0,
+        "precision": null,
+        "extra_unadjudicated": 0,
+        "false_positives": null,
+        "reference_status": "KNOWN_POSITIVE",
+        "reference_scope": "OBSERVED_OFFICIAL_RENDERED_LISTING",
+        "not_article_completeness": true
+      },
+      "diagnostic_si_status": "NOT_REQUIRED",
+      "diagnostic_si_delivery_score": null,
+      "warm_main_status": "VERIFIED",
+      "warm_si_status": "FAILED",
+      "warm_reuse_valid": false,
+      "warm_listed_scope_pass": false,
+      "warm_payloads_unchanged": false,
+      "audit_errors": [],
+      "cold_active_seconds": 35.22504499997012,
+      "warm_active_seconds": 78.13294449995738,
+      "artifact_count": 1,
+      "expected_targets": 1,
+      "engine_main_status": "VERIFIED",
+      "main_reason": "正文已通过来源、文件内容与论文身份核验。",
+      "main_reason_code": "VERIFIED",
+      "si_failed_items": [],
+      "si_errors": [
+        {
+          "status": "PAGE_FAILED",
+          "error": "AcquisitionUnsafeUrlError",
+          "page": "about:blank"
+        },
+        {
+          "status": "PAGE_FAILED",
+          "error": "AcquisitionUnsafeUrlError",
+          "page": "https://doi.org/10.3390/molecules29071518"
+        },
+        {
+          "status": "BROWSER_PAGE_UNAVAILABLE",
+          "error": "ValueError"
+        }
+      ]
+    },
+    {
+      "id": "mdpi-02",
+      "doi": "10.3390/catal14110757",
+      "publisher": "MDPI",
+      "si_files": 1,
+      "source_data_files": 0,
+      "reporting_summary_files": 0,
+      "peer_review_files_excluded": 0,
+      "downloadable_files": 1,
+      "main_status": "VERIFIED",
+      "si_status": "COMPLETED",
+      "joint_listed_scope_pass": true,
+      "strict_workflow_complete": true,
+      "si_discovery_score": {
+        "matched_reference_ids": [
+          "ref_6e9f01c4fe65aae75419"
+        ],
+        "missing_reference_ids": [],
+        "extra_candidate_indices": [],
+        "known_reference_files": 1,
+        "matched_known_references": 1,
+        "known_reference_recall": 1.0,
+        "precision": null,
+        "extra_unadjudicated": 0,
+        "false_positives": null,
+        "reference_status": "KNOWN_POSITIVE",
+        "reference_scope": "OBSERVED_OFFICIAL_RENDERED_LISTING",
+        "not_article_completeness": true
+      },
+      "si_delivery_score": {
+        "matched_reference_ids": [
+          "ref_6e9f01c4fe65aae75419"
+        ],
+        "missing_reference_ids": [],
+        "extra_candidate_indices": [],
+        "known_reference_files": 1,
+        "matched_known_references": 1,
+        "known_reference_recall": 1.0,
+        "precision": null,
+        "extra_unadjudicated": 0,
+        "false_positives": null,
+        "reference_status": "KNOWN_POSITIVE",
+        "reference_scope": "OBSERVED_OFFICIAL_RENDERED_LISTING",
+        "not_article_completeness": true
+      },
+      "diagnostic_si_status": "NOT_REQUIRED",
+      "diagnostic_si_delivery_score": null,
+      "warm_main_status": "VERIFIED",
+      "warm_si_status": "COMPLETED",
+      "warm_reuse_valid": true,
+      "warm_listed_scope_pass": true,
+      "warm_payloads_unchanged": true,
+      "audit_errors": [],
+      "cold_active_seconds": 42.35611829999834,
+      "warm_active_seconds": 25.924097399925813,
+      "artifact_count": 2,
+      "expected_targets": 1,
+      "engine_main_status": "VERIFIED",
+      "main_reason": "正文已通过来源、文件内容与论文身份核验。",
+      "main_reason_code": "VERIFIED",
+      "si_failed_items": [],
+      "si_errors": []
+    }
+  ],
+  "raw_summary": {
+    "planned_cases": 20,
+    "cold_recorded": 20,
+    "unrecorded_cold": 0,
+    "main_verified": 20,
+    "listed_reference_joint_pass": 18,
+    "strict_workflow_completed": 16,
+    "warm_recorded": 20,
+    "warm_content_and_receipts_unchanged": 7,
+    "known_references_delivered_in_coupled_flow": 34,
+    "timing_by_mode": {
+      "cold": {
+        "rows": 20,
+        "wall_seconds": 1981.873416399816,
+        "interaction_wait_seconds": 881.0953996999888,
+        "active_seconds": 1100.7780885000248
+      },
+      "diagnostic": {
+        "rows": 0,
+        "wall_seconds": 0,
+        "interaction_wait_seconds": 0,
+        "active_seconds": 0
+      },
+      "warm": {
+        "rows": 20,
+        "wall_seconds": 4749.802623299765,
+        "interaction_wait_seconds": 3906.996664999984,
+        "active_seconds": 842.8060540996958
+      }
+    }
+  },
+  "limits": {
+    "max_bytes": 104857600,
+    "max_files": 20,
+    "timeout_seconds": 30
+  },
+  "reference_authority": "Assistant-independent official sources, not expert gold; article completeness unconfirmed",
+  "run_status": "FINISHED",
+  "warm_cases_recorded": 20,
+  "report_is_final": true,
+  "acceptance": "ACCEPTANCE_NOT_MET",
+  "delivery": {
+    "package": "F:\\AI4S\\outputs\\P20A_REPORT_20261203\\AN_main_and_SI_20papers.zip",
+    "sha256": "3a4b90fb437632fc5e1b546d07c7bc06b75efd9e5581ee18b0ad82be03fb414a",
+    "files": 67,
+    "bytes": 265097743,
+    "roles": {
+      "SUPPLEMENT": 32,
+      "PEER_REVIEW": 2,
+      "SOURCE_DATA": 2,
+      "ARTICLE": 31
+    }
+  },
+  "findings": [
+    {
+      "case": "elsevier-02",
+      "main_reason": "正文已通过来源、文件内容与论文身份核验。",
+      "si_failed_items": [
+        {
+          "status": "FAILED",
+          "role": "SUPPLEMENT",
+          "source_url": "https://ars.els-cdn.com/content/image/1-s2.0-S0956566324001295-mmc2.mp4",
+          "error": "browser_attachment_delivery_not_completed",
+          "error_type": "SupplementBrowserError",
+          "reason": null,
+          "diagnostics": [
+            {
+              "status": "HTTP_DELIVERY_FAILED",
+              "error": "AcquisitionUnsafeUrlError"
+            },
+            {
+              "status": "NATIVE_ATTACHMENT_RESPONSE",
+              "http_status": 200,
+              "content_type": "video/mp4",
+              "content_length": "1888417",
+              "url": "https://ars.els-cdn.com/content/image/1-s2.0-S0956566324001295-mmc2.mp4"
+            },
+            {
+              "status": "NATIVE_ATTACHMENT_NAVIGATION",
+              "http_status": 200,
+              "error_type": null,
+              "error_code": null
+            },
+            {
+              "status": "NATIVE_ATTACHMENT_PAGE",
+              "challenge": "NONE",
+              "content_type": "video/mp4",
+              "title": "",
+              "url": "https://ars.els-cdn.com/content/image/1-s2.0-S0956566324001295-mmc2.mp4",
+              "page_retained": false
+            },
+            {
+              "status": "NATIVE_ATTACHMENT_RESPONSE",
+              "http_status": 206,
+              "content_type": "video/mp4",
+              "content_length": "1888417",
+              "url": "https://ars.els-cdn.com/content/image/1-s2.0-S0956566324001295-mmc2.mp4"
+            },
+            {
+              "status": "NATIVE_ATTACHMENT_RESPONSE",
+              "http_status": 206,
+              "content_type": "video/mp4",
+              "content_length": "53409",
+              "url": "https://ars.els-cdn.com/content/image/1-s2.0-S0956566324001295-mmc2.mp4"
+            },
+            {
+              "status": "NATIVE_ATTACHMENT_RESPONSE",
+              "http_status": 206,
+              "content_type": "video/mp4",
+              "content_length": "1822881",
+              "url": "https://ars.els-cdn.com/content/image/1-s2.0-S0956566324001295-mmc2.mp4"
+            },
+            {
+              "status": "BROWSER_NATIVE_INCOMPLETE",
+              "owned_downloads": 0,
+              "completed_downloads": 0,
+              "cancelled_downloads": 0,
+              "reason": "NO_OWNED_DOWNLOAD_STARTED",
+              "elapsed_seconds": 30.070940000005066,
+              "received_bytes": 0,
+              "idle_seconds": 30.0709447999252
+            }
+          ]
+        }
+      ],
+      "si_errors": [],
+      "missing": [
+        "ref_1be001e982ee8249d5b6"
+      ]
+    },
+    {
+      "case": "royal-01",
+      "main_reason": "正文已通过来源、文件内容与论文身份核验。",
+      "si_failed_items": [
+        {
+          "status": "FAILED",
+          "role": "SUPPLEMENT",
+          "source_url": "https://royalsocietypublishing.org/rsos/article-supplement/66492/zip/rsos.240601/",
+          "error": "attachment_archive_contains_only_external_references",
+          "error_type": "ValueError",
+          "reason": null,
+          "diagnostics": [
+            {
+              "status": "HTTP_DELIVERY_FAILED",
+              "error": "AcquisitionUnsafeUrlError"
+            },
+            {
+              "status": "NATIVE_ATTACHMENT_RESPONSE",
+              "http_status": 200,
+              "content_type": "application/x-zip-compressed",
+              "content_length": "229",
+              "url": "https://royalsocietypublishing.org/rsos/article-supplement/66492/zip/rsos.240601/"
+            },
+            {
+              "status": "NATIVE_ATTACHMENT_NAVIGATION",
+              "http_status": null,
+              "error_type": "Error",
+              "error_code": null
+            },
+            {
+              "status": "NATIVE_ATTACHMENT_PAGE",
+              "challenge": "NONE",
+              "content_type": "text/html",
+              "title": "",
+              "url": "about:blank",
+              "page_retained": false
+            },
+            {
+              "status": "BROWSER_NATIVE_FILE_RESPONSE",
+              "reason": "BODY_UNAVAILABLE",
+              "error_type": "Error"
+            },
+            {
+              "status": "BROWSER_NATIVE_COMPLETED",
+              "received_bytes": 229,
+              "owned_downloads": 1
+            }
+          ]
+        }
+      ],
+      "si_errors": [],
+      "missing": []
+    },
+    {
+      "case": "tandf-02",
+      "main_reason": "正文已通过来源、文件内容与论文身份核验。",
+      "si_failed_items": [
+        {
+          "status": "INTERACTION_REQUIRED",
+          "role": "SUPPLEMENT",
+          "source_url": "https://www.tandfonline.com/action/downloadSupplement?doi=%5Bredacted%5D&file=%5Bredacted%5D",
+          "error": "attachment_interaction_required",
+          "error_type": "SupplementBrowserError",
+          "reason": null,
+          "diagnostics": [
+            {
+              "status": "HTTP_DELIVERY_FAILED",
+              "error": "AcquisitionUnsafeUrlError"
+            },
+            {
+              "status": "NATIVE_ATTACHMENT_RESPONSE",
+              "http_status": 200,
+              "content_type": "application/pdf;charset=UTF-8",
+              "content_length": "2808687",
+              "url": "https://www.tandfonline.com/action/downloadSupplement?doi=%5Bredacted%5D&file=%5Bredacted%5D"
+            },
+            {
+              "status": "NATIVE_ATTACHMENT_NAVIGATION",
+              "http_status": 200,
+              "error_type": null,
+              "error_code": null
+            },
+            {
+              "status": "NATIVE_ATTACHMENT_PAGE",
+              "challenge": "NONE",
+              "content_type": "application/pdf",
+              "title": "",
+              "url": "https://www.tandfonline.com/action/downloadSupplement?doi=%5Bredacted%5D&file=%5Bredacted%5D",
+              "page_retained": false
+            },
+            {
+              "status": "BROWSER_NATIVE_PDF_RESPONSE",
+              "reason": "VIEWER_PLACEHOLDER_OR_NON_PDF"
+            },
+            {
+              "status": "BROWSER_NATIVE_VIEWER_SAVE",
+              "reason": "OWNED_SAVE_CONTROL_NOT_CONFIRMED",
+              "owned_page_only": true
+            },
+            {
+              "status": "NATIVE_ATTACHMENT_RESPONSE",
+              "http_status": 200,
+              "content_type": "application/pdf;charset=UTF-8",
+              "content_length": "2808687",
+              "url": "https://www.tandfonline.com/action/downloadSupplement?doi=%5Bredacted%5D&file=%5Bredacted%5D"
+            },
+            {
+              "status": "BROWSER_NATIVE_VIEWER_FETCH",
+              "reason": "BODY_UNAVAILABLE",
+              "error_type": "TimeoutError"
+            },
+            {
+              "status": "BROWSER_PDF_VIEWER_MANUAL_SAVE_REQUIRED",
+              "stage": "si_attachment_file",
+              "page_retained": true,
+              "needs_manual_check": true,
+              "message": "附件已在独立 PDF 阅读页打开，但尚未取得可验证的保存文件。请在保留的附件页人工保存或完成验证后，继续或仅补取 SI。"
+            }
+          ]
+        }
+      ],
+      "si_errors": [],
+      "missing": []
+    },
+    {
+      "case": "mdpi-01",
+      "main_reason": "正文已通过来源、文件内容与论文身份核验。",
+      "si_failed_items": [],
+      "si_errors": [
+        {
+          "status": "PAGE_FAILED",
+          "error": "AcquisitionUnsafeUrlError",
+          "page": "about:blank"
+        },
+        {
+          "status": "PAGE_FAILED",
+          "error": "AcquisitionUnsafeUrlError",
+          "page": "https://doi.org/10.3390/molecules29071518"
+        },
+        {
+          "status": "BROWSER_PAGE_UNAVAILABLE",
+          "error": "ValueError"
+        }
+      ],
+      "missing": [
+        "ref_3bbc415aebd154c6ad14"
+      ]
+    }
+  ]
+}

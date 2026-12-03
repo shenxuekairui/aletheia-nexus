@@ -28,6 +28,7 @@ from aletheia_nexus.acquire.access.browser import (
 from aletheia_nexus.acquire.access.browser import (
     _validate_config as _validate_browser_config,
 )
+from aletheia_nexus.acquire.access.cache import VerifiedArticleCache
 from aletheia_nexus.acquire.access.models import BrowserAccessConfig
 from aletheia_nexus.acquire.access.service import acquire_full_text_maximized
 from aletheia_nexus.acquire.metadata.crossref import CROSSREF_API, parse_crossref_work
@@ -720,6 +721,7 @@ class AcquisitionService:
         checkpoint_path=None,
         *,
         on_item=None,
+        refresh=False,
     ) -> dict:
         """Run sequentially with safe paper and browser-interaction boundaries.
 
@@ -728,6 +730,8 @@ class AcquisitionService:
         the engine returns, so persisted files and provenance remain consistent.
         """
         options = _options(options)
+        if type(refresh) is not bool:
+            raise ValueError("refresh must be boolean")
         if on_item is not None and not callable(on_item):
             raise ValueError("逐篇入库处理必须是可调用操作。")
         prepared = list(dict.fromkeys(normalize_request(r) for r in requests))
@@ -755,7 +759,12 @@ class AcquisitionService:
         if not checkpoint.is_relative_to(self.state_dir):
             raise ValueError("checkpoint must be inside acquisition state directory")
         checkpoint.parent.mkdir(parents=True, exist_ok=True)
-        checkpoint, prepared, relocations = self._resume_locations(checkpoint, prepared)
+        checkpoint, prepared, relocations = (
+            (checkpoint, prepared, [])
+            if refresh
+            else self._resume_locations(checkpoint, prepared)
+        )
+        verified_cache = VerifiedArticleCache(self.root)
         if context:
             context.progress(
                 0,
@@ -909,6 +918,8 @@ class AcquisitionService:
                     "output_dir": self.root,
                     "checkpoint_path": checkpoint,
                     "resume": options["resume"],
+                    "refresh": refresh,
+                    "verified_cache": verified_cache,
                     "max_item_attempts": options["max_item_attempts"],
                     "retry_backoff": options["retry_backoff"],
                     **engine_options,
@@ -972,6 +983,7 @@ class AcquisitionService:
                     "status": _value(item.status),
                     **_outcome(item),
                     "resumed": item.resumed,
+                    "reused": getattr(item, "reused", False),
                     "elapsed_seconds": item.elapsed_seconds,
                     "folder": str(destination(self.root, current.folder)),
                     "checkpoint": str(checkpoint),

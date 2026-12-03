@@ -1,5 +1,6 @@
 import io
 import json
+import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
@@ -739,3 +740,37 @@ def test_cli_browser_option_selects_only_requested_session(
     config = calls[0][1]["browser_config"]
     assert config.profile_name == "selected-profile" and config.channel == "msedge"
     assert not config.headless and not config.cdp_endpoint
+
+
+def test_legacy_reference_only_zip_is_neither_listed_nor_reused(setup, monkeypatch):
+    from aletheia_nexus.workbench import supplement_formats
+
+    library, service, options, state, _ = setup
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w") as archive:
+        archive.writestr(
+            "material.suppl",
+            '<p>Supplementary material is available at <a href="https://repository.example">the repository</a></p>',
+        )
+    state["html"] = (
+        f'<meta name="citation_doi" content="{DOI}"><a href="/si.zip">Supplementary information</a>'
+    )
+    state["bodies"]["/si.zip"] = stream.getvalue()
+    reject = supplement_formats.reject_reference_only_archive
+    monkeypatch.setattr(
+        supplement_formats, "reject_reference_only_archive", lambda *_: None
+    )
+    old = service.acquire(DOI, **options)
+    assert old["status"] == "COMPLETED"
+    original_path = Path(old["items"][0]["path"])
+    monkeypatch.setattr(supplement_formats, "reject_reference_only_archive", reject)
+    with pytest.raises(
+        ValueError, match="attachment_archive_contains_only_external_references"
+    ):
+        service.get(old["items"][0]["id"])
+    assert service.list()["items"] == []
+    result = service.acquire(DOI, **options)
+    assert result["status"] == "PARTIAL"
+    assert result["items"][0]["status"] == "REFERENCE_ONLY"
+    assert all(i["status"] not in {"SAVED", "REUSED"} for i in result["items"])
+    assert original_path.exists()  # Preserve historical bytes and receipts.

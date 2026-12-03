@@ -1,5 +1,6 @@
 """Resolve extensionless downloads from a bounded file, never trust HTML as SI."""
 
+import re
 from email.message import Message
 from pathlib import Path
 from zipfile import BadZipFile, ZipFile
@@ -37,6 +38,57 @@ MIME_SUFFIXES = {
     "application/x-rar-compressed": ".rar",
     "text/x-python": ".py",
 }
+
+
+def reject_reference_only_archive(path):
+    """Reject a small ZIP containing only HTML routing notes, never scientific files.
+
+    Inspect bounded text without extraction or following its links. A real file,
+    substantive text, or uncertain content keeps the ordinary archive gate.
+    """
+    from aletheia_nexus.acquire.fulltext.resolution.parser import parse_html
+
+    with ZipFile(path) as archive:
+        members = [i for i in archive.infolist() if not i.is_dir()]
+        if not 1 <= len(members) <= 8 or any(i.flag_bits & 1 for i in members):
+            return
+        if sum(i.file_size for i in members) > 64 * 1024:
+            return
+        for member in members:
+            if Path(member.filename).suffix.lower() not in {
+                ".html",
+                ".htm",
+                ".suppl",
+                ".txt",
+                ".url",
+            }:
+                return
+            try:
+                body = archive.read(member).decode("utf-8")
+            except (UnicodeError, BadZipFile):
+                return
+            parsed = parse_html(body)
+            text = parsed.visible_text.strip()
+            if not (
+                len(text) < 500
+                and len(text.split()) <= 40
+                and any(
+                    link.url.startswith(("http://", "https://"))
+                    for link in parsed.links
+                )
+                and re.search(
+                    r"\b(?:supplement(?:al|ary)?|supporting)\s+(?:material|information|data)\b",
+                    text,
+                    re.I,
+                )
+                and re.search(
+                    r"\b(?:hosted|available|located)\s+(?:below|at|on|via|by)\b",
+                    text,
+                    re.I,
+                )
+            ):
+                return
+    raise ValueError("attachment_archive_contains_only_external_references")
 
 
 def response_filename_suffix(value):

@@ -73,6 +73,40 @@ def discover(portal):
     )
 
 
+def test_storage_sanitized_filename_still_requires_manifest_hash_size_bucket_and_file_id(
+    portal, tmp_path
+):
+    portal["record"]["files"][0]["name"] = "Supporting-Information.pdf"
+    item = discover(portal)["items"][0]
+    bucket = {
+        "AIP": "figshare-production-eu-aip-storage5262-eu-west-1",
+        "Royal_Society": "pstorage-rs-123",
+        "Taylor_Francis": "pstorage-tf-abc",
+    }[portal["publisher"]]
+    final = f"https://s3-eu-west-1.amazonaws.com/{bucket}/456/SupportingInformation.pdf"
+    assert module.file_url_allowed(final, item)
+    assert not module.file_url_allowed(final.replace("/456/", "/999/"), item)
+    assert not module.file_url_allowed(final.replace(bucket, "other-bucket"), item)
+    for field in ("expected_md5", "expected_size"):
+        unbound = deepcopy(item)
+        unbound.pop(field)
+        assert not module.file_url_allowed(final, unbound)
+    path = tmp_path / "delivered.pdf"
+    path.write_bytes(portal["body"])
+    resource = SimpleNamespace(local_path=path, final_url=final, redirects=())
+    assert (
+        supplements.validate_downloaded_attachment(resource, item, max_bytes=1024**2)[
+            "detected_extension"
+        ]
+        == ".pdf"
+    )
+    corrupted = bytearray(portal["body"])
+    corrupted[-2] ^= 1
+    path.write_bytes(corrupted)
+    with pytest.raises(ValueError, match="official_attachment_checksum_mismatch"):
+        supplements.validate_downloaded_attachment(resource, item, max_bytes=1024**2)
+
+
 def test_publisher_manifest_preserves_parent_checksum_and_file_scope(portal):
     result = discover(portal)
     assert result["status"] == "DISCOVERED" and not result["errors"]
@@ -176,6 +210,31 @@ def test_independent_publisher_saves_and_reuses_without_a_main(portal, tmp_path)
     second = service.acquire(portal["doi"], **options)
     assert second["items"][0]["status"] == "REUSED"
     assert Path(item["source_record"]).read_bytes() == original
+
+
+def test_doi_only_prefers_exact_official_parent_metadata(portal, tmp_path, monkeypatch):
+    from aletheia_nexus.workbench import standalone_supplements as independent
+
+    monkeypatch.setattr(
+        independent,
+        "get_metadata",
+        lambda *_: pytest.fail(
+            "Official parent metadata must bootstrap DOI-only acquisition"
+        ),
+    )
+
+    def fetch(url, *, output_dir, **_):
+        path = output_dir / "official.part"
+        path.write_bytes(portal["body"])
+        return SimpleNamespace(local_path=path, final_url=url, sha256=sha256_file(path))
+
+    result = StandaloneSupplementService(LibraryService(tmp_path / "empty")).acquire(
+        portal["doi"],
+        pmc_lookup=lambda *_: None,
+        file_fetch=fetch,
+    )
+    assert result["status"] == "COMPLETED"
+    assert result["title"] == portal["title"]
 
 
 def test_unknown_publisher_does_not_query_repository(monkeypatch):

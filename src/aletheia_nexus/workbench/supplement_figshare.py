@@ -122,7 +122,7 @@ def file_url_allowed(url, attachment):
         path = unquote(parts.path)
         # Figshare's AIP storage removes spaces from the public manifest name.
         names = {name, name.replace(" ", "")} if publisher == "AIP" else {name}
-        return bool(
+        exact = bool(
             any(
                 re.fullmatch(
                     "/" + PUBLISHERS[publisher][2] + "/" + file_id + "/" + re.escape(n),
@@ -130,6 +130,29 @@ def file_url_allowed(url, attachment):
                 )
                 for n in names
             )
+        )
+        if exact:
+            return True
+        # Storage can sanitize whitespace/hyphens in a manifest's filename.
+        # Preserve publisher bucket + file id and require the exact official
+        # size/checksum contract before admitting this narrow name variation.
+        target = re.fullmatch(
+            "/" + PUBLISHERS[publisher][2] + "/" + file_id + r"/([^/\\\x00]+)", path
+        )
+        checksum = attachment.get("expected_md5")
+        size = attachment.get("expected_size")
+        bound = (
+            isinstance(checksum, str)
+            and re.fullmatch(r"[a-fA-F0-9]{32}", checksum)
+            and checksum.casefold() == str(evidence.get("computed_md5", "")).casefold()
+            and type(size) is int
+            and size > 0
+            and size == evidence.get("size_bytes")
+        )
+        return bool(
+            target
+            and bound
+            and re.sub(r"[\s-]+", "", target[1]) == re.sub(r"[\s-]+", "", name)
         )
     return False
 

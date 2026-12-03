@@ -19,6 +19,8 @@ from aletheia_nexus.acquire.access.publisher_adapters import adapter_for_url
 from aletheia_nexus.acquire.access.security import redact_url_for_record
 from aletheia_nexus.acquire.discovery.models import FullTextCandidate
 
+pytestmark = pytest.mark.usefixtures("in_memory_background_pages")
+
 
 def test_completed_pdf_snapshot_does_not_read_body_at_headers():
     handlers = {}

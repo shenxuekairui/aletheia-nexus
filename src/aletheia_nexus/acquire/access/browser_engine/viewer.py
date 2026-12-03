@@ -531,6 +531,7 @@ def trigger_pdf_viewer_save(
     owned_frame_ids=None,
     download_wait=None,
     diagnostics: list[str] | None = None,
+    allow_page_activation: bool = False,
 ) -> tuple[Path, Path] | None:
     """Save the current Chromium PDF webview through its native save control."""
 
@@ -654,13 +655,15 @@ def trigger_pdf_viewer_save(
             target_url = urlsplit(str(target.get("url") or ""))
             if (
                 not ready
+                and allow_page_activation
                 and target_url.scheme == "chrome-extension"
                 and target_url.hostname == _PDF_VIEWER_EXTENSION_ID
                 and target_url.path == "/edge_pdf/index.html"
                 and time.monotonic() < operation_deadline
                 and callable(getattr(page, "bring_to_front", None))
             ):
-                # Edge leaves its native toolbar unlaid-out in a background
+                # Explicit foreground permission is required. Edge can leave
+                # its native toolbar unlaid-out in a background
                 # page. Ownership was established above, before this one focus
                 # action; do not activate a title-matching user tab or navigate.
                 # Reuse the existing owning-thread deadline bridge for this

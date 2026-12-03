@@ -1,0 +1,6 @@
+{
+  "scope": "Existing worktree benchmarks/docs/tests, tracked and untracked, before writing new candidates; not all external history",
+  "checked_dois": 20,
+  "matches": 0,
+  "head": "1f15c6c8936aea14737749c80e650b0dadebe0e0"
+}

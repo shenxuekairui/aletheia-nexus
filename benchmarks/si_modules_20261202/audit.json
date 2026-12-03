@@ -1,0 +1,135 @@
+{
+  "status": "DATASET_READY_NOT_BENCHMARKED",
+  "manifest_sha256": "c9a6db29988d114cceddc4954d3d3754d18729daae6e21f4276b960b4d167ac6",
+  "audited_head": "1f15c6c8936aea14737749c80e650b0dadebe0e0",
+  "novelty_scope": "Tracked benchmarks, docs/validation, tests at the frozen HEAD only; not all external history",
+  "cases": [
+    {
+      "id": "nature-01",
+      "doi": "10.1038/s41467-025-56189-y",
+      "prior_matches": []
+    },
+    {
+      "id": "nature-02",
+      "doi": "10.1038/s41467-025-61356-2",
+      "prior_matches": []
+    },
+    {
+      "id": "rsc-01",
+      "doi": "10.1039/d5se00541h",
+      "prior_matches": []
+    },
+    {
+      "id": "rsc-02",
+      "doi": "10.1039/d4ta08326a",
+      "prior_matches": []
+    },
+    {
+      "id": "acs-01",
+      "doi": "10.1021/acs.nanolett.5c01235",
+      "prior_matches": []
+    },
+    {
+      "id": "acs-02",
+      "doi": "10.1021/acssuschemeng.5c04687",
+      "prior_matches": []
+    },
+    {
+      "id": "aip-01",
+      "doi": "10.1063/5.0310051",
+      "prior_matches": []
+    },
+    {
+      "id": "aip-02",
+      "doi": "10.1063/5.0359709",
+      "prior_matches": []
+    },
+    {
+      "id": "wiley-01",
+      "doi": "10.1002/anie.202522380",
+      "prior_matches": []
+    },
+    {
+      "id": "wiley-02",
+      "doi": "10.1002/anie.202425402",
+      "prior_matches": []
+    },
+    {
+      "id": "elsevier-01",
+      "doi": "10.1016/j.jpowsour.2026.241587",
+      "prior_matches": []
+    },
+    {
+      "id": "elsevier-02",
+      "doi": "10.1016/j.nxener.2026.101057",
+      "prior_matches": []
+    },
+    {
+      "id": "royal-01",
+      "doi": "10.1098/rsos.242151",
+      "prior_matches": []
+    },
+    {
+      "id": "royal-02",
+      "doi": "10.1098/rsbl.2025.0319",
+      "prior_matches": []
+    },
+    {
+      "id": "tandf-01",
+      "doi": "10.1080/14686996.2025.2502324",
+      "prior_matches": []
+    },
+    {
+      "id": "tandf-02",
+      "doi": "10.1080/00032719.2026.2733498",
+      "prior_matches": []
+    },
+    {
+      "id": "plos-01",
+      "doi": "10.1371/journal.pone.0315974",
+      "prior_matches": []
+    },
+    {
+      "id": "plos-02",
+      "doi": "10.1371/journal.pone.0320227",
+      "prior_matches": []
+    },
+    {
+      "id": "mdpi-01",
+      "doi": "10.3390/s26144528",
+      "prior_matches": []
+    },
+    {
+      "id": "mdpi-02",
+      "doi": "10.3390/batteries11060205",
+      "prior_matches": []
+    }
+  ],
+  "publishers": {
+    "Springer_Nature": 2,
+    "RSC": 2,
+    "ACS": 2,
+    "AIP": 2,
+    "Wiley": 2,
+    "Elsevier": 2,
+    "Royal_Society": 2,
+    "Taylor_Francis": 2,
+    "PLOS": 2,
+    "MDPI": 2
+  },
+  "totals": {
+    "si_files": 29,
+    "source_data_files": 2,
+    "reporting_summary_files": 0,
+    "peer_review_files_excluded": 2,
+    "downloadable_files": 31
+  },
+  "all_reference_files": 33,
+  "exact_size_and_md5_files": 15,
+  "unknown_exact_size_files": 18,
+  "known_over_100_mib_files": 0,
+  "an_discovery_evaluations": 0,
+  "an_download_evaluations": 0,
+  "performance_measurements": 0,
+  "model_calls": 0
+}

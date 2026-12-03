@@ -143,6 +143,55 @@ def fetch(adapter, tmp_path, *, max_bytes=100, timeout=0.1):
     )
 
 
+def test_normal_attachment_metadata_does_not_disable_inline_pdf_capture(
+    tmp_path, monkeypatch
+):
+    adapter, _, reads, _, _ = native_fixture(monkeypatch)
+    resource = adapter._native_file(
+        FILE,
+        source_page=PAGE,
+        output_dir=tmp_path,
+        max_bytes=100,
+        timeout=0.1,
+        attachment={"url": FILE, "page": PAGE, "extension": ".pdf"},
+    )
+    assert resource.local_path.read_bytes() == PDF
+    assert reads
+
+
+@pytest.mark.parametrize("file_id,allowed", [("s001", True), ("s002", False)])
+def test_completed_inline_cdn_response_uses_exact_original_file_scope(
+    monkeypatch, tmp_path, file_id, allowed
+):
+    source = "https://journals.plos.org/plosone/article/file?type=supplementary&id=10.1371/journal.pone.fixture.s001"
+    target = f"https://corpus-prod.{'a' * 32}.r2.cloudflarestorage.com/10.1371/journal.pone.fixture/1/pone.fixture.{file_id}.pdf"
+    adapter, _, _, _, _ = native_fixture(monkeypatch)
+    response = SimpleNamespace(
+        url=target,
+        status=200,
+        headers={"content-type": "application/pdf", "content-length": str(len(PDF))},
+        body=lambda: PDF,
+    )
+    options = dict(
+        url=source,
+        source_page="https://journals.plos.org/plosone/article?id=10.1371/journal.pone.fixture",
+        output_dir=tmp_path,
+        max_bytes=100,
+        deadline=module.time.monotonic() + 3,
+        attachment={"url": source},
+    )
+    if allowed:
+        assert (
+            adapter._inline_pdf_response(response, **options).local_path.read_bytes()
+            == PDF
+        )
+    else:
+        with pytest.raises(
+            module.SupplementBrowserError, match="attachment_redirect_host_not_covered"
+        ):
+            adapter._inline_pdf_response(response, **options)
+
+
 def test_inline_pdf_response_returns_real_bytes_without_download_event(
     tmp_path, monkeypatch
 ):

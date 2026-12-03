@@ -687,6 +687,13 @@ class BrowserSession:
             )
         pages[0].wait_for_timeout(seconds * 1000)
 
+    def new_background_page(self):
+        from .browser_engine.pages import new_background_page
+
+        return new_background_page(
+            self._ensure_started(), timeout=min(5.0, self.config.navigation_timeout)
+        )
+
     def _ensure_started(self):
         _validate_config(self.config)
         if self.config.resolved_use_system_proxy != self._use_system_proxy:
@@ -1107,7 +1114,7 @@ class BrowserSession:
             self._pdf_responses.clear()
             self._downloads.clear()
 
-            page = context.new_page()
+            page = self.new_background_page()
             attempt = None
             try:
                 attempt = attempt_browser_route(
@@ -1230,7 +1237,7 @@ class BrowserSession:
                 context = self._ensure_started()
                 self._pdf_responses.clear()
                 self._downloads.clear()
-                page = context.new_page()
+                page = self.new_background_page()
                 attempt = provider.fetch(
                     context=context,
                     page=page,

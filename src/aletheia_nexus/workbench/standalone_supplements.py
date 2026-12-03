@@ -19,6 +19,7 @@ from aletheia_nexus.content.gate import sha256_file, validate_parser_input
 from aletheia_nexus.core.identifiers.doi import normalize_doi
 from aletheia_nexus.core.urls import redact_url_for_record
 
+from .supplement_figshare import PUBLISHERS
 from .supplement_interaction import SIInteraction, SIWaitStopped
 from .supplement_inventory import (
     candidate_id,
@@ -87,6 +88,10 @@ class StandaloneSupplementService:
         path = self.library.path(record.parent / name, existing=True)
         if data.get("role") not in ROLES or sha256_file(path) != data.get("sha256"):
             raise ValueError("standalone file hash or role mismatch")
+        if path.suffix.lower() == ".zip":
+            from .supplement_formats import reject_reference_only_archive
+
+            reject_reference_only_archive(path)
         expected = _id(doi, data["role"], data["source_url_sha256"], data["sha256"])
         if data.get("id") != expected or record.name != expected + ".standalone.json":
             raise ValueError("standalone receipt identity mismatch")
@@ -305,9 +310,11 @@ class StandaloneSupplementService:
         if type(include_peer_review) is not bool:
             raise ValueError("include_peer_review must be boolean")
         diagnostics, metadata, items, source_record = [], None, [], None
-        # The official ACS registry supplies a DOI-bound parent title directly.
+        # Registered official repositories supply an exact DOI-bound parent title.
         publisher_metadata = (
-            metadata_lookup is None and not title and doi.startswith("10.1021/")
+            metadata_lookup is None
+            and not title
+            and any(doi.startswith(prefix) for prefix, *_ in PUBLISHERS.values())
         )
         if not publisher_metadata:
             try:
@@ -651,7 +658,16 @@ class StandaloneSupplementService:
                 if isinstance(exc, TaskCancelled):
                     raise
                 items.append(
-                    _oversized_attachment(attachment, max_bytes=max_bytes)
+                    {
+                        "status": "REFERENCE_ONLY",
+                        "role": attachment["role"],
+                        "source_url": redact_url_for_record(attachment["url"]),
+                        "error": "attachment_archive_contains_only_external_references",
+                        "downloaded": False,
+                    }
+                    if str(exc)
+                    == "attachment_archive_contains_only_external_references"
+                    else _oversized_attachment(attachment, max_bytes=max_bytes)
                     if _is_attachment_too_large(exc)
                     else {
                         "status": "INTERACTION_REQUIRED"

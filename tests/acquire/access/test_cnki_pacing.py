@@ -18,7 +18,7 @@ from aletheia_nexus.acquire.access.models import (
 
 
 @pytest.fixture
-def pacing(monkeypatch, tmp_path):
+def pacing(monkeypatch, tmp_path, in_memory_background_pages):
     clock = SimpleNamespace(now=100.0, sleeps=[], starts=[], error=None)
 
     def sleep(seconds):

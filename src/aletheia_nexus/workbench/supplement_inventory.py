@@ -234,8 +234,9 @@ def reconcile_delivery(
     counts = Counter(entry["delivery"]["status"] for entry in entries.values())
     delivered = [e for e in entries.values() if e["delivery"]["status"] in DELIVERED]
     unique = {(e["role"], e["delivery"].get("sha256") or e["id"]) for e in delivered}
-    all_processed = bool(selected) and all(
-        e["delivery"]["status"] in DELIVERED for e in selected
+    material = [e for e in selected if e["delivery"]["status"] != "REFERENCE_ONLY"]
+    all_processed = bool(material) and all(
+        e["delivery"]["status"] in DELIVERED for e in material
     )
     return {
         "schema": SCHEMA,
@@ -256,7 +257,8 @@ def reconcile_delivery(
         },
         "counts": {
             "discovered_candidates": len(entries),
-            "selected_candidates": len(selected),
+            "selected_candidates": len(material),
+            "non_material_candidates": counts["REFERENCE_ONLY"],
             "delivered_candidates": len(delivered),
             "unique_delivered_files": len(unique),
             "by_status": dict(counts),

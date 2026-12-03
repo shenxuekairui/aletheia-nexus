@@ -159,7 +159,17 @@ def _attachment_details(link, url, *, page_url, doi, section_role):
     """Recognize documented publisher routes only after the parent DOI gate."""
     label = " ".join(filter(None, (link.text, link.title_attr)))
     role = attachment_role(label, url)
+    direct_role = role
     parts, page = urlsplit(url), urlsplit(page_url)
+    # TOC links may use an absolute article URL plus a fragment. They are
+    # document navigation, even when labelled "Supplementary information".
+    if (parts.scheme, parts.netloc, parts.path, parts.query) == (
+        page.scheme,
+        page.netloc,
+        page.path,
+        page.query,
+    ):
+        return None, None
     suffix = Path(unquote(parts.path)).suffix.lower()
     host = (parts.hostname or "").casefold()
     page_host = (page.hostname or "").casefold()
@@ -190,13 +200,32 @@ def _attachment_details(link, url, *, page_url, doi, section_role):
             return None, "publisher_attachment_identity_mismatch"
         suffix, role = Path(names[0]).suffix.lower(), role or "SUPPLEMENT"
     elif (
+        host == page_host
+        and (
+            typed := re.fullmatch(
+                r"/([^/]+)/article-supplement/(\d+)/([a-z]+)/([^/]+)/?", parts.path
+            )
+        )
+        and typed[4].casefold() == doi.split("/", 1)[1].casefold()
+    ):
+        # Typed bundle endpoints identify their format in a path segment.
+        # Require the exact parent article ID, journal and DOI token.
+        parent = re.match(
+            r"/([^/]+)/article(?:-abstract)?/(?:\d+/){3}(\d+)(?:/|$)", page.path
+        )
+        if not parent or (typed[1], typed[2]) != (parent[1], parent[2]):
+            return None, "publisher_attachment_identity_mismatch"
+        suffix, role = "." + typed[3], role or "SUPPLEMENT"
+    elif (
         any(_under(host, domain) for domain in ("acs.org", "rsc.org"))
         and "/article-supplement/" in parts.path
     ):
         target = re.fullmatch(
             r"/([^/]+)/article-supplement/(\d+)/pdf/([^/]+)/?", parts.path
         )
-        parent = re.match(r"/([^/]+)/article/(?:\d+/){3}(\d+)(?:/|$)", page.path)
+        parent = re.match(
+            r"/([^/]+)/article(?:-abstract)?/(?:\d+/){3}(\d+)(?:/|$)", page.path
+        )
         token_pattern = r"_si_\d+" if _under(host, "acs.org") else r"\d+_suppl"
         token = (
             re.fullmatch(
@@ -241,13 +270,18 @@ def _attachment_details(link, url, *, page_url, doi, section_role):
         suffix, role = Path(decoded).suffix.lower(), role or "SUPPLEMENT"
     elif _under(page_host, "sciencedirect.com") and _under(host, "els-cdn.com"):
         component = re.fullmatch(
-            r"/content/image/1-s2\.0-(S\d+)-mmc\d+(\.[A-Za-z0-9]+)", parts.path
+            r"/content/image/1-s2\.0-(S(?:\d+|\d{7}X\d{8}))-mmc\d+(\.[A-Za-z0-9]+)",
+            parts.path,
         )
         if component:
-            parent = re.search(r"/pii/(S\d+)(?:/|$)", page.path)
+            parent = re.search(r"/pii/(S(?:\d+|\d{7}X\d{8}))(?:/|$)", page.path)
             if not parent or parent[1] != component[1]:
                 return None, "publisher_attachment_identity_mismatch"
-            role = role or section_role
+            role = (
+                role
+                or section_role
+                or ("SUPPLEMENT" if re.search(r"\bdownload\b", label, re.I) else None)
+            )
     elif role is None:
         role = (
             "SUPPLEMENT"
@@ -264,6 +298,7 @@ def _attachment_details(link, url, *, page_url, doi, section_role):
         suffix in _SUFFIXES
         or (link.type_attr or "").split(";", 1)[0].strip().lower() in MIME_SUFFIXES
         or link.download
+        or bool(re.search(r"^\s*(?:download|save)\b", label, re.I))
         or link.tag in {"jsonld", "meta", "button"}
         or bool(set(link.rel) & {"supplement", "supplementary", "supplemental"})
         or bool(
@@ -296,6 +331,17 @@ def _attachment_details(link, url, *, page_url, doi, section_role):
         )
         else "file"
     )
+    if (
+        kind == "file"
+        and not file_hint
+        and suffix in {"", ".php", ".aspx", ".ashx", ".cgi"}
+    ):
+        # Section context cannot turn sign-in, purchase or citation controls
+        # into binary files. An explicitly labelled SI resource may still be a
+        # landing page and is checked with the bounded page/file probe.
+        if direct_role is None:
+            return None, None
+        kind = "page"
     if kind == "file" and suffix not in _SUFFIXES:
         from .supplement_formats import MIME_SUFFIXES
 
@@ -360,14 +406,15 @@ def discover_attachments(
         identity,
     )
     if (
-        page_type.value == "LOGIN"
+        page_type.value in {"LOGIN", "ACCESS_DENIED", "CHALLENGE"}
         and browser_access_clear
         and identity.metadata_dois == (doi,)
         and identity.doi_match
     ):
-        # A real clear article/abstract may advertise a main-text subscription
-        # while exposing public SI. Do not turn its ordinary access banner into
-        # an SI login gate. Real challenge/access-denied pages remain rejected.
+        # The shared rendered browser gate is more specific than broad words
+        # in article text, licensing dialogs or footer widgets. HTTP-only pages
+        # still use the conservative gate above; real browser challenges never
+        # supply this clearance flag. This does not certify file delivery.
         page_type = None
     if page_type is not None and page_type.value in {
         "CHALLENGE",
@@ -468,6 +515,10 @@ def _validate_attachment(path: Path, suffix: str) -> dict:
             raise ValueError("invalid_supplement_pdf")
         return {"type": "pdf", "page_count": report.page_count, "parseable": True}
     if suffix in {".zip", ".xlsx", ".docx", ".pptx", ".odt", ".ods", ".odp"}:
+        if suffix == ".zip":
+            from .supplement_formats import reject_reference_only_archive
+
+            reject_reference_only_archive(path)
         with zipfile.ZipFile(path) as archive:
             names = set(archive.namelist())
             if (
@@ -606,7 +657,10 @@ def _known_attachment(main, directory: Path, attachment: dict, library=None):
                 and receipt.get("parent", {}).get("sidecar_sha256")
                 == main.sidecar_sha256
                 and receipt.get("role") == attachment["role"]
-                and receipt.get("source_url_sha256") == url_key
+                and (
+                    receipt.get("source_url_sha256") == url_key
+                    or bool(attachment.get("expected_md5"))
+                )
                 and candidate.is_file()
                 and sha256_file(candidate) == receipt.get("sha256")
             ):
@@ -622,6 +676,10 @@ def _known_attachment(main, directory: Path, attachment: dict, library=None):
                             != attachment["expected_md5"]
                         ):
                             continue
+                if candidate.suffix.lower() == ".zip":
+                    from .supplement_formats import reject_reference_only_archive
+
+                    reject_reference_only_archive(candidate)
                 return {
                     "status": "REUSED",
                     "path": str(candidate),
@@ -706,7 +764,9 @@ def _source_page_candidates(sidecar, doi):
             continue
         parsed = urlsplit(url)
         host = (parsed.hostname or "").casefold()
-        pii = re.fullmatch(r"/retrieve/pii/(S\d+)", parsed.path)
+        if parsed.scheme not in {"https", "http"} or not host:
+            continue
+        pii = re.fullmatch(r"/retrieve/pii/(S(?:\d+|\d{7}X\d{8}))", parsed.path)
         if host == "linkinghub.elsevier.com" and pii:
             pages.append("https://www.sciencedirect.com/science/article/pii/" + pii[1])
         elif any(_under(host, d) for d in ("wiley.com", "acs.org", "science.org")):
@@ -726,12 +786,24 @@ def _source_page_candidates(sidecar, doi):
                 and doi.startswith("10.1039/")
                 and match[1].rsplit("/", 1)[1].casefold() == doi.split("/", 1)[1]
             ):
+                # Preserve the official landing route supplied by metadata;
+                # a derived legacy full-text route may have a different gate.
+                if (
+                    not _looks_like_pdf_url(url)
+                    and "/articlepdf/" not in parsed.path.casefold()
+                ):
+                    pages.append(url)
                 for route in ("articlehtml", "articlelanding"):
                     pages.append(
                         f"{parsed.scheme}://{parsed.netloc}/en/content/{route}/{match[1]}"
                     )
             elif not _looks_like_pdf_url(url):
                 pages.append(url)
+        elif re.search(r"/(?:pdf|epdf|pdfdirect)/?$", parsed.path, re.I):
+            # Main-file endpoints often replace the initiating page with blank
+            # after native delivery. Recover the article route, not that tab.
+            path = re.sub(r"/(?:pdf|epdf|pdfdirect)/?$", "", parsed.path, flags=re.I)
+            pages.append(f"{parsed.scheme}://{parsed.netloc}{path}")
         elif (
             sidecar.get("candidate", {}).get("host_type") == "publisher"
             and sidecar.get("candidate", {}).get("url_type") == "landing_page"
@@ -769,12 +841,15 @@ def _oversized_attachment(attachment, *, max_bytes, size_bytes=None):
 def supplement_outcome(items, errors, *, truncated=False):
     """One completion contract for independent and article-bound acquisition."""
     saved = sum(item["status"] in {"SAVED", "REUSED"} for item in items)
+    material_items = [item for item in items if item["status"] != "REFERENCE_ONLY"]
     if saved:
         return (
             "COMPLETED"
-            if saved == len(items) and not errors and not truncated
+            if saved == len(material_items) and not errors and not truncated
             else "PARTIAL"
         )
+    if items and not material_items and not errors:
+        return "PARTIAL"
     if any(item.get("status") == "INTERACTION_REQUIRED" for item in [*items, *errors]):
         return "INTERACTION_REQUIRED"
     if truncated:
@@ -1170,7 +1245,12 @@ def discover_supplement_candidates(
     # temporary tab. Clear owned pages live until all attachment fetches finish.
     if browser is not None and (not discoveries or not article_checked):
         try:
-            page = browser.page_fetch(
+            fetch_article = (
+                getattr(browser, "inventory_page_fetch", browser.page_fetch)
+                if repository_files_found
+                else browser.page_fetch
+            )
+            page = fetch_article(
                 candidates[0] if candidates else "https://doi.org/" + doi,
                 timeout=timeout,
                 max_bytes=5 * 1024 * 1024,
@@ -1185,11 +1265,58 @@ def discover_supplement_candidates(
             )
             expanded = expand_supplement_pages(
                 discovery,
-                fetch=browser.page_fetch,
+                fetch=getattr(browser, "supplement_page_fetch", browser.page_fetch),
                 doi=doi,
                 title=title,
                 timeout=timeout,
             )
+            # A first DOI-confirmed page can still be a hydrated article shell.
+            # Recheck bounded existing fallback routes before declaring absence;
+            # the browser can reread the same retained page without navigating.
+            for alternate in candidates[1:3]:
+                if (
+                    repository_files_found
+                    or expanded["items"]
+                    or discovery["status"] != "NOT_FOUND"
+                ):
+                    break
+                record_source(
+                    inventory_sources,
+                    "article",
+                    "official_article",
+                    {
+                        **discovery,
+                        "page_url": page.final_url,
+                        "errors": expanded["errors"],
+                        "truncated": expanded["truncated"],
+                    },
+                    items=expanded["items"],
+                    transport="browser",
+                )
+                diagnostics.append(
+                    {
+                        "status": "EMPTY_ARTICLE_RECHECK",
+                        "page": redact_url_for_record(page.final_url),
+                    }
+                )
+                page = fetch_article(
+                    alternate, timeout=timeout, max_bytes=5 * 1024 * 1024
+                )
+                discovery = discover_attachments(
+                    page.text,
+                    page.final_url,
+                    doi=doi,
+                    title=title,
+                    visible_text=getattr(page, "visible_text", None),
+                    browser_access_clear=getattr(page, "access_clear", False),
+                )
+                expanded = expand_supplement_pages(
+                    discovery,
+                    fetch=getattr(browser, "supplement_page_fetch", browser.page_fetch),
+                    doi=doi,
+                    title=title,
+                    timeout=timeout,
+                )
             record_source(
                 inventory_sources,
                 "article",
@@ -1253,6 +1380,9 @@ def discover_supplement_candidates(
         record_source(
             inventory_sources, "article", "official_article", {"status": "NOT_CHECKED"}
         )
+    from .supplement_aliases import enrich_official_aliases
+
+    discoveries = enrich_official_aliases(discoveries)
     inventory = reconcile_inventory(doi, inventory_sources, discoveries)
     if repository_files_found:
         # Additional route checks inform coverage; they do not invalidate the
@@ -1616,7 +1746,15 @@ def _acquire_supplements(
                 else type(exc).__name__
             )
             items.append(
-                _oversized_attachment(attachment, max_bytes=max_bytes)
+                {
+                    "status": "REFERENCE_ONLY",
+                    "role": attachment["role"],
+                    "source_url": redact_url_for_record(attachment["url"]),
+                    "error": reason,
+                    "downloaded": False,
+                }
+                if reason == "attachment_archive_contains_only_external_references"
+                else _oversized_attachment(attachment, max_bytes=max_bytes)
                 if _is_attachment_too_large(exc)
                 else {
                     "status": "INTERACTION_REQUIRED"

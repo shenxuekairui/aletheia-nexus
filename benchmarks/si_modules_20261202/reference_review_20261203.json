@@ -1,0 +1,23 @@
+{
+  "schema": "aletheia-nexus/si-reference-review/v1",
+  "date": "2026-12-03",
+  "authority": "assistant_checked_official_listing_not_expert_gold",
+  "replacements": [
+    {
+      "case": "rsc-01",
+      "doi": "10.1039/d5se00541h",
+      "reference_id": "ref_a9386361dd9b8ea80812",
+      "old_url": "https://www.rsc.org/suppdata/d5/se/d5se00541h/d5se00541h1.pdf",
+      "current_url": "https://pubs.rsc.org/se/article-supplement/912143/pdf/d5se00541h1_suppl/",
+      "evidence": {
+        "page": "https://pubs.rsc.org/se/article-abstract/9/16/4300/912143/Enhanced-activity-and-chlorine-protection-in?redirectedFrom=fulltext",
+        "html_sha256": "7f2a7ef2b688e07dc96deafa1d4e9b49b754c12275346f3add53a6b8182c1069",
+        "parent_doi": "10.1039/d5se00541h",
+        "enumerated_links": 145
+      },
+      "independent_check": "F:\\AI4S\\outputs\\SI20_RSC_REFERENCE_20261203\\reference.json",
+      "reason": "Frozen URL returns HTTP 404; independent exact-DOI official listing now supplies one SI PDF at the current endpoint. Original manifests and failed URL test retained.",
+      "not_byte_equivalence_proof": true
+    }
+  ]
+}

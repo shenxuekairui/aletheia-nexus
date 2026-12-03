@@ -94,7 +94,8 @@ def read_public_manifest(browser, url, *, timeout, search=None):
         raise ValueError("figshare_browser_metadata_scope_mismatch")
     url = str(httpx.URL(validate_browser_network_url(url)))
     context = browser.session._ensure_started()
-    page = context.new_page()
+    factory = getattr(browser.session, "new_background_page", context.new_page)
+    page = factory()
     blocked = []
 
     def guard(route):

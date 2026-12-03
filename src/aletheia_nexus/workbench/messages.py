@@ -380,6 +380,10 @@ _add(
 )
 _add(("empty_attachment",), "附件为空文件。请重新下载或选择完整文件后重试。")
 _add(
+    ("attachment_archive_contains_only_external_references",),
+    "压缩包仅包含外部材料链接说明，未取得实际 SI 文件。",
+)
+_add(
     ("standalone receipt belongs to another DOI",),
     "附件来源记录属于另一个 DOI。请核对所属论文后重新获取或关联，系统未改写原始记录。",
 )
@@ -410,6 +414,10 @@ _add(
 _add(
     ("attachment_type_not_confirmed",),
     "附件已响应，但无法确认文件格式。请从官方页面核对并手动保存；系统未将它登记为有效附件。",
+)
+_add(
+    ("attachment_extension_not_supported",),
+    "官方附件入口响应了暂不支持的文件类型，未下载或登记；请核对原始附件清单。",
 )
 _add(
     ("invalid_supplement_landing_page",),

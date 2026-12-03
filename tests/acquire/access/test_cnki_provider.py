@@ -52,6 +52,8 @@ from aletheia_nexus.acquire.fulltext.orchestration.models import (
 from aletheia_nexus.acquire.metadata.exceptions import UnsupportedAgencyError
 from aletheia_nexus.core.models import PaperMetadata
 
+pytestmark = pytest.mark.usefixtures("in_memory_background_pages")
+
 
 def _metadata(*, title="中文论文标题", authors=("张三",)):
     return PaperMetadata(

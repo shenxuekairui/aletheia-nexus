@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import hashlib
+from contextlib import contextmanager
+from types import SimpleNamespace
 
 import httpx
 
@@ -10,6 +12,11 @@ from aletheia_nexus.acquire.fulltext.resolution.transport import retrieve_page
 from aletheia_nexus.core.urls import redact_url_for_record
 
 from .supplement_inventory import candidate_id, record_source
+
+
+class _BinaryDirectoryResponse(Exception):
+    def __init__(self, page):
+        self.page = page
 
 
 def expand_supplement_pages(discovery, *, fetch, doi, title, timeout):
@@ -59,19 +66,64 @@ def expand_supplement_pages(discovery, *, fetch, doi, title, timeout):
             # Gate each redirect before network I/O for native HTTP, just like
             # file delivery. Custom/browser transports are checked again below.
             class OfficialPageClient(httpx.Client):
+                @contextmanager
                 def stream(self, method, url, *args, **kwargs):
                     if not _official_link(item["url"], str(url)):
                         raise ValueError("attachment_redirect_host_not_covered")
-                    return super().stream(method, url, *args, **kwargs)
+                    with super().stream(method, url, *args, **kwargs) as response:
+                        from .supplement_formats import (
+                            MIME_SUFFIXES,
+                            response_filename_suffix,
+                        )
+
+                        mime = (
+                            response.headers.get("content-type", "")
+                            .split(";", 1)[0]
+                            .lower()
+                            .strip()
+                        )
+                        suffix = response_filename_suffix(
+                            response.headers.get("content-disposition")
+                        )
+                        binary = (
+                            MIME_SUFFIXES.get(mime)
+                            if not mime.startswith("text/")
+                            and mime not in {"application/json", "application/xml"}
+                            else None
+                        )
+                        if (
+                            response.status_code == 200
+                            and (binary or suffix)
+                            and "html" not in mime
+                        ):
+                            declared = response.headers.get("content-length", "")
+                            hint = {"extension": suffix or binary}
+                            if declared.isdigit():
+                                hint["expected_size"] = int(declared)
+                            raise _BinaryDirectoryResponse(
+                                SimpleNamespace(
+                                    final_url=str(url),
+                                    text=None,
+                                    body_truncated=False,
+                                    size_bytes=0,
+                                    redirects=(),
+                                    download_hint=hint,
+                                    transport="http_download_headers",
+                                )
+                            )
+                        yield response
 
             if fetch is retrieve_page:
-                with OfficialPageClient(follow_redirects=False) as client:
-                    page = fetch(
-                        item["url"],
-                        timeout=timeout,
-                        max_bytes=5 * 1024**2,
-                        client=client,
-                    )
+                try:
+                    with OfficialPageClient(follow_redirects=False) as client:
+                        page = fetch(
+                            item["url"],
+                            timeout=timeout,
+                            max_bytes=5 * 1024**2,
+                            client=client,
+                        )
+                except _BinaryDirectoryResponse as response:
+                    page = response.page
             else:
                 page = fetch(item["url"], timeout=timeout, max_bytes=5 * 1024**2)
             if not _official_link(item["url"], page.final_url) or any(
@@ -79,6 +131,33 @@ def expand_supplement_pages(discovery, *, fetch, doi, title, timeout):
                 for hop in getattr(page, "redirects", ())
             ):
                 raise ValueError("attachment_redirect_host_not_covered")
+            hint = getattr(page, "download_hint", None)
+            if hint:
+                from .supplements import _SUFFIXES
+
+                if hint.get("extension") not in _SUFFIXES:
+                    raise ValueError("attachment_extension_not_supported")
+                candidate = {
+                    **item,
+                    **hint,
+                    "kind": "file",
+                    "page": discovery["page_url"],
+                    "evidence": {
+                        "article_page": discovery["page_url"],
+                        "download_entry": redact_url_for_record(item["url"]),
+                        "response_url": redact_url_for_record(page.final_url),
+                    },
+                }
+                files.append(candidate)
+                record_source(
+                    sources,
+                    key,
+                    "supplement_directory",
+                    {"status": "DISCOVERED", "page_url": item["url"]},
+                    items=[candidate],
+                    transport=page.transport,
+                )
+                continue
             if not page.text or page.body_truncated:
                 raise ValueError("invalid_supplement_landing_page")
             child = discover_attachments(

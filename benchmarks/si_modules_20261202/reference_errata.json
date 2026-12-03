@@ -1,0 +1,18 @@
+{
+  "schema": "aletheia-nexus/si-reference-errata/v1",
+  "date": "2026-12-03",
+  "case": "plos-01",
+  "doi": "10.1371/journal.pone.0315974",
+  "old_si_count": 1,
+  "corrected_si_count": 5,
+  "reason": "Independent reference collector lost section context after the first subheading. AN found additional candidates; independent review of the official article confirmed all five. Preserve the original answers and regrade both engine versions against the same corrected list.",
+  "official_source": "https://journals.plos.org/plosone/article?id=10.1371/journal.pone.0315974",
+  "label_author": "assistant_independent_official_listing_review",
+  "files": [
+    {"selector":"10.1371/journal.pone.0315974.s001","label":"S1 Appendix","extension":".docx"},
+    {"selector":"10.1371/journal.pone.0315974.s002","label":"S2 Appendix","extension":".docx"},
+    {"selector":"10.1371/journal.pone.0315974.s003","label":"S1 Fig","extension":".tif"},
+    {"selector":"10.1371/journal.pone.0315974.s004","label":"S2 Fig","extension":".tif"},
+    {"selector":"10.1371/journal.pone.0315974.s005","label":"S3 Fig","extension":".tif"}
+  ]
+}

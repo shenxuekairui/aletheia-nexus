@@ -1,0 +1,194 @@
+{
+  "schema": "aletheia-nexus/paper-si-acceptance-selection/v1",
+  "name": "PAPER-SI-HOLDOUT-20-20261203",
+  "date": "2026-12-03",
+  "status": "CANDIDATE_REFERENCES_PENDING",
+  "selection_rule": "Two previously untested research articles per ten publishers, independent official evidence before AN acceptance; no DOI replacement after AN acceptance starts.",
+  "limits": {
+    "max_bytes": 104857600,
+    "max_files": 20,
+    "timeout_seconds": 30
+  },
+  "cases": [
+    {
+      "id": "nature-01",
+      "publisher": "Springer_Nature",
+      "doi": "10.1038/s41467-025-63181-z",
+      "title": "Adsorbed oxygen dynamics at forced convection interface in the oxygen evolution reaction",
+      "article_url": "https://www.nature.com/articles/s41467-025-63181-z",
+      "page_family": "publisher_cdn_source_data",
+      "catalog_source": "https://api.crossref.org/works/10.1038/s41467-025-63181-z"
+    },
+    {
+      "id": "nature-02",
+      "publisher": "Springer_Nature",
+      "doi": "10.1038/s41467-025-63844-x",
+      "title": "Iron and oxygen vacancies co-modulated adsorption evolution and lattice oxygen dual-path mechanism for water oxidation",
+      "article_url": "https://www.nature.com/articles/s41467-025-63844-x",
+      "page_family": "publisher_cdn_source_data",
+      "catalog_source": "https://api.crossref.org/works/10.1038/s41467-025-63844-x"
+    },
+    {
+      "id": "rsc-01",
+      "publisher": "RSC",
+      "doi": "10.1039/d5sc04541j",
+      "title": "Regulating metal–oxygen covalency in reconstructed sulfurized high-entropy perovskite to activate and stabilize lattice oxygen for the oxygen evolution reaction",
+      "article_url": "https://pubs.rsc.org/sc/article/16/42/19752-19761/910770",
+      "page_family": "typed_article_supplement",
+      "catalog_source": "https://api.crossref.org/works/10.1039/d5sc04541j"
+    },
+    {
+      "id": "rsc-02",
+      "publisher": "RSC",
+      "doi": "10.1039/d4sc01841a",
+      "title": "Interplay between element-specific distortions and electrocatalytic oxygen evolution for cobalt–iron hydroxides",
+      "article_url": "https://pubs.rsc.org/sc/article/15/37/15339-15351/869076",
+      "page_family": "typed_article_supplement",
+      "catalog_source": "https://api.crossref.org/works/10.1039/d4sc01841a"
+    },
+    {
+      "id": "acs-01",
+      "publisher": "ACS",
+      "doi": "10.1021/acsomega.4c11115",
+      "title": "Efficient NiFe-Layered Double Hydroxide Electrocatalyst Synthesized via a Solvent-Free Mechanochemical Method for Oxygen Evolution Reaction",
+      "article_url": "https://pubs.acs.org/doi/10.1021/acsomega.4c11115",
+      "page_family": "open_article_registry",
+      "catalog_source": "https://api.crossref.org/works/10.1021/acsomega.4c11115"
+    },
+    {
+      "id": "acs-02",
+      "publisher": "ACS",
+      "doi": "10.1021/acsomega.4c05968",
+      "title": "Hausmannite–Carbon Nanofiber Composite Electrocatalyst for High Areal-Discharge Energy Rechargeable Zinc–Air Battery",
+      "article_url": "https://pubs.acs.org/doi/10.1021/acsomega.4c05968",
+      "page_family": "open_article_registry",
+      "catalog_source": "https://api.crossref.org/works/10.1021/acsomega.4c05968"
+    },
+    {
+      "id": "aip-01",
+      "publisher": "AIP",
+      "doi": "10.1063/5.0345451",
+      "title": "Color-tunable WO3/α-Fe2O3 composite electrochromic thin films fabricated from blend inks by a solution-coating process for automotive smart glazing",
+      "article_url": "https://pubs.aip.org/adv/article/16/8/085043/3403300/Color-tunable-WO3-Fe2O3-composite-electrochromic",
+      "page_family": "open_article_registry",
+      "catalog_source": "https://api.crossref.org/works/10.1063/5.0345451"
+    },
+    {
+      "id": "aip-02",
+      "publisher": "AIP",
+      "doi": "10.1063/5.0335085",
+      "title": "Continuous-wave laser-induced formation of ZnGa2O4 at Ga2O3/ZnO heterointerfaces with enhanced electrical conductivity",
+      "article_url": "https://pubs.aip.org/adv/article/16/10/105017/3406180/Continuous-wave-laser-induced-formation-of-ZnGa2O4",
+      "page_family": "open_article_registry",
+      "catalog_source": "https://api.crossref.org/works/10.1063/5.0335085"
+    },
+    {
+      "id": "wiley-01",
+      "publisher": "Wiley",
+      "doi": "10.1002/cey2.608",
+      "title": "Determining materials for energy conversion across scales: The alkaline oxygen evolution reaction",
+      "article_url": "https://onlinelibrary.wiley.com/doi/10.1002/cey2.608",
+      "page_family": "supporting_information_table",
+      "catalog_source": "https://api.crossref.org/works/10.1002/cey2.608"
+    },
+    {
+      "id": "wiley-02",
+      "publisher": "Wiley",
+      "doi": "10.1002/adsu.202300475",
+      "title": "Effect of the Substrate Materials in the Fabrication of an Electrode Based on Mixed Nickel‐Iron Oxide Electrocatalyst",
+      "article_url": "https://advanced.onlinelibrary.wiley.com/doi/10.1002/adsu.202300475",
+      "page_family": "supporting_information_table",
+      "catalog_source": "https://api.crossref.org/works/10.1002/adsu.202300475"
+    },
+    {
+      "id": "elsevier-01",
+      "publisher": "Elsevier",
+      "doi": "10.1016/j.electacta.2024.144193",
+      "title": "Influence of nanocolumnar electrode geometry on electrochemical sensor performance",
+      "article_url": "https://linkinghub.elsevier.com/retrieve/pii/S0013468624004353",
+      "page_family": "dynamic_article_mmc_cdn",
+      "catalog_source": "https://api.crossref.org/works/10.1016/j.electacta.2024.144193"
+    },
+    {
+      "id": "elsevier-02",
+      "publisher": "Elsevier",
+      "doi": "10.1016/j.bios.2024.116124",
+      "title": "NFC-enabled potentiostat and nitrocellulose-based metal electrodes for electrochemical lateral flow assay",
+      "article_url": "https://linkinghub.elsevier.com/retrieve/pii/S0956566324001295",
+      "page_family": "dynamic_article_mmc_cdn",
+      "catalog_source": "https://api.crossref.org/works/10.1016/j.bios.2024.116124"
+    },
+    {
+      "id": "royal-01",
+      "publisher": "Royal_Society",
+      "doi": "10.1098/rsos.240601",
+      "title": "Fine-scale genetic structure and phenotypic divergence of a passerine bird population inhabiting a continuous Mediterranean woodland",
+      "article_url": "https://royalsocietypublishing.org/doi/10.1098/rsos.240601",
+      "page_family": "article_collection_registry",
+      "catalog_source": "https://api.crossref.org/works/10.1098/rsos.240601"
+    },
+    {
+      "id": "royal-02",
+      "publisher": "Royal_Society",
+      "doi": "10.1098/rsos.240274",
+      "title": "Microalgal biofilm induces larval settlement in the model marine worm Platynereis dumerilii",
+      "article_url": "https://royalsocietypublishing.org/doi/10.1098/rsos.240274",
+      "page_family": "article_collection_registry",
+      "catalog_source": "https://api.crossref.org/works/10.1098/rsos.240274"
+    },
+    {
+      "id": "tandf-01",
+      "publisher": "Taylor_Francis",
+      "doi": "10.1080/14686996.2024.2327274",
+      "title": "Two-in-one strategy for optimizing chemical and structural properties of carbon felt electrodes for vanadium redox flow batteries",
+      "article_url": "https://www.tandfonline.com/doi/full/10.1080/14686996.2024.2327274",
+      "page_family": "article_supplemental_registry",
+      "catalog_source": "https://api.crossref.org/works/10.1080/14686996.2024.2327274"
+    },
+    {
+      "id": "tandf-02",
+      "publisher": "Taylor_Francis",
+      "doi": "10.1080/14686996.2024.2309912",
+      "title": "Framework confinement of multi-metals within silica hollow spheres by one-pot synthesis process",
+      "article_url": "https://www.tandfonline.com/doi/full/10.1080/14686996.2024.2309912",
+      "page_family": "article_supplemental_registry",
+      "catalog_source": "https://api.crossref.org/works/10.1080/14686996.2024.2309912"
+    },
+    {
+      "id": "plos-01",
+      "publisher": "PLOS",
+      "doi": "10.1371/journal.pone.0293734",
+      "title": "Considerations on the use of microsensors to profile dissolved H2 concentrations in microbial electrochemical reactors",
+      "article_url": "https://dx.plos.org/10.1371/journal.pone.0293734",
+      "page_family": "numbered_query_supporting_information",
+      "catalog_source": "https://api.crossref.org/works/10.1371/journal.pone.0293734"
+    },
+    {
+      "id": "plos-02",
+      "publisher": "PLOS",
+      "doi": "10.1371/journal.pone.0315779",
+      "title": "Quantification of safe operation conditions for large-area platinum-iridium electrodes in neurostimulation application",
+      "article_url": "https://dx.plos.org/10.1371/journal.pone.0315779",
+      "page_family": "numbered_query_supporting_information",
+      "catalog_source": "https://api.crossref.org/works/10.1371/journal.pone.0315779"
+    },
+    {
+      "id": "mdpi-01",
+      "publisher": "MDPI",
+      "doi": "10.3390/molecules29071518",
+      "title": "Intercalated PtCo Electrocatalyst of Vanadium Metal Oxide Increases Charge Density to Facilitate Hydrogen Evolution",
+      "article_url": "https://www.mdpi.com/1420-3049/29/7/1518",
+      "page_family": "article_s1_binary_package",
+      "catalog_source": "https://api.crossref.org/works/10.3390/molecules29071518"
+    },
+    {
+      "id": "mdpi-02",
+      "publisher": "MDPI",
+      "doi": "10.3390/catal14110757",
+      "title": "Boosting Hydrogen Evolution Behaviors of Porous Nickel Phosphate by Phosphorization Engineering",
+      "article_url": "https://www.mdpi.com/2073-4344/14/11/757",
+      "page_family": "article_s1_binary_package",
+      "catalog_source": "https://api.crossref.org/works/10.3390/catal14110757"
+    }
+  ]
+}
