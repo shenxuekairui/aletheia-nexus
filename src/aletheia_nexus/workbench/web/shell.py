@@ -8,6 +8,7 @@ from typing import Any
 from aletheia_nexus.workbench.file_delivery import FileRegistry
 
 from .components.action_guard import action_guard
+from .components.command_palette import CommandPalette
 from .copy import (
     BASKET_COPY,
     BRAND_EN,
@@ -56,6 +57,7 @@ class AppShell:
         self.basket_body: Any = None
         self.shell_el: Any = None
         self.viewport_el: Any = None
+        self.command_palette: CommandPalette | None = None
         self._unsubscribers: list[Any] = []
 
     def build(self) -> None:
@@ -66,6 +68,11 @@ class AppShell:
         )
         apply_theme(density=density)
         ui.page_title(f"{BRAND_SHORT} · {BRAND_EN}")
+        self.command_palette = CommandPalette(
+            self.app_ctx,
+            on_open_basket=self._toggle_basket,
+        )
+        self.command_palette.mount()
 
         with ui.right_drawer(value=False, fixed=True, elevated=True).props(
             "bordered overlay behavior=mobile width=360"
@@ -150,6 +157,16 @@ class AppShell:
                 "an-breadcrumb"
             )
             ui.element("div").classes("grow")
+
+            with (
+                ui.element("button")
+                .props("type=button")
+                .classes("an-cmd-trigger")
+                .on("click", lambda: self.command_palette.open() if self.command_palette else None)
+            ):
+                ui.icon("search", size="15px").props("aria-hidden=true")
+                ui.label("搜索论文、DOI 或命令…").classes("truncate")
+                ui.label("Ctrl K").classes("an-kbd")
 
             ui.label(f"当前文库 · {lib_name}").classes("an-library-pill").tooltip(
                 str(lib_root)

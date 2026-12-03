@@ -47,3 +47,7 @@ Design philosophy: **Linear × Readwise Reader × Zotero 7** adapted for an offl
 
 8. **Real-Browser Dual-Viewport Audit Loop**
    - Every visual change must be rendered in headless Chromium/Edge at both `1280×800` and `1920×1080` with `0` console/page errors and audited against [references/aesthetic_rubric.md](./references/aesthetic_rubric.md) before completion.
+
+## Interactive HCI Craft Rules
+
+For direct manipulation, progressive disclosure, floating selection docks, Master-Detail inspectors, and keyboard-first `Ctrl/⌘ + K` command palettes, follow [references/hci_patterns.md](./references/hci_patterns.md).

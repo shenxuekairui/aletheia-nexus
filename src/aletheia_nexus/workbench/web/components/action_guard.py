@@ -22,14 +22,15 @@ def json_view(value, *, label: str = "详情"):
 
 def action_guard(callback):
     """Convert errors at a UI action boundary into visible, actionable messages."""
-    from nicegui import ui
+    from nicegui import helpers, ui
 
     client = ui.context.client
+    wants_arg = helpers.expects_arguments(callback)
 
-    async def run(*_):
+    async def _invoke(*args):
         try:
             with client.layout:
-                result = callback()
+                result = callback(*args)
                 if inspect.isawaitable(result):
                     return await result
                 return result
@@ -70,4 +71,13 @@ def action_guard(callback):
                         ui.button("关闭", on_click=diagnostic.close)
                     diagnostic.open()
 
-    return run
+    if wants_arg:
+        async def run_with_event(event):
+            return await _invoke(event)
+
+        return run_with_event
+
+    async def run_no_args():
+        return await _invoke()
+
+    return run_no_args

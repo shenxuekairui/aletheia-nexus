@@ -865,6 +865,10 @@ body {
   overscroll-behavior: contain;
 }
 
+.an-task-list .an-filter-item {
+  align-items: flex-start;
+}
+
 .an-tree-heading {
   font-size: 11px;
   font-weight: 650;
@@ -1150,6 +1154,402 @@ body {
 }
 
 /* ==========================================================================
+   HCI Primitives: Command Palette, KPI Ribbon, Inspector, Selection Dock, Segmented
+   ========================================================================== */
+.an-cmd-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-inline-size: 220px;
+  max-inline-size: 320px;
+  padding: 5px 10px 5px 12px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.85);
+  border: 1px solid var(--an-border-subtle);
+  color: var(--an-text-muted);
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: border-color 140ms ease-out, background-color 140ms ease-out, box-shadow 140ms ease-out;
+}
+
+.an-cmd-trigger:hover {
+  background: var(--an-bg-surface);
+  border-color: var(--an-border-strong);
+  color: var(--an-text-secondary);
+  box-shadow: var(--an-shadow-xs);
+}
+
+.an-kbd {
+  margin-inline-start: auto;
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--an-bg-subtle);
+  border: 1px solid var(--an-border-subtle);
+  box-shadow: inset 0 -1px 0 rgba(15, 35, 66, 0.08);
+  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--an-text-muted);
+  line-height: 1.4;
+}
+
+.an-cmd-dialog {
+  width: 560px;
+  max-width: 92vw;
+  max-height: 76vh;
+  margin-top: min(10vh, 84px) !important;
+  border-radius: 14px !important;
+  border: 1px solid var(--an-border-subtle);
+  box-shadow: var(--an-shadow-float) !important;
+  background: var(--an-bg-surface);
+  overflow: hidden;
+}
+
+.an-cmd-group {
+  font-size: 10.5px;
+  font-weight: 650;
+  color: var(--an-text-muted);
+  letter-spacing: 0.06em;
+  padding: 8px 10px 3px;
+}
+
+.an-cmd-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: none;
+  background: transparent;
+  color: var(--an-text-primary);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 110ms ease-out;
+}
+
+.an-cmd-item:hover,
+.an-cmd-item.is-highlighted {
+  background: var(--an-primary-tint);
+  color: var(--an-primary);
+}
+
+/* Compact Interactive Home Command Bar */
+.an-home-cmd-bar {
+  background:
+    radial-gradient(480px 220px at 95% -15%, rgba(79, 179, 255, 0.13), transparent 72%),
+    linear-gradient(135deg var(--in-oklab), #FFFFFF 0%, #F5F9FE 100%);
+  border: 1px solid var(--an-border-subtle);
+  border-radius: 14px;
+  padding: 18px 22px;
+  box-shadow: var(--an-shadow-card);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.an-help-dot {
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--an-bg-subtle);
+  border: 1px solid var(--an-border-subtle);
+  color: var(--an-text-muted);
+  font-size: 11px;
+  font-weight: 700;
+  cursor: help;
+}
+
+/* Unified 4-Segment Clickable KPI Ribbon */
+.an-kpi-ribbon {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  background: var(--an-bg-surface);
+  border: 1px solid var(--an-border-hairline);
+  border-radius: var(--an-radius-card);
+  box-shadow: var(--an-shadow-card);
+  overflow: hidden;
+}
+
+.an-kpi-ribbon > .an-stat-card {
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  border-right: 1px solid var(--an-border-hairline);
+}
+
+.an-kpi-ribbon > .an-stat-card:last-child {
+  border-right: none;
+}
+
+.an-stat-card.is-clickable {
+  cursor: pointer;
+  position: relative;
+  text-align: left;
+  transition: background-color 140ms ease-out;
+}
+
+.an-stat-card.is-clickable:hover {
+  background: var(--an-bg-hover);
+  box-shadow: none;
+}
+
+.an-stat-arrow {
+  opacity: 0;
+  transition: opacity 130ms ease-out;
+  color: var(--an-primary);
+}
+
+.an-stat-card.is-clickable:hover .an-stat-arrow,
+.an-stat-card.is-clickable:focus-within .an-stat-arrow {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .an-stat-arrow {
+    opacity: 0.7;
+  }
+}
+
+/* Interactive Rows with Hover Quick Actions */
+.an-list-row.is-interactive {
+  cursor: pointer;
+}
+
+.an-row-actions {
+  opacity: 0;
+  transition: opacity 130ms ease-out;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.an-list-row.is-interactive:hover .an-row-actions,
+.an-list-row.is-interactive:focus-within .an-row-actions {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .an-row-actions {
+    opacity: 1;
+  }
+}
+
+/* Library Master-Detail Split & Active Filter Chips */
+.an-library-workbench {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  width: 100%;
+  min-inline-size: 0;
+}
+
+.an-inspector-pane {
+  width: 336px;
+  flex: 0 0 336px;
+  position: sticky;
+  top: 66px;
+  max-block-size: calc(100dvb - 84px);
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .an-inspector-pane {
+    animation: an-slide-in-right 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+}
+
+@keyframes an-slide-in-right {
+  from { opacity: 0; transform: translateX(10px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+
+.an-active-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.an-filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px 2px 10px;
+  border-radius: 999px;
+  background: var(--an-primary-tint);
+  border: 1px solid var(--an-dim-acq-bd);
+  color: var(--an-primary);
+  font-size: 12px;
+  font-weight: 560;
+  cursor: pointer;
+}
+
+.an-filter-chip:hover {
+  background: #DFECFC;
+}
+
+/* Floating Contextual Selection Dock */
+.an-selection-dock {
+  position: fixed;
+  bottom: 20px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 45;
+  width: max-content;
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 4px;
+  padding: 6px 12px;
+  border-radius: 14px;
+  background: rgba(15, 35, 66, 0.94);
+  -webkit-backdrop-filter: blur(14px) saturate(140%);
+  backdrop-filter: blur(14px) saturate(140%);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 12px 34px rgba(10, 24, 48, 0.28);
+  color: #FFFFFF;
+  white-space: nowrap;
+  max-inline-size: calc(100vw - 32px);
+  overflow-x: auto;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .an-selection-dock {
+    animation: an-dock-up 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+}
+
+@keyframes an-dock-up {
+  from { opacity: 0; transform: translate(-50%, 10px); }
+  to { opacity: 1; transform: translate(-50%, 0); }
+}
+
+.an-selection-dock .q-btn.q-btn--dense {
+  padding: 3px 8px;
+  font-size: 12px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.an-selection-dock .q-btn.q-btn--flat:not(.text-negative):not(.an-btn-brand-link),
+.an-selection-dock .q-btn.q-btn--flat:not(.text-negative):not(.an-btn-brand-link) .q-btn__content {
+  color: rgba(248, 250, 252, 0.92) !important;
+}
+
+.an-selection-dock .q-btn.q-btn--flat:not(.text-negative):not(.an-btn-brand-link):hover:not(:disabled),
+.an-selection-dock .q-btn.q-btn--flat:not(.text-negative):not(.an-btn-brand-link):hover:not(:disabled) .q-btn__content {
+  background: rgba(255, 255, 255, 0.12) !important;
+  color: #FFFFFF !important;
+}
+
+/* Auto-collapse filter tree on narrower viewports while inline inspector is open */
+@media (max-width: 1520px) {
+  .an-library-shell.has-inspector {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .an-library-shell.has-inspector > .an-filter-tree {
+    display: none;
+  }
+}
+
+/* Keep AG Grid pagination footer crisp and unwrapped */
+.an-ag-grid .ag-paging-panel {
+  white-space: nowrap;
+  flex-wrap: nowrap;
+  gap: 8px;
+  padding: 0 12px;
+  font-size: 12px;
+}
+
+.an-ag-grid .ag-paging-row-summary-panel,
+.an-ag-grid .ag-paging-page-summary-panel {
+  white-space: nowrap;
+}
+
+.an-dock-sep {
+  width: 1px;
+  height: 18px;
+  background: rgba(255, 255, 255, 0.18);
+  margin: 0 2px;
+}
+
+/* Segmented Filter Pills & Copyable Short ID */
+.an-segmented {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--an-bg-subtle);
+  border: 1px solid var(--an-border-hairline);
+}
+
+.an-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 11px;
+  border-radius: 7px;
+  border: none;
+  background: transparent;
+  color: var(--an-text-secondary);
+  font-size: 12.5px;
+  font-weight: 560;
+  cursor: pointer;
+  transition: background-color 120ms ease-out, color 120ms ease-out;
+}
+
+.an-seg-btn:hover {
+  color: var(--an-text-primary);
+}
+
+.an-seg-btn.is-active {
+  background: var(--an-bg-surface);
+  color: var(--an-text-primary);
+  font-weight: 620;
+  box-shadow: var(--an-shadow-xs);
+}
+
+.an-seg-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--an-dim-human-fg);
+}
+
+.an-id-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 8px;
+  border-radius: 6px;
+  background: var(--an-bg-subtle);
+  border: 1px solid var(--an-border-hairline);
+  color: var(--an-text-secondary);
+  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.an-id-badge:hover {
+  background: var(--an-bg-hover);
+  color: var(--an-text-primary);
+}
+
+/* ==========================================================================
    Responsive Breakpoints & Reduced Motion
    ========================================================================== */
 @media (max-width: 1200px) {
@@ -1158,6 +1558,15 @@ body {
   }
   .an-dashboard-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .an-library-workbench {
+    flex-direction: column;
+  }
+  .an-inspector-pane {
+    width: 100%;
+    flex: none;
+    position: static;
+    max-block-size: none;
   }
 }
 
@@ -1171,7 +1580,8 @@ body {
   .an-hide-collapsed {
     display: none !important;
   }
-  .an-stat-grid {
+  .an-stat-grid,
+  .an-kpi-ribbon {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .an-library-shell {

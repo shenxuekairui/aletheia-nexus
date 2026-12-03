@@ -29,7 +29,10 @@ def render_si_inventory_panel(inventory: dict[str, Any] | None) -> None:
                 status_chip("supplement", summary["delivery_spec"].code)
                 status_chip("supplement", summary["completeness_spec"].code)
 
-        ui.label(summary["completeness_notice"]).classes("an-info-banner w-full text-xs")
+        with ui.row().classes("w-full items-center gap-1.5 text-xs an-muted"):
+            ui.icon("info", size="14px").props("aria-hidden=true")
+            ui.label("已核对适用路线与已知清单（MATCHED ≠ 整篇绝对完整）。").classes("grow min-w-0")
+            ui.label("?").classes("an-help-dot").tooltip(summary["completeness_notice"])
 
         expected = (
             f"{summary['expected_count']} 份"

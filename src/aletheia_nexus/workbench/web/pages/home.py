@@ -1,6 +1,8 @@
-"""Benchmark page 1: / Home dashboard (empty onboarding & live workspace)."""
+"""Benchmark page 1: / Home dashboard (empty onboarding & interactive task-first workspace)."""
 
 from __future__ import annotations
+
+from urllib.parse import quote
 
 from aletheia_nexus.workbench.web.components.action_guard import action_guard
 from aletheia_nexus.workbench.web.components.stage_progress import (
@@ -17,7 +19,7 @@ from aletheia_nexus.workbench.web.presenters.home_presenter import (
 
 
 def render_home_page(app_ctx) -> None:
-    """Render the comfortable-density Home dashboard."""
+    """Render the comfortable-density interactive Home dashboard."""
     from nicegui import ui
 
     presenter = HomePresenter(app_ctx.lease)
@@ -31,37 +33,37 @@ def render_home_page(app_ctx) -> None:
         )
         ui.navigate.to("/acquire")
 
-    # Editorial Hero band
-    with ui.element("div").classes("an-hero w-full"):
-        with ui.element("div").classes("an-hero-pill"):
-            ui.icon("verified_user", size="14px").props("aria-hidden=true")
-            ui.label("本地 127.0.0.1 · 离线优先 · 来源可溯")
-        ui.label(HERO_COPY["title"]).classes("an-hero-title")
-        ui.label(HERO_COPY["subtitle"]).classes("an-hero-subtitle")
-        ui.element("div").classes("an-hero-ray")
-        with ui.row().classes("gap-2.5 flex-wrap items-center"):
-            ui.button(
-                "获取论文",
-                icon="cloud_download",
-                on_click=lambda: ui.navigate.to("/acquire"),
-            ).props("color=primary")
-            ui.button(
-                "打开文献库",
-                icon="local_library",
-                on_click=lambda: ui.navigate.to("/library"),
-            ).props("outline")
-            ui.button(
-                "填入示例 DOI",
-                icon="auto_fix_high",
-                on_click=action_guard(go_acquire_with_example),
-            ).props("flat")
-            ui.button(
-                "操作指南",
-                icon="menu_book",
-                on_click=lambda: ui.navigate.to("/guide"),
-            ).props("flat")
-
     if snap["is_empty"]:
+        # Editorial Hero band for first-run onboarding
+        with ui.element("div").classes("an-hero w-full"):
+            with ui.element("div").classes("an-hero-pill"):
+                ui.icon("verified_user", size="14px").props("aria-hidden=true")
+                ui.label("本地 127.0.0.1 · 离线优先 · 来源可溯")
+            ui.label(HERO_COPY["title"]).classes("an-hero-title")
+            ui.label(HERO_COPY["subtitle"]).classes("an-hero-subtitle")
+            ui.element("div").classes("an-hero-ray")
+            with ui.row().classes("gap-2.5 flex-wrap items-center"):
+                ui.button(
+                    "获取论文",
+                    icon="cloud_download",
+                    on_click=lambda: ui.navigate.to("/acquire"),
+                ).props("color=primary")
+                ui.button(
+                    "打开文献库",
+                    icon="local_library",
+                    on_click=lambda: ui.navigate.to("/library"),
+                ).props("outline")
+                ui.button(
+                    "填入示例 DOI",
+                    icon="auto_fix_high",
+                    on_click=action_guard(go_acquire_with_example),
+                ).props("flat")
+                ui.button(
+                    "操作指南",
+                    icon="menu_book",
+                    on_click=lambda: ui.navigate.to("/guide"),
+                ).props("flat")
+
         ui.label(HOME_COPY["empty_banner"]).classes("an-info-banner w-full")
         with ui.column().classes("w-full gap-3"):
             with ui.row().classes("w-full items-center justify-between"):
@@ -85,14 +87,80 @@ def render_home_page(app_ctx) -> None:
                         ).props("flat dense align=left").classes("an-btn-brand-link self-start")
         return
 
-    # Populated library state: 4 KPI stat cards with semantic icon badges
-    with ui.element("div").classes("an-stat-grid w-full"):
+    # Populated library state: Compact Task-First Command Header
+    with ui.element("div").classes("an-home-cmd-bar w-full"):
+        with ui.row().classes("w-full items-center justify-between gap-3 flex-wrap"):
+            with ui.row().classes("items-center gap-2.5 flex-wrap"):
+                ui.label("溯光工作台").classes("text-xl font-bold tracking-tight")
+                ui.label(
+                    f"已索引 {stats['papers']} 篇文献 · {stats['supplements']} 份补充材料"
+                ).classes("an-count-pill")
+                ui.label("?").classes("an-help-dot").tooltip(HOME_COPY["snapshot_notice"])
+            with ui.row().classes("items-center gap-2 flex-wrap"):
+                ui.button(
+                    "刷新",
+                    icon="refresh",
+                    on_click=action_guard(lambda: ui.navigate.to("/")),
+                ).props("flat dense")
+                ui.button(
+                    "打开文献库",
+                    icon="local_library",
+                    on_click=lambda: ui.navigate.to("/library"),
+                ).props("outline dense")
+                ui.button(
+                    "获取论文",
+                    icon="cloud_download",
+                    on_click=lambda: ui.navigate.to("/acquire"),
+                ).props("color=primary dense")
+
+        with ui.row().classes("w-full items-center gap-2.5 flex-nowrap"):
+            quick_in = (
+                ui.input(placeholder="粘贴 DOI 快速获取，或输入题名关键词检索全库…")
+                .props("outlined dense clearable")
+                .classes("grow min-w-0")
+            )
+
+            def submit_quick():
+                raw = (quick_in.value or "").strip()
+                if not raw:
+                    ui.navigate.to("/acquire")
+                    return
+                if raw.startswith("10.") or "doi.org/" in raw.lower():
+                    app_ctx.drafts.save("acquire_input", {"text": raw})
+                    ui.navigate.to("/acquire")
+                else:
+                    ui.navigate.to(f"/library?q={quote(raw)}")
+
+            quick_in.on(
+                "keydown",
+                action_guard(submit_quick),
+                js_handler="""(e) => {
+                    if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
+                        e.preventDefault();
+                        emit(e);
+                    }
+                }""",
+            )
+            ui.button(
+                "直达",
+                icon="arrow_forward",
+                on_click=action_guard(submit_quick),
+            ).props("outline dense").classes("shrink-0")
+            ui.button(
+                "示例 DOI",
+                icon="auto_fix_high",
+                on_click=action_guard(go_acquire_with_example),
+            ).props("flat dense").classes("shrink-0")
+
+    # Unified 4-segment clickable KPI ribbon (direct navigation affordances)
+    with ui.element("div").classes("an-kpi-ribbon w-full"):
         stat_card(
             "文献",
             stats["papers"],
             subtitle=f"已登记来源 {stats['sources']} 份",
             icon="library_books",
             tone="acquisition",
+            on_click=lambda: ui.navigate.to("/library"),
         )
         stat_card(
             "补充材料 SI",
@@ -100,6 +168,7 @@ def render_home_page(app_ctx) -> None:
             subtitle="共享分类 SI/ 独立计数",
             icon="attachment",
             tone="supplement",
+            on_click=lambda: ui.navigate.to("/acquire"),
         )
         stat_card(
             "已解析",
@@ -107,6 +176,7 @@ def render_home_page(app_ctx) -> None:
             subtitle="含 PARSED 与部分完成",
             icon="article",
             tone="parse",
+            on_click=lambda: ui.navigate.to("/library?parsed=ANY_PARSED"),
         )
         stat_card(
             "活跃任务",
@@ -114,15 +184,8 @@ def render_home_page(app_ctx) -> None:
             subtitle=f"选材篮 {stats['selected_papers']} 篇 / 成果 {stats['results']} 份",
             icon="pending_actions",
             tone="human" if stats["interaction_jobs"] > 0 else "source",
+            on_click=lambda: ui.navigate.to("/tasks"),
         )
-
-    with ui.row().classes("w-full items-center justify-between gap-2 px-0.5"):
-        ui.label(HOME_COPY["snapshot_notice"]).classes("an-muted text-xs")
-        ui.button(
-            "刷新统计",
-            icon="refresh",
-            on_click=action_guard(lambda: ui.navigate.to("/")),
-        ).props("flat dense")
 
     if stats["interaction_jobs"] > 0:
         with ui.row().classes("an-warn-banner w-full items-center justify-between"):
@@ -133,7 +196,7 @@ def render_home_page(app_ctx) -> None:
                 on_click=lambda: ui.navigate.to("/tasks?filter=interaction"),
             ).props("color=primary dense")
 
-    # 2-column overview: Continue working (papers + results) | Live tasks
+    # 2-column overview: Continue working (interactive rows) | Live tasks (clickable cards)
     with ui.element("div").classes("an-dashboard-grid w-full"):
         with ui.column().classes("w-full gap-4"):
             with ui.card().classes("an-card w-full p-5 gap-2"):
@@ -148,8 +211,15 @@ def render_home_page(app_ctx) -> None:
                     ui.label(HOME_COPY["empty_recent_papers"]).classes("an-muted text-sm py-2")
                 else:
                     for paper in snap["recent_papers"]:
-                        with ui.row().classes(
-                            "an-list-row w-full items-center justify-between gap-3 flex-nowrap"
+                        with (
+                            ui.row()
+                            .classes(
+                                "an-list-row is-interactive w-full items-center justify-between gap-2.5 flex-nowrap"
+                            )
+                            .on(
+                                "click",
+                                lambda t=paper["title"]: ui.navigate.to(f"/library?q={quote(t)}"),
+                            )
                         ):
                             with ui.column().classes("gap-0.5 min-w-0 flex-1 overflow-hidden"):
                                 ui.label(paper["title"]).classes(
@@ -158,6 +228,18 @@ def render_home_page(app_ctx) -> None:
                                 ui.label(paper["subtitle"]).classes(
                                     "an-muted text-xs truncate w-full"
                                 )
+                            with ui.row().classes("an-row-actions shrink-0"):
+                                ui.button(
+                                    icon="playlist_add",
+                                    on_click=action_guard(
+                                        lambda pid=paper["id"]: (
+                                            app_ctx.basket.set_ids([pid], mode="add"),
+                                            ui.notify("已加入选材篮", type="positive"),
+                                        )
+                                    ),
+                                ).props("flat round dense size=xs").on(
+                                    "click.stop", lambda: None
+                                ).tooltip("加入选材篮")
                             with ui.row().classes("gap-1.5 items-center shrink-0"):
                                 status_chip(
                                     "source",
@@ -188,8 +270,8 @@ def render_home_page(app_ctx) -> None:
                 else:
                     for item in snap["recent_results"]:
                         with ui.row().classes(
-                            "an-list-row w-full items-center justify-between gap-3 flex-nowrap"
-                        ):
+                            "an-list-row is-interactive w-full items-center justify-between gap-3 flex-nowrap"
+                        ).on("click", lambda r=item["id"]: ui.navigate.to(f"/results/{r}")):
                             with ui.column().classes("gap-0.5 min-w-0 flex-1 overflow-hidden"):
                                 ui.label(item["title"]).classes(
                                     "text-sm font-semibold truncate w-full"
@@ -224,7 +306,11 @@ def render_home_page(app_ctx) -> None:
                             ui.label(HOME_COPY["no_active_tasks"]).classes("an-muted text-xs")
                         return
                     for task in cards:
-                        with ui.card().classes("an-card w-full p-3.5 gap-2.5 shadow-none"):
+                        with (
+                            ui.card()
+                            .classes("an-card w-full p-3.5 gap-2.5 shadow-none cursor-pointer hover:border-[var(--an-border-strong)]")
+                            .on("click", lambda tid=task["id"]: ui.navigate.to(f"/tasks?job={tid}"))
+                        ):
                             with ui.row().classes(
                                 "w-full items-center justify-between gap-2 no-wrap"
                             ):

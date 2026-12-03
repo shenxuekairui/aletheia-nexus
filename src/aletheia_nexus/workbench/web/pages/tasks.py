@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from aletheia_nexus.workbench.web.components.action_guard import action_guard, json_view
@@ -63,43 +64,59 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
             )
             state["selected_id"] = str(selected_job.get("id"))
 
+        attention_count = sum(
+            1
+            for j in jobs
+            if j.get("status")
+            in {"INTERACTION_REQUIRED", "FAILED", "PARTIAL", "INTERRUPTED"}
+        )
+
         container.clear()
         with container:
-            # Canvas-native editorial header + search/filter controls
+            # Canvas-native editorial header + segmented status pills
             with ui.element("div").classes("an-page-header w-full"):
-                with ui.row().classes("items-center gap-2.5"):
+                with ui.row().classes("items-center gap-2.5 flex-wrap"):
                     ui.label("任务执行与续取监控").classes("an-page-title")
                     ui.label(f"共 {len(jobs)} 项 · 显示 {len(filtered)} 项").classes(
                         "an-count-pill"
                     )
-                with ui.row().classes("items-center gap-2 flex-wrap"):
+                with ui.row().classes("items-center gap-2.5 flex-wrap"):
+                    with ui.element("div").classes("an-segmented"):
+                        for key, label in (
+                            ("all", "全部"),
+                            ("running", "运行中"),
+                            ("attention", "需处理"),
+                            ("done", "历史"),
+                        ):
+                            seg_cls = "an-seg-btn" + (" is-active" if state["filter"] == key else "")
+                            with (
+                                ui.element("button")
+                                .props("type=button")
+                                .classes(seg_cls)
+                                .on("click", lambda k=key: (state.update(filter=k), render_body()))
+                            ):
+                                if key == "attention" and attention_count > 0:
+                                    ui.element("span").classes("an-seg-dot")
+                                ui.label(label)
                     q_input = (
                         ui.input(
-                            placeholder="搜索任务名称、ID、DOI、阶段…",
+                            placeholder="搜索任务、DOI、阶段…",
                             value=state["query"],
                         )
                         .props("outlined dense clearable")
-                        .classes("w-60")
+                        .classes("w-52")
                     )
                     q_input.on(
-                        "keydown.enter",
+                        "keydown",
                         lambda: (state.update(query=q_input.value or ""), render_body()),
+                        js_handler="""(e) => {
+                            if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
+                                e.preventDefault();
+                                emit(e);
+                            }
+                        }""",
                     )
-                    ui.select(
-                        {
-                            "all": "全部任务",
-                            "running": "运行中",
-                            "attention": "需关注 / 异常",
-                            "done": "已结束历史",
-                        },
-                        value=state["filter"],
-                        on_change=lambda e: (
-                            state.update(filter=e.value),
-                            render_body(),
-                        ),
-                    ).props("outlined dense").classes("w-40")
                     ui.button(
-                        "刷新",
                         icon="refresh",
                         on_click=action_guard(
                             lambda: (
@@ -107,7 +124,7 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                                 render_body(),
                             )
                         ),
-                    ).props("outline dense")
+                    ).props("outline dense").tooltip("刷新任务状态")
 
             # Dual pane: left task list | right live details
             with ui.element("div").classes("an-tasks-shell w-full"):
@@ -132,16 +149,15 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                                 ui.label(card["label"]).classes(
                                     "text-[13px] font-semibold leading-snug text-left line-clamp-2 w-full"
                                 )
-                                with ui.row().classes("w-full items-center gap-1.5 flex-nowrap"):
-                                    status_chip(
-                                        "human"
-                                        if card["status"] == "INTERACTION_REQUIRED"
-                                        else "acquisition",
-                                        card["status"],
-                                    )
-                                    ui.label(card["stage_text"]).classes(
-                                        "an-muted text-[11px] truncate min-w-0 flex-1 text-left"
-                                    )
+                                status_chip(
+                                    "human"
+                                    if card["status"] == "INTERACTION_REQUIRED"
+                                    else "acquisition",
+                                    card["status"],
+                                )
+                                ui.label(card["stage_text"]).classes(
+                                    "an-muted text-[11px] truncate w-full text-left"
+                                )
 
                 with ui.column().classes("w-full min-w-0 gap-3"):
                     if selected_job is None:
@@ -163,13 +179,29 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
 
                         with ui.card().classes("an-card w-full p-4 gap-3"):
                             with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap"):
-                                with ui.column().classes("gap-0.5"):
+                                with ui.column().classes("gap-1"):
                                     ui.label(
                                         job_obj.get("label") or job_obj.get("kind") or jid
                                     ).classes("text-base font-bold")
-                                    ui.label(
-                                        f"任务 ID：{jid} · 阶段：{details['stage_text']}"
-                                    ).classes("an-muted text-xs")
+                                    with ui.row().classes("items-center gap-2 flex-wrap"):
+                                        with (
+                                            ui.element("button")
+                                            .props("type=button")
+                                            .classes("an-id-badge")
+                                            .tooltip(f"点击复制完整任务 ID：{jid}")
+                                            .on(
+                                                "click",
+                                                lambda full_id=jid: (
+                                                    ui.run_javascript(
+                                                        f"navigator.clipboard?.writeText({json.dumps(full_id)});"
+                                                    ),
+                                                    ui.notify("已复制完整任务 ID", type="positive"),
+                                                ),
+                                            )
+                                        ):
+                                            ui.icon("content_copy", size="12px").props("aria-hidden=true")
+                                            ui.label(f"#{jid[:8]}")
+                                        ui.label(details["stage_text"]).classes("an-muted text-xs")
                                 status_chip(
                                     "human"
                                     if job_obj.get("status") == "INTERACTION_REQUIRED"
