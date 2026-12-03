@@ -157,12 +157,14 @@ def render_search_page(app_ctx, query_params=None) -> None:
                     ).classes("an-muted text-xs text-center")
                 return
             with ui.card().classes("an-card w-full p-4 gap-2"):
+                embedded = ui.column().classes("w-full gap-2")
                 render_source_reader(
                     ctx,
                     app_ctx.files,
                     hit["document"],
                     page=int(hit.get("page") or 1),
                     title=hit.get("title") or hit.get("paper_title"),
+                    container=embedded,
                     quote=hit.get("quote") or hit.get("snippet") or hit.get("text"),
                 )
 

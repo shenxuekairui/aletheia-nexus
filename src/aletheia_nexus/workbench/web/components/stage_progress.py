@@ -67,9 +67,9 @@ def render_stage_progress(job: dict[str, Any]) -> None:
     with ui.element("div").classes("an-stage-track w-full"):
         for stage in stages:
             with ui.column().classes("gap-1"):
-                with ui.row().classes("w-full items-center justify-between no-wrap"):
-                    ui.label(stage["name"]).classes("text-xs font-semibold")
-                    ui.label(stage["state"]).classes("an-muted text-[11px] truncate")
+                with ui.row().classes("w-full items-center justify-between gap-1 flex-nowrap"):
+                    ui.label(stage["name"]).classes("text-xs font-semibold shrink-0 whitespace-nowrap")
+                    ui.label(stage["state"]).classes("an-muted text-[11px] truncate min-w-0")
                 bar_cls = "an-stage-bar"
                 if stage["tone"] == "secondary":
                     bar_cls += " is-secondary"

@@ -54,7 +54,13 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
             (j for j in filtered if str(j.get("id")) == state["selected_id"]), None
         )
         if selected_job is None and filtered:
-            selected_job = filtered[0]
+            selected_job = next(
+                (j for j in filtered if j.get("status") == "INTERACTION_REQUIRED"),
+                next(
+                    (j for j in filtered if j.get("status") == "RUNNING"),
+                    filtered[0],
+                ),
+            )
             state["selected_id"] = str(selected_job.get("id"))
 
         container.clear()

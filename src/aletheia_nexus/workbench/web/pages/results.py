@@ -131,12 +131,14 @@ def render_results_page(
                 ui.label(
                     f"{alias_info['alias']} · {alias_info['title']}"
                 ).classes("font-bold text-xs").tooltip(f"不可变 source_id: {cit['source_id']}")
+                embedded = ui.column().classes("w-full gap-2")
                 render_source_reader(
                     ctx,
                     app_ctx.files,
                     doc_cfg,
                     page=int(cit["page"]),
                     title=f"{alias_info['alias']} · {alias_info['title']}",
+                    container=embedded,
                     quote=cit.get("quote"),
                 )
 
