@@ -1,0 +1,87 @@
+"""Pure Python presenter for /settings: API credentials, storage migration, defaults, and density."""
+
+from __future__ import annotations
+
+import shutil
+from copy import deepcopy
+from typing import Any
+
+from aletheia_nexus.workbench.defaults import browser_readiness
+from aletheia_nexus.workbench.web.drafts import strip_sensitive_draft_fields
+from aletheia_nexus.workbench.web.tokens import ROW_HEIGHT_LABELS
+
+
+class SettingsPresenter:
+    """Coordinates settings persistence, API lock status, storage migration, and readiness."""
+
+    def __init__(self, ctx):
+        self.ctx = ctx
+
+    def can_change_api(self) -> bool:
+        fn = getattr(self.ctx, "can_change_api_configuration", None)
+        return bool(fn()) if callable(fn) else True
+
+    def api_status(self) -> dict[str, Any]:
+        status = dict(self.ctx.api_settings.status())
+        status["locked"] = not self.can_change_api()
+        return status
+
+    def save_api(self, *, base_url: str, api_key: str = "", persist: bool = False) -> dict[str, Any]:
+        if not self.can_change_api():
+            raise ValueError("当前存在运行中任务或存储切换尚未完成，已锁定 API 配置修改。")
+        return self.ctx.api_settings.save(
+            base_url=base_url,
+            api_key=api_key,
+            persist=bool(persist),
+        )
+
+    def check_api_connection(self, *, base_url: str | None = None, api_key: str = "") -> dict[str, Any]:
+        return self.ctx.api_settings.check_connection(base_url=base_url, api_key=api_key)
+
+    def storage_status(self) -> dict[str, Any]:
+        storage = self.ctx.storage
+        paths = storage.paths.strings()
+        return {
+            "busy": bool(storage.busy),
+            "restart_required": bool(storage.restart_required),
+            "paths": paths,
+        }
+
+    def change_storage(self, kind: str, destination: str, *, migrate: bool = True) -> dict[str, Any]:
+        return self.ctx.storage.change(kind, destination, migrate=bool(migrate))
+
+    def ui_preferences(self) -> dict[str, Any]:
+        return {
+            "title_mode": str(self.ctx.settings.get("title_mode", "bilingual") or "bilingual"),
+            "row_height": str(self.ctx.settings.get("row_height", "standard") or "standard"),
+            "row_height_options": dict(ROW_HEIGHT_LABELS),
+        }
+
+    def save_ui_preferences(self, *, title_mode: str, row_height: str) -> None:
+        if title_mode not in {"bilingual", "zh", "original", "custom"}:
+            raise ValueError("不支持的标题显示模式。")
+        if row_height not in ROW_HEIGHT_LABELS:
+            raise ValueError("不支持的行高密度选项。")
+        self.ctx.settings.set("title_mode", title_mode)
+        self.ctx.settings.set("row_height", row_height)
+
+    def save_defaults_section(self, section: str, payload: dict[str, Any]) -> None:
+        clean = strip_sensitive_draft_fields(deepcopy(payload))
+        self.ctx.settings.set(section, clean)
+
+    def defaults_sections(self) -> dict[str, Any]:
+        return {
+            section: self.ctx.settings.get(section) or {}
+            for section in ("acquisition", "workflow", "naming", "research", "translation")
+        }
+
+    def environment_diagnostics(self) -> dict[str, Any]:
+        acq = self.ctx.settings.get("acquisition") or {}
+        br = browser_readiness(acq)
+        api = self.api_status()
+        return {
+            "pdftoppm": bool(shutil.which("pdftoppm")),
+            "tesseract": bool(shutil.which("tesseract")),
+            "browser": br,
+            "api": api,
+        }

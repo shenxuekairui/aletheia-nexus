@@ -479,6 +479,10 @@ _add(
     "此前选中的文件位置或内容已变化。请关闭旧预览，从当前文库重新打开经过核验的文件。",
 )
 _add(
+    ("Unknown file",),
+    "所选文件访问令牌已失效或不存在。请关闭旧预览后从当前文库重新打开。",
+)
+_add(
     (
         "attachment target exceeds the portable 240-character path limit",
         "target path exceeds the portable 240-character limit",
