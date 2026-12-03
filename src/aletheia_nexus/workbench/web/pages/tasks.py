@@ -126,10 +126,10 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                         ),
                     ).props("outline dense").tooltip("刷新任务状态")
 
-            # Dual pane: left task list | right live details
+            # Dual pane: left hairline-ruled task queue | right white detail sheet
             with ui.element("div").classes("an-tasks-shell w-full"):
-                with ui.card().classes("an-card an-task-list"):
-                    ui.label("任务队列").classes("an-tree-heading pt-0")
+                with ui.element("aside").classes("an-task-list"):
+                    ui.label("任务队列 · QUEUE").classes("an-tree-heading pt-0")
                     if not filtered:
                         ui.label("当前筛选下无任务。").classes("an-muted text-xs py-2")
                     else:
@@ -147,7 +147,7 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                                 ),
                             ):
                                 ui.label(card["label"]).classes(
-                                    "text-[13px] font-semibold leading-snug text-left line-clamp-2 w-full"
+                                    "text-[13px] font-semibold leading-snug text-left line-clamp-2 w-full an-serif"
                                 )
                                 status_chip(
                                     "human"
@@ -156,7 +156,7 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                                     card["status"],
                                 )
                                 ui.label(card["stage_text"]).classes(
-                                    "an-muted text-[11px] truncate w-full text-left"
+                                    "an-muted text-[11px] line-clamp-2 leading-snug w-full text-left"
                                 )
 
                 with ui.column().classes("w-full min-w-0 gap-3"):
@@ -182,7 +182,7 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                                 with ui.column().classes("gap-1"):
                                     ui.label(
                                         job_obj.get("label") or job_obj.get("kind") or jid
-                                    ).classes("text-base font-bold")
+                                    ).classes("text-base font-bold an-serif")
                                     with ui.row().classes("items-center gap-2 flex-wrap"):
                                         with (
                                             ui.element("button")

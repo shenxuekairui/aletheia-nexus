@@ -48,38 +48,37 @@ def render_results_page(
             "quote": qp.get("quote") or None,
         }
 
-    with ui.column().classes("w-full gap-3"):
-        # Top toolbar
-        with ui.card().classes("an-card w-full p-3 gap-2"):
-            with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap"):
-                with ui.row().classes("items-center gap-2 grow min-w-0"):
-                    ui.label("研究成果与分屏核对").classes("text-base font-bold shrink-0")
-                    if summaries:
-                        options = {s["path"]: s["display_label"] for s in summaries}
-                        ui.select(
-                            options,
-                            value=state["selected_path"],
-                            label="切换研究结果或修订版本",
-                            on_change=action_guard(lambda e: _select_result(e.value)),
-                        ).props("outlined dense").classes("min-w-[300px] grow max-w-2xl")
-                    else:
-                        ui.label("尚无已完成的研究成果。").classes("an-muted text-xs")
-                if state["bundle"]:
-                    with ui.row().classes("gap-2 shrink-0"):
-                        ui.button(
-                            "导出结果包 (MD/CSV/JSONL)",
-                            icon="download",
-                            on_click=action_guard(lambda: _export_current()),
-                        ).props("outline dense")
-                        ui.button(
-                            "基于此范围创建新任务",
-                            icon="add_task",
-                            on_click=action_guard(lambda: _clone_scope_to_research()),
-                        ).props("color=primary dense")
+    with ui.column().classes("w-full gap-4"):
+        # Canvas-native Page Header
+        with ui.element("div").classes("an-page-header w-full"):
+            with ui.row().classes("items-center gap-3 grow min-w-0 flex-wrap"):
+                ui.label("研究成果与分屏核对").classes("an-page-title shrink-0")
+                if summaries:
+                    options = {s["path"]: s["display_label"] for s in summaries}
+                    ui.select(
+                        options,
+                        value=state["selected_path"],
+                        label="切换研究结果或修订版本",
+                        on_change=action_guard(lambda e: _select_result(e.value)),
+                    ).props("outlined dense").classes("min-w-[280px] grow max-w-xl")
+                else:
+                    ui.label("尚无已完成的研究成果。").classes("an-muted text-xs")
+            if state["bundle"]:
+                with ui.row().classes("gap-2 shrink-0"):
+                    ui.button(
+                        "导出结果包 (MD/CSV/JSONL)",
+                        icon="download",
+                        on_click=action_guard(lambda: _export_current()),
+                    ).props("outline dense")
+                    ui.button(
+                        "基于此范围创建新任务",
+                        icon="add_task",
+                        on_click=action_guard(lambda: _clone_scope_to_research()),
+                    ).props("color=primary dense")
 
         if not state["bundle"]:
-            with ui.card().classes("an-card w-full p-8 items-center gap-2"):
-                ui.label("尚未生成研究结果文件").classes("text-base font-bold")
+            with ui.element("div").classes("an-reading-sheet w-full p-8 flex flex-col items-center gap-2"):
+                ui.label("尚未生成研究结果文件").classes("an-serif text-base font-semibold")
                 ui.label(
                     "可在科研检索或选材篮选定已解析论文后前往“研究任务”发起本地提取或模型分析。"
                 ).classes("an-muted text-xs")
@@ -90,7 +89,7 @@ def render_results_page(
                 ).props("color=primary dense")
             return
 
-        with ui.element("div").classes("grid grid-cols-1 lg:grid-cols-12 gap-3 w-full items-start"):
+        with ui.element("div").classes("grid grid-cols-1 lg:grid-cols-12 gap-4 w-full items-start"):
             left_col = ui.column().classes("lg:col-span-7 w-full gap-3")
             right_col = ui.column().classes("lg:col-span-5 w-full gap-3")
 
@@ -118,19 +117,17 @@ def render_results_page(
                 cit = {"source_id": first_sid, "page": 1, "quote": None}
                 state["citation"] = cit
             if cit is None:
-                with ui.card().classes("an-card w-full p-5"):
+                with ui.element("div").classes("an-reading-sheet w-full p-5"):
                     ui.label("当前结果缺少可定位的来源文档。").classes("an-muted text-xs")
                 return
             alias_info = bundle["aliases"].get(cit["source_id"])
             if alias_info is None:
-                with ui.card().classes("an-card w-full p-5"):
+                with ui.element("div").classes("an-reading-sheet w-full p-5"):
                     ui.label(f"未找到来源 ID：{cit['source_id']}").classes("an-warn-banner text-xs")
                 return
             doc_cfg = presenter.verify_citation_locator(bundle["path"], cit["source_id"])
-            with ui.card().classes("an-card w-full p-4 gap-2"):
-                ui.label(
-                    f"{alias_info['alias']} · {alias_info['title']}"
-                ).classes("font-bold text-xs").tooltip(f"不可变 source_id: {cit['source_id']}")
+            with ui.element("div").classes("an-reading-sheet w-full p-5 flex flex-col gap-2 sticky top-16"):
+                ui.label("核验原页 · VERIFICATION MONOGRAPH").classes("an-section-kicker")
                 embedded = ui.column().classes("w-full gap-2")
                 render_source_reader(
                     ctx,
@@ -149,160 +146,170 @@ def render_results_page(
             if not bundle:
                 return
             aliases = bundle["aliases"]
-            # Source alias legend strip
-            with ui.card().classes("an-card w-full p-3 gap-1.5"):
-                ui.label(f"本结果锁定来源（共 {len(aliases)} 份 · 别名对应不可变材料）").classes(
-                    "font-bold text-xs"
-                )
-                with ui.row().classes("w-full gap-2 flex-wrap"):
-                    for sid, info in aliases.items():
-                        ui.button(
-                            f"{info['alias']}：{info['title'][:24]}",
-                            on_click=action_guard(lambda s=sid: locate_citation(s, 1)),
-                        ).props("outline dense size=sm").tooltip(f"source_id: {sid}")
+            # Source alias legend strip inside clean monograph header
+            with ui.element("div").classes("an-reading-sheet w-full flex flex-col"):
+                with ui.element("div").classes("an-protocol-step flex flex-col gap-2"):
+                    ui.label(f"LOCKED SOURCES · 共 {len(aliases)} 份材料").classes("an-section-kicker")
+                    with ui.row().classes("w-full gap-2 flex-wrap"):
+                        for sid, info in aliases.items():
+                            raw_t = str(info["title"])
+                            short_t = (raw_t[:22] + "…") if len(raw_t) > 22 else raw_t
+                            ui.button(
+                                f"{info['alias']}：{short_t}",
+                                on_click=action_guard(lambda s=sid: locate_citation(s, 1)),
+                            ).props("outline dense size=sm no-caps").tooltip(f"{raw_t} (source_id: {sid})")
 
-            with ui.tabs().classes("w-full") as rtabs:
-                t_rec = ui.tab(f"结构化记录 ({len(bundle['records'])})", icon="table_chart")
-                t_clm = ui.tab(f"科学主张 ({len(bundle['claims'])})", icon="fact_check")
-                t_iss = ui.tab(
-                    f"材料不足与诊断 ({len(bundle['requests']) + len(bundle['issues'])})",
-                    icon="warning_amber",
-                )
-                t_his = ui.tab(f"修订历史 ({len(bundle['history_rows'])})", icon="history")
+                with ui.tabs().classes("w-full px-4 border-b border-[var(--an-border-hairline)]").props(
+                    "dense no-caps inline-label active-color=primary indicator-color=primary align=left"
+                ) as rtabs:
+                    t_rec = ui.tab(f"结构化记录 ({len(bundle['records'])})")
+                    t_clm = ui.tab(f"科学主张 ({len(bundle['claims'])})")
+                    t_iss = ui.tab(
+                        f"材料不足与诊断 ({len(bundle['requests']) + len(bundle['issues'])})",
+                    )
+                    t_his = ui.tab(f"修订历史 ({len(bundle['history_rows'])})")
 
-            with ui.tab_panels(rtabs, value=t_rec).classes("w-full bg-transparent p-0"):
-                # Records tab
-                with ui.tab_panel(t_rec).classes("p-0 flex flex-col gap-2"):
-                    if not bundle["records"]:
-                        ui.label("暂无结构化记录。").classes("an-muted text-xs p-4")
-                    for rec in bundle["records"]:
-                        rec_id = str(rec.get("id") or "")
-                        with ui.card().classes("an-card w-full p-3 gap-2"):
-                            ui.label(f"记录 {rec_id}").classes("font-bold text-xs")
-                            for fname, fobj in (rec.get("fields") or {}).items():
-                                if not isinstance(fobj, dict):
-                                    continue
-                                f_status = str(fobj.get("status") or "unconfirmed")
-                                f_nature = fobj.get("nature")
-                                cits = fobj.get("citations") or []
-                                with ui.row().classes(
-                                    "w-full items-start justify-between gap-2 py-1.5 border-t border-[var(--an-border-subtle)] text-xs"
-                                ):
-                                    with ui.column().classes("gap-0.5 min-w-0 flex-1"):
-                                        with ui.row().classes("items-center gap-1.5 flex-wrap"):
-                                            ui.label(fname).classes("font-semibold")
-                                            status_chip("science", f_status)
-                                            if f_nature:
-                                                status_chip("science", str(f_nature))
-                                        val_text = fobj.get("value")
-                                        unit_text = f" {fobj['unit']}" if fobj.get("unit") else ""
-                                        ui.label(
-                                            f"值：{val_text}{unit_text}"
-                                            if val_text is not None
-                                            else "值：未报告 / 空"
-                                        ).classes("font-medium")
-                                        if fobj.get("raw_value"):
-                                            ui.label(f"原文拼写：{fobj['raw_value']}").classes("an-muted text-[11px]")
-                                        if fobj.get("context"):
-                                            ui.label(f"说明：{fobj['context']}").classes("an-muted text-[11px]")
-                                    with ui.row().classes("gap-1 shrink-0 items-center"):
-                                        for c in cits[:3]:
-                                            sid = str(c.get("source_id") or "")
-                                            pg = int(c.get("page") or 1)
-                                            alias = (aliases.get(sid) or {}).get("alias") or sid[:8]
+                with ui.tab_panels(rtabs, value=t_rec).classes("w-full bg-transparent p-0"):
+                    # Records tab
+                    with ui.tab_panel(t_rec).classes("p-0 flex flex-col"):
+                        if not bundle["records"]:
+                            ui.label("暂无结构化记录。").classes("an-muted text-xs p-5")
+                        for rec in bundle["records"]:
+                            rec_id = str(rec.get("id") or "")
+                            with ui.element("div").classes("an-protocol-step flex flex-col gap-2"):
+                                ui.label(f"RECORD · {rec_id}").classes("an-section-kicker")
+                                for fname, fobj in (rec.get("fields") or {}).items():
+                                    if not isinstance(fobj, dict):
+                                        continue
+                                    f_status = str(fobj.get("status") or "unconfirmed")
+                                    f_nature = fobj.get("nature")
+                                    cits = fobj.get("citations") or []
+                                    with ui.row().classes(
+                                        "w-full items-start justify-between gap-2 py-2 border-t border-[var(--an-border-hairline)] text-xs"
+                                    ):
+                                        with ui.column().classes("gap-0.5 min-w-0 flex-1"):
+                                            with ui.row().classes("items-center gap-2 flex-wrap"):
+                                                ui.label(fname).classes("font-semibold")
+                                                status_chip("science", f_status)
+                                                if f_nature:
+                                                    status_chip("science", str(f_nature))
+                                            val_text = fobj.get("value")
+                                            unit_text = f" {fobj['unit']}" if fobj.get("unit") else ""
+                                            ui.label(
+                                                f"值：{val_text}{unit_text}"
+                                                if val_text is not None
+                                                else "值：未报告 / 空"
+                                            ).classes("font-medium")
+                                            if fobj.get("raw_value"):
+                                                ui.label(f"原文拼写：{fobj['raw_value']}").classes("an-muted text-[11px]")
+                                            if fobj.get("context"):
+                                                ui.label(f"说明：{fobj['context']}").classes("an-muted text-[11px]")
+                                        with ui.row().classes("gap-1 shrink-0 items-center"):
+                                            seen_cits: set[tuple[str, int]] = set()
+                                            for c in cits:
+                                                sid = str(c.get("source_id") or "")
+                                                pg = int(c.get("page") or 1)
+                                                if (sid, pg) in seen_cits:
+                                                    continue
+                                                seen_cits.add((sid, pg))
+                                                if len(seen_cits) > 3:
+                                                    break
+                                                alias = (aliases.get(sid) or {}).get("alias") or sid[:8]
+                                                ui.button(
+                                                    f"{alias} P.{pg}",
+                                                    on_click=action_guard(
+                                                        lambda s=sid, p=pg, q=c.get("quote"): locate_citation(s, p, q)
+                                                    ),
+                                                ).props("flat dense size=sm color=primary").classes("an-mono")
                                             ui.button(
-                                                f"{alias} P.{pg}",
+                                                icon="edit",
                                                 on_click=action_guard(
-                                                    lambda s=sid, p=pg, q=c.get("quote"): locate_citation(s, p, q)
+                                                    lambda r=rec, fn=fname, rid=rec_id: open_revision_dialog(
+                                                        ctx,
+                                                        bundle["path"],
+                                                        target_kind="record",
+                                                        target_key=rid,
+                                                        original_item=r,
+                                                        field_name=fn,
+                                                        on_saved=lambda saved: _on_revision_saved(saved),
+                                                    )
                                                 ),
-                                            ).props("flat dense size=sm color=primary")
-                                        ui.button(
-                                            icon="edit",
-                                            on_click=action_guard(
-                                                lambda r=rec, fn=fname, rid=rec_id: open_revision_dialog(
-                                                    ctx,
-                                                    bundle["path"],
-                                                    target_kind="record",
-                                                    target_key=rid,
-                                                    original_item=r,
-                                                    field_name=fn,
-                                                    on_saved=lambda saved: _on_revision_saved(saved),
-                                                )
-                                            ),
-                                        ).props("flat round dense size=sm").tooltip("创建不可变修订")
+                                            ).props("flat round dense size=sm").tooltip("创建不可变修订")
 
-                # Claims tab
-                with ui.tab_panel(t_clm).classes("p-0 flex flex-col gap-2"):
-                    if not bundle["claims"]:
-                        ui.label("暂无独立主张条目。").classes("an-muted text-xs p-4")
-                    for idx, claim in enumerate(bundle["claims"]):
-                        cits = claim.get("citations") or []
-                        with ui.card().classes("an-card w-full p-3 gap-1.5 text-xs"):
-                            with ui.row().classes("w-full items-start justify-between gap-2"):
-                                ui.label(
-                                    f"主张 #{idx + 1} · {claim.get('statement') or claim.get('text') or ''}"
-                                ).classes("font-semibold grow")
-                                ui.button(
-                                    icon="edit",
-                                    on_click=action_guard(
-                                        lambda c=claim, i=idx: open_revision_dialog(
-                                            ctx,
-                                            bundle["path"],
-                                            target_kind="claim",
-                                            target_key=i,
-                                            original_item=c,
-                                            on_saved=lambda saved: _on_revision_saved(saved),
-                                        )
-                                    ),
-                                ).props("flat round dense size=sm")
-                            ui.label(format_citations_summary(cits, aliases)).classes("an-muted text-[11px]")
+                    # Claims tab
+                    with ui.tab_panel(t_clm).classes("p-0 px-6 py-2 flex flex-col"):
+                        if not bundle["claims"]:
+                            ui.label("暂无独立主张条目。").classes("an-muted text-xs py-4")
+                        for idx, claim in enumerate(bundle["claims"]):
+                            cits = claim.get("citations") or []
+                            with ui.element("div").classes("an-list-row w-full flex-col gap-1.5 text-xs"):
+                                with ui.row().classes("w-full items-start justify-between gap-2"):
+                                    ui.label(
+                                        f"主张 #{idx + 1} · {claim.get('statement') or claim.get('text') or ''}"
+                                    ).classes("font-semibold grow leading-relaxed")
+                                    ui.button(
+                                        icon="edit",
+                                        on_click=action_guard(
+                                            lambda c=claim, i=idx: open_revision_dialog(
+                                                ctx,
+                                                bundle["path"],
+                                                target_kind="claim",
+                                                target_key=i,
+                                                original_item=c,
+                                                on_saved=lambda saved: _on_revision_saved(saved),
+                                            )
+                                        ),
+                                    ).props("flat round dense size=sm")
+                                ui.label(format_citations_summary(cits, aliases)).classes("an-muted text-[11px]")
 
-                # Requests & Issues tab
-                with ui.tab_panel(t_iss).classes("p-0 flex flex-col gap-2"):
-                    if bundle["requests"]:
-                        ui.label("材料不足请求（可触发补充研究计划，不自动调用模型）").classes(
-                            "font-bold text-xs"
-                        )
-                        for idx, req in enumerate(bundle["requests"]):
-                            with ui.card().classes("an-card an-warn-banner w-full p-3 gap-1.5 text-xs"):
-                                ui.label(str(req.get("reason") or req.get("message") or req)).classes("font-semibold")
-                                ui.button(
-                                    "生成补充研究计划（不调用模型）",
-                                    icon="playlist_add",
-                                    on_click=action_guard(
-                                        lambda i=idx: _trigger_supplement(i)
-                                    ),
-                                ).props("outline dense color=primary")
-                    for idx, issue in enumerate(bundle["issues"]):
-                        with ui.card().classes("an-card w-full p-3 gap-1 text-xs"):
-                            with ui.row().classes("w-full items-center justify-between"):
-                                ui.label(
-                                    f"诊断 #{idx + 1} · {issue.get('message') or issue.get('summary') or ''}"
-                                ).classes("grow")
-                                ui.button(
-                                    icon="edit",
-                                    on_click=action_guard(
-                                        lambda iss=issue, i=idx: open_revision_dialog(
-                                            ctx,
-                                            bundle["path"],
-                                            target_kind="issue",
-                                            target_key=i,
-                                            original_item=iss,
-                                            on_saved=lambda saved: _on_revision_saved(saved),
-                                        )
-                                    ),
-                                ).props("flat round dense size=sm")
+                    # Requests & Issues tab
+                    with ui.tab_panel(t_iss).classes("p-0 px-6 py-2 flex flex-col"):
+                        if not bundle["requests"] and not bundle["issues"]:
+                            ui.label("暂无材料不足请求或诊断条目。").classes("an-muted text-xs py-4")
+                        if bundle["requests"]:
+                            ui.label("材料不足请求（可触发补充研究计划，不自动调用模型）").classes(
+                                "an-section-kicker pt-2 pb-1"
+                            )
+                            for idx, req in enumerate(bundle["requests"]):
+                                with ui.element("div").classes("an-warn-banner w-full my-1.5 flex flex-col gap-1.5 text-xs"):
+                                    ui.label(str(req.get("reason") or req.get("message") or req)).classes("font-semibold")
+                                    ui.button(
+                                        "生成补充研究计划（不调用模型）",
+                                        icon="playlist_add",
+                                        on_click=action_guard(
+                                            lambda i=idx: _trigger_supplement(i)
+                                        ),
+                                    ).props("outline dense color=primary")
+                        for idx, issue in enumerate(bundle["issues"]):
+                            with ui.element("div").classes("an-list-row w-full text-xs"):
+                                with ui.row().classes("w-full items-center justify-between"):
+                                    ui.label(
+                                        f"诊断 #{idx + 1} · {issue.get('detail') or issue.get('message') or issue.get('summary') or ''}"
+                                    ).classes("grow")
+                                    ui.button(
+                                        icon="edit",
+                                        on_click=action_guard(
+                                            lambda iss=issue, i=idx: open_revision_dialog(
+                                                ctx,
+                                                bundle["path"],
+                                                target_kind="issue",
+                                                target_key=i,
+                                                original_item=iss,
+                                                on_saved=lambda saved: _on_revision_saved(saved),
+                                            )
+                                        ),
+                                    ).props("flat round dense size=sm")
 
-                # History tab
-                with ui.tab_panel(t_his).classes("p-0 flex flex-col gap-2"):
-                    if not bundle["history_rows"]:
-                        ui.label("当前为第 1 版原始结果，尚无派生修订记录。").classes("an-muted text-xs p-4")
-                    for h in bundle["history_rows"]:
-                        with ui.card().classes("an-card w-full p-3 gap-1 text-xs"):
-                            with ui.row().classes("w-full items-center justify-between"):
-                                ui.label(f"{h['version']} · {h['target']} · {h['author']}").classes("font-bold")
-                                status_chip("human", "human_confirmed" if h["confirmed"] == "人工已确认" else "human_revised")
-                            ui.label(f"{h['authority']} · 原因：{h['reason']} · {h['at']}").classes("an-muted")
+                    # History tab
+                    with ui.tab_panel(t_his).classes("p-0 px-6 py-2 flex flex-col"):
+                        if not bundle["history_rows"]:
+                            ui.label("当前为第 1 版原始结果，尚无派生修订记录。").classes("an-muted text-xs py-4")
+                        for h in bundle["history_rows"]:
+                            with ui.element("div").classes("an-list-row w-full flex-col gap-1 text-xs"):
+                                with ui.row().classes("w-full items-center justify-between"):
+                                    ui.label(f"{h['version']} · {h['target']} · {h['author']}").classes("font-semibold")
+                                    status_chip("human", "human_confirmed" if h["confirmed"] == "人工已确认" else "human_revised")
+                                ui.label(f"{h['authority']} · 原因：{h['reason']} · {h['at']}").classes("an-muted")
 
             json_view(bundle["raw"], label="原始不可变结果 JSON（专家）")
 

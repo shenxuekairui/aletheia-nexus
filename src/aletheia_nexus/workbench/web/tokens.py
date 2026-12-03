@@ -1,17 +1,17 @@
-"""Semantic design tokens and theme CSS loader (Palette A: 深海蓝 · 学术)."""
+"""Semantic design tokens and theme CSS loader (Atelier Monograph v4)."""
 
 from __future__ import annotations
 
 from pathlib import Path
 
 PALETTE_TOKENS = {
-    "primary": "#1F5FAF",
-    "secondary": "#0F2A4A",
-    "accent": "#4FB3FF",
-    "positive": "#1B6B48",
-    "warning": "#8A5A00",
-    "negative": "#A62626",
-    "info": "#0E6973",
+    "primary": "#1B4978",
+    "secondary": "#2E3A48",
+    "accent": "#2B7BB9",
+    "positive": "#1D6348",
+    "warning": "#9A5B13",
+    "negative": "#9E2A2B",
+    "info": "#12636D",
 }
 
 ROW_HEIGHTS = {

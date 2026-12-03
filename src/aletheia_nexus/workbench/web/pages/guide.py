@@ -1,4 +1,4 @@
-"""Comfortable /guide route page with searchable 8-topic researcher manual."""
+"""Scholar's Reference Handbook (/guide) with sticky numbered chapter index."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ from aletheia_nexus.workbench.web.components.inline_help import inline_help
 GUIDE_TOPICS = (
     {
         "id": "local_boundary",
+        "num": "01",
         "title": "1. 本地零费用与安全边界",
         "summary": "全服务仅监听 127.0.0.1；本地 PDF 导入、全文解析、原文阅读与关键词检索完全不调用任何外部模型。",
         "bullets": (
@@ -19,6 +20,7 @@ GUIDE_TOPICS = (
     },
     {
         "id": "shared_si",
+        "num": "02",
         "title": "2. 物理分类、共用基础名与共享 SI/ 目录",
         "summary": "同一分类目录下的正文共用该分类下的单一 SI/ 目录，不重复计入论文篇数，附件严禁乱搬乱放。",
         "bullets": (
@@ -31,6 +33,7 @@ GUIDE_TOPICS = (
     },
     {
         "id": "acquire_verify",
+        "num": "03",
         "title": "3. 文献获取、标题消歧与人工浏览器续取",
         "summary": "支持 DOI 清单/乱序文本解析、机构浏览器认证人工接管以及无正文情况下的独立 SI 获取。",
         "bullets": (
@@ -43,6 +46,7 @@ GUIDE_TOPICS = (
     },
     {
         "id": "organize_rename",
+        "num": "04",
         "title": "4. 整理集合、译名保护与可回滚磁盘改名",
         "summary": "在预览阶段核对每一条目标路径、命名冲突与共用 SI 迁移动作，确认后生成原子事务。",
         "bullets": (
@@ -55,6 +59,7 @@ GUIDE_TOPICS = (
     },
     {
         "id": "search_context",
+        "num": "05",
         "title": "5. 全文本地解析、关键词检索与原文上下文直读",
         "summary": "解析文本与物理页原图后，在检索结果右栏即可连续阅读前后多段上下文与原页高清图。",
         "bullets": (
@@ -67,6 +72,7 @@ GUIDE_TOPICS = (
     },
     {
         "id": "research_plan",
+        "num": "06",
         "title": "6. 选材篮锁定、研究策略与双阶段规划",
         "summary": "先在选材篮或检索确认材料范围与 SI 边界，再决定本地零费用规划或外发模型研究。",
         "bullets": (
@@ -79,6 +85,7 @@ GUIDE_TOPICS = (
     },
     {
         "id": "results_split",
+        "num": "07",
         "title": "7. 分屏核对、原文溯源与不可变版本修订",
         "summary": "左屏查看结构化字段与主张，点击任意引用即在右屏定格对应正文/SI 物理页原图与原文上下文。",
         "bullets": (
@@ -91,6 +98,7 @@ GUIDE_TOPICS = (
     },
     {
         "id": "tasks_storage",
+        "num": "08",
         "title": "8. 任务中心断点控制与跨盘存储迁移",
         "summary": "所有后台任务集中受控于任务中心；更换文库/索引/工作区路径前逐文件核对 SHA-256。",
         "bullets": (
@@ -105,59 +113,90 @@ GUIDE_TOPICS = (
 
 
 def render_guide_page(app_ctx) -> None:  # noqa: ARG001
-    """Render searchable comfortable-density operator manual."""
+    """Render searchable Scholar's Reference Handbook with sticky chapter index."""
     from nicegui import ui
 
-    with ui.column().classes("w-full gap-4"):
-        with ui.card().classes("an-card w-full p-5 gap-3"):
-            with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap"):
-                with ui.column().classes("gap-1"):
-                    ui.label("操作指南 · 溯光本地科研工作台").classes("text-xl font-bold")
-                    ui.label(
-                        "覆盖 8 大核心流程、六维状态语义含义、安全与费用边界及异常排查约定。"
-                    ).classes("an-muted text-sm")
-                filter_input = (
-                    ui.input(placeholder="按关键词筛选指南条目（如 SI、授权、回滚、原页）…")
-                    .props("outlined dense clearable")
-                    .classes("w-80")
-                )
+    selected_topic = {"id": GUIDE_TOPICS[0]["id"]}
 
-            inline_help(
-                "六维状态胶囊阅读约定",
-                "正文（来源身份核验，不代表科学结论正确） · 获取（下载过程） · SI（独立或共享 SI/ 池） · "
-                "解析（本地文本/页覆率） · 人工（登录/验证码/人工确认） · 科学（原文报告/推断/冲突），各维度使用独立色彩编码。",
+    with ui.column().classes("w-full gap-4"):
+        with ui.element("div").classes("an-page-header w-full"):
+            with ui.row().classes("items-center gap-2.5"):
+                ui.label("操作指南 · 溯光工作台").classes("an-page-title")
+                ui.label("8 章核心协议").classes("an-count-pill")
+            filter_input = (
+                ui.input(placeholder="筛选指南关键词（SI、授权、回滚、原页）…")
+                .props("outlined dense clearable")
+                .classes("w-72")
             )
 
-        list_container = ui.column().classes("w-full gap-3")
+        with ui.element("div").classes("an-handbook-layout w-full"):
+            # Left sticky monograph chapter index
+            toc_col = ui.element("aside").classes("an-filter-tree")
+            body_sheet = ui.element("div").classes("an-reading-sheet w-full flex flex-col gap-3")
 
         def render_topics(term: str = ""):
             needle = (term or "").strip().casefold()
-            list_container.clear()
-            with list_container:
-                matched = 0
-                for topic in GUIDE_TOPICS:
-                    haystack = " ".join(
-                        [topic["title"], topic["summary"], *topic["bullets"]]
-                    ).casefold()
-                    if needle and needle not in haystack:
-                        continue
-                    matched += 1
-                    with ui.card().classes("an-card w-full p-5 gap-2"):
+            visible_topics = [
+                topic
+                for topic in GUIDE_TOPICS
+                if not needle
+                or needle
+                in " ".join([topic["title"], topic["summary"], *topic["bullets"]]).casefold()
+            ]
+            toc_col.clear()
+            with toc_col:
+                ui.label("章节目录 · CHAPTERS").classes("an-tree-heading pt-0")
+                for topic in visible_topics:
+                    cls = "an-filter-item" + (
+                        " is-selected" if selected_topic["id"] == topic["id"] else ""
+                    )
+                    with (
+                        ui.element("button")
+                        .props("type=button")
+                        .classes(cls)
+                        .on(
+                            "click",
+                            lambda tid=topic["id"]: (
+                                selected_topic.update(id=tid),
+                                render_topics(filter_input.value or ""),
+                                ui.run_javascript(
+                                    f"document.getElementById('guide-{tid}')?.scrollIntoView({{behavior:'smooth',block:'start'}});"
+                                ),
+                            ),
+                        )
+                    ):
+                        ui.label(topic["title"]).classes("text-xs leading-snug")
+
+            body_sheet.clear()
+            with body_sheet:
+                inline_help(
+                    "六维语义状态阅读约定",
+                    "正文（来源身份核验，不代表科学结论正确） · 获取（下载过程） · SI（独立或共享 SI/ 池） · "
+                    "解析（本地文本/页覆盖率） · 人工（登录/验证码/人工确认） · 科学（原文报告/推断/冲突）。",
+                )
+                if not visible_topics:
+                    ui.label("没有匹配的指南条目，请清空关键词查看全部 8 项指南。").classes(
+                        "an-info-banner w-full"
+                    )
+                    return
+
+                for topic in visible_topics:
+                    with ui.column().props(f"id=guide-{topic['id']}").classes(
+                        "w-full py-4 gap-2 border-b border-[var(--an-border-hairline)] last:border-b-0"
+                    ):
                         with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap"):
-                            ui.label(topic["title"]).classes("text-base font-bold")
+                            ui.label(topic["title"]).classes(
+                                "text-[16px] font-bold an-serif"
+                            )
                             ui.button(
                                 topic["action"],
                                 icon="arrow_forward",
                                 on_click=lambda r=topic["route"]: ui.navigate.to(r),
-                            ).props("outline dense color=primary")
-                        ui.label(topic["summary"]).classes("text-sm")
-                        with ui.column().classes("gap-1 pl-2"):
+                            ).props("outline dense")
+                        ui.label(topic["summary"]).classes("text-[13.5px] font-medium")
+                        with ui.column().classes("gap-1 pl-3 pt-1"):
                             for bullet in topic["bullets"]:
-                                ui.label(f"• {bullet}").classes("text-xs an-muted")
-                if not matched:
-                    ui.label("没有匹配的指南条目，请清空关键词查看全部 8 项指南。").classes(
-                        "an-info-banner w-full"
-                    )
+                                ui.label(f"— {bullet}").classes("text-xs an-muted leading-relaxed")
 
         filter_input.on_value_change(lambda e: render_topics(e.value or ""))
         render_topics("")

@@ -1,4 +1,4 @@
-"""AG Grid wrapper with Deep-Sea Blue theme, density support, and safe cell readback."""
+"""AG Grid wrapper with Atelier Monograph theme, density support, and safe cell readback."""
 
 from __future__ import annotations
 
@@ -19,20 +19,26 @@ def metadata_column_state(state: list[dict], valid_fields: set[str]) -> list[dic
 
 
 def status_pill_cell_renderer() -> str:
-    """XSS-safe AG Grid cellRenderer JS using createElement + textContent."""
+    """XSS-safe AG Grid cellRenderer JS using Tufte dot-and-ink structure."""
     return """(params) => {
         if (!params.value || typeof params.value !== 'object') return params.value ?? '';
         const span = document.createElement('span');
         const tone = String(params.value.tone || 'neutral').replace(/[^a-z-]/g, '');
         span.className = 'an-status-chip tone-' + tone;
-        span.textContent = String(params.value.text || '');
+        const dot = document.createElement('span');
+        dot.className = 'an-status-dot';
+        dot.setAttribute('aria-hidden', 'true');
+        span.appendChild(dot);
+        const label = document.createElement('span');
+        label.textContent = String(params.value.text || '');
+        span.appendChild(label);
         if (params.value.tooltip) span.title = String(params.value.tooltip);
         return span;
     }"""
 
 
 def title_cell_renderer() -> str:
-    """XSS-safe AG Grid bilingual title hierarchy renderer (zh headline + muted subtitle + count pill)."""
+    """XSS-safe AG Grid bilingual title hierarchy renderer (serif headline + muted subtitle)."""
     return """(params) => {
         const raw = String(params.value ?? '');
         if (!raw) return '';

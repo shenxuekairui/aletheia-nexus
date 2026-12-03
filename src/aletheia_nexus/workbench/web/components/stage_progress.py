@@ -39,20 +39,21 @@ def compute_task_stages(job: dict[str, Any]) -> list[dict[str, Any]]:
             {
                 "name": "翻译命名",
                 "pct": 100 if is_parse else 65,
-                "state": "已完成" if is_parse else (stage_text or "整理中"),
+                "state": "已完成" if is_parse else "命名整理中",
                 "tone": "secondary",
             },
             {
                 "name": "解析",
                 "pct": 55 if is_parse else 10,
-                "state": stage_text if is_parse else "待解析",
+                "state": "解析正文与 SI" if is_parse else "待解析",
                 "tone": "secondary",
             },
         ]
 
     warn_tone = "warn" if status == "INTERACTION_REQUIRED" else "primary"
+    primary_state = "待完成验证" if status == "INTERACTION_REQUIRED" else (stage_text or status)
     return [
-        {"name": "正文", "pct": max(base_pct, 25 if status == "RUNNING" else 10), "state": stage_text or status, "tone": warn_tone},
+        {"name": "正文", "pct": max(base_pct, 25 if status == "RUNNING" else 10), "state": primary_state, "tone": warn_tone},
         {"name": "SI", "pct": max(base_pct - 15, 0), "state": "同步跟进", "tone": "primary"},
         {"name": "翻译命名", "pct": 0, "state": "入库后逐篇", "tone": "secondary"},
         {"name": "解析", "pct": 0, "state": "入库后逐篇", "tone": "secondary"},
@@ -83,7 +84,9 @@ def render_stages(stages: list[dict[str, Any]], *, compact: bool = False) -> Non
                 with ui.row().classes("w-full items-center gap-1.5 flex-nowrap"):
                     ui.element("span").classes(_stage_dot_class(stage))
                     ui.label(stage["name"]).classes("text-xs font-semibold shrink-0 whitespace-nowrap")
-                ui.label(stage["state"]).classes("an-muted text-[11px] truncate w-full leading-tight")
+                ui.label(stage["state"]).classes("an-muted text-[11px] truncate w-full leading-tight").tooltip(
+                    str(stage["state"])
+                )
                 bar_cls = "an-stage-bar"
                 if stage.get("tone") == "secondary":
                     bar_cls += " is-secondary"

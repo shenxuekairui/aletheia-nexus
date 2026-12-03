@@ -205,9 +205,9 @@ def build_library_columns(visible: list[str], *, wrap: bool = True) -> list[dict
             "lockVisible": True,
             "lockPosition": "left",
             "suppressMovable": True,
-            "width": 56,
-            "minWidth": 56,
-            "maxWidth": 56,
+            "width": 46,
+            "minWidth": 46,
+            "maxWidth": 46,
             "resizable": False,
             "sortable": False,
         }
@@ -218,32 +218,32 @@ def build_library_columns(visible: list[str], *, wrap: bool = True) -> list[dict
     data = []
     for key, label in COLUMNS.items():
         width = (
-            310
+            272
             if key == "title"
-            else 158
+            else 136
             if key == "source_badge"
-            else 106
+            else 86
             if key == "si_badge"
-            else 134
+            else 108
             if key == "parse_badge"
-            else 76
+            else 72
             if key == "year"
-            else 200
+            else 190
             if key.startswith("title")
-            else 135
+            else 130
         )
         min_width = (
-            240
+            200
             if key == "title"
-            else 154
+            else 124
             if key == "source_badge"
-            else 100
+            else 80
             if key == "si_badge"
-            else 130
+            else 98
             if key == "parse_badge"
-            else 70
+            else 66
             if key == "year"
-            else 100
+            else 96
         )
         col: dict[str, Any] = {
             "field": key,

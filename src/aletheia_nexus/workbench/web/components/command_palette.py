@@ -140,8 +140,17 @@ class CommandPalette:
                 ui.label("ESC").classes("an-kbd shrink-0")
 
             self.results_box = ui.column().classes(
-                "w-full p-2.5 gap-0.5 max-h-[60vh] overflow-y-auto an-scroll-soft"
+                "w-full px-2.5 pt-2 pb-3 gap-0.5 max-h-[50vh] overflow-y-auto an-scroll-soft"
             )
+            with ui.row().classes(
+                "w-full items-center justify-between px-4 py-2 border-t border-[var(--an-border-hairline)] bg-[var(--an-bg-subtle)] text-[11px] an-muted"
+            ):
+                with ui.row().classes("items-center gap-2"):
+                    ui.label("↵").classes("an-kbd")
+                    ui.label("打开首项")
+                    ui.label("ESC").classes("an-kbd ml-1")
+                    ui.label("关闭")
+                ui.label("溯光快捷索引").classes("an-mono")
             inp.on_value_change(lambda e: self._render_results(str(e.value or "")))
             # IME-safe Enter handler: never submit during CJK composition (Modern Web Guidance)
             inp.on(

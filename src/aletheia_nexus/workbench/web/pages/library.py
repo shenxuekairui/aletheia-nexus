@@ -356,7 +356,7 @@ def render_library_page(app_ctx, query_params=None) -> None:
                     ),
                 ).props("flat round dense size=xs")
 
-            ui.label(details["display_title"]).classes("text-[14px] font-bold leading-snug")
+            ui.label(details["display_title"]).classes("text-[15px] font-bold leading-snug an-serif")
             if details.get("title_original") and details["title_original"] != details["display_title"]:
                 ui.label(details["title_original"]).classes("text-xs an-muted leading-snug")
 
@@ -487,9 +487,9 @@ def render_library_page(app_ctx, query_params=None) -> None:
 
         with shell_container:
             if state["tree_open"]:
-                with ui.card().classes("an-card an-filter-tree"):
+                with ui.element("aside").classes("an-filter-tree"):
                     with ui.row().classes("w-full items-center justify-between pb-1"):
-                        ui.label("筛选树").classes("text-xs font-bold an-muted uppercase tracking-wider")
+                        ui.label("索引目录").classes("an-section-kicker")
                         ui.button(
                             "清空",
                             on_click=action_guard(clear_filters),

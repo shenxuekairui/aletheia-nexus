@@ -35,17 +35,18 @@ def render_source_reader(
     reading = {"page": int(page)}
 
     def content():
-        with ui.row().classes("w-full items-center justify-between gap-2"):
-            ui.label(title or source.identity["title"]).classes("font-semibold grow")
-            pdf_link = ui.link("在新标签页打开 PDF", url, new_tab=True)
-        locator_label = ui.label(
-            f"{value_label(source.identity['document_role'])} · 物理 PDF 第 {int(page)} 页 / "
-            f"{page_count} · {value_label(source.identity['identity_basis'])}"
-        ).classes("an-muted text-xs")
+        with ui.row().classes("w-full items-start justify-between gap-2 pb-2 border-b border-[var(--an-border-hairline)]"):
+            with ui.column().classes("gap-0.5 min-w-0 grow"):
+                ui.label(title or source.identity["title"]).classes("font-bold text-[15px] leading-snug an-serif")
+                locator_label = ui.label(
+                    f"{value_label(source.identity['document_role'])} · P.{int(page)} / "
+                    f"{page_count} · {value_label(source.identity['identity_basis'])}"
+                ).classes("an-muted text-xs an-mono")
+            pdf_link = ui.link("在新标签页打开 PDF", url, new_tab=True).classes("text-xs shrink-0 pt-0.5")
         if quote:
-            ui.label(f"引用原文：{quote}").classes("an-info-banner w-full text-xs")
+            ui.label(f"“{quote}”").classes("an-quote-block w-full")
 
-        with ui.tabs().classes("w-full") as tabs:
+        with ui.tabs().classes("w-full border-b border-[var(--an-border-hairline)]").props("dense active-color=primary indicator-color=primary align=left") as tabs:
             image_tab = ui.tab("原页图像", icon="image")
             context_tab = ui.tab("前后段上下文", icon="menu_book")
             pdf_tab = ui.tab("完整 PDF", icon="picture_as_pdf")
@@ -155,12 +156,12 @@ def render_source_reader(
                     ).classes("an-muted text-xs mb-2")
                     with ui.scroll_area().classes("w-full h-[58vh]"):
                         for block in blocks:
-                            with ui.card().classes("an-card w-full p-3 mb-2"):
+                            with ui.column().classes("w-full py-2.5 gap-1 border-b border-[var(--an-border-hairline)]"):
                                 ui.label(
-                                    f"物理第 {block.get('page')} 页 · {value_label(block.get('kind'))} · {block.get('id', '')}"
-                                ).classes("an-muted text-xs font-semibold")
+                                    f"P.{block.get('page')} · {value_label(block.get('kind'))} · {block.get('id', '')}"
+                                ).classes("an-muted text-[11px] font-semibold an-mono")
                                 ui.label(block.get("text") or "").classes(
-                                    "text-sm whitespace-pre-wrap"
+                                    "text-[13.5px] leading-relaxed whitespace-pre-wrap"
                                 )
                     json_view(pack, label="原始上下文数据包（专家）")
 

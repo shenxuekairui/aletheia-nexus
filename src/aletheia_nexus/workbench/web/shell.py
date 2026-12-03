@@ -1,4 +1,4 @@
-"""Persistent Deep Sea Academic shell: collapsible sidebar, topbar, basket drawer, and SPA frame."""
+"""Persistent Atelier Monograph shell: warm limestone rail, translucent topbar, basket drawer, SPA frame."""
 
 from __future__ import annotations
 
@@ -42,7 +42,7 @@ class AppContext:
 
 
 class AppShell:
-    """Top-level SPA shell hosting sidebar navigation, topbar, basket drawer, and sub_pages."""
+    """Top-level SPA shell hosting index rail, topbar, basket drawer, and sub_pages."""
 
     def __init__(self, app_ctx: AppContext, *, initial_path: str = "/"):
         self.app_ctx = app_ctx
@@ -115,11 +115,11 @@ class AppShell:
         with ui.element("aside").classes("an-sidebar"):
             with ui.element("div").classes("an-brand-lockup"):
                 with ui.element("div").classes("an-brand-mark"):
-                    ui.icon("flare", size="20px")
+                    ui.icon("flare", size="18px")
                 with ui.column().classes("gap-0 an-hide-collapsed min-w-0"):
                     ui.label(BRAND_SHORT).classes("an-brand-zh")
                     ui.label(BRAND_EN).classes("an-brand-en")
-                    ui.label(BRAND_SUBTITLE).classes("text-[10px] opacity-65")
+                    ui.label(BRAND_SUBTITLE).classes("text-[10px] an-muted")
 
             for group in NAV_GROUPS:
                 if group.get("group"):
@@ -131,7 +131,7 @@ class AppShell:
                     btn = ui.element("button").classes("an-nav-item")
                     btn.props("type=button")
                     with btn:
-                        ui.icon(item["icon"], size="19px")
+                        ui.icon(item["icon"], size="18px")
                         ui.label(item["label"]).classes("an-hide-collapsed truncate")
                         if item.get("badge"):
                             badge = ui.label("0").classes(
@@ -151,7 +151,7 @@ class AppShell:
             ui.button(
                 icon="menu_open",
                 on_click=self._toggle_sidebar,
-            ).props("flat round dense").tooltip("折叠或展开导航栏")
+            ).props("flat round dense").tooltip("折叠或展开索引栏")
 
             self.breadcrumb_label = ui.label(route_title(self.current_route)).classes(
                 "an-breadcrumb"
@@ -168,7 +168,7 @@ class AppShell:
                 ui.label("搜索论文、DOI 或命令…").classes("truncate")
                 ui.label("Ctrl K").classes("an-kbd")
 
-            ui.label(f"当前文库 · {lib_name}").classes("an-library-pill").tooltip(
+            ui.label(f"文库/{lib_name}").classes("an-library-pill").tooltip(
                 str(lib_root)
             )
             self.topbar_task_chip = (
@@ -177,7 +177,7 @@ class AppShell:
                     icon="pending_actions",
                     on_click=lambda: ui.navigate.to("/tasks"),
                 )
-                .props("outline dense")
+                .props("flat dense")
                 .classes("an-topbar-btn")
             )
             self.topbar_task_chip.set_visibility(False)
@@ -200,7 +200,7 @@ class AppShell:
         ):
             with ui.row().classes("items-center gap-2"):
                 ui.icon("shopping_basket", color="primary", size="18px")
-                ui.label(BASKET_COPY["title"]).classes("font-bold text-sm")
+                ui.label(BASKET_COPY["title"]).classes("font-bold text-sm an-serif")
             ui.button(
                 icon="close",
                 on_click=lambda: self.basket_drawer.hide(),
@@ -218,7 +218,12 @@ class AppShell:
             self.basket_drawer.toggle()
 
     def _on_route_changed(self, new_path: str) -> None:
+        from nicegui import ui
+
         self.app_ctx.hub.clear_page_subscribers()
+        ui.run_javascript(
+            "document.querySelectorAll('.q-notification').forEach((el) => el.remove());"
+        )
         base = normalize_route_base(new_path)
         self._sync_nav_state(base)
 
@@ -252,12 +257,14 @@ class AppShell:
                 self.task_badge.set_visibility(False)
         if self.topbar_task_chip is not None:
             if active > 0:
-                suffix = f"（{interaction} 项待确认）" if interaction > 0 else ""
-                self.topbar_task_chip.set_text(f"运行任务 {active}{suffix}")
+                suffix = f"（{interaction} 待确认）" if interaction > 0 else ""
+                self.topbar_task_chip.set_text(f"任务 {active}{suffix}")
                 self.topbar_task_chip.set_visibility(True)
                 if interaction > 0:
+                    self.topbar_task_chip.props("outline dense")
                     self.topbar_task_chip.classes(add="is-attention")
                 else:
+                    self.topbar_task_chip.props("flat dense")
                     self.topbar_task_chip.classes(remove="is-attention")
             else:
                 self.topbar_task_chip.set_visibility(False)
@@ -277,7 +284,7 @@ class AppShell:
         with self.basket_body:
             ui.label(BASKET_COPY["subtitle"]).classes("text-xs an-muted")
             ui.label(f"已选 {paper_count} 篇文献 · {source_count} 份本地来源").classes(
-                "text-sm font-semibold tabular-nums"
+                "text-sm font-semibold an-mono"
             )
             if not summary["groups"]:
                 ui.label(BASKET_COPY["empty"]).classes("an-info-banner w-full")
@@ -286,7 +293,7 @@ class AppShell:
             title_mode = str(
                 self.app_ctx.lease.settings.get("title_mode", "bilingual") or "bilingual"
             )
-            with ui.column().classes("w-full gap-2 max-h-[52vh] overflow-y-auto pr-1 an-scroll-soft"):
+            with ui.column().classes("w-full gap-0 max-h-[52vh] overflow-y-auto pr-1 an-scroll-soft border-t border-[var(--an-border-hairline)]"):
                 from .presenters.library_presenter import view_title
 
                 for group in summary["groups"]:
@@ -294,10 +301,10 @@ class AppShell:
                     display_title = view_title(
                         group, {"title_mode": title_mode}, default_mode=title_mode
                     ).replace("\n", " · ")
-                    with ui.card().classes("an-card w-full p-2.5 gap-1 shadow-none"):
+                    with ui.column().classes("w-full py-2.5 gap-1 border-b border-[var(--an-border-hairline)]"):
                         with ui.row().classes("w-full items-start justify-between gap-2 flex-nowrap"):
                             ui.label(display_title or group.get("id") or "未命名文献").classes(
-                                "text-xs font-semibold leading-snug grow min-w-0 line-clamp-2"
+                                "text-xs font-semibold leading-snug grow min-w-0 line-clamp-2 an-serif"
                             ).tooltip(display_title)
                             ui.button(
                                 icon="close",
@@ -362,9 +369,9 @@ def render_storage_lock_page(context) -> None:
             with ui.row().classes("items-center gap-3"):
                 ui.icon("lock", color="warning", size="28px")
                 with ui.column().classes("gap-0"):
-                    ui.label(BRAND_SHORT).classes("text-xl font-bold")
+                    ui.label(BRAND_SHORT).classes("text-xl font-bold an-serif")
                     ui.label(BRAND_EN).classes("text-xs an-muted")
             ui.label(STORAGE_LOCK_MESSAGE).classes("an-warn-banner w-full")
             ui.label(f"当前数据目录：{context.storage.current_data_dir()}").classes(
-                "text-xs an-muted break-all"
+                "text-xs an-muted break-all an-mono"
             )

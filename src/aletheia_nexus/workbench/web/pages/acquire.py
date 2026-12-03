@@ -72,132 +72,138 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
     }
 
     with ui.column().classes("w-full gap-4"):
-        # Header & mode switch
-        with ui.card().classes("an-card w-full p-4 gap-2"):
-            with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap"):
-                with ui.column().classes("gap-0.5"):
-                    ui.label("获取与导入论文").classes("text-xl font-bold")
-                    ui.label(
-                        "支持 DOI / 乱序清单获取、独立 SI 池与本地 PDF 导入；遇到登录/验证码显式交还人工接管，后处理实时分阶段可见。"
-                    ).classes("an-muted text-xs")
-                with ui.row().classes("gap-2"):
-                    preset_names = list(ctx.settings.presets("acquisition").keys())
-                    if preset_names:
-                        ui.select(
-                            preset_names,
-                            label="加载获取预设（不携带付费授权）",
-                            on_change=action_guard(
-                                lambda e: (
-                                    _apply_preset(e.value),
-                                    ui.notify(f"已加载预设：{e.value}（已重置翻译授权）", type="info"),
-                                )
-                                if e.value
-                                else None
-                            ),
-                        ).props("outlined dense").classes("w-56")
+        # Canvas-native serif header + clean underlined mode switcher
+        with ui.element("div").classes("an-page-header w-full"):
+            with ui.row().classes("items-center gap-2.5"):
+                ui.label("获取与导入论文").classes("an-page-title")
+                ui.label("?").classes("an-help-dot").tooltip(
+                    "支持 DOI / 乱序清单获取、独立 SI 池与本地 PDF 导入；遇到登录/验证码显式交还人工接管，后处理实时分阶段可见。"
+                )
+            with ui.row().classes("gap-2"):
+                preset_names = list(ctx.settings.presets("acquisition").keys())
+                if preset_names:
+                    ui.select(
+                        preset_names,
+                        label="加载获取预设（不携带付费授权）",
+                        on_change=action_guard(
+                            lambda e: (
+                                _apply_preset(e.value),
+                                ui.notify(f"已加载预设：{e.value}（已重置翻译授权）", type="info"),
+                            )
+                            if e.value
+                            else None
+                        ),
+                    ).props("outlined dense").classes("w-56")
 
-            with ui.tabs(value=state["mode"]).classes("w-full") as mode_tabs:
-                tab_paper = ui.tab("paper", label="论文获取", icon="cloud_download")
-                tab_si = ui.tab("si", label="独立 SI 获取池", icon="attachment")
-                tab_import = ui.tab("import", label="本地 PDF 导入", icon="upload_file")
+        with ui.tabs(value=state["mode"]).classes("w-full border-b border-[var(--an-border-hairline)]").props("dense no-caps inline-label active-color=primary indicator-color=primary align=left") as mode_tabs:
+            tab_paper = ui.tab("paper", label="论文获取", icon="cloud_download")
+            tab_si = ui.tab("si", label="独立 SI 获取池", icon="attachment")
+            tab_import = ui.tab("import", label="本地 PDF 导入", icon="upload_file")
 
         # Main tab panels + Live Progress section below
         with ui.tab_panels(mode_tabs, value=tab_paper if init_mode == "paper" else tab_si if init_mode == "si" else tab_import).classes("w-full bg-transparent p-0"):
             # ==================== TAB 1: PAPER ACQUISITION ====================
             with ui.tab_panel(tab_paper).classes("p-0 flex flex-col gap-4"):
-                with ui.card().classes("an-card w-full p-4 gap-3"):
-                    with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap"):
-                        ui.label("1. 输入 DOI、标题清单或乱序文本").classes("font-bold text-sm")
-                        with ui.row().classes("gap-2 items-center"):
-                            ui.upload(
-                                label="上传 TXT / CSV / JSON",
-                                auto_upload=True,
-                                max_file_size=MAX_LIST_UPLOAD_BYTES,
-                                on_upload=action_guard(lambda e: _on_list_upload(e)),
-                            ).props("accept='.txt,.csv,.json' flat dense").classes("w-48")
-                            ui.button(
-                                "AI 智能整理清单",
-                                icon="auto_fix_high",
-                                on_click=action_guard(
-                                    lambda: open_normalization_dialog(
-                                        app_ctx,
-                                        text_box.value or "",
-                                        lambda adopted: (
-                                            text_box.set_value(adopted),
-                                            state.update(text=adopted, dirty=False),
-                                            run_preview(),
-                                        ),
-                                    )
-                                ),
-                            ).props("outline dense color=primary")
+                with ui.element("div").classes("an-reading-sheet w-full flex flex-col"):
+                    with ui.element("div").classes("an-protocol-step flex flex-col gap-3"):
+                        with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap"):
+                            with ui.row().classes("items-center gap-2"):
+                                ui.label("STEP 01").classes("an-section-kicker")
+                                ui.label("输入 DOI、标题清单或乱序文本").classes("an-serif font-semibold text-base")
+                            with ui.row().classes("gap-2 items-center"):
+                                ui.upload(
+                                    label="上传 TXT / CSV / JSON",
+                                    auto_upload=True,
+                                    max_file_size=MAX_LIST_UPLOAD_BYTES,
+                                    on_upload=action_guard(lambda e: _on_list_upload(e)),
+                                ).props("accept='.txt,.csv,.json' flat bordered no-thumbnails hide-upload-btn").classes(
+                                    "an-upload-compact"
+                                )
+                                ui.button(
+                                    "AI 智能整理清单",
+                                    icon="auto_fix_high",
+                                    on_click=action_guard(
+                                        lambda: open_normalization_dialog(
+                                            app_ctx,
+                                            text_box.value or "",
+                                            lambda adopted: (
+                                                text_box.set_value(adopted),
+                                                state.update(text=adopted, dirty=False),
+                                                run_preview(),
+                                            ),
+                                        )
+                                    ),
+                                ).props("outline dense color=primary")
 
-                    text_box = (
-                        ui.textarea(
-                            placeholder="每行输入 DOI（如 10.1038/s41467-019-08805-x）或论文题名；Ctrl+Enter 立即预览",
-                            value=state["text"],
-                        )
-                        .props("outlined rows=4")
-                        .classes("w-full")
-                    )
-
-                    def on_text_edit(e):
-                        state["text"] = e.value or ""
-                        state["dirty"] = True
-                        app_ctx.drafts.save(
-                            "acquire_input",
-                            {
-                                "text": state["text"],
-                                "default_folder": state["default_folder"],
-                                "default_tags": state["default_tags"],
-                            },
-                        )
-
-                    text_box.on_value_change(on_text_edit)
-                    text_box.on("keydown.ctrl.enter", action_guard(lambda: run_preview()))
-
-                    with ui.row().classes("w-full items-center gap-2 flex-wrap"):
-                        folder_input = ui.input(
-                            "批次默认分类（留空为根目录）",
-                            value=state["default_folder"],
-                        ).props("outlined dense").classes("w-64")
-                        ui.button(
-                            "选目录",
-                            icon="folder_open",
-                            on_click=lambda: choose_library_folder(
-                                ctx.library,
-                                lambda rel: (
-                                    folder_input.set_value(rel),
-                                    state.update(default_folder=rel),
-                                    refresh_decorated_rows(),
-                                ),
-                                initial=folder_input.value or "",
-                            ),
-                        ).props("outline dense")
-                        tags_input = ui.input(
-                            "批次默认标签（逗号分隔）",
-                            value=state["default_tags"],
-                        ).props("outlined dense").classes("w-64")
-                        folder_input.on_value_change(
-                            lambda e: (
-                                state.update(default_folder=e.value or ""),
-                                refresh_decorated_rows(),
+                        text_box = (
+                            ui.textarea(
+                                placeholder="每行输入 DOI（如 10.1038/s41467-019-08805-x）或论文题名；Ctrl+Enter 立即预览",
+                                value=state["text"],
                             )
+                            .props("outlined rows=4")
+                            .classes("w-full")
                         )
-                        tags_input.on_value_change(
-                            lambda e: state.update(default_tags=e.value or "")
-                        )
-                        ui.element("div").classes("grow")
-                        ui.button(
-                            "解析预览",
-                            icon="preview",
-                            on_click=action_guard(lambda: run_preview()),
-                        ).props("color=primary")
 
-                preview_card = ui.column().classes("w-full gap-3")
+                        def on_text_edit(e):
+                            state["text"] = e.value or ""
+                            state["dirty"] = True
+                            app_ctx.drafts.save(
+                                "acquire_input",
+                                {
+                                    "text": state["text"],
+                                    "default_folder": state["default_folder"],
+                                    "default_tags": state["default_tags"],
+                                },
+                            )
 
-                # Parameter & postprocess panel
-                with ui.card().classes("an-card w-full p-4 gap-3"):
-                    ui.label("2. 获取路线、浏览器接管与入库后处理").classes("font-bold text-sm")
+                        text_box.on_value_change(on_text_edit)
+                        text_box.on("keydown.ctrl.enter", action_guard(lambda: run_preview()))
+
+                        with ui.row().classes("w-full items-center gap-2 flex-wrap"):
+                            folder_input = ui.input(
+                                "批次默认分类（留空为根目录）",
+                                value=state["default_folder"],
+                            ).props("outlined dense").classes("w-64")
+                            ui.button(
+                                "选目录",
+                                icon="folder_open",
+                                on_click=lambda: choose_library_folder(
+                                    ctx.library,
+                                    lambda rel: (
+                                        folder_input.set_value(rel),
+                                        state.update(default_folder=rel),
+                                        refresh_decorated_rows(),
+                                    ),
+                                    initial=folder_input.value or "",
+                                ),
+                            ).props("outline dense")
+                            tags_input = ui.input(
+                                "批次默认标签（逗号分隔）",
+                                value=state["default_tags"],
+                            ).props("outlined dense").classes("w-64")
+                            folder_input.on_value_change(
+                                lambda e: (
+                                    state.update(default_folder=e.value or ""),
+                                    refresh_decorated_rows(),
+                                )
+                            )
+                            tags_input.on_value_change(
+                                lambda e: state.update(default_tags=e.value or "")
+                            )
+                            ui.element("div").classes("grow")
+                            ui.button(
+                                "解析预览",
+                                icon="preview",
+                                on_click=action_guard(lambda: run_preview()),
+                            ).props("outline").classes("an-btn-soft-primary")
+
+                    preview_card = ui.column().classes("w-full gap-3 px-6 empty:hidden")
+
+                    # Parameter & postprocess panel
+                    with ui.element("div").classes("an-protocol-step flex flex-col gap-3"):
+                        with ui.row().classes("items-center gap-2"):
+                            ui.label("STEP 02").classes("an-section-kicker")
+                            ui.label("获取路线、浏览器接管与入库后处理").classes("an-serif font-semibold text-base")
                     with ui.row().classes("w-full gap-3 flex-wrap items-center"):
                         ui.checkbox(
                             "仅公开路线（不启浏览器）",
@@ -301,8 +307,8 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
 
             # ==================== TAB 2: STANDALONE SI ====================
             with ui.tab_panel(tab_si).classes("p-0 flex flex-col gap-4"):
-                with ui.card().classes("an-card w-full p-4 gap-3"):
-                    ui.label("独立获取 SI（无需先下载正文）").classes("font-bold text-sm")
+                with ui.element("div").classes("an-reading-sheet w-full p-6 flex flex-col gap-3"):
+                    ui.label("独立获取 SI（无需先下载正文）").classes("an-serif font-semibold text-base")
                     ui.label(
                         "独立 SI 池按 DOI_ONLY 保存（不伪造正文 VERIFIED）；单文件上限默认 100 MiB，超限记为 SKIPPED_TOO_LARGE；默认排除审稿材料。"
                     ).classes("an-info-banner w-full text-xs")
@@ -340,8 +346,8 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
 
             # ==================== TAB 3: LOCAL PDF IMPORT ====================
             with ui.tab_panel(tab_import).classes("p-0 flex flex-col gap-4"):
-                with ui.card().classes("an-card w-full p-4 gap-3"):
-                    ui.label("批量导入本地 PDF 文献").classes("font-bold text-sm")
+                with ui.element("div").classes("an-reading-sheet w-full p-6 flex flex-col gap-3"):
+                    ui.label("批量导入本地 PDF 文献").classes("an-serif font-semibold text-base")
                     ui.label(
                         "支持单篇与多篇本地 PDF 上传（单份上限 200 MiB），自动校验 PDF 文件结构并登记为本地声明身份（local_declared），零外部模型调用。"
                     ).classes("an-info-banner w-full text-xs")

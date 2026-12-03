@@ -10,6 +10,25 @@ from aletheia_nexus.workbench.web.drafts import DraftStore
 SEARCH_DRAFT_SLOT = "search_query"
 
 
+def hit_display_title(hit: dict[str, Any]) -> str:
+    """Resolve human-readable bilingual paper title instead of raw paper_id."""
+    doc = hit.get("document") if isinstance(hit.get("document"), dict) else {}
+    src = hit.get("source") if isinstance(hit.get("source"), dict) else {}
+    raw = (
+        hit.get("title_zh")
+        or doc.get("title_zh")
+        or src.get("title_zh")
+        or hit.get("title")
+        or doc.get("title_original")
+        or doc.get("title")
+        or src.get("title")
+        or hit.get("paper_title")
+        or hit.get("paper_id")
+        or "未命名文献"
+    )
+    return scientific_filename_text(str(raw))
+
+
 def group_hits_by_paper(hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Aggregate individual page/paragraph hits under their paper/material."""
     buckets: dict[str, dict[str, Any]] = {}
@@ -19,7 +38,7 @@ def group_hits_by_paper(hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
             pid,
             {
                 "paper_id": pid,
-                "title": scientific_filename_text(hit.get("title") or hit.get("paper_title") or pid),
+                "title": hit_display_title(hit),
                 "role": hit.get("role") or "ARTICLE",
                 "hits": [],
             },
@@ -95,10 +114,57 @@ class SearchPresenter:
             limit=int(limit),
             offset=int(offset),
         )
+        hits = list(report.get("hits") or [])
+        self._enrich_hits_from_library(hits)
         return {
             **report,
-            "paper_groups": group_hits_by_paper(report.get("hits") or []),
+            "hits": hits,
+            "paper_groups": group_hits_by_paper(hits),
         }
+
+    def _enrich_hits_from_library(self, hits: list[dict[str, Any]]) -> None:
+        """Attach library bilingual titles, role, DOI, and resolved page onto raw search hits."""
+        scan_fn = getattr(getattr(self.ctx, "library", None), "scan", None)
+        by_id: dict[str, dict[str, Any]] = {}
+        by_sha: dict[str, dict[str, Any]] = {}
+        by_doi: dict[str, dict[str, Any]] = {}
+        if callable(scan_fn):
+            for item in (scan_fn() or {}).get("items") or []:
+                if not isinstance(item, dict):
+                    continue
+                if item.get("id"):
+                    by_id[str(item["id"])] = item
+                if item.get("pdf_sha256"):
+                    by_sha[str(item["pdf_sha256"])] = item
+                if item.get("doi"):
+                    by_doi[str(item["doi"]).casefold()] = item
+
+        for hit in hits:
+            src = hit.get("source") if isinstance(hit.get("source"), dict) else {}
+            role = str(src.get("document_role") or hit.get("role") or "ARTICLE")
+            hit["role"] = role
+            if "page" not in hit:
+                pages = hit.get("pages") or []
+                hit["page"] = int(pages[0]) if pages else 1
+
+            parent_sha = str((src.get("parent") or {}).get("pdf_sha256") or "")
+            doi_key = str(src.get("doi") or hit.get("doi") or "").casefold()
+            row = (
+                by_id.get(str(hit.get("paper_id") or ""))
+                or by_sha.get(str(src.get("pdf_sha256") or ""))
+                or (by_sha.get(parent_sha) if parent_sha else None)
+                or (by_doi.get(doi_key) if doi_key else None)
+                or {}
+            )
+            if not hit.get("doi") and (src.get("doi") or row.get("doi")):
+                hit["doi"] = src.get("doi") or row.get("doi")
+            zh = str(row.get("title_zh") or hit.get("title_zh") or "").strip()
+            orig = str(row.get("title_original") or row.get("title") or src.get("title") or hit.get("title") or "").strip()
+            suffix = "（SI 附件）" if role == "SUPPLEMENT" else ""
+            if zh:
+                hit["title_zh"] = f"{zh}{suffix}" if suffix and not zh.endswith(suffix) else zh
+            if orig and not hit.get("title"):
+                hit["title"] = f"{orig}{suffix}" if suffix and not orig.endswith(suffix) else orig
 
     def is_response_current(
         self,

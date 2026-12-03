@@ -1,4 +1,4 @@
-"""Six-dimension status chip component backed by StatusRegistry."""
+"""Tufte dot-and-ink status indicator backed by StatusRegistry."""
 
 from __future__ import annotations
 
@@ -8,6 +8,8 @@ from aletheia_nexus.workbench.web.status_registry import (
     status_spec,
 )
 
+_ALERT_TONES = frozenset({"human", "warn", "danger"})
+
 
 def status_chip(
     dimension: Dimension,
@@ -16,7 +18,7 @@ def status_chip(
     show_dimension: bool = True,
     custom_label: str | None = None,
 ):
-    """Render a dimension-scoped status badge with raw-code boundary tooltip."""
+    """Render a dimension-scoped Tufte dot+ink indicator (wash pill reserved for alerts)."""
     from nicegui import ui
 
     spec: StatusSpec = status_spec(dimension, code)
@@ -34,6 +36,9 @@ def status_chip(
         .classes(f"an-status-chip tone-{spec.tone}")
         .tooltip(f"[{spec.dimension}:{spec.code}] {spec.explanation}")
     ) as chip:
-        ui.icon(spec.icon, size="14px").props("aria-hidden=true")
+        if spec.tone in _ALERT_TONES:
+            ui.icon(spec.icon, size="13px").props("aria-hidden=true")
+        else:
+            ui.element("span").classes("an-status-dot").props("aria-hidden=true")
         ui.label(text)
     return chip
