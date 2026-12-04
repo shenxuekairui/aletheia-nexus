@@ -52,7 +52,9 @@ def render_results_page(
         # Canvas-native Page Header
         with ui.element("div").classes("an-page-header w-full"):
             with ui.row().classes("items-center gap-3 grow min-w-0 flex-wrap"):
-                ui.label("研究成果与分屏核对").classes("an-page-title shrink-0")
+                with ui.column().classes("gap-0 shrink-0"):
+                    ui.label("06 · VERIFICATION MONOGRAPH").classes("an-section-kicker")
+                    ui.label("研究成果与分屏核对").classes("an-page-title")
                 if summaries:
                     options = {s["path"]: s["display_label"] for s in summaries}
                     ui.select(

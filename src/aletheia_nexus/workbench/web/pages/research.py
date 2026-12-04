@@ -50,6 +50,7 @@ def render_research_page(app_ctx, query_params=None, task_id: str | None = None)
         # Canvas-native Page Header
         with ui.element("div").classes("an-page-header w-full"):
             with ui.column().classes("gap-0.5 min-w-0"):
+                ui.label("05 · AI RESEARCH PROTOCOL").classes("an-section-kicker")
                 ui.label("AI 研究任务工作台").classes("an-page-title")
                 ui.label(
                     "锁定材料快照边界、配置策略规则与显式内容授权 · 任何草稿恢复或范围改动都会重置授权"

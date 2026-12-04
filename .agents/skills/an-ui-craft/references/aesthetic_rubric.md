@@ -1,27 +1,28 @@
-# Aesthetic Audit Rubric — Atelier Monograph (v4)
+# Aesthetic Audit Rubric — Swiss Editorial Lab (v6)
 
 Inspect rendered `1280×800` and `1920×1080` screenshots against these strict Art Director criteria.
 
-## 1. Materiality & Elimination of SaaS Admin Cliché
-- [ ] Left navigation rail reads as calm archival limestone paper (`#F1EFE9`) separated by a crisp 1px hairline—NOT a heavy dark-navy SaaS slab.
-- [ ] Canvas surfaces use subtle paper tonal shifts and 1px hairlines rather than floating stacks of identical rounded-rectangle white cards with drop shadows.
-- [ ] Page titles sit naturally on the canvas in scholarly serif typography—never boxed inside top header cards or repeated directly beneath the topbar breadcrumb.
+## 1. Three-Layer Contrast & Materiality
+- [ ] Left navigation rail reads as matte obsidian-navy (`#0C1829`) with subtle top-left cyan optical sheen and bespoke geometric SVG prism logo—never cheap neon gradients.
+- [ ] Topbar is frosted translucent white crowned by a `2px` prismatic light-beam hairline, cleanly separating global search/library context from the canvas below.
+- [ ] Workspace background renders the `#EDF1F6` `20px` micro-dot drafting canvas; secondary chrome (page headers, KPI strip, left filter tree, task list, settings nav, guide TOC) sits open on the canvas while primary focal sheets float in `#FFFFFF`.
 
-## 2. Tufte Data-Ink Ratio & Status Discipline
-- [ ] Routine semantic badges (`正文`, `SI`, `解析`) read as clean 6px colored dots + ink text without elliptical pill clutter.
-- [ ] Warm amber / crimson tints appear sparingly ONLY for genuine human-intervention or failure states (`INTERACTION_REQUIRED`, warnings, errors).
-- [ ] Zero raw internal IDs (`paper_xxxx`, 32-char UUIDs) leak as primary headings in `/search`, `/tasks`, or `/home`.
+## 2. Typographic Precision & Section Numbering
+- [ ] Modern crisp sans (`Inter` / `Noto Sans SC`) unifies CJK + Latin titles without awkward serif mismatch; `JetBrains Mono` (`tabular-nums`) anchors `00`–`08` mono section kickers, `01`–`04` pipeline indices, DOIs, years, and metrics.
+- [ ] KPI strip renders bold `32px` figures with muted `/ denominator` ratio, a clean `3px` progress bar + 30×30 SVG coverage ring (`03 · 已解析`), and zero giant hollow dashboard boxes.
+- [ ] Lifted active items in `/library` filter tree, `/search` hit stream, `/tasks` queue, `/settings` nav, and `/guide` TOC switch crisply to `#FFFFFF` with a cobalt left accent bar.
 
-## 3. Three-Voice Typography & Button Hierarchy
-- [ ] Bilingual titles pair crisp Chinese headlines with quieter English subtitles (`Newsreader` / `Inter` / `Noto Serif SC` + `tabular-nums` monospace DOIs, years, `P.1`, `#id`).
-- [ ] Max 1 filled Prussian Ink (`#1B4978`) primary CTA per toolbar/band; secondary controls are calm hairline frames; utility actions are slate ink.
+## 3. Tiered Micro-Tags & Tufte Data-Ink Discipline
+- [ ] Neutral dimensions render cleanly as dot + slate ink; key progress stages use flat `4px` tinted micro-tags; amber/crimson pill washes appear ONLY for genuine human-intervention or failure states (`INTERACTION_REQUIRED`, warnings, errors).
+- [ ] Zero raw internal IDs (`paper_xxxx`, 32-char UUIDs) leak as primary headings in `/search`, `/tasks`, or `/`.
+- [ ] Max 1 filled Cobalt Blue (`#1D4E89`) primary CTA per toolbar/band; secondary buttons keep crisp pure-white `#FFFFFF` hairline frames; utility actions stay quiet slate ink.
 
-## 4. Bespoke Per-Page Craft & Spatial Efficiency
-- [ ] `/` Home feels like a living research desk (inline metric ribbon, quick intake/search, interactive ledger + quiet right marginalia) instead of a giant KPI dashboard.
-- [ ] `/library` hides batch clutter at 0-selection, shows clean single-row toolbar, hugs compact rows without a 400px empty void, opens inline `文献速览` cleanly at 1280px, and elevates the dark single-line floating selection dock smoothly.
-- [ ] `/acquire`, `/search`, `/research`, `/results`, `/settings`, and `/guide` exhibit distinct spatial forms matching their tasks (underlined tabs, split reading sheets, protocol + snapshot ledger, vertical calibration menu, numbered monograph handbook) with zero clipping, wrapping, or 0px collapsed progress bars.
+## 4. Per-Page Bespoke Craft & Spatial Integrity
+- [ ] `/` Home pairs an open `00 · WORKSPACE OVERVIEW` header and elevated `.an-command-bar-slot` with an open `32px` KPI ribbon, single-row action strip, and floating white research deck + quiet right task pipeline (`01–04`).
+- [ ] `/library` hides batch clutter at 0-selection, hugs compact rows cleanly, opens inline `文献速览` cleanly at `1280×800`, and elevates the floating selection dock smoothly.
+- [ ] `/acquire` (`01`), `/tasks` (`03`), `/search` (`04`), `/research` (`05`), `/results` (`06`), `/settings` (`07`), and `/guide` (`08`) each display their matching mono kicker, crisp `#FFFFFF` toolbar inputs, bespoke layout geometry, and zero overlapping text, clipping, or collapsed `0px` bars at `1280×800` and `1920×1080`.
 
 ## 5. Verdict Format
-1. **Systemic Craft Evaluation** (Atelier Monograph cohesion & anti-AI-template check).
+1. **Systemic Craft Evaluation** (Swiss Editorial Lab cohesion & anti-SaaS-cliché check).
 2. **Concrete Defects Found** (cite exact screenshot filename + coordinate/component—or `None`).
 3. **Verdict**: `PASS` or `NEEDS_FIX`.

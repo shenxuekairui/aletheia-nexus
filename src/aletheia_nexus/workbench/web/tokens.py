@@ -1,17 +1,17 @@
-"""Semantic design tokens and theme CSS loader (Atelier Monograph v4)."""
+"""Semantic design tokens and theme CSS loader (Precision Observatory v5)."""
 
 from __future__ import annotations
 
 from pathlib import Path
 
 PALETTE_TOKENS = {
-    "primary": "#1B4978",
-    "secondary": "#2E3A48",
-    "accent": "#2B7BB9",
-    "positive": "#1D6348",
-    "warning": "#9A5B13",
-    "negative": "#9E2A2B",
-    "info": "#12636D",
+    "primary": "#1D4E89",
+    "secondary": "#334155",
+    "accent": "#2563EB",
+    "positive": "#157347",
+    "warning": "#B45309",
+    "negative": "#B91C1C",
+    "info": "#0E7490",
 }
 
 ROW_HEIGHTS = {

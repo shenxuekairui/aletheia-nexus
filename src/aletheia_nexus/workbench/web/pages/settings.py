@@ -27,6 +27,7 @@ def render_settings_page(app_ctx, query_params=None) -> None:
     with ui.column().classes("w-full gap-4"):
         with ui.element("div").classes("an-page-header w-full"):
             with ui.column().classes("gap-0.5 min-w-0"):
+                ui.label("07 · CALIBRATION & ENVIRONMENT").classes("an-section-kicker")
                 ui.label("工作台设置与环境诊断").classes("an-page-title")
                 ui.label(
                     "修改默认参数与密度不会调用外部模型；API 密钥仅作保存与模型清单检测；切换数据目录后将提示安全重启。"

@@ -469,7 +469,9 @@ def render_library_page(app_ctx, query_params=None) -> None:
                         render_shell(),
                     ),
                 ).props("outline dense").tooltip("展开/收起筛选树")
-                ui.label("文献索引工作台").classes("an-page-title")
+                with ui.column().classes("gap-0"):
+                    ui.label("02 · LITERATURE LEDGER").classes("an-section-kicker")
+                    ui.label("文献索引工作台").classes("an-page-title")
                 ui.label(
                     f"命中 {counts['matched_papers']} 篇 · {counts['matched_sources']} 来源（总 {counts['total_sources']}）"
                 ).classes("an-count-pill")

@@ -50,11 +50,13 @@ def render_search_page(app_ctx, query_params=None) -> None:
     with ui.column().classes("w-full gap-3"):
         # Canvas-native serif header + single calm search band
         with ui.element("div").classes("an-page-header w-full"):
-            with ui.row().classes("items-center gap-2.5"):
-                ui.label("科研检索与原文直读").classes("an-page-title")
-                ui.label("?").classes("an-help-dot").tooltip(
-                    "纯本地关键词索引（零模型费用）；点击任意命中即在右栏阅读前后多段上下文与原页图。"
-                )
+            with ui.column().classes("gap-0"):
+                ui.label("04 · EVIDENCE SEARCH & READER").classes("an-section-kicker")
+                with ui.row().classes("items-center gap-2.5"):
+                    ui.label("科研检索与原文直读").classes("an-page-title")
+                    ui.label("?").classes("an-help-dot").tooltip(
+                        "纯本地关键词索引（零模型费用）；点击任意命中即在右栏阅读前后多段上下文与原页图。"
+                    )
             with ui.row().classes("gap-2 flex-wrap"):
                 ui.button(
                     "导出证据包",
@@ -220,7 +222,7 @@ def render_search_page(app_ctx, query_params=None) -> None:
         role_label = "SI" if h.get("role") == "SUPPLEMENT" else "正文"
         cls = "an-list-row is-interactive w-full flex flex-col gap-1 px-2.5"
         if is_active:
-            cls += " bg-[var(--an-bg-surface)] border border-[var(--an-border-subtle)]"
+            cls += " bg-[var(--an-bg-surface)] border border-[var(--an-dim-acq-bd)] border-l-[3px] border-l-[var(--an-primary)] shadow-sm"
         with ui.element("div").classes(cls).on(
             "click",
             action_guard(lambda hit=h: (state.update(active_hit=hit), render_hits(), render_reader())),

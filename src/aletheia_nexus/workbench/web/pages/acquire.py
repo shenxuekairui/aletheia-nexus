@@ -74,11 +74,13 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
     with ui.column().classes("w-full gap-4"):
         # Canvas-native serif header + clean underlined mode switcher
         with ui.element("div").classes("an-page-header w-full"):
-            with ui.row().classes("items-center gap-2.5"):
-                ui.label("获取与导入论文").classes("an-page-title")
-                ui.label("?").classes("an-help-dot").tooltip(
-                    "支持 DOI / 乱序清单获取、独立 SI 池与本地 PDF 导入；遇到登录/验证码显式交还人工接管，后处理实时分阶段可见。"
-                )
+            with ui.column().classes("gap-0"):
+                ui.label("01 · ACQUISITION & INTAKE").classes("an-section-kicker")
+                with ui.row().classes("items-center gap-2.5"):
+                    ui.label("获取与导入论文").classes("an-page-title")
+                    ui.label("?").classes("an-help-dot").tooltip(
+                        "支持 DOI / 乱序清单获取、独立 SI 池与本地 PDF 导入；遇到登录/验证码显式交还人工接管，后处理实时分阶段可见。"
+                    )
             with ui.row().classes("gap-2"):
                 preset_names = list(ctx.settings.presets("acquisition").keys())
                 if preset_names:

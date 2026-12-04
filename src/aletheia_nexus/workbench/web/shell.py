@@ -115,11 +115,20 @@ class AppShell:
         with ui.element("aside").classes("an-sidebar"):
             with ui.element("div").classes("an-brand-lockup"):
                 with ui.element("div").classes("an-brand-mark"):
-                    ui.icon("flare", size="18px")
+                    ui.html(
+                        '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" '
+                        'stroke="currentColor" stroke-width="1.8" stroke-linecap="round" '
+                        'stroke-linejoin="round" aria-hidden="true">'
+                        '<polygon points="12 3 21 18 3 18"/>'
+                        '<line x1="12" y1="3" x2="12" y2="18"/>'
+                        '<line x1="7.5" y1="10.5" x2="16.5" y2="10.5"/>'
+                        "</svg>",
+                        sanitize=False,
+                    )
                 with ui.column().classes("gap-0 an-hide-collapsed min-w-0"):
                     ui.label(BRAND_SHORT).classes("an-brand-zh")
                     ui.label(BRAND_EN).classes("an-brand-en")
-                    ui.label(BRAND_SUBTITLE).classes("text-[10px] an-muted")
+                    ui.label(BRAND_SUBTITLE).classes("text-[10px] an-brand-en opacity-85")
 
             for group in NAV_GROUPS:
                 if group.get("group"):

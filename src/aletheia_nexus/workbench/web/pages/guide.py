@@ -120,9 +120,11 @@ def render_guide_page(app_ctx) -> None:  # noqa: ARG001
 
     with ui.column().classes("w-full gap-4"):
         with ui.element("div").classes("an-page-header w-full"):
-            with ui.row().classes("items-center gap-2.5"):
-                ui.label("操作指南 · 溯光工作台").classes("an-page-title")
-                ui.label("8 章核心协议").classes("an-count-pill")
+            with ui.column().classes("gap-0"):
+                ui.label("08 · SCHOLAR HANDBOOK").classes("an-section-kicker")
+                with ui.row().classes("items-center gap-2.5"):
+                    ui.label("操作指南 · 溯光工作台").classes("an-page-title")
+                    ui.label("8 章核心协议").classes("an-count-pill")
             filter_input = (
                 ui.input(placeholder="筛选指南关键词（SI、授权、回滚、原页）…")
                 .props("outlined dense clearable")

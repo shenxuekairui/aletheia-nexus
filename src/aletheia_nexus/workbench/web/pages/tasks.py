@@ -76,7 +76,9 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
             # Canvas-native editorial header + segmented status pills
             with ui.element("div").classes("an-page-header w-full"):
                 with ui.row().classes("items-center gap-2.5 flex-wrap"):
-                    ui.label("任务执行与续取监控").classes("an-page-title")
+                    with ui.column().classes("gap-0"):
+                        ui.label("03 · PROCESS LOG & CONTINUATION").classes("an-section-kicker")
+                        ui.label("任务执行与续取监控").classes("an-page-title")
                     ui.label(f"共 {len(jobs)} 项 · 显示 {len(filtered)} 项").classes(
                         "an-count-pill"
                     )
