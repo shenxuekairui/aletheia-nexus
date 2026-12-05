@@ -97,9 +97,15 @@ def render_library_page(app_ctx, query_params=None) -> None:
                 zh_in = ui.input("中文标题", value=str(details.get("title_zh") or "")).props("outlined dense").classes("w-full")
                 zh_confirm = ui.checkbox("标记中文译名为“人工已确认”", value=bool((details.get("translation") or {}).get("confirmed", True))).props("dense")
                 tags_in = ui.input("标签（逗号分隔）", value=", ".join(details.get("tags") or [])).props("outlined dense").classes("w-full")
+                raw_reading = str(details.get("reading_status") or "未读").strip()
+                reading_alias = {"unread": "未读", "reading": "在读", "read": "已精读", "skipped": "略读"}
+                reading_val = reading_alias.get(raw_reading, raw_reading or "未读")
+                reading_options = ["未读", "在读", "已精读", "略读"]
+                if reading_val not in reading_options:
+                    reading_options.append(reading_val)
                 reading_sel = ui.select(
-                    {"unread": "未读", "reading": "在读", "read": "已精读", "skipped": "略读"},
-                    value=str(details.get("reading_status") or "unread"),
+                    reading_options,
+                    value=reading_val,
                     label="阅读状态",
                 ).props("outlined dense").classes("w-48")
 

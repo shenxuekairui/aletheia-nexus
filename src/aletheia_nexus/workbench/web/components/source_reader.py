@@ -51,7 +51,11 @@ def render_source_reader(
             context_tab = ui.tab("前后段上下文", icon="menu_book")
             pdf_tab = ui.tab("完整 PDF", icon="picture_as_pdf")
 
-        with ui.tab_panels(tabs, value=image_tab).classes("w-full"):
+        has_pdftoppm = bool(shutil.which("pdftoppm"))
+        has_artifact = bool(document.get("artifact"))
+        default_tab = image_tab if (has_pdftoppm or not has_artifact) else context_tab
+
+        with ui.tab_panels(tabs, value=default_tab).classes("w-full"):
             with ui.tab_panel(image_tab).classes("p-0 pt-2"):
                 if shutil.which("pdftoppm"):
                     with ui.row().classes("w-full items-center gap-2 flex-wrap"):
@@ -150,7 +154,13 @@ def render_source_reader(
                         document, pages=[reading["page"]], context_pages=1
                     )
                     evidence = pack.get("evidence") or {}
-                    blocks = evidence.get("blocks") or []
+                    blocks = list(evidence.get("blocks") or [])
+                    if not blocks:
+                        blocks = [
+                            blk
+                            for inc in (evidence.get("included") or [])
+                            for blk in (inc.get("blocks") or [])
+                        ]
                     ui.label(
                         f"已加载物理第 {reading['page']} 页前后 ±1 页原生上下文，共 {len(blocks)} 个语义块（原文件未修改）。"
                     ).classes("an-muted text-xs mb-2")
