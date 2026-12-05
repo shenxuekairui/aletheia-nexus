@@ -51,7 +51,6 @@ def render_search_page(app_ctx, query_params=None) -> None:
         # Canvas-native serif header + single calm search band
         with ui.element("div").classes("an-page-header w-full"):
             with ui.column().classes("gap-0"):
-                ui.label("04 · EVIDENCE SEARCH & READER").classes("an-section-kicker")
                 with ui.row().classes("items-center gap-2.5"):
                     ui.label("科研检索与原文直读").classes("an-page-title")
                     ui.label("?").classes("an-help-dot").tooltip(
@@ -82,7 +81,7 @@ def render_search_page(app_ctx, query_params=None) -> None:
                         value=state["query"],
                     )
                     .props("outlined dense clearable")
-                    .classes("w-72 grow min-w-[200px]")
+                    .classes("grow min-w-[240px]")
                 )
                 q_input.on(
                     "keydown",
@@ -104,7 +103,7 @@ def render_search_page(app_ctx, query_params=None) -> None:
                     value=state["scope"],
                     label="检索范围",
                     on_change=lambda e: state.__setitem__("scope", e.value),
-                ).props("outlined dense").classes("w-40")
+                ).props("outlined dense").classes("w-40 shrink-0")
 
                 cols = presenter.collection_names()
                 if cols:
@@ -113,14 +112,21 @@ def render_search_page(app_ctx, query_params=None) -> None:
                         value=state["collection"],
                         label="集合",
                         on_change=lambda e: state.__setitem__("collection", e.value),
-                    ).props("outlined dense clearable").classes("w-36")
+                    ).props("outlined dense clearable").classes("w-36 shrink-0")
 
+                ui.button(
+                    "检索",
+                    icon="search",
+                    on_click=action_guard(lambda: _run_search(q_input.value or "")),
+                ).props("color=primary dense").classes("shrink-0")
+
+            with ui.row().classes("w-full items-center gap-3 flex-wrap pt-1 border-t border-[var(--an-border-hairline)]"):
                 ui.select(
                     {"and": "AND 全词", "or": "OR 任一"},
                     value=state["mode"],
                     label="逻辑",
                     on_change=lambda e: state.__setitem__("mode", e.value),
-                ).props("outlined dense").classes("w-36")
+                ).props("outlined dense").classes("w-32")
                 ui.select(
                     {"": "正文 + SI", "ARTICLE": "仅正文", "SUPPLEMENT": "仅 SI"},
                     value=state["role"],
@@ -145,16 +151,11 @@ def render_search_page(app_ctx, query_params=None) -> None:
                         render_hits(),
                     ),
                 ).props("dense")
-                ui.button(
-                    "检索",
-                    icon="search",
-                    on_click=action_guard(lambda: _run_search(q_input.value or "")),
-                ).props("color=primary dense")
 
-        # Split content: left hairline evidence stream | right pure reading sheet
-        with ui.element("div").classes("grid grid-cols-1 lg:grid-cols-12 gap-5 w-full items-start"):
-            hits_col = ui.column().classes("lg:col-span-5 w-full gap-1.5")
-            reader_col = ui.column().classes("lg:col-span-7 w-full gap-2")
+        # Split content: left evidence stream sheet | right sticky pure reading desk
+        with ui.element("div").classes("an-search-studio w-full"):
+            hits_col = ui.column().classes("an-evidence-stream w-full gap-1.5")
+            reader_col = ui.column().classes("w-full gap-2 sticky top-[74px] max-lg:static")
 
     def render_reader():
         reader_col.clear()
@@ -162,7 +163,7 @@ def render_search_page(app_ctx, query_params=None) -> None:
             hit = state["active_hit"]
             if hit is None:
                 with ui.element("div").classes("an-reading-sheet w-full items-center text-center py-10"):
-                    ui.label("原文上下文阅读纸页").classes("font-bold text-base an-serif")
+                    ui.label("原文上下文阅读纸页").classes("font-semibold text-base")
                     ui.label(
                         "在左侧执行检索并点击任意命中条目，此处直接展开物理页高清图像、前后多段上下文与完整 PDF。"
                     ).classes("an-muted text-xs mt-1")
@@ -192,13 +193,13 @@ def render_search_page(app_ctx, query_params=None) -> None:
             with ui.row().classes("w-full items-center justify-between gap-2 pb-1.5 border-b border-[var(--an-border-hairline)]"):
                 ui.label(
                     f"命中 {report.get('returned_hits', len(hits))} 段证据 · 覆盖 {report.get('paper_count', 0)} 篇"
-                ).classes("text-xs font-semibold an-mono")
+                ).classes("text-xs font-semibold an-tabular")
                 if report.get("interpretation"):
                     ui.label("?").classes("an-help-dot").tooltip(str(report.get("interpretation")))
 
             if not hits:
                 with ui.column().classes("w-full py-5 gap-1"):
-                    ui.label("未命中匹配段落。").classes("font-semibold text-sm an-serif")
+                    ui.label("未命中匹配段落。").classes("font-semibold text-sm")
                     ui.label("可尝试切换 OR 逻辑、取消精确短语，或在文献库运行“本地解析”。").classes(
                         "an-muted text-xs"
                     )
@@ -220,9 +221,7 @@ def render_search_page(app_ctx, query_params=None) -> None:
         snippet = str(h.get("quote") or h.get("snippet") or h.get("text") or "").strip()
         is_active = state["active_hit"] is h
         role_label = "SI" if h.get("role") == "SUPPLEMENT" else "正文"
-        cls = "an-list-row is-interactive w-full flex flex-col gap-1 px-2.5"
-        if is_active:
-            cls += " bg-[var(--an-bg-surface)] border border-[var(--an-dim-acq-bd)] border-l-[3px] border-l-[var(--an-primary)] shadow-sm"
+        cls = "an-evidence-card w-full" + (" is-active" if is_active else "")
         with ui.element("div").classes(cls).on(
             "click",
             action_guard(lambda hit=h: (state.update(active_hit=hit), render_hits(), render_reader())),
@@ -326,7 +325,7 @@ def render_search_page(app_ctx, query_params=None) -> None:
     def _export_pack():
         hits = (state["report"] or {}).get("hits") or []
         exported = presenter.export_hits_pack(hits, context_pages=1)
-        with ui.dialog() as dlg, ui.card().classes("an-card w-[640px] max-w-[95vw] p-5 gap-3"):
+        with ui.dialog() as dlg, ui.card().classes("an-modal-card w-[640px] max-w-[95vw] p-5 gap-3"):
             ui.label("已生成本地检索证据包").classes("text-lg font-bold")
             for k in ("markdown", "json"):
                 if exported.get(k):

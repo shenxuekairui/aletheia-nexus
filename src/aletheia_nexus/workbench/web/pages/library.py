@@ -74,8 +74,10 @@ def render_library_page(app_ctx, query_params=None) -> None:
         details = presenter.paper_details(paper_id)
         if not details:
             raise ValueError("未找到该文献记录，请刷新文献库后重试。")
-        with ui.dialog() as dialog, ui.card().classes("w-[760px] max-w-[96vw] an-card p-5 gap-3"):
-            ui.label(details["display_title"]).classes("text-lg font-bold")
+        with ui.dialog() as dialog, ui.card().classes("an-modal-card w-[760px] max-w-[96vw] p-5 gap-3"):
+            with ui.row().classes("w-full items-start justify-between gap-2"):
+                ui.label(details["display_title"]).classes("text-lg font-bold an-serif grow min-w-0 leading-snug")
+                ui.button(icon="close", on_click=dialog.close).props("flat round dense size=sm").classes("shrink-0")
             with ui.row().classes("gap-2 flex-wrap"):
                 status_chip("source", details["source_spec"].code)
                 status_chip("parse", details["parse_spec"].code)
@@ -86,13 +88,14 @@ def render_library_page(app_ctx, query_params=None) -> None:
                     if details.get("attachments")
                     else "暂无",
                 )
-            ui.label(f"原题：{details.get('title_original') or '—'}").classes("text-xs an-muted")
-            ui.label(f"磁盘路径：{details.get('pdf_path')}").classes("text-xs an-muted break-all")
-            ui.label(
-                f"分类：{details.get('folder') or '文库根目录'} · 标签：{', '.join(details.get('tags', [])) or '无'}"
-            ).classes("text-sm")
+            with ui.element("div").classes("an-inset-panel w-full flex flex-col gap-1"):
+                ui.label(f"原题：{details.get('title_original') or '—'}").classes("text-xs an-muted")
+                ui.label(f"磁盘路径：{details.get('pdf_path')}").classes("text-xs an-muted break-all an-mono")
+                ui.label(
+                    f"分类：{details.get('folder') or '文库根目录'} · 标签：{', '.join(details.get('tags', [])) or '无'}"
+                ).classes("text-xs font-medium")
 
-            with ui.expansion("编辑名称、人工译名、标签与阅读状态", icon="edit").classes("w-full"):
+            with ui.expansion("编辑名称、人工译名、标签与阅读状态", icon="edit").classes("an-advanced-panel w-full"):
                 custom_in = ui.input("自定义显示名", value=str(details.get("custom_name") or "")).props("outlined dense").classes("w-full")
                 zh_in = ui.input("中文标题", value=str(details.get("title_zh") or "")).props("outlined dense").classes("w-full")
                 zh_confirm = ui.checkbox("标记中文译名为“人工已确认”", value=bool((details.get("translation") or {}).get("confirmed", True))).props("dense")
@@ -133,7 +136,7 @@ def render_library_page(app_ctx, query_params=None) -> None:
 
                 ui.button("保存详情修改", icon="save", on_click=action_guard(save_meta)).props("color=primary dense")
 
-            with ui.expansion("导入关联 SI / 附件（存入同分类共享 SI/）", icon="attach_file").classes("w-full"):
+            with ui.expansion("导入关联 SI / 附件（存入同分类共享 SI/）", icon="attach_file").classes("an-advanced-panel w-full"):
                 att_role = ui.select(
                     {
                         "SUPPLEMENT": "补充材料（SUPPLEMENT）",
@@ -353,7 +356,7 @@ def render_library_page(app_ctx, query_params=None) -> None:
         in_basket = str(pid) in set(app_ctx.basket.ids())
         with insp_el:
             with ui.row().classes("w-full items-center justify-between gap-2 pb-1 border-b border-[var(--an-border-hairline)]"):
-                ui.label("文献速览").classes("text-xs font-bold an-muted uppercase tracking-wider")
+                ui.label("文献速览").classes("an-tree-heading pt-0")
                 ui.button(
                     icon="close",
                     on_click=lambda: (
@@ -377,10 +380,10 @@ def render_library_page(app_ctx, query_params=None) -> None:
                 )
                 status_chip("parse", details["parse_spec"].code, show_dimension=False)
 
-            with ui.column().classes("w-full gap-1.5 text-xs pt-1"):
+            with ui.column().classes("w-full gap-1.5 text-xs pt-1 p-3 rounded-xl bg-[var(--an-bg-subtle)] border border-[var(--an-border-hairline)]"):
                 journal = details.get("journal") or "未登记期刊"
                 year = details.get("year") or "—"
-                ui.label(f"{journal} · {year}").classes("font-medium")
+                ui.label(f"{journal} · {year}").classes("font-semibold text-[var(--an-text-primary)]")
                 if details.get("doi"):
                     with (
                         ui.element("button")
@@ -396,10 +399,10 @@ def render_library_page(app_ctx, query_params=None) -> None:
                         )
                     ):
                         ui.icon("content_copy", size="12px").props("aria-hidden=true")
-                        ui.label(str(details["doi"])).classes("truncate max-w-[260px]")
-                ui.label(f"分类目录：{details.get('folder') or '文库根目录'}").classes("an-muted")
+                        ui.label(str(details["doi"])).classes("truncate max-w-[230px]")
+                ui.label(f"物理分类：{details.get('folder') or '文库根目录'}").classes("an-muted")
                 if details.get("tags"):
-                    with ui.row().classes("gap-1 flex-wrap"):
+                    with ui.row().classes("gap-1 flex-wrap pt-0.5"):
                         for t in details["tags"]:
                             ui.label(str(t)).classes("an-count-pill")
 
@@ -476,7 +479,6 @@ def render_library_page(app_ctx, query_params=None) -> None:
                     ),
                 ).props("outline dense").tooltip("展开/收起筛选树")
                 with ui.column().classes("gap-0"):
-                    ui.label("02 · LITERATURE LEDGER").classes("an-section-kicker")
                     ui.label("文献索引工作台").classes("an-page-title")
                 ui.label(
                     f"命中 {counts['matched_papers']} 篇 · {counts['matched_sources']} 来源（总 {counts['total_sources']}）"
@@ -496,8 +498,8 @@ def render_library_page(app_ctx, query_params=None) -> None:
         with shell_container:
             if state["tree_open"]:
                 with ui.element("aside").classes("an-filter-tree"):
-                    with ui.row().classes("w-full items-center justify-between pb-1"):
-                        ui.label("索引目录").classes("an-section-kicker")
+                    with ui.row().classes("an-tree-top-row w-full items-center justify-between pb-1"):
+                        ui.label("索引目录").classes("an-tree-heading pt-0")
                         ui.button(
                             "清空",
                             on_click=action_guard(clear_filters),
@@ -694,7 +696,7 @@ def render_library_page(app_ctx, query_params=None) -> None:
                     ui.label(f"索引提示：{result['warnings'][0]}").classes("an-warn-banner w-full")
 
                 with ui.element("div").classes("an-library-workbench"):
-                    with ui.column().classes("min-w-0 flex-1 gap-3"):
+                    with ui.column().classes("w-full min-w-0 flex-1 gap-3"):
                         if not result["grid_rows"]:
                             with ui.card().classes("an-card w-full p-8 items-center text-center gap-2"):
                                 ui.label(LIBRARY_COPY["empty_title"]).classes("text-base font-semibold")
@@ -753,7 +755,7 @@ def render_library_page(app_ctx, query_params=None) -> None:
                             for ev in ("columnResized", "columnMoved", "sortChanged"):
                                 grid.on(ev, action_guard(persist_grid_columns))
 
-                    insp_card = ui.card().classes("an-card an-inspector-pane")
+                    insp_card = ui.card().classes("an-inspector-pane")
                     inspector_holder["el"] = insp_card
                     render_inspector()
 

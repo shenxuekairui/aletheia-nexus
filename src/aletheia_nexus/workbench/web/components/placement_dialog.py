@@ -23,7 +23,7 @@ def open_placement_dialog(
         raise ValueError("请先勾选或双击要安排分类与标签的文献行。")
 
     first = selected_rows[0]
-    with ui.dialog() as dialog, ui.card().classes("an-card w-[660px] max-w-[95vw] p-5 gap-3"):
+    with ui.dialog() as dialog, ui.card().classes("an-modal-card w-[660px] max-w-[95vw] p-5 gap-3"):
         ui.label(f"安排分类与标签（已选 {len(selected_rows)} 行）").classes("text-lg font-bold")
         ui.label(
             "仅根据当前目录元数据校验目标分类；下载前绝不读取已有 PDF 内容。"

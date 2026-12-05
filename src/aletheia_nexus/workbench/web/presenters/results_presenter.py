@@ -10,7 +10,15 @@ from aletheia_nexus.workbench.scientific_text import scientific_filename_text
 
 def result_version_label(summary: dict[str, Any]) -> str:
     prefix = f"[跨论文比较 · {summary.get('paper_count', 0)} 篇]" if summary.get("comparison") else "[单文/组任务]"
-    goal = scientific_filename_text(str(summary.get("goal") or summary.get("label") or summary.get("id") or "未命名成果"))
+    goal = scientific_filename_text(
+        str(
+            summary.get("goal")
+            or summary.get("objective")
+            or summary.get("label")
+            or summary.get("id")
+            or "未命名成果"
+        )
+    )
     rev = int(summary.get("revisions") or 0)
     return f"{prefix} {goal}（v{rev + 1}）"
 

@@ -121,7 +121,6 @@ def render_guide_page(app_ctx) -> None:  # noqa: ARG001
     with ui.column().classes("w-full gap-4"):
         with ui.element("div").classes("an-page-header w-full"):
             with ui.column().classes("gap-0"):
-                ui.label("08 · SCHOLAR HANDBOOK").classes("an-section-kicker")
                 with ui.row().classes("items-center gap-2.5"):
                     ui.label("操作指南 · 溯光工作台").classes("an-page-title")
                     ui.label("8 章核心协议").classes("an-count-pill")
@@ -132,9 +131,9 @@ def render_guide_page(app_ctx) -> None:  # noqa: ARG001
             )
 
         with ui.element("div").classes("an-handbook-layout w-full"):
-            # Left sticky monograph chapter index
+            # Left sticky satin-glass chapter index
             toc_col = ui.element("aside").classes("an-filter-tree")
-            body_sheet = ui.element("div").classes("an-reading-sheet w-full flex flex-col gap-3")
+            body_sheet = ui.element("div").classes("an-handbook-manuscript w-full")
 
         def render_topics(term: str = ""):
             needle = (term or "").strip().casefold()
@@ -147,7 +146,7 @@ def render_guide_page(app_ctx) -> None:  # noqa: ARG001
             ]
             toc_col.clear()
             with toc_col:
-                ui.label("章节目录 · CHAPTERS").classes("an-tree-heading pt-0")
+                ui.label("章节目录").classes("an-tree-heading pt-0")
                 for topic in visible_topics:
                     cls = "an-filter-item" + (
                         " is-selected" if selected_topic["id"] == topic["id"] else ""
@@ -170,7 +169,7 @@ def render_guide_page(app_ctx) -> None:  # noqa: ARG001
                         ui.label(topic["title"]).classes("text-xs leading-snug")
 
             body_sheet.clear()
-            with body_sheet:
+            with body_sheet, ui.element("div").classes("an-handbook-prose"):
                 inline_help(
                     "六维语义状态阅读约定",
                     "正文（来源身份核验，不代表科学结论正确） · 获取（下载过程） · SI（独立或共享 SI/ 池） · "
@@ -183,22 +182,28 @@ def render_guide_page(app_ctx) -> None:  # noqa: ARG001
                     return
 
                 for topic in visible_topics:
-                    with ui.column().props(f"id=guide-{topic['id']}").classes(
-                        "w-full py-4 gap-2 border-b border-[var(--an-border-hairline)] last:border-b-0"
+                    with ui.element("section").props(f"id=guide-{topic['id']}").classes(
+                        "an-chapter-block w-full"
                     ):
-                        with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap"):
-                            ui.label(topic["title"]).classes(
-                                "text-[16px] font-bold an-serif"
-                            )
+                        with ui.row().classes("w-full items-start justify-between gap-3 flex-wrap"):
+                            with ui.column().classes("gap-0.5 min-w-0 flex-1"):
+                                ui.label(f"第 {topic['num']} 章").classes("an-section-kicker")
+                                ui.label(topic["title"]).classes(
+                                    "text-[18px] font-bold an-serif text-[var(--an-text-primary)] leading-snug"
+                                )
                             ui.button(
                                 topic["action"],
                                 icon="arrow_forward",
                                 on_click=lambda r=topic["route"]: ui.navigate.to(r),
-                            ).props("outline dense")
-                        ui.label(topic["summary"]).classes("text-[13.5px] font-medium")
-                        with ui.column().classes("gap-1 pl-3 pt-1"):
+                            ).props("outline dense").classes("shrink-0")
+                        ui.label(topic["summary"]).classes(
+                            "text-[14px] font-medium text-[var(--an-text-primary)] leading-relaxed pt-1"
+                        )
+                        with ui.column().classes("gap-1.5 pl-3 pt-1 border-l-2 border-[#DCE6F5]"):
                             for bullet in topic["bullets"]:
-                                ui.label(f"— {bullet}").classes("text-xs an-muted leading-relaxed")
+                                ui.label(bullet).classes(
+                                    "text-[12.5px] text-[var(--an-text-secondary)] leading-relaxed"
+                                )
 
         filter_input.on_value_change(lambda e: render_topics(e.value or ""))
         render_topics("")

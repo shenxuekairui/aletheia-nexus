@@ -17,7 +17,7 @@ def choose_library_folder(library, on_choose, initial: str = ""):
     """Open a bounded category folder browser/creator dialog."""
     from nicegui import run, ui
 
-    with ui.dialog() as dialog, ui.card().classes("w-[820px] max-w-[96vw] an-card"):
+    with ui.dialog() as dialog, ui.card().classes("an-modal-card w-[820px] max-w-[96vw] p-5 gap-3"):
         ui.label("选择或新建分类目录").classes("text-lg font-semibold")
         ui.label(f"当前文库：{library.root}").classes("an-muted text-xs break-all")
         status = ui.label("正在读取现有目录；不会读取 PDF 内容…").classes(

@@ -81,7 +81,7 @@ def open_revision_dialog(
     """Open immutable revision modal with not_reported clearing and confirm gating."""
     from nicegui import run, ui
 
-    with ui.dialog() as dialog, ui.card().classes("an-card w-[760px] max-w-[96vw] p-5 gap-3"):
+    with ui.dialog() as dialog, ui.card().classes("an-modal-card w-[760px] max-w-[96vw] p-5 gap-3"):
         with ui.row().classes("w-full items-center justify-between"):
             ui.label(
                 f"创建不可变修订版本（{target_kind}"

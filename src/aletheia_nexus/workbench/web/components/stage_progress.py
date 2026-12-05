@@ -78,11 +78,10 @@ def render_stages(stages: list[dict[str, Any]], *, compact: bool = False) -> Non
 
     track_cls = "an-stage-track is-compact w-full" if compact else "an-stage-track w-full"
     with ui.element("div").classes(track_cls):
-        for step_num, stage in enumerate(stages, start=1):
+        for stage in stages:
             pct = max(0, min(100, int(stage.get("pct") or 0)))
             with ui.element("div").classes("an-stage-cell"):
                 with ui.row().classes("w-full items-center gap-1.5 flex-nowrap"):
-                    ui.label(f"{step_num:02d}").classes("an-stage-step-num shrink-0")
                     ui.element("span").classes(_stage_dot_class(stage))
                     ui.label(stage["name"]).classes("text-xs font-semibold shrink-0 whitespace-nowrap")
                 ui.label(stage["state"]).classes("an-muted text-[11px] truncate w-full leading-tight").tooltip(

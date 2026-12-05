@@ -45,14 +45,14 @@ def submit_catalog_sources(
         return
 
     choices: dict[int, str] = {idx: grp[0]["id"] for idx, grp in enumerate(ambiguous)}
-    with ui.dialog() as dialog, ui.card().classes("an-card w-[680px] max-w-[95vw] p-5 gap-3"):
+    with ui.dialog() as dialog, ui.card().classes("an-modal-card w-[680px] max-w-[95vw] p-5 gap-3"):
         ui.label("同一 PDF 存在多条目录记录").classes("text-lg font-bold")
         ui.label(
             "以下 PDF 在不同分类或来源记录下均有登记；请选择本次操作要采信的那一条来源（不会改动原文件）："
         ).classes("an-muted text-xs")
 
         for idx, grp in enumerate(ambiguous):
-            with ui.card().classes("an-card w-full p-3 gap-1"):
+            with ui.element("div").classes("an-inset-panel w-full flex flex-col gap-1.5"):
                 ui.label(grp[0].get("title") or grp[0]["id"]).classes("font-semibold text-xs")
                 options = {
                     row["id"]: (

@@ -53,7 +53,6 @@ def render_results_page(
         with ui.element("div").classes("an-page-header w-full"):
             with ui.row().classes("items-center gap-3 grow min-w-0 flex-wrap"):
                 with ui.column().classes("gap-0 shrink-0"):
-                    ui.label("06 · VERIFICATION MONOGRAPH").classes("an-section-kicker")
                     ui.label("研究成果与分屏核对").classes("an-page-title")
                 if summaries:
                     options = {s["path"]: s["display_label"] for s in summaries}
@@ -80,7 +79,7 @@ def render_results_page(
 
         if not state["bundle"]:
             with ui.element("div").classes("an-reading-sheet w-full p-8 flex flex-col items-center gap-2"):
-                ui.label("尚未生成研究结果文件").classes("an-serif text-base font-semibold")
+                ui.label("尚未生成研究结果文件").classes("text-base font-semibold")
                 ui.label(
                     "可在科研检索或选材篮选定已解析论文后前往“研究任务”发起本地提取或模型分析。"
                 ).classes("an-muted text-xs")
@@ -91,9 +90,9 @@ def render_results_page(
                 ).props("color=primary dense")
             return
 
-        with ui.element("div").classes("grid grid-cols-1 lg:grid-cols-12 gap-4 w-full items-start"):
-            left_col = ui.column().classes("lg:col-span-7 w-full gap-3")
-            right_col = ui.column().classes("lg:col-span-5 w-full gap-3")
+        with ui.element("div").classes("an-monograph-grid w-full"):
+            left_col = ui.column().classes("w-full min-w-0 gap-3")
+            right_col = ui.column().classes("w-full min-w-0 gap-3")
 
     def locate_citation(source_id: str, page: int = 1, quote: str | None = None):
         bundle = state["bundle"]
@@ -128,8 +127,8 @@ def render_results_page(
                     ui.label(f"未找到来源 ID：{cit['source_id']}").classes("an-warn-banner text-xs")
                 return
             doc_cfg = presenter.verify_citation_locator(bundle["path"], cit["source_id"])
-            with ui.element("div").classes("an-reading-sheet w-full p-5 flex flex-col gap-2 sticky top-16"):
-                ui.label("核验原页 · VERIFICATION MONOGRAPH").classes("an-section-kicker")
+            with ui.element("div").classes("an-reading-sheet w-full p-5 flex flex-col gap-2 sticky top-[74px] max-lg:static"):
+                ui.label("原文核验").classes("an-tree-heading pt-0")
                 embedded = ui.column().classes("w-full gap-2")
                 render_source_reader(
                     ctx,
@@ -149,9 +148,9 @@ def render_results_page(
                 return
             aliases = bundle["aliases"]
             # Source alias legend strip inside clean monograph header
-            with ui.element("div").classes("an-reading-sheet w-full flex flex-col"):
-                with ui.element("div").classes("an-protocol-step flex flex-col gap-2"):
-                    ui.label(f"LOCKED SOURCES · 共 {len(aliases)} 份材料").classes("an-section-kicker")
+            with ui.element("div").classes("an-reading-sheet w-full flex flex-col gap-3"):
+                with ui.element("div").classes("flex flex-col gap-2 bg-[var(--an-bg-subtle)] rounded-xl px-4 py-3 border border-[var(--an-border-hairline)]"):
+                    ui.label(f"已锁定溯源材料 · 共 {len(aliases)} 份（点击定位右屏原页）").classes("an-tree-heading pt-0")
                     with ui.row().classes("w-full gap-2 flex-wrap"):
                         for sid, info in aliases.items():
                             raw_t = str(info["title"])
@@ -161,8 +160,8 @@ def render_results_page(
                                 on_click=action_guard(lambda s=sid: locate_citation(s, 1)),
                             ).props("outline dense size=sm no-caps").tooltip(f"{raw_t} (source_id: {sid})")
 
-                with ui.tabs().classes("w-full px-4 border-b border-[var(--an-border-hairline)]").props(
-                    "dense no-caps inline-label active-color=primary indicator-color=primary align=left"
+                with ui.tabs().classes("an-mode-pills").props(
+                    "dense no-caps inline-label"
                 ) as rtabs:
                     t_rec = ui.tab(f"结构化记录 ({len(bundle['records'])})")
                     t_clm = ui.tab(f"科学主张 ({len(bundle['claims'])})")
@@ -179,7 +178,7 @@ def render_results_page(
                         for rec in bundle["records"]:
                             rec_id = str(rec.get("id") or "")
                             with ui.element("div").classes("an-protocol-step flex flex-col gap-2"):
-                                ui.label(f"RECORD · {rec_id}").classes("an-section-kicker")
+                                ui.label(f"结构化记录 · {rec_id}").classes("an-tree-heading pt-0")
                                 for fname, fobj in (rec.get("fields") or {}).items():
                                     if not isinstance(fobj, dict):
                                         continue
@@ -193,7 +192,7 @@ def render_results_page(
                                             with ui.row().classes("items-center gap-2 flex-wrap"):
                                                 ui.label(fname).classes("font-semibold")
                                                 status_chip("science", f_status)
-                                                if f_nature:
+                                                if f_nature and str(f_nature) != str(f_status):
                                                     status_chip("science", str(f_nature))
                                             val_text = fobj.get("value")
                                             unit_text = f" {fobj['unit']}" if fobj.get("unit") else ""
@@ -222,7 +221,7 @@ def render_results_page(
                                                     on_click=action_guard(
                                                         lambda s=sid, p=pg, q=c.get("quote"): locate_citation(s, p, q)
                                                     ),
-                                                ).props("flat dense size=sm color=primary").classes("an-mono")
+                                                ).props("flat dense size=sm color=primary").classes("an-tabular")
                                             ui.button(
                                                 icon="edit",
                                                 on_click=action_guard(
@@ -248,7 +247,7 @@ def render_results_page(
                                 with ui.row().classes("w-full items-start justify-between gap-2"):
                                     ui.label(
                                         f"主张 #{idx + 1} · {claim.get('statement') or claim.get('text') or ''}"
-                                    ).classes("font-semibold grow leading-relaxed")
+                                    ).classes("an-serif text-[13.5px] font-semibold grow leading-relaxed")
                                     ui.button(
                                         icon="edit",
                                         on_click=action_guard(
@@ -347,7 +346,7 @@ def render_results_page(
 
     def _export_current():
         exported = presenter.export_bundle(state["selected_path"])
-        with ui.dialog() as dlg, ui.card().classes("an-card w-[640px] max-w-[95vw] p-5 gap-3"):
+        with ui.dialog() as dlg, ui.card().classes("an-modal-card w-[640px] max-w-[95vw] p-5 gap-3"):
             ui.label("已生成多格式研究成果与审计包").classes("text-lg font-bold")
             for p in exported.get("outputs") or exported.get("files") or []:
                 try:

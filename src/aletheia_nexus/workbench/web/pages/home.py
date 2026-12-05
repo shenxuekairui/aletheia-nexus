@@ -1,4 +1,4 @@
-"""Benchmark page 1: / Home research desk spread (onboarding & live scholarly workspace)."""
+"""Clerestory Gallery / Home workspace: daylight architectural hero, 4 KPI cards, deck & live flow."""
 
 from __future__ import annotations
 
@@ -19,12 +19,17 @@ from aletheia_nexus.workbench.web.presenters.home_presenter import (
 
 
 def render_home_page(app_ctx) -> None:
-    """Render the Precision Observatory (v5) 3-band + 2-column workbench home on /."""
+    """Render Clerestory Gallery home workspace (populated and empty states)."""
     from nicegui import ui
 
     presenter = HomePresenter(app_ctx.lease)
     snap = presenter.snapshot()
     stats = snap["stats"]
+    parsed_pct = (
+        round((stats["parsed"] / stats["papers"]) * 100)
+        if stats["papers"] > 0
+        else 0
+    )
 
     def go_acquire_with_example():
         app_ctx.drafts.save(
@@ -44,7 +49,9 @@ def render_home_page(app_ctx) -> None:
         else:
             ui.navigate.to(f"/library?q={quote(raw)}")
 
-    def _render_command_bar(placeholder: str = "粘贴 DOI 快速获取，或输入题名关键词检索全库…"):
+    def _render_command_bar(
+        placeholder: str = "粘贴 DOI 快速获取，或输入题名、关键词检索全库…",
+    ):
         with ui.element("div").classes("an-command-bar-slot w-full"):
             ui.icon("search", size="18px").classes("an-muted shrink-0")
             q_in = (
@@ -74,48 +81,117 @@ def render_home_page(app_ctx) -> None:
             ).props("flat dense").classes("shrink-0")
         return q_in
 
-    if snap["is_empty"]:
-        with ui.element("div").classes("an-home-header-open w-full"):
-            ui.label("00 · LOCAL SCHOLAR WORKBENCH · 127.0.0.1").classes(
-                "an-section-kicker"
+    def _render_provenance_optics(*, is_empty: bool) -> None:
+        # Integrated borderless architectural compass & workflow trace (non-duplicative of KPI strip)
+        stages = (
+            ("#16529E", "获取", "/acquire"),
+            ("#5B43A6", "整理", "/library"),
+            ("#0B7E8C", "检索", "/search"),
+            ("#2B5920", "核对", "/results"),
+        )
+        with ui.element("div").classes("an-hero-compass max-md:hidden"):
+            ui.html(
+                '<svg width="164" height="72" viewBox="0 0 164 72" fill="none" role="img" '
+                'aria-label="溯光科研溯源坐标图形：从原始获取经过整理检索汇入可追溯核对">'
+                '<defs>'
+                '<linearGradient id="anBeamA" x1="28" y1="36" x2="156" y2="14" gradientUnits="userSpaceOnUse">'
+                '<stop offset="0" stop-color="#16529E" stop-opacity="0.72"/>'
+                '<stop offset="1" stop-color="#0B7E8C" stop-opacity="0.18"/>'
+                '</linearGradient>'
+                '<linearGradient id="anBeamB" x1="28" y1="36" x2="156" y2="58" gradientUnits="userSpaceOnUse">'
+                '<stop offset="0" stop-color="#5B43A6" stop-opacity="0.58"/>'
+                '<stop offset="1" stop-color="#B85614" stop-opacity="0.20"/>'
+                '</linearGradient>'
+                '</defs>'
+                '<circle cx="32" cy="36" r="24" stroke="#16529E" stroke-opacity="0.12" stroke-width="1"/>'
+                '<circle cx="32" cy="36" r="15" stroke="#0B7E8C" stroke-opacity="0.22" stroke-width="1" stroke-dasharray="2.5 2.5"/>'
+                '<line x1="32" y1="6" x2="32" y2="66" stroke="#16529E" stroke-opacity="0.18" stroke-width="1"/>'
+                '<line x1="8" y1="36" x2="158" y2="36" stroke="#16529E" stroke-opacity="0.10" stroke-width="1" stroke-dasharray="2 3"/>'
+                '<path d="M36 35 C66 35, 92 14, 152 14" stroke="url(#anBeamA)" stroke-width="1.8" stroke-linecap="round"/>'
+                '<path d="M36 36 C68 36, 98 28, 152 28" stroke="#5B43A6" stroke-opacity="0.48" stroke-width="1.5" stroke-linecap="round"/>'
+                '<path d="M36 37 C68 37, 98 44, 152 44" stroke="#0B7E8C" stroke-opacity="0.52" stroke-width="1.5" stroke-linecap="round"/>'
+                '<path d="M36 38 C66 38, 92 58, 152 58" stroke="url(#anBeamB)" stroke-width="1.7" stroke-linecap="round"/>'
+                '<circle cx="32" cy="36" r="4.5" fill="#16529E" fill-opacity="0.9"/>'
+                '<circle cx="32" cy="36" r="1.8" fill="#FFFFFF"/>'
+                '<circle cx="152" cy="14" r="2.6" fill="#16529E" fill-opacity="0.72"/>'
+                '<circle cx="152" cy="28" r="2.4" fill="#5B43A6" fill-opacity="0.65"/>'
+                '<circle cx="152" cy="44" r="2.4" fill="#0B7E8C" fill-opacity="0.68"/>'
+                '<circle cx="152" cy="58" r="2.6" fill="#2B5920" fill-opacity="0.68"/>'
+                "</svg>",
+                sanitize=False,
             )
-            ui.label(HERO_COPY["title"]).classes("an-page-title text-[28px]")
-            ui.label(HERO_COPY["subtitle"]).classes("text-sm an-muted")
-            with ui.element("div").classes("w-full max-w-3xl pt-1"):
-                _render_command_bar()
-            with ui.row().classes("gap-2.5 flex-wrap items-center pt-1"):
+            with ui.element("div").classes("an-hero-stage-links"):
+                for idx, (color, text_lbl, route) in enumerate(stages):
+                    if idx > 0:
+                        ui.label("·").classes("text-[11px] an-muted select-none")
+                    with (
+                        ui.element("button")
+                        .props("type=button")
+                        .classes("an-hero-stage-btn")
+                        .on("click", lambda r=route: ui.navigate.to(r))
+                    ):
+                        ui.element("span").classes("w-1.5 h-1.5 rounded-full shrink-0").style(
+                            f"background:{color}"
+                        )
+                        ui.label(text_lbl)
+
+    if snap["is_empty"]:
+        with ui.element("div").classes("an-clerestory-hero w-full"):
+            with ui.row().classes("w-full items-center justify-between gap-5 flex-nowrap"):
+                with ui.column().classes("gap-1.5 min-w-0 flex-1"):
+                    ui.label("本地科研工作台 · 127.0.0.1 静默运行").classes(
+                        "text-xs font-semibold text-[var(--an-accent-teal)]"
+                    )
+                    ui.label("欢迎来到溯光，让每份科研证据清晰可溯").classes(
+                        "text-[23px] font-semibold tracking-tight text-[var(--an-text-primary)] leading-snug"
+                    )
+                    ui.label(
+                        "从论文获取、分类整理、全文检索到分屏核对均在本地运行；不强制联网，不预设消耗外部费用。"
+                    ).classes("text-[13.5px] text-[var(--an-text-secondary)] max-w-2xl leading-relaxed")
+                _render_provenance_optics(is_empty=True)
+
+            with ui.row().classes("w-full items-center gap-2.5 flex-wrap"):
+                with ui.element("div").classes("grow min-w-[280px]"):
+                    _render_command_bar("粘贴 DOI 发起获取，或输入关键词搜索…")
                 ui.button(
-                    "获取论文",
-                    icon="cloud_download",
-                    on_click=lambda: ui.navigate.to("/acquire"),
-                ).props("color=primary")
-                ui.button(
-                    "打开文献库",
+                    "浏览文献库",
                     icon="local_library",
                     on_click=lambda: ui.navigate.to("/library"),
-                ).props("outline")
+                ).props("outline dense")
+                ui.button(
+                    "获取或导入第一篇",
+                    icon="cloud_download",
+                    on_click=lambda: ui.navigate.to("/acquire"),
+                ).props("color=primary dense")
                 ui.button(
                     "操作指南",
                     icon="menu_book",
                     on_click=lambda: ui.navigate.to("/guide"),
-                ).props("flat")
+                ).props("flat dense")
 
         ui.label(HOME_COPY["empty_banner"]).classes("an-info-banner w-full")
-        with ui.column().classes("w-full gap-2.5 pt-1"):
-            with ui.row().classes("w-full items-center justify-between"):
-                ui.label("十分钟五步科研闭环 · WORKFLOW").classes("an-section-kicker")
-                if stats["active_jobs"] > 0:
-                    ui.button(
-                        f"查看进行中的 {stats['active_jobs']} 个任务",
-                        icon="pending_actions",
-                        on_click=lambda: ui.navigate.to("/tasks"),
-                    ).props("outline dense").classes("an-btn-soft-primary")
+
+        with ui.card().classes("an-card w-full p-5 flex flex-col gap-3"):
+            with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap"):
+                ui.label("五步构建本地科研文献库").classes("an-section-title")
+                with ui.row().classes("items-center gap-2"):
+                    ui.label("本地导入、分类与检索零模型费用，外发均需逐次授权").classes(
+                        "an-count-pill"
+                    )
+                    if stats["active_jobs"] > 0:
+                        ui.button(
+                            f"查看进行中的 {stats['active_jobs']} 个任务",
+                            icon="pending_actions",
+                            on_click=lambda: ui.navigate.to("/tasks"),
+                        ).props("outline dense").classes("an-btn-soft-primary")
             with ui.element("div").classes("an-onboarding-grid w-full"):
-                for step in ONBOARDING_STEPS:
+                for idx, step in enumerate(ONBOARDING_STEPS, start=1):
                     with ui.element("div").classes("an-step-tile"):
-                        ui.label(f"STEP {step['step']}").classes("an-step-num")
-                        ui.label(step["title"]).classes("font-bold text-sm")
-                        ui.label(step["detail"]).classes("an-muted text-xs grow leading-relaxed")
+                        ui.label(str(idx)).classes("an-step-badge")
+                        ui.label(step["title"]).classes("font-semibold text-[13.5px]")
+                        ui.label(step["detail"]).classes(
+                            "an-muted text-xs grow leading-relaxed"
+                        )
                         ui.button(
                             step["action"],
                             icon="arrow_forward",
@@ -123,44 +199,52 @@ def render_home_page(app_ctx) -> None:
                         ).props("flat dense align=left").classes("an-btn-brand-link self-start")
         return
 
-    # Populated workspace: Swiss Editorial Lab (Open Canvas Telemetry + Floating White Focal Stages)
-    with ui.column().classes("w-full gap-4"):
-        # Band 1: Open Micro-Dot Canvas Header + Elevated White Command Bar Slot
-        with ui.element("div").classes("an-home-header-open w-full"):
-            with ui.row().classes("w-full items-end justify-between gap-3 flex-wrap"):
-                with ui.column().classes("gap-0.5"):
-                    ui.label("00 · WORKSPACE OVERVIEW").classes("an-section-kicker")
-                    with ui.row().classes("items-center gap-2.5 flex-wrap"):
-                        ui.label("溯光工作台").classes("an-page-title text-[26px]")
-                        ui.label(
-                            f"已索引 {stats['papers']} 篇文献 · {stats['supplements']} 份补充材料"
-                        ).classes("an-count-pill")
-                        ui.label("?").classes("an-help-dot").tooltip(HOME_COPY["snapshot_notice"])
-                with ui.row().classes("items-center gap-2 flex-wrap"):
-                    ui.button(
-                        "刷新",
-                        icon="refresh",
-                        on_click=action_guard(lambda: ui.navigate.to("/")),
-                    ).props("flat dense")
-                    ui.button(
-                        "打开文献库",
-                        icon="local_library",
-                        on_click=lambda: ui.navigate.to("/library"),
-                    ).props("outline dense")
-                    ui.button(
-                        "获取论文",
-                        icon="cloud_download",
-                        on_click=lambda: ui.navigate.to("/acquire"),
-                    ).props("color=primary dense")
+    # Populated Clerestory Workspace
+    with ui.column().classes("w-full gap-3.5"):
+        # Band 1: Clerestory Hero + Integrated Provenance Compass + Embedded Command Line
+        with ui.element("div").classes("an-clerestory-hero w-full"):
+            with ui.row().classes("w-full items-center justify-between gap-5 flex-nowrap"):
+                with ui.column().classes("gap-1 min-w-0 flex-1"):
+                    with ui.row().classes("items-center gap-2"):
+                        ui.label("个人科研工作台 · 本地持续运行").classes(
+                            "text-xs font-semibold text-[var(--an-accent-teal)]"
+                        )
+                        ui.label("?").classes("an-help-dot").tooltip(
+                            HOME_COPY["snapshot_notice"]
+                        )
+                    ui.label("欢迎回到溯光科研工作台").classes(
+                        "text-[23px] font-semibold tracking-tight text-[var(--an-text-primary)] leading-snug"
+                    )
+                    ui.label(
+                        f"文库已收录 {stats['papers']} 篇文献与 {stats['supplements']} 份补充材料，"
+                        f"本地已解析覆盖 {parsed_pct}%。"
+                    ).classes("text-[13px] text-[var(--an-text-secondary)] leading-relaxed")
+                _render_provenance_optics(is_empty=False)
 
-            _render_command_bar()
+            with ui.row().classes("w-full items-center gap-2.5 flex-wrap"):
+                with ui.element("div").classes("grow min-w-[280px]"):
+                    _render_command_bar("粘贴 DOI 快速获取，或输入题名、关键词检索全库…")
+                ui.button(
+                    "刷新",
+                    icon="refresh",
+                    on_click=action_guard(lambda: ui.navigate.to("/")),
+                ).props("flat dense")
+                ui.button(
+                    "打开文献库",
+                    icon="local_library",
+                    on_click=lambda: ui.navigate.to("/library"),
+                ).props("outline dense")
+                ui.button(
+                    "获取论文",
+                    icon="cloud_download",
+                    on_click=lambda: ui.navigate.to("/acquire"),
+                ).props("color=primary dense")
 
-        # Band 2: Open Canvas Architectural 32px Telemetry Strip
-        with ui.element("div").classes("an-pulse-strip w-full"):
+        # Band 2: Four Elevated KPI Cards with Chromatic Top Borders
+        with ui.element("div").classes("an-kpi-grid w-full"):
             stat_card(
-                "文献",
+                "已收文献",
                 stats["papers"],
-                index="01",
                 subtitle=f"已登记来源 {stats['sources']} 份",
                 tone="acquisition",
                 on_click=lambda: ui.navigate.to("/library"),
@@ -168,30 +252,27 @@ def render_home_page(app_ctx) -> None:
             stat_card(
                 "补充材料 SI",
                 stats["supplements"],
-                index="02",
                 subtitle="共享分类 SI/ 独立计数",
                 tone="supplement",
                 on_click=lambda: ui.navigate.to("/acquire"),
             )
             stat_card(
-                "已解析",
+                "本地已解析",
                 stats["parsed"],
-                index="03",
                 ratio=(stats["parsed"], stats["papers"]),
-                subtitle="含 PARSED 与部分完成",
+                subtitle="支持上下文检索与原页对照",
                 tone="parse",
                 on_click=lambda: ui.navigate.to("/library?parsed=ANY_PARSED"),
             )
             stat_card(
-                "活跃任务",
+                "活跃任务与选材",
                 stats["active_jobs"],
-                index="04",
-                subtitle=f"选材篮 {stats['selected_papers']} 篇 / 成果 {stats['results']} 份",
+                subtitle=f"选材篮 {stats['selected_papers']} 篇 · 成果 {stats['results']} 份",
                 tone="human" if stats["interaction_jobs"] > 0 else "source",
                 on_click=lambda: ui.navigate.to("/tasks"),
             )
 
-        # Band 3 (conditional): Single Horizontal Attention Alert Bar
+        # Band 3: Conditional Single Horizontal Attention Banner
         if stats["interaction_jobs"] > 0:
             with ui.row().classes(
                 "an-warn-banner w-full items-center justify-between gap-3 flex-wrap"
@@ -203,15 +284,14 @@ def render_home_page(app_ctx) -> None:
                     on_click=lambda: ui.navigate.to("/tasks?filter=interaction"),
                 ).props("color=primary dense").classes("shrink-0")
 
-        # Band 4: Balanced Two-Column Elevated White Cards
+        # Band 4: Asymmetric Clerestory Two-Column Deck
         with ui.element("div").classes("an-home-deck w-full"):
-            # Left Column: Recent Literature + Recent Monograph Results
-            with ui.column().classes("w-full min-w-0 gap-4"):
+            with ui.column().classes("w-full min-w-0 gap-3.5"):
                 with ui.card().classes("an-card w-full p-5 flex flex-col gap-1"):
                     with ui.row().classes(
                         "w-full items-center justify-between pb-2 border-b border-[var(--an-border-hairline)]"
                     ):
-                        ui.label("继续研究 · RECENT LITERATURE").classes("an-section-kicker")
+                        ui.label("继续研究").classes("an-section-title")
                         ui.button(
                             "进入文献库",
                             icon="arrow_forward",
@@ -228,7 +308,9 @@ def render_home_page(app_ctx) -> None:
                                 )
                                 .on(
                                     "click",
-                                    lambda t=paper["title"]: ui.navigate.to(f"/library?q={quote(t)}"),
+                                    lambda t=paper["title"]: ui.navigate.to(
+                                        f"/library?q={quote(t)}"
+                                    ),
                                 )
                             ):
                                 with ui.column().classes("gap-0.5 min-w-0 flex-1 overflow-hidden"):
@@ -250,7 +332,7 @@ def render_home_page(app_ctx) -> None:
                                     ).props("flat round dense size=xs").on(
                                         "click.stop", lambda: None
                                     ).tooltip("加入选材篮")
-                                with ui.row().classes("gap-2 items-center shrink-0"):
+                                with ui.row().classes("gap-1.5 items-center shrink-0"):
                                     status_chip(
                                         "source",
                                         paper["source_spec"].code,
@@ -272,19 +354,28 @@ def render_home_page(app_ctx) -> None:
                     with ui.row().classes(
                         "w-full items-center justify-between pb-2 border-b border-[var(--an-border-hairline)]"
                     ):
-                        ui.label("近期研究成果 · MONOGRAPH RESULTS").classes("an-section-kicker")
+                        ui.label("近期研究成果").classes("an-section-title")
                         ui.button(
                             "全部成果",
                             icon="fact_check",
                             on_click=lambda: ui.navigate.to("/results"),
                         ).props("flat dense").classes("an-btn-brand-link")
                     if not snap["recent_results"]:
-                        ui.label(HOME_COPY["empty_recent_results"]).classes("an-muted text-xs py-2.5")
+                        ui.label(HOME_COPY["empty_recent_results"]).classes(
+                            "an-muted text-xs py-2.5"
+                        )
                     else:
                         for item in snap["recent_results"]:
-                            with ui.row().classes(
-                                "an-list-row is-interactive w-full items-center justify-between gap-3 flex-nowrap"
-                            ).on("click", lambda r=item["id"]: ui.navigate.to(f"/results/{r}")):
+                            with (
+                                ui.row()
+                                .classes(
+                                    "an-list-row is-interactive w-full items-center justify-between gap-3 flex-nowrap"
+                                )
+                                .on(
+                                    "click",
+                                    lambda r=item["id"]: ui.navigate.to(f"/results/{r}"),
+                                )
+                            ):
                                 with ui.column().classes("gap-0.5 min-w-0 flex-1 overflow-hidden"):
                                     ui.label(item["title"]).classes(
                                         "text-[14px] font-semibold line-clamp-2 leading-snug w-full"
@@ -293,18 +384,17 @@ def render_home_page(app_ctx) -> None:
                                         "an-muted text-xs truncate w-full"
                                     )
                                 ui.button(
-                                    "核对",
+                                    "分屏核对",
                                     icon="open_in_new",
                                     on_click=lambda r=item["id"]: ui.navigate.to(f"/results/{r}"),
                                 ).props("outline dense").classes("shrink-0")
 
-            # Right Column: Active Tasks White Panel (Flat Hairline Track) + Quick Links
-            with ui.column().classes("w-full min-w-0 gap-4"):
+            with ui.column().classes("w-full min-w-0 gap-3.5"):
                 with ui.card().classes("an-card w-full p-5 flex flex-col gap-2"):
                     with ui.row().classes(
                         "w-full items-center justify-between pb-2 border-b border-[var(--an-border-hairline)]"
                     ):
-                        ui.label("进行中的任务 · ACTIVE TASKS").classes("an-section-kicker")
+                        ui.label("进行中的任务").classes("an-section-title")
                         ui.button(
                             "任务中心",
                             icon="pending_actions",
@@ -318,28 +408,44 @@ def render_home_page(app_ctx) -> None:
                         with tasks_container:
                             cards = tasks_summary.get("cards") or []
                             if not cards:
-                                with ui.column().classes("w-full py-5 items-center text-center gap-1"):
-                                    ui.icon("task_alt", size="22px").classes("an-muted opacity-50")
-                                    ui.label(HOME_COPY["no_active_tasks"]).classes("an-muted text-xs")
+                                with ui.column().classes(
+                                    "w-full py-5 items-center text-center gap-1"
+                                ):
+                                    ui.icon("task_alt", size="22px").classes(
+                                        "an-muted opacity-50"
+                                    )
+                                    ui.label(HOME_COPY["no_active_tasks"]).classes(
+                                        "an-muted text-xs"
+                                    )
                                 return
                             for idx, task in enumerate(cards):
                                 row_cls = (
                                     "w-full flex flex-col gap-2 py-3 cursor-pointer "
-                                    "hover:bg-[var(--an-bg-subtle)] rounded px-2 -mx-2 transition-colors"
+                                    "hover:bg-[var(--an-bg-subtle)] rounded-lg px-2 -mx-2 transition-colors"
                                 )
                                 if idx > 0:
                                     row_cls += " border-t border-[var(--an-border-hairline)]"
-                                with ui.element("div").classes(row_cls).on(
-                                    "click", lambda tid=task["id"]: ui.navigate.to(f"/tasks?job={tid}")
+                                with (
+                                    ui.element("div")
+                                    .classes(row_cls)
+                                    .on(
+                                        "click",
+                                        lambda tid=task["id"]: ui.navigate.to(
+                                            f"/tasks?job={tid}"
+                                        ),
+                                    )
                                 ):
-                                    with ui.row().classes("w-full items-start justify-between gap-2 flex-nowrap"):
+                                    with ui.row().classes(
+                                        "w-full items-start justify-between gap-2.5 flex-nowrap"
+                                    ):
                                         ui.label(task["label"]).classes(
-                                            "text-[13px] font-semibold line-clamp-2 leading-snug"
+                                            "text-[13px] font-semibold line-clamp-2 leading-snug grow min-w-0"
                                         )
-                                        status_chip(
-                                            task["status_spec"].dimension,
-                                            task["status_spec"].code,
-                                        )
+                                        with ui.element("div").classes("shrink-0"):
+                                            status_chip(
+                                                task["status_spec"].dimension,
+                                                task["status_spec"].code,
+                                            )
                                     ui.label(task["stage_text"]).classes("an-muted text-xs")
                                     (
                                         render_stage_progress(
@@ -362,9 +468,9 @@ def render_home_page(app_ctx) -> None:
                         ),
                     )
 
-                with ui.column().classes("w-full gap-1 px-1 pt-1"):
-                    ui.label("快捷入口 · WORKBENCH").classes(
-                        "an-section-kicker pb-1.5 border-b border-[var(--an-border-subtle)]"
+                with ui.card().classes("an-card w-full p-5 flex flex-col gap-1"):
+                    ui.label("常用科研入口").classes(
+                        "an-section-title pb-2 border-b border-[var(--an-border-hairline)]"
                     )
                     for label, route, desc in (
                         ("科研检索与原文直读", "/search", "本地零费用关键词索引与高清页对照"),
@@ -373,10 +479,12 @@ def render_home_page(app_ctx) -> None:
                     ):
                         with (
                             ui.row()
-                            .classes("an-list-row is-interactive w-full items-center justify-between gap-2")
+                            .classes(
+                                "an-list-row is-interactive w-full items-center justify-between gap-2"
+                            )
                             .on("click", lambda r=route: ui.navigate.to(r))
                         ):
                             with ui.column().classes("gap-0 min-w-0"):
-                                ui.label(label).classes("text-xs font-semibold")
-                                ui.label(desc).classes("text-[11px] an-muted truncate")
+                                ui.label(label).classes("text-[13px] font-semibold")
+                                ui.label(desc).classes("text-[11.5px] an-muted truncate")
                             ui.icon("arrow_forward", size="14px").classes("an-muted shrink-0")

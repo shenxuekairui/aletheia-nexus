@@ -51,13 +51,13 @@ def action_guard(callback):
                 if not record["known"]:
                     with (
                         ui.dialog() as diagnostic,
-                        ui.card().classes("w-[760px] max-w-[95vw]"),
+                        ui.card().classes("an-modal-card w-[760px] max-w-[95vw] p-5 gap-3"),
                     ):
-                        ui.label("操作未完成").classes("text-lg font-semibold")
-                        ui.label(record["message"]).classes("whitespace-pre-wrap")
+                        ui.label("操作未完成").classes("text-lg font-bold")
+                        ui.label(record["message"]).classes("whitespace-pre-wrap text-sm")
                         with ui.expansion(
                             "原始诊断（专家）", icon="data_object"
-                        ).classes("w-full"):
+                        ).classes("an-advanced-panel w-full"):
                             ui.code(
                                 json.dumps(
                                     {
@@ -68,7 +68,8 @@ def action_guard(callback):
                                     indent=2,
                                 )
                             ).classes("w-full max-h-96 overflow-auto")
-                        ui.button("关闭", on_click=diagnostic.close)
+                        with ui.row().classes("w-full justify-end"):
+                            ui.button("关闭", on_click=diagnostic.close).props("flat")
                     diagnostic.open()
 
     if wants_arg:

@@ -41,8 +41,21 @@ class AppContext:
     hub: ClientSnapshotHub
 
 
+_ROUTE_SUBTITLES: dict[str, str] = {
+    "/": "科研总览工作区",
+    "/acquire": "文献获取、SI 池与本地导入",
+    "/library": "分类索引与高密度核对台",
+    "/search": "关键词检索与原文上下文直读",
+    "/research": "科研目标、材料快照与策略编排",
+    "/results": "结构化成果与分屏原页核对",
+    "/tasks": "后台执行流与断点续取控制台",
+    "/settings": "偏好配置与本地环境诊断",
+    "/guide": "连续阅读协议手册",
+}
+
+
 class AppShell:
-    """Top-level SPA shell hosting index rail, topbar, basket drawer, and sub_pages."""
+    """Top-level SPA shell hosting floating Clerestory rail, glass topbar, basket drawer, and sub_pages."""
 
     def __init__(self, app_ctx: AppContext, *, initial_path: str = "/"):
         self.app_ctx = app_ctx
@@ -52,6 +65,7 @@ class AppShell:
         self.task_badge: Any = None
         self.topbar_task_chip: Any = None
         self.breadcrumb_label: Any = None
+        self.breadcrumb_sub_label: Any = None
         self.basket_btn: Any = None
         self.basket_drawer: Any = None
         self.basket_body: Any = None
@@ -86,7 +100,7 @@ class AppShell:
             self._build_sidebar()
             with ui.element("div").classes("an-workspace-col"):
                 self._build_topbar()
-                self.viewport_el = ui.element("div").classes(
+                self.viewport_el = ui.element("main").classes(
                     f"an-main-viewport {route_density_class(self.current_route)}"
                 )
                 with self.viewport_el:
@@ -112,16 +126,18 @@ class AppShell:
     def _build_sidebar(self) -> None:
         from nicegui import ui
 
-        with ui.element("aside").classes("an-sidebar"):
+        with ui.element("aside").props('aria-label="主导航"').classes("an-sidebar"):
             with ui.element("div").classes("an-brand-lockup"):
                 with ui.element("div").classes("an-brand-mark"):
                     ui.html(
-                        '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" '
-                        'stroke="currentColor" stroke-width="1.8" stroke-linecap="round" '
+                        '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" '
+                        'stroke="currentColor" stroke-width="1.65" stroke-linecap="round" '
                         'stroke-linejoin="round" aria-hidden="true">'
-                        '<polygon points="12 3 21 18 3 18"/>'
-                        '<line x1="12" y1="3" x2="12" y2="18"/>'
-                        '<line x1="7.5" y1="10.5" x2="16.5" y2="10.5"/>'
+                        '<rect x="3.5" y="3.5" width="17" height="17" rx="4.5" stroke-opacity="0.9"/>'
+                        '<path d="M9 3.5V20.5" stroke-opacity="0.55"/>'
+                        '<path d="M9 11.5C12.2 11.5 14.5 9.2 17.5 6.8"/>'
+                        '<path d="M9 12C12.8 12 15.2 14.5 17.5 17.2" stroke-opacity="0.72"/>'
+                        '<circle cx="9" cy="12" r="2.1" fill="currentColor" stroke="none"/>'
                         "</svg>",
                         sanitize=False,
                     )
@@ -151,6 +167,9 @@ class AppShell:
                     btn.on("click", lambda r=route: ui.navigate.to(r))
                     self.nav_buttons[route] = btn
 
+            with ui.element("div").classes("an-rail-foot an-hide-collapsed"):
+                ui.label("全流程仅在本地 127.0.0.1 运行")
+
     def _build_topbar(self) -> None:
         from nicegui import ui
 
@@ -160,11 +179,15 @@ class AppShell:
             ui.button(
                 icon="menu_open",
                 on_click=self._toggle_sidebar,
-            ).props("flat round dense").tooltip("折叠或展开索引栏")
+            ).props("flat round dense").tooltip("折叠或展开导航栏")
 
-            self.breadcrumb_label = ui.label(route_title(self.current_route)).classes(
-                "an-breadcrumb"
-            )
+            with ui.row().classes("items-baseline gap-1.5 min-w-0"):
+                self.breadcrumb_label = ui.label(route_title(self.current_route)).classes(
+                    "an-breadcrumb shrink-0"
+                )
+                self.breadcrumb_sub_label = ui.label(
+                    "/ " + _ROUTE_SUBTITLES.get(self.current_route, "")
+                ).classes("an-breadcrumb-sub truncate max-sm:hidden")
             ui.element("div").classes("grow")
 
             with (
@@ -209,7 +232,7 @@ class AppShell:
         ):
             with ui.row().classes("items-center gap-2"):
                 ui.icon("shopping_basket", color="primary", size="18px")
-                ui.label(BASKET_COPY["title"]).classes("font-bold text-sm an-serif")
+                ui.label(BASKET_COPY["title"]).classes("font-semibold text-sm")
             ui.button(
                 icon="close",
                 on_click=lambda: self.basket_drawer.hide(),
@@ -245,6 +268,9 @@ class AppShell:
                 btn.classes(remove="is-active")
         if self.breadcrumb_label is not None:
             self.breadcrumb_label.set_text(route_title(base_route))
+        if self.breadcrumb_sub_label is not None:
+            sub = _ROUTE_SUBTITLES.get(base_route, "")
+            self.breadcrumb_sub_label.set_text(f"/ {sub}" if sub else "")
         if self.viewport_el is not None:
             self.viewport_el.classes(
                 remove="an-zone-comfortable an-zone-compact",
@@ -293,7 +319,7 @@ class AppShell:
         with self.basket_body:
             ui.label(BASKET_COPY["subtitle"]).classes("text-xs an-muted")
             ui.label(f"已选 {paper_count} 篇文献 · {source_count} 份本地来源").classes(
-                "text-sm font-semibold an-mono"
+                "text-sm font-semibold an-tabular"
             )
             if not summary["groups"]:
                 ui.label(BASKET_COPY["empty"]).classes("an-info-banner w-full")
@@ -378,7 +404,7 @@ def render_storage_lock_page(context) -> None:
             with ui.row().classes("items-center gap-3"):
                 ui.icon("lock", color="warning", size="28px")
                 with ui.column().classes("gap-0"):
-                    ui.label(BRAND_SHORT).classes("text-xl font-bold an-serif")
+                    ui.label(BRAND_SHORT).classes("text-xl font-bold")
                     ui.label(BRAND_EN).classes("text-xs an-muted")
             ui.label(STORAGE_LOCK_MESSAGE).classes("an-warn-banner w-full")
             ui.label(f"当前数据目录：{context.storage.current_data_dir()}").classes(
