@@ -25,9 +25,9 @@ def open_organization_dialog(
 
     presenter = OrganizationPresenter(ctx)
 
-    with ui.dialog() as dialog, ui.card().classes("an-card w-[780px] max-w-[96vw] p-5 gap-3"):
+    with ui.dialog() as dialog, ui.card().classes("an-modal-card w-[780px] max-w-[96vw] p-5 gap-3"):
         ui.label("整理固定研究集合、已保存筛选与标签体系").classes("text-lg font-bold")
-        with ui.tabs().classes("w-full") as tabs:
+        with ui.tabs().classes("an-mode-pills").props("dense no-caps inline-label") as tabs:
             t_col = ui.tab("研究集合", icon="bookmarks")
             t_flt = ui.tab("已保存筛选", icon="filter_alt")
             t_grp = ui.tab("标签分组", icon="sell")

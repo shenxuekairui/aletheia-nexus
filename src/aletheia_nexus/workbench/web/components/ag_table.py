@@ -30,7 +30,8 @@ def status_pill_cell_renderer() -> str:
         dot.setAttribute('aria-hidden', 'true');
         span.appendChild(dot);
         const label = document.createElement('span');
-        label.textContent = String(params.value.text || '');
+        const rawText = String(params.value.text || '');
+        label.textContent = rawText.replace(/^(正文|SI|解析)\s*·\s*/, '');
         span.appendChild(label);
         if (params.value.tooltip) span.title = String(params.value.tooltip);
         return span;

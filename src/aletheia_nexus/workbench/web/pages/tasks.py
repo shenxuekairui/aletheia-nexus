@@ -76,7 +76,8 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
             # Canvas-native editorial header + segmented status pills
             with ui.element("div").classes("an-page-header w-full"):
                 with ui.row().classes("items-center gap-2.5 flex-wrap"):
-                    ui.label("任务执行与续取监控").classes("an-page-title")
+                    with ui.column().classes("gap-0"):
+                        ui.label("任务执行与续取监控").classes("an-page-title")
                     ui.label(f"共 {len(jobs)} 项 · 显示 {len(filtered)} 项").classes(
                         "an-count-pill"
                     )
@@ -129,35 +130,68 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
             # Dual pane: left hairline-ruled task queue | right white detail sheet
             with ui.element("div").classes("an-tasks-shell w-full"):
                 with ui.element("aside").classes("an-task-list"):
-                    ui.label("任务队列 · QUEUE").classes("an-tree-heading pt-0")
+                    ui.label("任务队列").classes("an-tree-heading pt-0")
                     if not filtered:
                         ui.label("当前筛选下无任务。").classes("an-muted text-xs py-2")
                     else:
-                        for j in filtered:
-                            card = presenter.job_summary_card(j)
-                            sel = card["id"] == state["selected_id"]
-                            cls = "an-filter-item" + (" is-selected" if sel else "")
-                            with ui.element("button").classes(
-                                f"{cls} flex-col items-start gap-1.5 py-2.5"
-                            ).on(
-                                "click",
-                                lambda jid=card["id"]: (
-                                    state.update(selected_id=jid),
-                                    render_body(),
-                                ),
-                            ):
-                                ui.label(card["label"]).classes(
-                                    "text-[13px] font-semibold leading-snug text-left line-clamp-2 w-full an-serif"
+                        kind_labels = {
+                            "acquisition": "获取",
+                            "acquire": "获取",
+                            "si_acquisition": "SI 获取",
+                            "import": "导入",
+                            "parse": "解析",
+                            "research": "研究",
+                            "research_plan": "规划",
+                            "rename": "重命名",
+                        }
+                        buckets = [
+                            ("需人工处理", [j for j in filtered if j.get("status") in {"INTERACTION_REQUIRED", "FAILED", "PARTIAL", "INTERRUPTED"}]),
+                            ("运行中", [j for j in filtered if j.get("status") in {"RUNNING", "QUEUED"}]),
+                            ("已完成", [j for j in filtered if j.get("status") not in {"INTERACTION_REQUIRED", "FAILED", "PARTIAL", "INTERRUPTED", "RUNNING", "QUEUED"}]),
+                        ]
+                        non_empty_buckets = [(g, rows) for g, rows in buckets if rows]
+                        show_group_headers = len(non_empty_buckets) > 1 or len(filtered) > 2
+                        for group_title, group_rows in non_empty_buckets:
+                            if show_group_headers:
+                                with ui.element("div").classes("an-queue-group-label"):
+                                    ui.label(group_title)
+                                    ui.label(str(len(group_rows))).classes("an-tabular")
+                            for j in group_rows:
+                                card = presenter.job_summary_card(j)
+                                sel = card["id"] == state["selected_id"]
+                                cls = "an-queue-card" + (" is-selected" if sel else "")
+                                st = str(card["status"] or "")
+                                kind_lbl = kind_labels.get(str(j.get("kind") or ""), "任务")
+                                progress = j.get("progress") or {}
+                                pct = 100 if st in {"COMPLETED", "DONE"} else (
+                                    int(max(12, min(92, round(100 * int(progress.get("index") or 1) / max(1, int(progress.get("total") or 1))))))
+                                    if progress.get("total")
+                                    else (48 if st == "INTERACTION_REQUIRED" else 28)
                                 )
-                                status_chip(
-                                    "human"
-                                    if card["status"] == "INTERACTION_REQUIRED"
-                                    else "acquisition",
-                                    card["status"],
+                                bar_cls = "an-queue-mini-bar" + (
+                                    " is-human" if st == "INTERACTION_REQUIRED" else (" is-done" if st in {"COMPLETED", "DONE"} else "")
                                 )
-                                ui.label(card["stage_text"]).classes(
-                                    "an-muted text-[11px] line-clamp-2 leading-snug w-full text-left"
-                                )
+                                with ui.element("button").classes(cls).on(
+                                    "click",
+                                    lambda jid=card["id"]: (
+                                        state.update(selected_id=jid),
+                                        render_body(),
+                                    ),
+                                ):
+                                    with ui.row().classes("w-full items-center justify-between gap-1.5 flex-nowrap"):
+                                        ui.label(kind_lbl).classes("an-queue-kind-pill shrink-0")
+                                        status_chip(
+                                            "human" if st == "INTERACTION_REQUIRED" else "acquisition",
+                                            st,
+                                        )
+                                    ui.label(card["label"]).classes(
+                                        "text-[13px] font-semibold leading-snug text-left line-clamp-2 w-full"
+                                    )
+                                    ui.label(card["stage_text"]).classes(
+                                        "an-muted text-[11px] line-clamp-1 leading-snug w-full text-left"
+                                    )
+                                    with ui.element("div").classes(bar_cls):
+                                        ui.element("span").style(f"width: {pct}%")
 
                 with ui.column().classes("w-full min-w-0 gap-3"):
                     if selected_job is None:
@@ -182,7 +216,7 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                                 with ui.column().classes("gap-1"):
                                     ui.label(
                                         job_obj.get("label") or job_obj.get("kind") or jid
-                                    ).classes("text-base font-bold an-serif")
+                                    ).classes("text-base font-bold")
                                     with ui.row().classes("items-center gap-2 flex-wrap"):
                                         with (
                                             ui.element("button")

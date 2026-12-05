@@ -150,7 +150,7 @@ class CommandPalette:
                     ui.label("打开首项")
                     ui.label("ESC").classes("an-kbd ml-1")
                     ui.label("关闭")
-                ui.label("溯光快捷索引").classes("an-mono")
+                ui.label("溯光快捷索引").classes("text-[11px] an-muted")
             inp.on_value_change(lambda e: self._render_results(str(e.value or "")))
             # IME-safe Enter handler: never submit during CJK composition (Modern Web Guidance)
             inp.on(

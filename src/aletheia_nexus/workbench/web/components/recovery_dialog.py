@@ -32,7 +32,7 @@ def open_recovery_dialog(
     rows = preview["rows"]
     selected: set[str] = {r["id"] for r in rows if r.get("selected") and r.get("can_retry")}
 
-    with ui.dialog() as dialog, ui.card().classes("an-card w-[820px] max-w-[96vw] p-5 gap-3"):
+    with ui.dialog() as dialog, ui.card().classes("an-modal-card w-[820px] max-w-[96vw] p-5 gap-3"):
         ui.label("部分失败重试 / 仅补取 SI 预览").classes("text-lg font-bold")
         ui.label(
             "已按当前磁盘字节重新核验：已完整论文自动排除；仅缺 SI 条目将复用正文并保留原物理文件名；本次重试已强制清除自动翻译付费授权。"

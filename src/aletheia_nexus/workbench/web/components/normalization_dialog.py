@@ -26,7 +26,7 @@ def open_normalization_dialog(
     initial_fp = text_fingerprint(raw_text)
     large_input = is_large_normalization_input(raw_text)
 
-    with ui.dialog() as dialog, ui.card().classes("an-card w-[820px] max-w-[96vw] p-5 gap-3"):
+    with ui.dialog() as dialog, ui.card().classes("an-modal-card w-[820px] max-w-[96vw] p-5 gap-3"):
         ui.label("AI 智能整理文献清单（可选外部模型）").classes("text-lg font-bold")
         ui.label(
             "仅整理输入文本中的文献线索；不会访问文库 PDF，也不会自动发起下载。"

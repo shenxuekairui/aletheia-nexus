@@ -218,31 +218,35 @@ def build_library_columns(visible: list[str], *, wrap: bool = True) -> list[dict
     data = []
     for key, label in COLUMNS.items():
         width = (
-            272
+            300
             if key == "title"
-            else 136
+            else 110
             if key == "source_badge"
-            else 86
+            else 76
             if key == "si_badge"
-            else 108
+            else 90
             if key == "parse_badge"
-            else 72
+            else 64
             if key == "year"
+            else 128
+            if key == "journal"
             else 190
             if key.startswith("title")
             else 130
         )
         min_width = (
-            200
+            230
             if key == "title"
-            else 124
+            else 96
             if key == "source_badge"
-            else 80
+            else 68
             if key == "si_badge"
-            else 98
+            else 78
             if key == "parse_badge"
-            else 66
+            else 58
             if key == "year"
+            else 104
+            if key == "journal"
             else 96
         )
         col: dict[str, Any] = {
@@ -259,6 +263,9 @@ def build_library_columns(visible: list[str], *, wrap: bool = True) -> list[dict
             col["autoHeight"] = wrap
         if key == "title":
             col[":cellRenderer"] = title_renderer
+            col["flex"] = 2
+        if key == "journal":
+            col["flex"] = 1
         if key == "tags":
             col["flex"] = 1
         if key in BADGE_COLUMNS:

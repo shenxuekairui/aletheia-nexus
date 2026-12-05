@@ -72,12 +72,16 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
     }
 
     with ui.column().classes("w-full gap-4"):
-        # Canvas-native serif header + clean underlined mode switcher
+        # Canvas-native header + Clerestory glass segmented mode pills
         with ui.element("div").classes("an-page-header w-full"):
-            with ui.row().classes("items-center gap-2.5"):
-                ui.label("获取与导入论文").classes("an-page-title")
-                ui.label("?").classes("an-help-dot").tooltip(
-                    "支持 DOI / 乱序清单获取、独立 SI 池与本地 PDF 导入；遇到登录/验证码显式交还人工接管，后处理实时分阶段可见。"
+            with ui.column().classes("gap-0.5 min-w-0"):
+                with ui.row().classes("items-center gap-2.5"):
+                    ui.label("获取与导入论文").classes("an-page-title")
+                    ui.label("?").classes("an-help-dot").tooltip(
+                        "支持 DOI / 乱序清单获取、独立 SI 池与本地 PDF 导入；遇到登录或验证码时会主动交给你在受控浏览器中处理。"
+                    )
+                ui.label("粘贴 DOI 或论文标题即可自动获取正文与补充材料，也可直接导入本地 PDF。").classes(
+                    "an-muted text-xs"
                 )
             with ui.row().classes("gap-2"):
                 preset_names = list(ctx.settings.presets("acquisition").keys())
@@ -95,7 +99,7 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                         ),
                     ).props("outlined dense").classes("w-56")
 
-        with ui.tabs(value=state["mode"]).classes("w-full border-b border-[var(--an-border-hairline)]").props("dense no-caps inline-label active-color=primary indicator-color=primary align=left") as mode_tabs:
+        with ui.tabs(value=state["mode"]).classes("an-mode-pills").props("dense no-caps inline-label") as mode_tabs:
             tab_paper = ui.tab("paper", label="论文获取", icon="cloud_download")
             tab_si = ui.tab("si", label="独立 SI 获取池", icon="attachment")
             tab_import = ui.tab("import", label="本地 PDF 导入", icon="upload_file")
@@ -104,12 +108,12 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
         with ui.tab_panels(mode_tabs, value=tab_paper if init_mode == "paper" else tab_si if init_mode == "si" else tab_import).classes("w-full bg-transparent p-0"):
             # ==================== TAB 1: PAPER ACQUISITION ====================
             with ui.tab_panel(tab_paper).classes("p-0 flex flex-col gap-4"):
-                with ui.element("div").classes("an-reading-sheet w-full flex flex-col"):
+                with ui.element("div").classes("an-reading-sheet w-full flex flex-col gap-1"):
                     with ui.element("div").classes("an-protocol-step flex flex-col gap-3"):
                         with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap"):
                             with ui.row().classes("items-center gap-2"):
-                                ui.label("STEP 01").classes("an-section-kicker")
-                                ui.label("输入 DOI、标题清单或乱序文本").classes("an-serif font-semibold text-base")
+                                ui.label("01").classes("an-step-badge")
+                                ui.label("输入论文清单").classes("an-section-title")
                             with ui.row().classes("gap-2 items-center"):
                                 ui.upload(
                                     label="上传 TXT / CSV / JSON",
@@ -196,119 +200,213 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                                 icon="preview",
                                 on_click=action_guard(lambda: run_preview()),
                             ).props("outline").classes("an-btn-soft-primary")
+                        ui.label("可选：为这批导入的论文统一设置归属分类目录与标签，留空则直接放入根目录。").classes(
+                            "an-field-hint"
+                        )
 
-                    preview_card = ui.column().classes("w-full gap-3 px-6 empty:hidden")
+                    preview_card = ui.column().classes("w-full gap-3 empty:hidden")
 
-                    # Parameter & postprocess panel
-                    with ui.element("div").classes("an-protocol-step flex flex-col gap-3"):
+                    # Common Acquisition Options (exposed) + Folded Advanced Controls
+                    with ui.element("div").classes("an-protocol-step flex flex-col gap-2"):
                         with ui.row().classes("items-center gap-2"):
-                            ui.label("STEP 02").classes("an-section-kicker")
-                            ui.label("获取路线、浏览器接管与入库后处理").classes("an-serif font-semibold text-base")
-                    with ui.row().classes("w-full gap-3 flex-wrap items-center"):
-                        ui.checkbox(
-                            "仅公开路线（不启浏览器）",
-                            value=bool(state["params"].get("public_only", False)),
-                            on_change=lambda e: state["params"].__setitem__("public_only", bool(e.value)),
-                        ).props("dense")
-                        ui.checkbox(
-                            "允许 AN 浏览器",
-                            value=bool(state["params"].get("browser_enabled", True)),
-                            on_change=lambda e: state["params"].__setitem__("browser_enabled", bool(e.value)),
-                        ).props("dense")
-                        profiles = {
-                            p["name"]: p["label"]
-                            for p in browser_profile_choices()
-                            if isinstance(p, dict) and "name" in p
-                        }
-                        if profiles:
-                            first_prof = next(iter(profiles))
-                            ui.select(
-                                profiles,
-                                value=state["params"].get("browser_profile") or first_prof,
-                                label="浏览器会话",
-                                on_change=lambda e: state["params"].__setitem__("browser_profile", e.value),
-                            ).props("outlined dense").classes("w-52")
-                        ui.checkbox(
-                            "同步获取 SI",
-                            value=bool(state["params"].get("include_si", True)),
-                            on_change=lambda e: state["params"].__setitem__("include_si", bool(e.value)),
-                        ).props("dense")
-                        ui.number(
-                            "每篇最多 SI",
-                            value=int(state["params"].get("max_si_files", 20)),
-                            min=0,
-                            max=100,
-                            on_change=lambda e: state["params"].__setitem__("max_si_files", int(e.value or 20)),
-                        ).props("outlined dense").classes("w-32")
-                        ui.number(
-                            "单 SI 上限 (MiB)",
-                            value=int(int(state["params"].get("si_max_bytes", 100 * 1024 * 1024)) / (1024 * 1024)),
-                            min=1,
-                            max=2048,
-                            on_change=lambda e: state["params"].__setitem__("si_max_bytes", int(e.value or 100) * 1024 * 1024),
-                        ).props("outlined dense").classes("w-36")
-                        ui.number(
-                            "人工等待秒数（0=持续等待）",
-                            value=int(state["params"].get("interaction_timeout", 0)),
-                            min=0,
-                            max=3600,
-                            on_change=lambda e: state["params"].__setitem__("interaction_timeout", int(e.value or 0)),
-                        ).props("outlined dense").classes("w-48")
-                        ui.checkbox(
-                            "自动检测人工验证完成",
-                            value=bool(state["params"].get("auto_resume_interaction", True)),
-                            on_change=lambda e: state["params"].__setitem__("auto_resume_interaction", bool(e.value)),
-                        ).props("dense")
+                            ui.label("02").classes("an-step-badge")
+                            ui.label("常用获取选项").classes("an-section-title")
+                        with ui.column().classes("w-full gap-0"):
+                            with ui.element("div").classes("an-option-row w-full"):
+                                with ui.column().classes("gap-0.5 min-w-0 flex-1"):
+                                    ui.label("同步获取补充材料 (SI)").classes("text-[13px] font-medium")
+                                    ui.label("自动识别并下载论文附带的 Supporting Information，统一存放在同分类共享 SI/ 目录。").classes(
+                                        "an-field-hint"
+                                    )
+                                include_si_cb = ui.checkbox(
+                                    "",
+                                    value=bool(state["params"].get("include_si", True)),
+                                    on_change=lambda e: state["params"].__setitem__("include_si", bool(e.value)),
+                                ).props("dense")
 
-                    with ui.row().classes("w-full gap-3 flex-wrap items-center pt-2 border-t border-[var(--an-border-subtle)]"):
-                        ui.checkbox(
-                            "入库后自动本地解析（零模型费用）",
-                            value=bool(state["workflow"].get("auto_parse", True)),
-                            on_change=lambda e: state["workflow"].__setitem__("auto_parse", bool(e.value)),
-                        ).props("dense")
-                        ui.select(
-                            {
-                                "{title_original}": "保留原题命名",
-                                "{title_zh}": "按中文译名命名（缺译名回退原题）",
-                                "{year}-{title_zh}": "年份-中文译名",
-                                "{first_author}-{year}-{title_zh}": "第一作者-年份-中文译名",
-                            },
-                            value=str(state["workflow"].get("template") or "{title_original}"),
-                            label="入库自动命名模板",
-                            on_change=lambda e: state["workflow"].__setitem__("template", e.value),
-                        ).props("outlined dense").classes("w-60")
-                        trans_cfg = state["workflow"].setdefault("title_translation", {})
-                        trans_opts = trans_cfg.setdefault("options", {})
-                        ui.checkbox(
-                            "英文原题自动补中文译名（跳过人工保护项）",
-                            value=bool(trans_cfg.get("enabled", False)),
-                            on_change=lambda e: trans_cfg.__setitem__("enabled", bool(e.value)),
-                        ).props("dense")
-                        ui.checkbox(
-                            "明确授权自动翻译产生外部模型费用",
-                            value=bool(trans_cfg.get("consent", False)),
-                            on_change=lambda e: trans_cfg.__setitem__("consent", bool(e.value)),
-                        ).props("dense")
-                        ui.number(
-                            "翻译上限 (CNY)",
-                            value=float(trans_opts.get("max_cost", 0.50) or 0.50),
-                            min=0.01,
-                            max=50.0,
-                            step=0.1,
-                            on_change=lambda e: trans_opts.__setitem__("max_cost", float(e.value or 0.5)),
-                        ).props("outlined dense").classes("w-36")
+                            with ui.element("div").classes("an-option-row w-full"):
+                                with ui.column().classes("gap-0.5 min-w-0 flex-1"):
+                                    ui.label("入库后自动本地解析（零费用）").classes("text-[13px] font-medium")
+                                    ui.label("下载完成后自动提取全文与页码索引，方便后续关键词检索和原页核对，不调用外部付费模型。").classes(
+                                        "an-field-hint"
+                                    )
+                                auto_parse_cb = ui.checkbox(
+                                    "",
+                                    value=bool(state["workflow"].get("auto_parse", True)),
+                                    on_change=lambda e: state["workflow"].__setitem__("auto_parse", bool(e.value)),
+                                ).props("dense")
 
-                    with ui.row().classes("w-full justify-end gap-2 pt-2"):
-                        ui.button(
-                            "启动获取任务",
-                            icon="play_circle",
-                            on_click=action_guard(lambda: _confirm_and_submit()),
-                        ).props("color=primary")
+                            trans_cfg = state["workflow"].setdefault("title_translation", {})
+                            trans_opts = trans_cfg.setdefault("options", {})
+
+                            def _toggle_translation(checked: bool) -> None:
+                                trans_cfg["enabled"] = checked
+                                if not checked:
+                                    trans_cfg["consent"] = False
+                                    trans_consent_cb.set_value(False)
+                                trans_consent_box.set_visibility(checked)
+
+                            with ui.element("div").classes("an-option-row w-full flex-col gap-2"):
+                                with ui.row().classes("w-full items-start justify-between gap-4 flex-nowrap"):
+                                    with ui.column().classes("gap-0.5 min-w-0 flex-1"):
+                                        ui.label("为英文论文自动补充中文译名（可选）").classes("text-[13px] font-medium")
+                                        ui.label("调用外部模型为英文原题生成中文译名方便浏览（已手动编辑过的标题会自动保护跳过）。").classes(
+                                            "an-field-hint"
+                                        )
+                                    trans_enable_cb = ui.checkbox(
+                                        "",
+                                        value=bool(trans_cfg.get("enabled", False)),
+                                        on_change=lambda e: _toggle_translation(bool(e.value)),
+                                    ).props("dense")
+
+                                with ui.element("div").classes("an-consent-inset w-full") as trans_consent_box:
+                                    trans_consent_cb = ui.checkbox(
+                                        "明确授权自动翻译产生外部模型费用",
+                                        value=bool(trans_cfg.get("consent", False)),
+                                        on_change=lambda e: trans_cfg.__setitem__("consent", bool(e.value)),
+                                    ).props("dense")
+                                    ui.label("勾选后才会在入库时调用外部模型翻译标题，单次费用不会超过下方上限。").classes(
+                                        "an-field-hint pl-6"
+                                    )
+                                    with ui.row().classes("w-full items-center justify-between gap-3 pt-1 flex-wrap"):
+                                        with ui.column().classes("gap-0.5 min-w-0 flex-1"):
+                                            ui.label("单次翻译费用上限 (CNY)").classes("text-xs font-medium")
+                                            ui.label("达到该金额上限后自动停止剩余标题翻译，防止意外超支。").classes("an-field-hint")
+                                        ui.number(
+                                            "上限 (CNY)",
+                                            value=float(trans_opts.get("max_cost", 0.50) or 0.50),
+                                            min=0.01,
+                                            max=50.0,
+                                            step=0.1,
+                                            on_change=lambda e: trans_opts.__setitem__("max_cost", float(e.value or 0.5)),
+                                        ).props("outlined dense").classes("w-36")
+                                trans_consent_box.set_visibility(bool(trans_cfg.get("enabled", False)))
+
+                        with ui.expansion(
+                            "更多高级选项（浏览器接管、SI 上限与命名模板）",
+                            icon="tune",
+                            value=False,
+                        ).classes("an-advanced-panel w-full mt-2"):
+                            with ui.column().classes("w-full gap-0 px-4 pb-2"):
+                                with ui.element("div").classes("an-option-row w-full"):
+                                    with ui.column().classes("gap-0.5 min-w-0 flex-1"):
+                                        ui.label("仅使用公开免费渠道（不启动浏览器）").classes("text-[13px] font-medium")
+                                        ui.label("只通过开放获取数据库下载，不弹出本地浏览器窗口。").classes("an-field-hint")
+                                    ui.checkbox(
+                                        "",
+                                        value=bool(state["params"].get("public_only", False)),
+                                        on_change=lambda e: state["params"].__setitem__("public_only", bool(e.value)),
+                                    ).props("dense")
+
+                                with ui.element("div").classes("an-option-row w-full"):
+                                    with ui.column().classes("gap-0.5 min-w-0 flex-1"):
+                                        ui.label("允许使用 AN 受控浏览器").classes("text-[13px] font-medium")
+                                        ui.label("遇到期刊付费墙或机构认证时，弹出受控浏览器由你亲自完成登录验证。").classes(
+                                            "an-field-hint"
+                                        )
+                                    ui.checkbox(
+                                        "",
+                                        value=bool(state["params"].get("browser_enabled", True)),
+                                        on_change=lambda e: state["params"].__setitem__("browser_enabled", bool(e.value)),
+                                    ).props("dense")
+
+                                profiles = {
+                                    p["name"]: p["label"]
+                                    for p in browser_profile_choices()
+                                    if isinstance(p, dict) and "name" in p
+                                }
+                                if profiles:
+                                    first_prof = next(iter(profiles))
+                                    with ui.element("div").classes("an-option-row w-full items-center"):
+                                        with ui.column().classes("gap-0.5 min-w-0 flex-1"):
+                                            ui.label("浏览器会话").classes("text-[13px] font-medium")
+                                            ui.label("复用该会话中保存的机构登录状态，减少重复登录操作。").classes("an-field-hint")
+                                        ui.select(
+                                            profiles,
+                                            value=state["params"].get("browser_profile") or first_prof,
+                                            on_change=lambda e: state["params"].__setitem__("browser_profile", e.value),
+                                        ).props("outlined dense").classes("w-56")
+
+                                with ui.element("div").classes("an-option-row w-full"):
+                                    with ui.column().classes("gap-0.5 min-w-0 flex-1"):
+                                        ui.label("自动检测人工验证完成").classes("text-[13px] font-medium")
+                                        ui.label("检测到你在浏览器完成登录后，自动恢复并继续下载剩余文献。").classes("an-field-hint")
+                                    ui.checkbox(
+                                        "",
+                                        value=bool(state["params"].get("auto_resume_interaction", True)),
+                                        on_change=lambda e: state["params"].__setitem__(
+                                            "auto_resume_interaction", bool(e.value)
+                                        ),
+                                    ).props("dense")
+
+                                with ui.element("div").classes("an-option-row w-full items-center"):
+                                    with ui.column().classes("gap-0.5 min-w-0 flex-1"):
+                                        ui.label("人工验证等待时长 (秒)").classes("text-[13px] font-medium")
+                                        ui.label("填 0 表示持续等待直到你完成验证；填写正数则超时后自动跳过。").classes("an-field-hint")
+                                    ui.number(
+                                        value=int(state["params"].get("interaction_timeout", 0)),
+                                        min=0,
+                                        max=3600,
+                                        on_change=lambda e: state["params"].__setitem__(
+                                            "interaction_timeout", int(e.value or 0)
+                                        ),
+                                    ).props("outlined dense").classes("w-36")
+
+                                with ui.element("div").classes("an-option-row w-full items-center"):
+                                    with ui.column().classes("gap-0.5 min-w-0 flex-1"):
+                                        ui.label("每篇最多获取 SI 数量").classes("text-[13px] font-medium")
+                                        ui.label("限制单篇论文最多下载的补充材料文件数（默认 20 份）。").classes("an-field-hint")
+                                    ui.number(
+                                        value=int(state["params"].get("max_si_files", 20)),
+                                        min=0,
+                                        max=100,
+                                        on_change=lambda e: state["params"].__setitem__("max_si_files", int(e.value or 20)),
+                                    ).props("outlined dense").classes("w-36")
+
+                                with ui.element("div").classes("an-option-row w-full items-center"):
+                                    with ui.column().classes("gap-0.5 min-w-0 flex-1"):
+                                        ui.label("单个 SI 文件体积上限 (MiB)").classes("text-[13px] font-medium")
+                                        ui.label("超过上限的超大附件将跳过并记录，避免占满磁盘（默认 100 MiB）。").classes(
+                                            "an-field-hint"
+                                        )
+                                    ui.number(
+                                        value=int(int(state["params"].get("si_max_bytes", 100 * 1024 * 1024)) / (1024 * 1024)),
+                                        min=1,
+                                        max=2048,
+                                        on_change=lambda e: state["params"].__setitem__(
+                                            "si_max_bytes", int(e.value or 100) * 1024 * 1024
+                                        ),
+                                    ).props("outlined dense").classes("w-36")
+
+                                with ui.element("div").classes("an-option-row w-full items-center"):
+                                    with ui.column().classes("gap-0.5 min-w-0 flex-1"):
+                                        ui.label("入库自动命名模板").classes("text-[13px] font-medium")
+                                        ui.label("论文入库后自动按该格式统一命名 PDF 及配套附件文件名。").classes("an-field-hint")
+                                    ui.select(
+                                        {
+                                            "{title_original}": "保留原题命名",
+                                            "{title_zh}": "按中文译名命名（缺译名回退原题）",
+                                            "{year}-{title_zh}": "年份-中文译名",
+                                            "{first_author}-{year}-{title_zh}": "第一作者-年份-中文译名",
+                                        },
+                                        value=str(state["workflow"].get("template") or "{title_original}"),
+                                        on_change=lambda e: state["workflow"].__setitem__("template", e.value),
+                                    ).props("outlined dense").classes("w-64")
+
+                        with ui.row().classes("w-full items-center justify-between gap-2 pt-3 border-t border-[var(--an-border-hairline)] flex-wrap"):
+                            ui.label("仅在本地运行；遇机构登录或人机验证时将进入人工续取台，由你亲自确认完成。").classes(
+                                "an-field-hint"
+                            )
+                            ui.button(
+                                "启动获取任务",
+                                icon="play_circle",
+                                on_click=action_guard(lambda: _confirm_and_submit()),
+                            ).props("color=primary")
 
             # ==================== TAB 2: STANDALONE SI ====================
             with ui.tab_panel(tab_si).classes("p-0 flex flex-col gap-4"):
                 with ui.element("div").classes("an-reading-sheet w-full p-6 flex flex-col gap-3"):
-                    ui.label("独立获取 SI（无需先下载正文）").classes("an-serif font-semibold text-base")
+                    ui.label("独立获取 SI（无需先下载正文）").classes("an-section-title text-base")
                     ui.label(
                         "独立 SI 池按 DOI_ONLY 保存（不伪造正文 VERIFIED）；单文件上限默认 100 MiB，超限记为 SKIPPED_TOO_LARGE；默认排除审稿材料。"
                     ).classes("an-info-banner w-full text-xs")
@@ -316,12 +414,35 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                         "输入论文 DOI（每行一条）",
                         placeholder="10.1038/s41467-019-08805-x",
                     ).props("outlined dense rows=3").classes("w-full")
-                    with ui.row().classes("w-full gap-3 flex-wrap items-center"):
-                        si_max_files = ui.number("每篇上限 (1-100)", value=20, min=1, max=100).props("outlined dense").classes("w-36")
-                        si_max_mib = ui.number("单文件上限 (MiB)", value=100, min=1, max=2048).props("outlined dense").classes("w-40")
-                        si_timeout = ui.number("等待验证秒数 (0=持续)", value=0, min=0, max=3600).props("outlined dense").classes("w-44")
-                        si_peer = ui.checkbox("同时获取审稿材料", value=False).props("dense")
-                        si_auto_resume = ui.checkbox("自动检测人工验证", value=True).props("dense")
+                    with ui.expansion("更多 SI 获取选项", icon="tune", value=False).classes(
+                        "an-advanced-panel w-full"
+                    ):
+                        with ui.column().classes("w-full gap-0 px-4 pb-2"):
+                            with ui.element("div").classes("an-option-row w-full items-center"):
+                                with ui.column().classes("gap-0.5 min-w-0 flex-1"):
+                                    ui.label("每篇最多获取 SI 数量").classes("text-[13px] font-medium")
+                                    ui.label("限制单篇论文最多下载的补充材料文件数（1–100 份）。").classes("an-field-hint")
+                                si_max_files = ui.number(value=20, min=1, max=100).props("outlined dense").classes("w-36")
+                            with ui.element("div").classes("an-option-row w-full items-center"):
+                                with ui.column().classes("gap-0.5 min-w-0 flex-1"):
+                                    ui.label("单个文件体积上限 (MiB)").classes("text-[13px] font-medium")
+                                    ui.label("超过该大小的超限附件自动跳过记录。").classes("an-field-hint")
+                                si_max_mib = ui.number(value=100, min=1, max=2048).props("outlined dense").classes("w-36")
+                            with ui.element("div").classes("an-option-row w-full items-center"):
+                                with ui.column().classes("gap-0.5 min-w-0 flex-1"):
+                                    ui.label("人工验证等待秒数 (0=持续等待)").classes("text-[13px] font-medium")
+                                    ui.label("遇到机构登录或挑战页面时的最长等待时间。").classes("an-field-hint")
+                                si_timeout = ui.number(value=0, min=0, max=3600).props("outlined dense").classes("w-36")
+                            with ui.element("div").classes("an-option-row w-full"):
+                                with ui.column().classes("gap-0.5 min-w-0 flex-1"):
+                                    ui.label("同时获取审稿材料").classes("text-[13px] font-medium")
+                                    ui.label("默认排除 Peer Review 文件，仅在研究需要时开启。").classes("an-field-hint")
+                                si_peer = ui.checkbox("", value=False).props("dense")
+                            with ui.element("div").classes("an-option-row w-full"):
+                                with ui.column().classes("gap-0.5 min-w-0 flex-1"):
+                                    ui.label("自动检测人工验证完成").classes("text-[13px] font-medium")
+                                    ui.label("在受控浏览器完成验证后自动继续下载。").classes("an-field-hint")
+                                si_auto_resume = ui.checkbox("", value=True).props("dense")
                     with ui.row().classes("w-full justify-end"):
                         ui.button(
                             "启动独立 SI 获取",
@@ -347,7 +468,7 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
             # ==================== TAB 3: LOCAL PDF IMPORT ====================
             with ui.tab_panel(tab_import).classes("p-0 flex flex-col gap-4"):
                 with ui.element("div").classes("an-reading-sheet w-full p-6 flex flex-col gap-3"):
-                    ui.label("批量导入本地 PDF 文献").classes("an-serif font-semibold text-base")
+                    ui.label("批量导入本地 PDF 文献").classes("an-section-title text-base")
                     ui.label(
                         "支持单篇与多篇本地 PDF 上传（单份上限 200 MiB），自动校验 PDF 文件结构并登记为本地声明身份（local_declared），零外部模型调用。"
                     ).classes("an-info-banner w-full text-xs")
@@ -385,7 +506,7 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                         auto_upload=True,
                         max_file_size=MAX_PDF_UPLOAD_BYTES,
                         on_upload=action_guard(on_pdf_upload),
-                    ).props("accept='.pdf'").classes("w-full")
+                    ).props("accept='.pdf'").classes("an-upload-dropzone w-full")
 
                     with ui.row().classes("w-full justify-end gap-2"):
                         ui.button(
@@ -420,6 +541,14 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
         recipe = presenter.load_preset_for_ui(preset_name)
         state["params"].update(recipe["parameters"])
         state["workflow"].update(recipe["workflow"])
+        include_si_cb.set_value(bool(state["params"].get("include_si", True)))
+        auto_parse_cb.set_value(bool(state["workflow"].get("auto_parse", True)))
+        t_cfg = state["workflow"].setdefault("title_translation", {})
+        t_enabled = bool(t_cfg.get("enabled", False))
+        t_cfg["consent"] = False
+        trans_enable_cb.set_value(t_enabled)
+        trans_consent_cb.set_value(False)
+        trans_consent_box.set_visibility(t_enabled)
 
     async def _on_list_upload(e):
         raw_bytes = e.content.read()
@@ -482,7 +611,7 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
             return
 
         cands = r_res.get("candidates") or []
-        with ui.dialog() as dlg, ui.card().classes("an-card w-[760px] max-w-[96vw] p-5 gap-3"):
+        with ui.dialog() as dlg, ui.card().classes("an-modal-card w-[760px] max-w-[96vw] p-5 gap-3"):
             ui.label("缺失 DOI 标题候选人工消歧").classes("text-lg font-bold")
             ui.label(
                 f"系统不会自动猜选第一条或补造 DOI；请核对以下 {len(cands)} 条候选及依据后点击“确认是此论文”。"
@@ -490,7 +619,7 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
             if not cands:
                 ui.label("未找到匹配候选，请补充作者/年份/DOI 后重新预览。").classes("an-muted text-sm")
             for cand in cands:
-                with ui.card().classes("an-card w-full p-3 gap-1"):
+                with ui.element("div").classes("an-inset-panel w-full flex flex-col gap-1"):
                     with ui.row().classes("w-full items-center justify-between gap-2"):
                         ui.label(cand.get("title") or "未命名候选").classes("font-semibold text-sm grow")
                         ui.button(
@@ -533,7 +662,7 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
             res = state["preview"]
             if res is None:
                 return
-            with ui.card().classes("an-card w-full p-4 gap-3"):
+            with ui.element("div").classes("an-inset-panel w-full flex flex-col gap-3"):
                 with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap"):
                     ui.label(
                         f"输入解析预览 · 共 {len(state['rows'])} 行"
@@ -711,7 +840,7 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
             for job in relevant:
                 jid = str(job.get("id") or "")
                 controls = allowed_job_controls(job)
-                with ui.card().classes("an-card w-full p-4 gap-3"):
+                with ui.element("div").classes("an-inset-panel w-full flex flex-col gap-3"):
                     with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap"):
                         with ui.row().classes("items-center gap-2"):
                             ui.label(job.get("label") or job.get("kind") or jid).classes(

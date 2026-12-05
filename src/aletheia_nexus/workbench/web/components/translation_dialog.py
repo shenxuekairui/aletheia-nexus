@@ -30,14 +30,14 @@ def open_translation_dialog(
     est = analysis["estimate"]
     first_item = ctx.library.get(selected_ids[0]) or {}
 
-    with ui.dialog() as dialog, ui.card().classes("an-card w-[760px] max-w-[96vw] p-5 gap-3"):
+    with ui.dialog() as dialog, ui.card().classes("an-modal-card w-[760px] max-w-[96vw] p-5 gap-3"):
         ui.label(f"中文标题管理与批译（已选 {len(selected_ids)} 篇）").classes("text-lg font-bold")
         ui.label(
             "人工确认或手填的中文标题始终受保护；批量补译默认仅处理缺失译名的英文原题，且必须显式勾选付费授权。"
         ).classes("an-info-banner w-full text-xs")
 
         # Offline single-paper manual edit section (works without any API budget)
-        with ui.card().classes("an-card w-full p-3 gap-2"):
+        with ui.element("div").classes("an-inset-panel w-full flex flex-col gap-2"):
             ui.label(
                 f"离线单篇人工编辑/确认（不调用模型 · {first_item.get('title') or selected_ids[0]}）"
             ).classes("font-semibold text-xs")
@@ -65,7 +65,7 @@ def open_translation_dialog(
             ).props("outline dense color=primary")
 
         # Batch remote translation section
-        with ui.card().classes("an-card w-full p-3 gap-2"):
+        with ui.element("div").classes("an-inset-panel w-full flex flex-col gap-2"):
             ui.label("批量调用模型补全中文标题").classes("font-semibold text-xs")
             ui.label(
                 f"本次范围：可处理 {len(analysis['eligible_ids'])} 篇 · "

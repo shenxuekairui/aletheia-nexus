@@ -34,7 +34,7 @@ def open_rename_dialog(
         "folder": "",
     }
 
-    with ui.dialog() as dialog, ui.card().classes("an-card w-[860px] max-w-[96vw] p-5 gap-3"):
+    with ui.dialog() as dialog, ui.card().classes("an-modal-card w-[860px] max-w-[96vw] p-5 gap-3"):
         ui.label(f"科研命名与物理分类移动（已选 {len(selected_ids)} 篇）").classes(
             "text-lg font-bold"
         )

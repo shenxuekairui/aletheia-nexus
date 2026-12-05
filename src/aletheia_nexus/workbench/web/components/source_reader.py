@@ -46,15 +46,19 @@ def render_source_reader(
         if quote:
             ui.label(f"“{quote}”").classes("an-quote-block w-full")
 
-        with ui.tabs().classes("w-full border-b border-[var(--an-border-hairline)]").props("dense active-color=primary indicator-color=primary align=left") as tabs:
+        with ui.tabs().classes("an-reader-tabs w-full border-b border-[var(--an-border-hairline)]").props("dense inline-label active-color=primary indicator-color=primary align=left outside-arrows=false") as tabs:
             image_tab = ui.tab("原页图像", icon="image")
             context_tab = ui.tab("前后段上下文", icon="menu_book")
             pdf_tab = ui.tab("完整 PDF", icon="picture_as_pdf")
 
-        with ui.tab_panels(tabs, value=image_tab).classes("w-full"):
+        has_pdftoppm = bool(shutil.which("pdftoppm"))
+        has_artifact = bool(document.get("artifact"))
+        default_tab = image_tab if (has_pdftoppm or not has_artifact) else context_tab
+
+        with ui.tab_panels(tabs, value=default_tab).classes("w-full"):
             with ui.tab_panel(image_tab).classes("p-0 pt-2"):
                 if shutil.which("pdftoppm"):
-                    with ui.row().classes("w-full items-center gap-2 flex-wrap"):
+                    with ui.row().classes("w-full items-center gap-2 flex-wrap px-3 py-2 rounded-lg bg-[var(--an-bg-subtle)] border border-[var(--an-border-hairline)]"):
                         page_number = (
                             ui.number(
                                 "物理页码",
@@ -150,19 +154,37 @@ def render_source_reader(
                         document, pages=[reading["page"]], context_pages=1
                     )
                     evidence = pack.get("evidence") or {}
-                    blocks = evidence.get("blocks") or []
+                    blocks = list(evidence.get("blocks") or [])
+                    if not blocks:
+                        blocks = [
+                            blk
+                            for inc in (evidence.get("included") or [])
+                            for blk in (inc.get("blocks") or [])
+                        ]
                     ui.label(
                         f"已加载物理第 {reading['page']} 页前后 ±1 页原生上下文，共 {len(blocks)} 个语义块（原文件未修改）。"
                     ).classes("an-muted text-xs mb-2")
-                    with ui.scroll_area().classes("w-full h-[58vh]"):
-                        for block in blocks:
-                            with ui.column().classes("w-full py-2.5 gap-1 border-b border-[var(--an-border-hairline)]"):
-                                ui.label(
-                                    f"P.{block.get('page')} · {value_label(block.get('kind'))} · {block.get('id', '')}"
-                                ).classes("an-muted text-[11px] font-semibold an-mono")
-                                ui.label(block.get("text") or "").classes(
-                                    "text-[13.5px] leading-relaxed whitespace-pre-wrap"
+                    with ui.scroll_area().classes("w-full h-[60vh] pr-2 an-scroll-soft"):
+                        with ui.column().classes("w-full gap-2.5"):
+                            last_page = None
+                            for block in blocks:
+                                blk_page = block.get("page")
+                                if blk_page is not None and blk_page != last_page:
+                                    ui.label(f"第 {blk_page} 页").classes("an-context-page-divider")
+                                    last_page = blk_page
+                                b_kind = block.get("kind") or block.get("type") or "block"
+                                b_text = block.get("text") or ""
+                                is_match = bool(quote and quote.strip() and quote.strip() in b_text)
+                                cls = (
+                                    "an-context-block border-l-4 border-l-[var(--an-primary)]"
+                                    if is_match
+                                    else "an-context-block"
                                 )
+                                with ui.element("div").classes(cls):
+                                    ui.label(
+                                        f"P.{blk_page} · {value_label(b_kind)} · {block.get('id', '')}"
+                                    ).classes("an-muted text-[11px] font-semibold an-mono")
+                                    ui.label(b_text).classes("an-context-block-text")
                     json_view(pack, label="原始上下文数据包（专家）")
 
                 context_area()
@@ -177,58 +199,59 @@ def render_source_reader(
                     .classes("w-full h-[64vh] border-0")
                 )
 
-        with ui.expansion("局部放大与单页文字层", icon="zoom_in").classes("w-full mt-2"):
-            regions = {
-                "整页": [0, 0, 1, 1],
-                "上半页": [0, 0, 1, 0.5],
-                "下半页": [0, 0.5, 1, 1],
-                "左半页": [0, 0, 0.5, 1],
-                "右半页": [0.5, 0, 1, 1],
-                "中央区域": [0.2, 0.2, 0.8, 0.8],
-            }
-            region_choice = (
-                ui.select(list(regions), value="整页", label="选择放大区域")
-                .props("outlined dense")
-                .classes("w-full")
-            )
-            region = ui.input("区域坐标（左,上,右,下 0–1）", value="0,0,1,1").props(
-                "outlined dense"
-            ).classes("w-full")
-            region_choice.on_value_change(
-                lambda e: region.set_value(",".join(map(str, regions[e.value])))
-            )
-            crop_area = ui.column().classes("w-full")
-
-            async def render_crop():
-                coords = [float(p.strip()) for p in (region.value or "0,0,1,1").split(",")]
-                metadata, png = await run.io_bound(
-                    ctx.research.app.read_original_page,
-                    document,
-                    reading["page"],
-                    region=coords,
+        with ui.expansion("局部放大与单页文字层", icon="zoom_in").classes("an-advanced-panel w-full mt-2"):
+            with ui.column().classes("w-full gap-2 px-3 pb-3 pt-1"):
+                regions = {
+                    "整页": [0, 0, 1, 1],
+                    "上半页": [0, 0, 1, 0.5],
+                    "下半页": [0, 0.5, 1, 1],
+                    "左半页": [0, 0, 0.5, 1],
+                    "右半页": [0.5, 0, 1, 1],
+                    "中央区域": [0.2, 0.2, 0.8, 0.8],
+                }
+                region_choice = (
+                    ui.select(list(regions), value="整页", label="选择放大区域")
+                    .props("outlined dense")
+                    .classes("w-full")
                 )
-                crop_area.clear()
-                with crop_area:
-                    encoded = base64.b64encode(png).decode("ascii")
-                    ui.image(f"data:image/png;base64,{encoded}").classes("w-full")
-                    json_view(metadata, label="原页区域元数据")
-
-            async def render_page_text():
-                report = await run.io_bound(
-                    ctx.research.app.read_original_page_text,
-                    document,
-                    reading["page"],
+                region = ui.input("区域坐标（左,上,右,下 0–1）", value="0,0,1,1").props(
+                    "outlined dense"
+                ).classes("w-full")
+                region_choice.on_value_change(
+                    lambda e: region.set_value(",".join(map(str, regions[e.value])))
                 )
-                crop_area.clear()
-                with crop_area:
-                    ui.code(report.get("text") or "").classes(
-                        "w-full max-h-80 overflow-auto"
+                crop_area = ui.column().classes("w-full")
+
+                async def render_crop():
+                    coords = [float(p.strip()) for p in (region.value or "0,0,1,1").split(",")]
+                    metadata, png = await run.io_bound(
+                        ctx.research.app.read_original_page,
+                        document,
+                        reading["page"],
+                        region=coords,
                     )
-                    json_view(report, label="单页文字层诊断")
+                    crop_area.clear()
+                    with crop_area:
+                        encoded = base64.b64encode(png).decode("ascii")
+                        ui.image(f"data:image/png;base64,{encoded}").classes("w-full")
+                        json_view(metadata, label="原页区域元数据")
 
-            with ui.row().classes("gap-2"):
-                ui.button("放大选定区域", icon="crop", on_click=action_guard(render_crop)).props("outline")
-                ui.button("读取此页文字层", icon="text_snippet", on_click=action_guard(render_page_text)).props("outline")
+                async def render_page_text():
+                    report = await run.io_bound(
+                        ctx.research.app.read_original_page_text,
+                        document,
+                        reading["page"],
+                    )
+                    crop_area.clear()
+                    with crop_area:
+                        ui.code(report.get("text") or "").classes(
+                            "w-full max-h-80 overflow-auto"
+                        )
+                        json_view(report, label="单页文字层诊断")
+
+                with ui.row().classes("gap-2"):
+                    ui.button("放大选定区域", icon="crop", on_click=action_guard(render_crop)).props("outline")
+                    ui.button("读取此页文字层", icon="text_snippet", on_click=action_guard(render_page_text)).props("outline")
 
     if container is not None:
         container.clear()
@@ -236,7 +259,7 @@ def render_source_reader(
             content()
         return None
 
-    with ui.dialog() as dialog, ui.card().classes("w-[1160px] max-w-[96vw] an-card"):
+    with ui.dialog() as dialog, ui.card().classes("an-modal-card w-[1160px] max-w-[96vw] p-5 gap-3"):
         content()
         with ui.row().classes("w-full justify-end mt-2"):
             ui.button("关闭", on_click=dialog.close).props("flat")
