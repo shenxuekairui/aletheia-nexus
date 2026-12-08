@@ -369,3 +369,111 @@ def test_csv_bibliography_normalizes_explicit_types(tmp_path):
     )
     values, _ = cli._load_inputs(source)
     assert values[0].authors == ("Lee", "Zhang") and values[0].year == 2024
+
+
+def test_paper_request_seed_urls_publication_type_and_cli_forwarding(
+    monkeypatch, tmp_path
+):
+    import json
+    from types import SimpleNamespace
+
+    from aletheia_nexus import cli
+    from aletheia_nexus.acquire.access import PaperRequest
+    from aletheia_nexus.acquire.fulltext import FullTextAcquisitionStatus
+    from aletheia_nexus.workbench.acquisition_batch import build_requests
+
+    base_req = PaperRequest(doi="10.1000/a", title="Title A")
+    with_seeds = PaperRequest(
+        doi="10.1000/a",
+        title="Title A",
+        seed_urls=("https://repo.example/a.pdf", "https://repo.example/a.pdf"),
+    )
+    assert with_seeds.seed_urls == ("https://repo.example/a.pdf",)
+    assert with_seeds.key == base_req.key
+
+    thesis_req = PaperRequest(title="硕士论文题名", publication_type="THESIS")
+    assert thesis_req.publication_type == "thesis"
+
+    with pytest.raises(ValueError):
+        PaperRequest(title="Bad seed", seed_urls=("https://example.org/\nbad",))
+
+    json_input = tmp_path / "inputs.json"
+    json_input.write_text(
+        json.dumps(
+            [
+                {
+                    "title": "硕士论文题名",
+                    "publication_type": "thesis",
+                    "seed_urls": ["https://repo.example/t.pdf"],
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    values, _ = cli._load_inputs(json_input)
+    assert values == [
+        PaperRequest(
+            title="硕士论文题名",
+            publication_type="thesis",
+            seed_urls=("https://repo.example/t.pdf",),
+        )
+    ]
+
+    csv_input = tmp_path / "inputs.csv"
+    csv_input.write_text(
+        "doi,title,publication_type,seed_urls\n,博士论文题名,thesis,https://repo.example/1.pdf;https://repo.example/2.pdf\n",
+        encoding="utf-8",
+    )
+    csv_values, _ = cli._load_inputs(csv_input)
+    assert csv_values[0].seed_urls == (
+        "https://repo.example/1.pdf",
+        "https://repo.example/2.pdf",
+    )
+    assert csv_values[0].publication_type == "thesis"
+
+    seen_public = []
+
+    def fake_public(doi, **kwargs):
+        seen_public.append((doi, kwargs.get("seed_urls")))
+        return SimpleNamespace(
+            status=FullTextAcquisitionStatus.EXHAUSTED,
+            verified_result=None,
+            message="none",
+        )
+
+    monkeypatch.setattr(cli, "acquire_full_text", fake_public)
+    assert (
+        cli.main(
+            [
+                "10.1000/a",
+                "--public-only",
+                "--seed-url",
+                "https://repo.example/seed.pdf",
+                "--publication-type",
+                "thesis",
+                "--output-dir",
+                str(tmp_path / "out"),
+            ]
+        )
+        == 0
+    )
+    assert seen_public == [("10.1000/a", ("https://repo.example/seed.pdf",))]
+
+    batch_requests = build_requests(
+        [
+            {
+                "id": "p1",
+                "enabled": True,
+                "folder_mode": "root",
+                "tags_mode": "inherit",
+                "title": "硕士论文题名",
+                "publication_type": "thesis",
+                "seed_urls": ["https://repo.example/t.pdf"],
+            }
+        ],
+        {"p1": {"title": "硕士论文题名"}},
+        default_folder=None,
+        default_tags=(),
+    )
+    assert batch_requests[0]["seed_urls"] == ["https://repo.example/t.pdf"]
+    assert batch_requests[0]["publication_type"] == "thesis"

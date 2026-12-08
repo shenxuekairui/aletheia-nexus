@@ -49,6 +49,38 @@ _NON_MAIN_TEXT_LEAD_CHARS = 400
 _TITLE_TEXT_LEAD_TOKENS = 200
 _TITLE_TEXT_WINDOW_THRESHOLD = 0.85
 _TITLE_TEXT_MIN_TOKENS = 8
+_CJK_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
+_SI_SEQUENCE_MARKER = re.compile(
+    r"\b(?:Table|Figure|Fig\.?|Scheme|Section)\s+(S(\d+))\b",
+    re.IGNORECASE,
+)
+_MAIN_FRONT_MATTER_MARKER = re.compile(
+    r"(?:\babstract\b|\bintroduction\b|摘要|引言)",
+    re.IGNORECASE,
+)
+_COVER_PAGE_MARKERS = (
+    "researchgate",
+    "see discussions, stats, and author profiles for this publication",
+    "archives-ouvertes.fr",
+    "hal.science",
+    "to cite this version",
+    "ssrn.com",
+    "electronic copy available at",
+    "institutional repository",
+    "downloaded from",
+    "open access repository",
+    "cover page",
+    "deposited in",
+)
+_COLLECTION_INDICATORS = (
+    "proceedings of",
+    "table of contents",
+    "conference proceedings",
+    "entire issue",
+    "论文集",
+    "合订本",
+    "期目录",
+)
 _CORRECTION_HEADING = re.compile(
     r"^\s*(?:corrigendum|erratum|correction)\s+to\b",
     re.IGNORECASE | re.MULTILINE,
@@ -83,6 +115,61 @@ def _semantic_context(value: str) -> str:
     return " ".join(value.split())
 
 
+def _contains_cjk(value: str) -> bool:
+    return bool(_CJK_RE.search(value))
+
+
+def _is_repository_cover_page(first_page_text: str) -> bool:
+    if not first_page_text:
+        return False
+    lowered = " ".join(unicodedata.normalize("NFKC", first_page_text).lower().split())
+    return any(marker in lowered for marker in _COVER_PAGE_MARKERS) or bool(
+        re.search(r"\bhal-", lowered)
+    )
+
+
+def _match_title_on_page(
+    expected_title: str,
+    page_text: str,
+    *,
+    location_label: str,
+) -> tuple[float, str, bool] | None:
+    expected = _normalize_title(expected_title)
+    if not expected or not page_text:
+        return None
+    normalized_page = _normalize_title(page_text)
+    observed_tokens = normalized_page.split()[:_TITLE_TEXT_LEAD_TOKENS]
+    text_lead = " ".join(observed_tokens)
+    if expected in text_lead or expected in normalized_page:
+        return 1.0, f"Expected title found on {location_label}", True
+
+    compact_expected = _compact_title(expected_title)
+    cjk_characters = len(re.findall(r"[\u3400-\u4dbf\u4e00-\u9fff]", compact_expected))
+    specific_compact_title = len(compact_expected) >= 40 or (
+        len(compact_expected) >= 12 and cjk_characters >= 8
+    )
+    if specific_compact_title and compact_expected in _compact_title(page_text):
+        return 1.0, f"Expected title found on {location_label}", True
+
+    expected_tokens = expected.split()
+    if len(expected_tokens) >= _TITLE_TEXT_MIN_TOKENS:
+        best = 0.0
+        for length in range(
+            max(1, len(expected_tokens) - 4),
+            len(expected_tokens) + 7,
+        ):
+            for start in range(max(0, len(observed_tokens) - length + 1)):
+                window = " ".join(observed_tokens[start : start + length])
+                best = max(best, SequenceMatcher(None, expected, window).ratio())
+        if best >= _TITLE_TEXT_WINDOW_THRESHOLD:
+            return (
+                best,
+                f"Expected title closely matched {location_label} text lead (similarity={best:.3f})",
+                True,
+            )
+    return None
+
+
 def _title_score(
     expected_title: str, inspection: PdfInspection
 ) -> tuple[float, str | None, bool]:
@@ -96,6 +183,31 @@ def _title_score(
 
     expected = _normalize_title(expected_title)
     if not expected:
+        return 0.0, None, False
+
+    if inspection.page_texts:
+        page1_text = inspection.page_texts[0] or inspection.first_page_text
+        page1_match = _match_title_on_page(
+            expected_title,
+            page1_text,
+            location_label="PDF first page",
+        )
+        if page1_match is not None:
+            return page1_match
+
+        if _is_repository_cover_page(page1_text) and len(inspection.page_texts) >= 2:
+            page2_match = _match_title_on_page(
+                expected_title,
+                inspection.page_texts[1],
+                location_label="PDF page 2 after repository cover page",
+            )
+            if page2_match is not None:
+                return page2_match
+
+        if inspection.metadata_title:
+            metadata_title = _normalize_title(inspection.metadata_title)
+            score = SequenceMatcher(None, expected, metadata_title).ratio()
+            return score, f"PDF metadata title similarity={score:.3f}", False
         return 0.0, None, False
 
     text = _normalize_title(inspection.extracted_text)
@@ -158,6 +270,44 @@ def _title_score(
     return 0.0, None, False
 
 
+def _headerless_multipages_si_evidence(inspection: PdfInspection) -> str | None:
+    if (inspection.report.page_count or 0) < 2:
+        return None
+    if inspection.page_texts:
+        lead_pages = [p for p in inspection.page_texts[:3] if p and p.strip()]
+    else:
+        lead_pages = [
+            p
+            for p in dict.fromkeys(
+                (inspection.first_page_text, inspection.extracted_text)
+            )
+            if p and p.strip()
+        ]
+    if not lead_pages:
+        return None
+    combined = "\n".join(lead_pages)
+    if _MAIN_FRONT_MATTER_MARKER.search(combined):
+        return None
+    pages_with_markers = 0
+    has_s1_anchor = False
+    distinct_labels: set[str] = set()
+    for page_text in lead_pages:
+        matches = list(_SI_SEQUENCE_MARKER.finditer(page_text))
+        if matches:
+            pages_with_markers += 1
+        for match in matches:
+            label = re.sub(r"\s+", " ", match.group(0).lower()).replace("fig.", "fig")
+            distinct_labels.add(label)
+            if match.group(2) == "1":
+                has_s1_anchor = True
+    if pages_with_markers >= 2 or (has_s1_anchor and len(distinct_labels) >= 2):
+        return (
+            "SUPPLEMENT_DETECTED: Headerless multi-page SI markers "
+            "(Table/Figure/Fig./Scheme/Section S1+) without main-article abstract/introduction"
+        )
+    return None
+
+
 def _non_main_evidence(
     source_url: str,
     inspection: PdfInspection,
@@ -206,7 +356,7 @@ def _non_main_evidence(
     if any(term in text_lead for term in _AUXILIARY_TEXT_LEAD_TERMS):
         return "Auxiliary-document marker found at the beginning of the PDF"
 
-    return None
+    return _headerless_multipages_si_evidence(inspection)
 
 
 def _correction_to_target_evidence(
@@ -349,6 +499,52 @@ def validate_paper_identity(
     else:
         document_role = DocumentRole.UNKNOWN
 
+    verification_reasons: list[str] = []
+    if (
+        identity_status == IdentityStatus.UNKNOWN
+        and document_role != DocumentRole.SUPPLEMENT
+        and not locked_encrypted
+    ):
+        compact_text = "".join(inspection.extracted_text.split())
+        if (
+            inspection.report.valid_pdf
+            and (inspection.report.page_count or 0) >= 1
+            and len(compact_text) < 20
+            and (inspection.has_images or (inspection.report.page_count or 0) >= 2)
+        ):
+            verification_reasons.append("scanned_no_text_layer")
+
+        if expected_title and expected_title.strip() and not doi_match:
+            prose_text = re.sub(
+                r"https?://\S+", " ", inspection.extracted_text, flags=re.IGNORECASE
+            )
+            prose_text = re.sub(r"\b10\s*\.\s*\d{4,9}\s*/\S+", " ", prose_text)
+            title_is_cjk = _contains_cjk(expected_title)
+            prose_is_cjk = _contains_cjk(prose_text)
+            if title_is_cjk != prose_is_cjk:
+                opposite_count = (
+                    len(re.findall(r"[A-Za-z]", prose_text))
+                    if title_is_cjk
+                    else len(_CJK_RE.findall(prose_text))
+                )
+                if opposite_count >= 20:
+                    verification_reasons.append("cross_language_title")
+
+        front_text = (
+            inspection.first_page_text
+            or (inspection.page_texts[0] if inspection.page_texts else "")
+            or inspection.extracted_text[:4000]
+        )
+        front_lower = " ".join(
+            unicodedata.normalize("NFKC", front_text).lower().split()
+        )
+        if (
+            any(term in front_lower for term in _COLLECTION_INDICATORS)
+            or len(declared_dois) >= 3
+            or (len(declared_dois) > 1 and (inspection.report.page_count or 0) >= 3)
+        ):
+            verification_reasons.append("collection_or_proceedings")
+
     return IdentityValidationReport(
         status=identity_status,
         document_role=document_role,
@@ -356,4 +552,5 @@ def validate_paper_identity(
         title_similarity=title_similarity,
         evidence=tuple(evidence),
         declared_dois=tuple(sorted(declared_dois)),
+        verification_reasons=tuple(verification_reasons),
     )

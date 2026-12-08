@@ -1,6 +1,7 @@
 """Observed citation fields and stable CNKI identifiers, without opaque tokens."""
 
 import re
+from collections.abc import Iterable
 from urllib.parse import parse_qs, urlsplit
 
 from aletheia_nexus.core.identifiers.doi import extract_dois
@@ -9,6 +10,35 @@ from aletheia_nexus.core.paper_request import (
     bibliographic_fields_match,
     compact_bibliography,
 )
+
+_AUTHOR_LABEL_RE = re.compile(r"^\s*(?:第一作者|通讯作者|作者)\s*[：:]\s*")
+_AUTHOR_SPLIT_RE = re.compile(
+    r"[;；、]+|(?<=[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\d])\s*[,，]\s*|\s*[,，]\s*(?=[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff])"
+)
+
+
+def parse_cnki_authors(raw_values: Iterable[str]) -> tuple[str, ...]:
+    """Parse CNKI author strings, stripping labels, affiliations, and footnotes."""
+    parsed: list[str] = []
+    for raw in raw_values:
+        if not isinstance(raw, str):
+            continue
+        text = raw.strip()
+        if not text:
+            continue
+        text = _AUTHOR_LABEL_RE.sub("", text)
+        for _ in range(10):
+            updated = re.sub(r"[（(][^()（）]*[）)]", " ", text)
+            if updated == text:
+                break
+            text = updated
+        text = re.sub(r"\[[^\]]*\]", " ", text)
+        for piece in _AUTHOR_SPLIT_RE.split(text):
+            cleaned = re.sub(r"^[\s,*＊†‡#;；、，]+", "", piece)
+            cleaned = re.sub(r"[\d\s,*＊†‡#\[\];；、，]+$", "", cleaned)
+            if cleaned:
+                parsed.append(cleaned)
+    return tuple(dict.fromkeys(parsed))
 
 
 def cnki_record_id(url: str) -> str | None:
@@ -70,7 +100,7 @@ def detail_bibliography(page, *, fallback_title: str) -> PaperRequest:
         )
         or fallback_title
     )
-    authors = values(
+    raw_authors = values(
         (
             "meta[name='citation_author']",
             "meta[name='dc.Creator' i]",
@@ -78,8 +108,7 @@ def detail_bibliography(page, *, fallback_title: str) -> PaperRequest:
             ".author:first-of-type span a",
         )
     )
-    authors = tuple(re.sub(r"[\d\s,*，]+$", "", a) for a in authors)
-    authors = tuple(a for a in authors if a)
+    authors = parse_cnki_authors(raw_authors)
     doi_values = detail_dois(page)
     date = (
         first(
@@ -121,6 +150,28 @@ def detail_bibliography(page, *, fallback_title: str) -> PaperRequest:
                 if record:
                     break
     journal = first("meta[name='citation_journal_title']", "meta[name='dc.Source' i]")
+    publication_type: str | None = None
+    if record and record.startswith(("cnki:cmfd:", "cnki:cdfd:")):
+        publication_type = "thesis"
+    dissertation_name = first(
+        "meta[name='citation_dissertation_institution' i]",
+        "meta[name='citation_dissertation_name' i]",
+    )
+    if dissertation_name:
+        publication_type = "thesis"
+    thesis_rows = page.locator(".row li")
+    for index in range(min(thesis_rows.count(), 40)):
+        row_text = thesis_rows.nth(index).inner_text().strip()
+        if not row_text:
+            continue
+        inst_match = re.match(r"^学位授予单位\s*[：:]\s*(.+)$", row_text)
+        if inst_match:
+            journal = journal or inst_match.group(1).strip()
+            publication_type = "thesis"
+        elif any(marker in row_text for marker in ("学位授予单位", "学位类型", "导师")):
+            publication_type = "thesis"
+    if publication_type == "thesis" and not journal and dissertation_name:
+        journal = dissertation_name
     volume, issue = (
         first("meta[name='citation_volume']"),
         first("meta[name='citation_issue']"),
@@ -147,6 +198,7 @@ def detail_bibliography(page, *, fallback_title: str) -> PaperRequest:
         issue=issue,
         pages=pages,
         cnki_id=record,
+        publication_type=publication_type,
     )
 
 
@@ -160,7 +212,16 @@ def conflicting_fields(target: PaperRequest, observed: PaperRequest) -> tuple[st
         observed.title or ""
     ) != compact_bibliography(target.title or ""):
         fields.append("title")
-    for field in ("doi", "journal", "year", "volume", "issue", "pages", "cnki_id"):
+    for field in (
+        "doi",
+        "journal",
+        "year",
+        "volume",
+        "issue",
+        "pages",
+        "cnki_id",
+        "publication_type",
+    ):
         wanted, actual = getattr(target, field), getattr(observed, field)
         if wanted and actual and not bibliographic_fields_match(field, wanted, actual):
             fields.append(field)

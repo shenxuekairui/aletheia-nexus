@@ -30,6 +30,7 @@ class BrowserAttemptStatus(StrEnum):
     VERIFIED = "VERIFIED"
     AUTH_REQUIRED = "AUTH_REQUIRED"
     RETRIEVED_UNVERIFIED = "RETRIEVED_UNVERIFIED"
+    NEEDS_HUMAN_VERIFICATION = "NEEDS_HUMAN_VERIFICATION"
     NO_FILE_CANDIDATES = "NO_FILE_CANDIDATES"
     INTERACTION_REQUIRED = "INTERACTION_REQUIRED"
     ENTITLEMENT_REQUIRED = "ENTITLEMENT_REQUIRED"
@@ -72,6 +73,7 @@ class MaximizedAcquisitionStatus(StrEnum):
     ERROR = "ERROR"
     AMBIGUOUS = "AMBIGUOUS"
     RETRIEVED_UNVERIFIED = "RETRIEVED_UNVERIFIED"
+    NEEDS_HUMAN_VERIFICATION = "NEEDS_HUMAN_VERIFICATION"
 
 
 @dataclass(frozen=True, slots=True)
@@ -226,6 +228,9 @@ class BrowserAccessAttempt:
         ]
         for result in results:
             if result.status.value == "VERIFIED":
+                return result
+        for result in results:
+            if result.status.value == "NEEDS_HUMAN_VERIFICATION":
                 return result
         if results:
             return max(

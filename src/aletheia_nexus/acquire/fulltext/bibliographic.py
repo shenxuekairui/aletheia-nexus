@@ -85,7 +85,16 @@ def validate_bibliographic_identity(
     # fields never become positive evidence. Never silently replace the query.
     conflicts = []
     if observed:
-        for field in ("doi", "journal", "year", "volume", "issue", "pages", "cnki_id"):
+        for field in (
+            "doi",
+            "journal",
+            "year",
+            "volume",
+            "issue",
+            "pages",
+            "cnki_id",
+            "publication_type",
+        ):
             wanted, actual = getattr(target, field), getattr(observed, field)
             if (
                 wanted
@@ -140,7 +149,12 @@ def validate_bibliographic_identity(
     if len(report.declared_dois) > 1:
         status = IdentityStatus.UNKNOWN
     missing = []
-    for field in ("journal", "year", "volume", "issue", "pages", "cnki_id"):
+    required_fields = (
+        ("journal", "year", "pages", "cnki_id")
+        if target.publication_type == "thesis"
+        else ("journal", "year", "volume", "issue", "pages", "cnki_id")
+    )
+    for field in required_fields:
         wanted = getattr(target, field)
         if not wanted:
             continue
@@ -178,4 +192,9 @@ def validate_bibliographic_identity(
         document_role=role,
         policy=BIBLIOGRAPHIC_POLICY,
         evidence=tuple(evidence),
+        verification_reasons=(
+            report.verification_reasons
+            if status == IdentityStatus.UNKNOWN and role != DocumentRole.SUPPLEMENT
+            else ()
+        ),
     )

@@ -82,6 +82,8 @@ class PaperRequest:
     folder: str | None = None
     filename: str | None = None
     tags: tuple[str, ...] = ()
+    seed_urls: tuple[str, ...] = ()
+    publication_type: str | None = None
 
     def __post_init__(self):
         object.__setattr__(self, "folder", normalize_folder(self.folder))
@@ -109,6 +111,24 @@ class PaperRequest:
         object.__setattr__(
             self, "tags", tuple(dict.fromkeys(t.strip() for t in self.tags))
         )
+        if not isinstance(self.seed_urls, tuple) or any(
+            not isinstance(u, str) or not u.strip() or any(ord(c) < 32 for c in u)
+            for u in self.seed_urls
+        ):
+            raise ValueError("seed_urls must be a tuple of non-empty strings")
+        object.__setattr__(
+            self, "seed_urls", tuple(dict.fromkeys(u.strip() for u in self.seed_urls))
+        )
+        if self.publication_type is not None:
+            if (
+                not isinstance(self.publication_type, str)
+                or not self.publication_type.strip()
+                or any(ord(c) < 32 for c in self.publication_type)
+            ):
+                raise ValueError("publication_type must be a non-empty string")
+            object.__setattr__(
+                self, "publication_type", self.publication_type.strip().casefold()
+            )
         if self.doi is not None:
             object.__setattr__(self, "doi", normalize_doi(self.doi))
         for field in ("title", "journal", "volume", "issue", "pages"):
@@ -139,9 +159,11 @@ class PaperRequest:
     def key(self) -> str:
         """Includes all constraints so a changed request cannot resume old evidence."""
         payload = asdict(self)
-        # Classification is storage metadata, never evidence of paper identity.
-        for field in ("folder", "filename", "tags"):
+        # Classification and delivery hints are never evidence of paper identity.
+        for field in ("folder", "filename", "tags", "seed_urls"):
             payload.pop(field)
+        if payload.get("publication_type") is None:
+            payload.pop("publication_type", None)
         for key, value in payload.items():
             if isinstance(value, str) and key not in {"doi", "cnki_id"}:
                 payload[key] = compact_bibliography(value)

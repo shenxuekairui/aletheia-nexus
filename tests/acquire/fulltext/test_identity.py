@@ -636,3 +636,246 @@ def test_strong_conflicting_doi_and_title_evidence_can_mark_mismatch():
 
     assert result.status == IdentityStatus.MISMATCH
     assert result.document_role == DocumentRole.UNKNOWN
+
+
+def test_headerless_multipage_si_markers_mark_supplement_and_preserve_main_article():
+    from aletheia_nexus.acquire.fulltext.models import (
+        AcquisitionStatus,
+        classify_retrieved,
+    )
+
+    si_inspection = PdfInspection(
+        report=PdfValidationReport(
+            valid_pdf=True,
+            magic_bytes_ok=True,
+            parseable=True,
+            page_count=3,
+            encrypted=False,
+        ),
+        metadata_title=None,
+        extracted_text="Table S1. Catalysts tested.\nFig. S1. Cyclic voltammetry.",
+        first_page_text="Table S1. Catalysts tested.",
+        page_texts=(
+            "Table S1. Catalysts tested.",
+            "Fig. S1. Cyclic voltammetry curves.",
+            "Scheme S1. Reaction pathway.",
+        ),
+    )
+    si_report = validate_paper_identity(
+        target_doi="10.1000/xyz123",
+        source_url="https://example.org/download.pdf",
+        expected_title="Electrocatalytic Water Activation at Interfaces",
+        inspection=si_inspection,
+    )
+    assert si_report.document_role == DocumentRole.SUPPLEMENT
+    assert any("SUPPLEMENT_DETECTED" in e for e in si_report.evidence)
+    assert (
+        classify_retrieved(
+            si_report.status,
+            si_report.document_role,
+            verification_reasons=si_report.verification_reasons,
+        )
+        == AcquisitionStatus.SUPPLEMENT
+    )
+
+    main_inspection = PdfInspection(
+        report=PdfValidationReport(
+            valid_pdf=True,
+            magic_bytes_ok=True,
+            parseable=True,
+            page_count=3,
+            encrypted=False,
+        ),
+        metadata_title=None,
+        extracted_text=(
+            "Electrocatalytic Water Activation at Interfaces\n"
+            "Abstract: We report measurements (see Table S1 and Figure S1).\n"
+            "DOI: 10.1000/xyz123"
+        ),
+        first_page_text=(
+            "Electrocatalytic Water Activation at Interfaces\n"
+            "Abstract: We report measurements (see Table S1).\n"
+            "DOI: 10.1000/xyz123"
+        ),
+        page_texts=(
+            "Electrocatalytic Water Activation at Interfaces\nAbstract: Summary.\nTable S1\nDOI: 10.1000/xyz123",
+            "Figure S1 discussion in body.",
+        ),
+    )
+    main_report = validate_paper_identity(
+        target_doi="10.1000/xyz123",
+        source_url="https://example.org/article.pdf",
+        expected_title="Electrocatalytic Water Activation at Interfaces",
+        inspection=main_inspection,
+    )
+    assert main_report.status == IdentityStatus.MATCH
+    assert main_report.document_role == DocumentRole.ARTICLE
+
+
+def test_cover_page_deferral_allows_page_2_only_and_rejects_page_3():
+    title = "Electrocatalytic Water Activation at Interfaces"
+    for cover in (
+        "ResearchGate See discussions, stats, and author profiles for this publication",
+        "HAL Open Science archives-ouvertes.fr hal-01234567 To cite this version",
+        "SSRN Electronic copy available at https://ssrn.com/abstract=123456",
+        "Institutional Repository Downloaded from Open Access Repository",
+    ):
+        page2_match = validate_paper_identity(
+            target_doi="10.1000/xyz123",
+            source_url="https://repo.example/paper.pdf",
+            expected_title=title,
+            inspection=PdfInspection(
+                report=PdfValidationReport(
+                    valid_pdf=True,
+                    magic_bytes_ok=True,
+                    parseable=True,
+                    page_count=4,
+                    encrypted=False,
+                ),
+                metadata_title=None,
+                extracted_text=f"{cover}\n{title}",
+                first_page_text=cover,
+                page_texts=(cover, f"{title}\nAbstract: Study results.", "Body page 3"),
+            ),
+        )
+        assert page2_match.status == IdentityStatus.MATCH
+        assert page2_match.document_role == DocumentRole.ARTICLE
+
+    page3_rejected = validate_paper_identity(
+        target_doi="10.1000/xyz123",
+        source_url="https://repo.example/paper.pdf",
+        expected_title=title,
+        inspection=PdfInspection(
+            report=PdfValidationReport(
+                valid_pdf=True,
+                magic_bytes_ok=True,
+                parseable=True,
+                page_count=4,
+                encrypted=False,
+            ),
+            metadata_title=None,
+            extracted_text=f"ResearchGate cover page\nAuthor notes\n{title}",
+            first_page_text="ResearchGate cover page",
+            page_texts=(
+                "ResearchGate cover page\nDownloaded from repository",
+                "Editorial note without the paper title.",
+                f"{title}\nAbstract: On page 3.",
+            ),
+        ),
+    )
+    assert page3_rejected.status == IdentityStatus.UNKNOWN
+
+    non_cover_page2_rejected = validate_paper_identity(
+        target_doi="10.1000/xyz123",
+        source_url="https://example.org/paper.pdf",
+        expected_title=title,
+        inspection=PdfInspection(
+            report=PdfValidationReport(
+                valid_pdf=True,
+                magic_bytes_ok=True,
+                parseable=True,
+                page_count=3,
+                encrypted=False,
+            ),
+            metadata_title=None,
+            extracted_text=f"Unrelated first article.\n{title}",
+            first_page_text="Unrelated first article.",
+            page_texts=("Unrelated first article.", f"References: {title}"),
+        ),
+    )
+    assert non_cover_page2_rejected.status == IdentityStatus.UNKNOWN
+
+
+def test_verification_reasons_classify_scanned_cross_language_and_proceedings():
+    from aletheia_nexus.acquire.fulltext.models import (
+        AcquisitionStatus,
+        classify_retrieved,
+    )
+
+    scanned_image = validate_paper_identity(
+        target_doi="10.1000/scanned",
+        source_url="https://example.org/scanned.pdf",
+        expected_title="Electrocatalytic Water Activation at Interfaces",
+        inspection=PdfInspection(
+            report=PdfValidationReport(
+                valid_pdf=True,
+                magic_bytes_ok=True,
+                parseable=True,
+                page_count=1,
+                encrypted=False,
+            ),
+            metadata_title=None,
+            extracted_text="",
+            first_page_text="",
+            page_texts=("",),
+            has_images=True,
+        ),
+    )
+    assert scanned_image.status == IdentityStatus.UNKNOWN
+    assert "scanned_no_text_layer" in scanned_image.verification_reasons
+    assert (
+        classify_retrieved(
+            scanned_image.status,
+            scanned_image.document_role,
+            verification_reasons=scanned_image.verification_reasons,
+        )
+        == AcquisitionStatus.NEEDS_HUMAN_VERIFICATION
+    )
+
+    blank_non_image_one_page = validate_paper_identity(
+        target_doi="10.1000/blank",
+        source_url="https://example.org/blank.pdf",
+        inspection=_inspection(text="", page_count=1),
+    )
+    assert blank_non_image_one_page.verification_reasons == ()
+    assert (
+        classify_retrieved(
+            blank_non_image_one_page.status,
+            blank_non_image_one_page.document_role,
+            verification_reasons=blank_non_image_one_page.verification_reasons,
+        )
+        == AcquisitionStatus.RETRIEVED_UNVERIFIED
+    )
+
+    cross_lang = validate_paper_identity(
+        target_doi="10.1000/cross",
+        source_url="https://example.org/cn.pdf",
+        expected_title="Electrocatalytic Water Activation at Interfaces",
+        inspection=_inspection(
+            text="本文研究了电催化水分解界面反应机理与催化剂活性位点表征方法并进行了实验验证",
+            page_count=4,
+        ),
+    )
+    assert "cross_language_title" in cross_lang.verification_reasons
+
+    proceedings = validate_paper_identity(
+        target_doi="10.1000/proc",
+        source_url="https://example.org/proc.pdf",
+        expected_title="Single Paper Title",
+        inspection=_inspection(
+            text=(
+                "Proceedings of the 2024 International Symposium\n"
+                "Table of Contents\n"
+                "DOI: 10.1000/proc\nDOI: 10.1000/other1\nDOI: 10.1000/other2"
+            ),
+            page_count=5,
+        ),
+    )
+    assert "collection_or_proceedings" in proceedings.verification_reasons
+
+
+def test_inspect_pdf_populates_page_texts_and_has_images(tmp_path):
+    from an_testkit.pdf import write_pdf
+
+    from aletheia_nexus.acquire.fulltext.validation import inspect_pdf
+
+    pdf_path = write_pdf(
+        tmp_path / "scanned.pdf",
+        title="Image Fixture",
+        pages=2,
+        image_pages={0},
+    )
+    inspection = inspect_pdf(pdf_path)
+    assert inspection.has_images is True
+    assert len(inspection.page_texts) == 2
+    assert "Image Fixture" in inspection.page_texts[0]

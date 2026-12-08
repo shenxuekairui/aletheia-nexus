@@ -228,6 +228,7 @@ def build_requests(rows, original_request_map, default_folder=None, default_tags
         normalized = asdict(request)
         normalized["authors"] = list(request.authors)
         normalized["tags"] = list(request.tags)
+        normalized["seed_urls"] = list(request.seed_urls)
         requests.append(normalized)
     if not requests:
         raise ValueError("没有启用获取的论文，请开启至少一篇论文的获取开关。")

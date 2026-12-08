@@ -2682,3 +2682,113 @@ def test_native_rate_limit_is_scoped_to_cnki_and_current_paper(owned_page, host)
             assert capture.next_file() is None
     finally:
         capture.close()
+
+
+def test_parse_cnki_authors_handles_delimiters_labels_affiliations_and_western():
+    from aletheia_nexus.acquire.access.cnki_metadata import parse_cnki_authors
+
+    assert parse_cnki_authors(
+        [
+            "第一作者：张三[1,2]、李四（清华大学化学系）；王五(中国科学院), 赵六1*",
+            "通讯作者: Smith, John (MIT); Doe, Jane*",
+            "孙七(清华大学(北京)化学系)、周八（中国科学院（北京）过程工程研究所）",
+            "张三",
+        ]
+    ) == ("张三", "李四", "王五", "赵六", "Smith, John", "Doe, Jane", "孙七", "周八")
+
+    parser = cnki_provider._ScholarlyMetadataParser()
+    parser.feed("<table><tr><td>作者：张三、李四（清华大学）；王五</td></tr></table>")
+    _, authors = parser.result(allow_document_title=False)
+    assert authors == ("张三", "李四", "王五")
+
+
+def test_detail_bibliography_detects_thesis_and_allows_missing_volume_issue():
+    from aletheia_nexus.acquire.access.cnki_metadata import (
+        conflicting_fields,
+        detail_bibliography,
+    )
+    from aletheia_nexus.core.paper_request import PaperRequest
+
+    class _ThesisPage:
+        url = "https://kns.cnki.net/kcms2/article/abstract?dbcode=CMFD&filename=1024001.nh"
+
+        def locator(self, selector):
+            mapping = {
+                "meta[name='citation_title']": _Element(
+                    content="锂离子电池固态电解质界面调控研究"
+                ),
+                "meta[name='citation_author']": _Element(content="王强（清华大学）"),
+                "meta[name='citation_publication_date']": _Element(
+                    content="2024-06-01"
+                ),
+                "meta[name='citation_dissertation_name']": _Element(
+                    content="清华大学"
+                ),
+                ".row li": _Element(text="学位授予单位：清华大学"),
+            }
+            return mapping.get(selector, _EmptyLocator())
+
+    observed = detail_bibliography(_ThesisPage(), fallback_title="fallback")
+    assert observed.publication_type == "thesis"
+    assert observed.journal == "清华大学"
+    assert observed.authors == ("王强",)
+    assert observed.cnki_id == "cnki:cmfd:1024001.nh"
+
+    target = PaperRequest(
+        title="锂离子电池固态电解质界面调控研究",
+        authors=("王强",),
+        journal="清华大学",
+        year=2024,
+        publication_type="thesis",
+    )
+    assert conflicting_fields(target, observed) == ()
+    assert conflicting_fields(
+        PaperRequest(title=target.title, publication_type="journal"), observed
+    ) == ("publication_type",)
+
+
+def test_cnki_detail_page_none_guard_and_needs_human_verification_propagation(
+    monkeypatch, tmp_path
+):
+    from an_testkit.pdf import write_pdf
+
+    # 1) Verify detail_page is None guard when page.is_closed() is True and opening detail fails
+    closed_flag = False
+    search_page = _SearchPage("中文论文标题")
+    search_page.is_closed = lambda: closed_flag
+
+    class _FailingContext(_Context):
+        def expect_page(self, *args, **kwargs):
+            nonlocal closed_flag
+            closed_flag = True
+            raise cnki_provider.CNKIFileError("popup failed")
+
+    attempt_closed = _fetch(
+        search_page,
+        _DetailPage(),
+        tmp_path / "closed",
+        context=_FailingContext(_DetailPage()),
+    )
+    assert attempt_closed.status == BrowserAttemptStatus.RETRIEVAL_FAILED
+    assert "CNKI browser target closed" in attempt_closed.evidence
+
+    # 2) Verify NEEDS_HUMAN_VERIFICATION status propagates and retains file under needs_human_verification
+    scanned_pdf = tmp_path / "scanned.pdf"
+    write_pdf(scanned_pdf, [[], []], title="", image_pages={0})
+    detail = _DetailPage()
+    context = _Context(detail)
+    detail.pdf._click = lambda: context.emit(
+        "response", _response(detail, body=scanned_pdf.read_bytes())
+    )
+    attempt = _fetch(
+        _SearchPage("中文论文标题"),
+        detail,
+        tmp_path / "queue",
+        context=context,
+        config=BrowserAccessConfig(cnki_keep_unverified=False),
+    )
+    assert attempt.status == BrowserAttemptStatus.NEEDS_HUMAN_VERIFICATION
+    assert attempt.result is not None
+    assert attempt.result.status == AcquisitionStatus.NEEDS_HUMAN_VERIFICATION
+    assert attempt.result.file_path is not None and attempt.result.file_path.exists()
+    assert attempt.result.file_path.parent.name == "needs_human_verification"

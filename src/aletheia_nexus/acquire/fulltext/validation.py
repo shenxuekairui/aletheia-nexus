@@ -1,4 +1,5 @@
 import math
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -27,6 +28,8 @@ class PdfInspection:
     extracted_text: str
     first_page_text: str = ""
     page_margins: tuple[PdfPageMargins, ...] = ()
+    page_texts: tuple[str, ...] = ()
+    has_images: bool = False
 
 
 def _page_text_and_margins(page, page_number: int):
@@ -77,6 +80,35 @@ def _clean_text(value: object) -> str | None:
     if isinstance(value, str) and value.strip():
         return value.strip()
     return None
+
+
+def _page_has_images(page) -> bool:
+    try:
+        resources = page.get("/Resources")
+        if hasattr(resources, "get_object"):
+            resources = resources.get_object()
+        if not isinstance(resources, Mapping):
+            return False
+        xobjects = resources.get("/XObject")
+        if hasattr(xobjects, "get_object"):
+            xobjects = xobjects.get_object()
+        if not isinstance(xobjects, Mapping):
+            return False
+        for obj in xobjects.values():
+            if hasattr(obj, "get_object"):
+                obj = obj.get_object()
+            if isinstance(obj, Mapping) and obj.get("/Subtype") == "/Image":
+                return True
+    except (
+        LimitReachedError,
+        PdfReadError,
+        KeyError,
+        TypeError,
+        ValueError,
+        AttributeError,
+    ):
+        return False
+    return False
 
 
 def inspect_pdf(
@@ -193,11 +225,14 @@ def inspect_pdf(
     except (LimitReachedError, PdfReadError, KeyError, TypeError, ValueError):
         warning = "PDF metadata could not be read"
 
-    text_parts: list[str] = []
+    per_page: list[str] = []
     first_page_text = ""
     page_margins = []
     extraction_failed = False
+    has_images = False
     for page_index, page in enumerate(reader.pages[: min(text_pages, page_count)]):
+        if not has_images and _page_has_images(page):
+            has_images = True
         try:
             text, margins = _page_text_and_margins(page, page_index + 1)
             page_margins.append(margins)
@@ -208,11 +243,12 @@ def inspect_pdf(
             break
         except (PdfReadError, KeyError, TypeError, ValueError):
             extraction_failed = True
+            per_page.append("")
             continue
-        if text:
-            if page_index == 0:
-                first_page_text = text
-            text_parts.append(text)
+        cleaned = text or ""
+        per_page.append(cleaned)
+        if page_index == 0 and cleaned:
+            first_page_text = cleaned
 
     if extraction_failed and warning is None:
         warning = "Text extraction failed for one or more inspected pages"
@@ -227,7 +263,9 @@ def inspect_pdf(
             warning=warning,
         ),
         metadata_title=metadata_title,
-        extracted_text="\n".join(text_parts),
+        extracted_text="\n".join(t for t in per_page if t),
         first_page_text=first_page_text,
         page_margins=tuple(page_margins),
+        page_texts=tuple(per_page),
+        has_images=has_images,
     )

@@ -140,8 +140,19 @@ def finalize_access_resource(
                 inspection=inspection,
                 source_url=resource.final_url,
             )
-        status = classify_retrieved(identity.status, identity.document_role)
-        should_persist = status == AcquisitionStatus.VERIFIED or keep_unverified
+        status = classify_retrieved(
+            identity.status,
+            identity.document_role,
+            verification_reasons=identity.verification_reasons,
+        )
+        should_persist = (
+            status
+            in {
+                AcquisitionStatus.VERIFIED,
+                AcquisitionStatus.NEEDS_HUMAN_VERIFICATION,
+            }
+            or keep_unverified
+        )
 
         sidecar_path: Path | None = None
         if should_persist:
@@ -151,9 +162,12 @@ def finalize_access_resource(
             journal = (target_identity.journal if target_identity else None) or (
                 observed_identity.journal if observed_identity else None
             )
-            subdirectory = (
-                None if status == AcquisitionStatus.VERIFIED else "_unverified"
-            )
+            if status == AcquisitionStatus.VERIFIED:
+                subdirectory = None
+            elif status == AcquisitionStatus.NEEDS_HUMAN_VERIFICATION:
+                subdirectory = "_unverified/needs_human_verification"
+            else:
+                subdirectory = "_unverified"
             file_path, promoted_new = promote_resource(
                 resource,
                 doi=normalized_doi or candidate.article_id,
@@ -228,6 +242,7 @@ def finalize_access_resource(
                     "doi_match": identity.doi_match,
                     "title_similarity": identity.title_similarity,
                     "evidence": list(identity.evidence),
+                    "verification_reasons": list(identity.verification_reasons),
                 },
             }
             sidecar_path = write_json_sidecar(

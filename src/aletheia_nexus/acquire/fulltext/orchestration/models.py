@@ -17,6 +17,7 @@ class FullTextAcquisitionStatus(StrEnum):
     """Stable final outcome for DOI-level multi-route acquisition."""
 
     VERIFIED = "VERIFIED"
+    NEEDS_HUMAN_VERIFICATION = "NEEDS_HUMAN_VERIFICATION"
     NO_CANDIDATES = "NO_CANDIDATES"
     DISCOVERY_FAILED = "DISCOVERY_FAILED"
     AUTH_REQUIRED = "AUTH_REQUIRED"

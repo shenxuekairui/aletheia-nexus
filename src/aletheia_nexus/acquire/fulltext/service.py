@@ -131,6 +131,7 @@ def _record_payload(
             "doi_match": identity_validation.doi_match,
             "title_similarity": identity_validation.title_similarity,
             "evidence": list(identity_validation.evidence),
+            "verification_reasons": list(identity_validation.verification_reasons),
         },
     }
 
@@ -217,15 +218,29 @@ def acquire_direct_pdf(
             inspection=inspection,
             expected_title=expected_title,
         )
-        status = classify_retrieved(identity.status, identity.document_role)
+        status = classify_retrieved(
+            identity.status,
+            identity.document_role,
+            verification_reasons=identity.verification_reasons,
+        )
 
-        should_persist = status == AcquisitionStatus.VERIFIED or keep_unverified
+        should_persist = (
+            status
+            in {
+                AcquisitionStatus.VERIFIED,
+                AcquisitionStatus.NEEDS_HUMAN_VERIFICATION,
+            }
+            or keep_unverified
+        )
         sidecar_path: Path | None = None
 
         if should_persist:
-            subdirectory = (
-                None if status == AcquisitionStatus.VERIFIED else "_unverified"
-            )
+            if status == AcquisitionStatus.VERIFIED:
+                subdirectory = None
+            elif status == AcquisitionStatus.NEEDS_HUMAN_VERIFICATION:
+                subdirectory = "_unverified/needs_human_verification"
+            else:
+                subdirectory = "_unverified"
             file_path, promoted_new = promote_resource(
                 resource,
                 doi=normalized_doi,

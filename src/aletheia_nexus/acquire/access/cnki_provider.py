@@ -24,6 +24,7 @@ from aletheia_nexus.acquire.access.cnki_metadata import (
     conflicting_fields,
     detail_bibliography,
     detail_dois,
+    parse_cnki_authors,
 )
 from aletheia_nexus.acquire.access.cnki_routing import cnki_route_reason
 from aletheia_nexus.acquire.access.cnki_runtime import (
@@ -122,9 +123,7 @@ class _ScholarlyMetadataParser(HTMLParser):
         if self._pending_label == "title" and value:
             self.title = self.title or value
         elif self._pending_label == "authors" and value:
-            self.authors.extend(
-                item.strip() for item in re.split(r"[;,；，]", value) if item.strip()
-            )
+            self.authors.extend(parse_cnki_authors([value]))
         self._pending_label = None
         self._label_chunks = []
 
@@ -542,6 +541,8 @@ def _source_candidate(
 def _status_for_result(result: AcquisitionResult) -> BrowserAttemptStatus:
     if result.status == AcquisitionStatus.VERIFIED:
         return BrowserAttemptStatus.VERIFIED
+    if result.status == AcquisitionStatus.NEEDS_HUMAN_VERIFICATION:
+        return BrowserAttemptStatus.NEEDS_HUMAN_VERIFICATION
     if result.status in {
         AcquisitionStatus.RETRIEVED_UNVERIFIED,
         AcquisitionStatus.MISMATCH,
@@ -1002,13 +1003,21 @@ class CNKIProvider(BaseBrowserProvider):
                 BrowserAttemptStatus.RETRIEVAL_FAILED,
                 BrowserAttemptStatus.PAGE_MISMATCH,
                 BrowserAttemptStatus.NO_FILE_CANDIDATES,
-            } and any(
-                f.result is not None
-                and f.result.status == AcquisitionStatus.RETRIEVED_UNVERIFIED
-                and f.result.file_path is not None
-                for f in files
-            ):
-                status = BrowserAttemptStatus.RETRIEVED_UNVERIFIED
+            }:
+                if any(
+                    f.result is not None
+                    and f.result.status == AcquisitionStatus.NEEDS_HUMAN_VERIFICATION
+                    and f.result.file_path is not None
+                    for f in files
+                ):
+                    status = BrowserAttemptStatus.NEEDS_HUMAN_VERIFICATION
+                elif any(
+                    f.result is not None
+                    and f.result.status == AcquisitionStatus.RETRIEVED_UNVERIFIED
+                    and f.result.file_path is not None
+                    for f in files
+                ):
+                    status = BrowserAttemptStatus.RETRIEVED_UNVERIFIED
             return BrowserAccessAttempt(
                 source_candidate=source,
                 final_url=redact_url_for_record(getattr(target, "url", None)),
@@ -1499,7 +1508,9 @@ class CNKIProvider(BaseBrowserProvider):
                     except CNKIFileError as exc:
                         failures.append(BrowserAttemptStatus.RETRIEVAL_FAILED)
                         evidence.append(str(exc))
-                        if page.is_closed() and detail_page.is_closed():
+                        if page.is_closed() and (
+                            detail_page is None or detail_page.is_closed()
+                        ):
                             evidence.append("CNKI browser target closed")
                         if gate.download_started:
                             return attempt(BrowserAttemptStatus.RETRIEVAL_FAILED)
@@ -1525,6 +1536,8 @@ class CNKIProvider(BaseBrowserProvider):
                                     detail_page.close()
                             except Exception:
                                 pass
+            if BrowserAttemptStatus.NEEDS_HUMAN_VERIFICATION in failures:
+                return attempt(BrowserAttemptStatus.NEEDS_HUMAN_VERIFICATION)
             if BrowserAttemptStatus.RETRIEVED_UNVERIFIED in failures:
                 return attempt(BrowserAttemptStatus.RETRIEVED_UNVERIFIED)
             status = (

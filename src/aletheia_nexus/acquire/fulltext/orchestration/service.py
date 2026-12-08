@@ -17,6 +17,10 @@ from aletheia_nexus.acquire.discovery.models import (
 )
 from aletheia_nexus.acquire.discovery.ranking import canonicalize_candidate_url
 from aletheia_nexus.acquire.discovery.service import discover_full_text
+from aletheia_nexus.acquire.fulltext.exceptions import (
+    AcquisitionNetworkError,
+    AcquisitionUnsafeUrlError,
+)
 from aletheia_nexus.acquire.fulltext.models import (
     AcquisitionResult,
     AcquisitionStatus,
@@ -42,9 +46,11 @@ from aletheia_nexus.acquire.fulltext.pmc_cloud import (
 from aletheia_nexus.acquire.fulltext.resolution.models import (
     DerivedFullTextCandidate,
     ResolutionStatus,
+    RouteResolutionResult,
 )
 from aletheia_nexus.acquire.fulltext.resolution.service import resolve_full_text_route
 from aletheia_nexus.acquire.fulltext.retry import validate_retry_config
+from aletheia_nexus.acquire.fulltext.safety import validate_safe_url
 from aletheia_nexus.acquire.fulltext.service import acquire_direct_pdf
 from aletheia_nexus.acquire.fulltext.storage import output_metadata
 from aletheia_nexus.acquire.fulltext.urls import derive_https_url
@@ -132,6 +138,75 @@ def _url_key(url: str) -> str:
         return canonicalize_candidate_url(url)
     except (TypeError, ValueError):
         return url.strip()
+
+
+def _prepare_seed_candidates(
+    doi: str, seed_urls: tuple[str, ...]
+) -> tuple[list[FullTextCandidate], list[RouteAttempt]]:
+    safe_candidates: list[FullTextCandidate] = []
+    blocked_attempts: list[RouteAttempt] = []
+    seen: set[str] = set()
+    for raw_url in seed_urls:
+        cleaned = raw_url.strip() if isinstance(raw_url, str) else str(raw_url)
+        if not cleaned or cleaned in seen:
+            continue
+        seen.add(cleaned)
+        try:
+            is_pdf = urlsplit(cleaned).path.lower().endswith(".pdf")
+        except ValueError:
+            is_pdf = False
+        candidate = FullTextCandidate(
+            doi=doi,
+            url=cleaned,
+            provenance=(),
+            url_type=CandidateUrlType.PDF if is_pdf else CandidateUrlType.LANDING_PAGE,
+            host_type=HostType.UNKNOWN,
+            source_name="User seed URL",
+            is_best=True,
+        )
+        try:
+            safe_url = validate_safe_url(cleaned)
+        except AcquisitionUnsafeUrlError as exc:
+            blocked_attempts.append(
+                RouteAttempt(
+                    candidate=candidate,
+                    origin=RouteCandidateOrigin.DISCOVERY,
+                    result=RouteResolutionResult(
+                        source_candidate=candidate,
+                        status=ResolutionStatus.UNSAFE_URL,
+                        error=str(exc),
+                        attempts=0,
+                    ),
+                    evidence=("Seed URL rejected by SSRF validation before transport",),
+                )
+            )
+            continue
+        except AcquisitionNetworkError as exc:
+            blocked_attempts.append(
+                RouteAttempt(
+                    candidate=candidate,
+                    origin=RouteCandidateOrigin.DISCOVERY,
+                    result=RouteResolutionResult(
+                        source_candidate=candidate,
+                        status=ResolutionStatus.NETWORK_ERROR,
+                        error=str(exc),
+                        attempts=0,
+                    ),
+                    evidence=("Seed URL failed network validation before transport",),
+                )
+            )
+            continue
+        safe_is_pdf = urlsplit(safe_url).path.lower().endswith(".pdf")
+        safe_candidates.append(
+            replace(
+                candidate,
+                url=safe_url,
+                url_type=(
+                    CandidateUrlType.PDF if safe_is_pdf else CandidateUrlType.LANDING_PAGE
+                ),
+            )
+        )
+    return safe_candidates, blocked_attempts
 
 
 def _discovery_failed_without_candidates(discovery: DiscoveryResult) -> bool:
@@ -324,6 +399,7 @@ def acquire_from_discovery(
     keep_unverified: bool = False,
     skip_supplement_hints: bool = True,
     use_doi_resolver_fallback: bool = True,
+    seed_urls: tuple[str, ...] = (),
 ) -> MultiRouteAcquisitionResult:
     """Orchestrate Discovery, route resolution, fallback, and validation.
 
@@ -361,6 +437,7 @@ def acquire_from_discovery(
 
     started_at = time.perf_counter()
     doi = normalize_doi(discovery.doi)
+    safe_seed_candidates, unsafe_seed_attempts = _prepare_seed_candidates(doi, seed_urls)
     discovery = augment_with_pmc_cloud(
         discovery,
         timeout=timeout,
@@ -368,7 +445,7 @@ def acquire_from_discovery(
         backoff_base=backoff_base,
     )
     discovery_failed = _discovery_failed_without_candidates(discovery)
-    route_attempts: list[RouteAttempt] = []
+    route_attempts: list[RouteAttempt] = list(unsafe_seed_attempts)
     file_attempts: list[FileAttempt] = []
     seen_file_urls: set[str] = set()
     seen_route_urls: set[str] = set()
@@ -383,7 +460,11 @@ def acquire_from_discovery(
     verified_result: AcquisitionResult | None = None
     fallback_routes: list[FullTextCandidate] = []
 
-    if not discovery.candidates and not use_doi_resolver_fallback:
+    if (
+        not discovery.candidates
+        and not safe_seed_candidates
+        and not use_doi_resolver_fallback
+    ):
         status = (
             FullTextAcquisitionStatus.DISCOVERY_FAILED
             if discovery_failed
@@ -398,6 +479,7 @@ def acquire_from_discovery(
             doi=doi,
             status=status,
             discovery=discovery,
+            route_attempts=tuple(route_attempts),
             expected_title=expected_title,
             title_source=TitleSource.USER if expected_title else TitleSource.NONE,
             elapsed_seconds=time.perf_counter() - started_at,
@@ -463,7 +545,17 @@ def acquire_from_discovery(
 
         return result, _fallback_route_from_invalid_pdf(result)
 
-    direct_candidates = sorted(
+    seed_pdf_candidates = [
+        candidate
+        for candidate in safe_seed_candidates
+        if candidate.url_type == CandidateUrlType.PDF
+    ]
+    seed_route_candidates = [
+        candidate
+        for candidate in safe_seed_candidates
+        if candidate.url_type != CandidateUrlType.PDF
+    ]
+    direct_candidates = seed_pdf_candidates + sorted(
         (
             candidate
             for candidate in discovery.candidates
@@ -475,7 +567,7 @@ def acquire_from_discovery(
         ),
         reverse=True,
     )
-    discovered_routes = sorted(
+    discovered_routes = seed_route_candidates + sorted(
         (
             candidate
             for candidate in discovery.candidates
@@ -646,9 +738,21 @@ def acquire_from_discovery(
         discovery_failed=discovery_failed,
     )
 
+    has_human_verification = any(
+        attempt.result.status == AcquisitionStatus.NEEDS_HUMAN_VERIFICATION
+        and attempt.result.file_path is not None
+        for attempt in file_attempts
+    )
+
     if verified_result is not None:
         status = FullTextAcquisitionStatus.VERIFIED
         message = "Verified article acquired; remaining routes were not attempted"
+    elif has_human_verification:
+        status = FullTextAcquisitionStatus.NEEDS_HUMAN_VERIFICATION
+        message = (
+            "A candidate PDF was retrieved and queued for human verification; "
+            "no verified main article was confirmed"
+        )
     elif file_limit_hit or route_limit_hit:
         status = FullTextAcquisitionStatus.LIMIT_REACHED
         reasons = []
@@ -721,6 +825,7 @@ def acquire_full_text(
     keep_unverified: bool = False,
     skip_supplement_hints: bool = True,
     use_doi_resolver_fallback: bool = True,
+    seed_urls: tuple[str, ...] = (),
 ) -> MultiRouteAcquisitionResult:
     """Acquire a verified main article from a DOI using the complete v0.5 pipeline."""
 
@@ -791,6 +896,7 @@ def acquire_full_text(
             keep_unverified=keep_unverified,
             skip_supplement_hints=skip_supplement_hints,
             use_doi_resolver_fallback=use_doi_resolver_fallback,
+            seed_urls=seed_urls,
         )
 
     return replace(

@@ -96,6 +96,8 @@ def _load_inputs(path: Path) -> tuple[list[object], dict[str, str]]:
                 "folder",
                 "filename",
                 "tags",
+                "seed_urls",
+                "publication_type",
             )
         ):
             authors = row.get("authors")
@@ -113,6 +115,17 @@ def _load_inputs(path: Path) -> tuple[list[object], dict[str, str]]:
                 tags = tuple(t.strip() for t in tags.split(";") if t.strip())
             elif not isinstance(tags, (list, tuple)):
                 raise ValueError("tags must be a list or semicolon-separated string")
+            seed_urls = row.get("seed_urls")
+            if seed_urls is None or seed_urls == "":
+                seed_urls = ()
+            elif isinstance(seed_urls, str):
+                seed_urls = tuple(
+                    u.strip() for u in seed_urls.split(";") if u.strip()
+                )
+            elif not isinstance(seed_urls, (list, tuple)):
+                raise ValueError(
+                    "seed_urls must be a list or semicolon-separated string"
+                )
             if isinstance(year, str):
                 year = year.strip()
                 if year and (len(year) != 4 or not year.isdigit()):
@@ -130,6 +143,7 @@ def _load_inputs(path: Path) -> tuple[list[object], dict[str, str]]:
                     "cnki_id",
                     "folder",
                     "filename",
+                    "publication_type",
                 )
             }
             values.append(
@@ -138,6 +152,7 @@ def _load_inputs(path: Path) -> tuple[list[object], dict[str, str]]:
                     authors=tuple(authors),
                     year=year,
                     tags=tuple(tags),
+                    seed_urls=tuple(seed_urls),
                 )
             )
             continue
@@ -382,6 +397,8 @@ def _acquire_public_organized(doi, *, request, output_dir, **kwargs):
     directory = (
         destination(output_dir, organization.folder) if organization else output_dir
     )
+    if request is not None and "seed_urls" not in kwargs:
+        kwargs["seed_urls"] = request.seed_urls
     with organized_output(organization):
         return acquire_full_text(doi, output_dir=directory, **kwargs)
 
@@ -406,6 +423,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--issue")
     parser.add_argument("--pages")
     parser.add_argument("--cnki-id")
+    parser.add_argument(
+        "--seed-url",
+        action="append",
+        default=[],
+        help="Optional seed URL to try after SSRF validation.",
+    )
+    parser.add_argument(
+        "--publication-type",
+        default=None,
+        help="Optional publication type hint (for example: thesis).",
+    )
     parser.add_argument(
         "--source", choices=("auto", "cnki", "exclude_cnki"), default="auto"
     )
@@ -564,6 +592,8 @@ def main(argv: list[str] | None = None) -> int:
         folder=args.folder,
         filename=args.filename,
         tags=tuple(args.tag),
+        seed_urls=tuple(args.seed_url),
+        publication_type=args.publication_type,
     )
     input_path = Path(args.input) if args.input else None
     if input_path is not None and input_path.is_file():
@@ -608,6 +638,7 @@ def main(argv: list[str] | None = None) -> int:
             request=citation,
             output_dir=args.output_dir,
             expected_title=citation.title if citation else titles.get(doi),
+            seed_urls=citation.seed_urls if citation else tuple(args.seed_url),
             unpaywall_email=args.unpaywall_email,
             openalex_api_key=args.openalex_api_key,
             metadata_mailto=args.metadata_mailto,
