@@ -76,9 +76,16 @@ def native_pdf_url(page, *, frame=None, timeout=2.0):
         return ""
 
     async def observe():
+        from playwright.sync_api import CDPSession
+
         session = await impl.context.new_cdp_session(impl)
         try:
-            tree = await session.send("Page.getFrameTree")
+            # The generated CDP wrapper also supplies optional params/timeout
+            # defaults required by newer private transports.
+            call = inspect.signature(CDPSession.send).bind(None, "Page.getFrameTree")
+            call.apply_defaults()
+            call.arguments.pop("self")
+            tree = await session.send(**call.arguments)
             target = (
                 getattr(frame, "_impl_obj", None)
                 if frame is not None
