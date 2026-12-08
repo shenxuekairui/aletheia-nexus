@@ -1,0 +1,64 @@
+{
+  "schema": "aletheia-nexus/access-acquisition-record/v1",
+  "acquired_at": "2026-09-28T00:00:00+00:00",
+  "status": "VERIFIED",
+  "transport": "authenticated_browser_session",
+  "target": {
+    "doi": "10.1000/v08.sample",
+    "article_id": "doi:10.1000/v08.sample",
+    "bibliography": null,
+    "expected_title": "Sample v0.8 Catalysis Article"
+  },
+  "candidate": {
+    "article_id": "doi:10.1000/v08.sample",
+    "url": "https://example.org/access-paper.pdf",
+    "url_type": "pdf",
+    "access_type": "subscription",
+    "version": "published_version",
+    "host_type": "publisher",
+    "license": null,
+    "source_name": "publisher",
+    "is_best": true,
+    "provenance": [
+      "crossref"
+    ]
+  },
+  "access": {
+    "profile_name": "default",
+    "source_page_url": "https://example.org/article",
+    "evidence": [
+      "browser_pdf_download"
+    ],
+    "sensitive_session_state_recorded": false
+  },
+  "retrieval": {
+    "requested_url": "https://example.org/access-paper.pdf",
+    "final_url": "https://example.org/access-paper.pdf",
+    "http_status": 200,
+    "content_type": "application/pdf",
+    "size_bytes": 2048,
+    "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "redirects": []
+  },
+  "pdf_validation": {
+    "valid_pdf": true,
+    "magic_bytes_ok": true,
+    "parseable": true,
+    "page_count": 1,
+    "encrypted": false,
+    "warning": null
+  },
+  "identity_validation": {
+    "policy": "strict",
+    "declared_dois": [
+      "10.1000/v08.sample"
+    ],
+    "status": "MATCH",
+    "document_role": "ARTICLE",
+    "doi_match": true,
+    "title_similarity": 1.0,
+    "evidence": [
+      "doi_match_page_1"
+    ]
+  }
+}

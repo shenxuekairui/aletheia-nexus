@@ -1,0 +1,13 @@
+{
+  "schema": "aletheia-nexus/workbench-task/v1",
+  "id": "0123456789abcdef0123456789abcdef",
+  "kind": "acquisition",
+  "label": "v0.8 acquisition job",
+  "items": [
+    "10.1000/v08.sample"
+  ],
+  "status": "COMPLETED",
+  "created_at": "2026-09-28T00:00:00+00:00",
+  "total": 1,
+  "current_index": 1
+}

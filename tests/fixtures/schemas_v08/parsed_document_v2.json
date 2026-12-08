@@ -1,0 +1,105 @@
+{
+  "schema": "aletheia-nexus/parsed-document/v2",
+  "status": "PARSED",
+  "created_at": "2026-09-28T00:00:00+00:00",
+  "artifact_id": "an:parsed:v2:sha256:8b837bdd77afc4f30e605475e623faab021fc94eed30627798306322ff85dbce",
+  "parser": {
+    "name": "aletheia-parser",
+    "version": "0.8.0",
+    "configuration": {
+      "merge_paragraph_lines": true
+    },
+    "configuration_fingerprint": "f8afa7c59b380ee01ced8162195dd993cb1d68ed451ec96fea4151566bb17b0c",
+    "backend": {
+      "name": "pypdf",
+      "version": "6.19.0"
+    },
+    "pipeline_stages": [
+      "extract_text"
+    ],
+    "execution_fingerprint": "8e5c246e8c8307e02d07dee3ab78ae9f7907e9893f5b1979ca5d6614d3e6ce3b"
+  },
+  "source": {
+    "doi": "10.1000/v08.sample",
+    "pdf_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "acquisition_sidecar_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "page_count": 1,
+    "acquisition_schema": "aletheia-nexus/acquisition-record/v1",
+    "artifact_id": "an:source:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "locators": {
+      "pdf": "paper.pdf",
+      "acquisition_sidecar": "paper.acquisition.json"
+    }
+  },
+  "pages": [
+    {
+      "page": 1,
+      "width": 612,
+      "height": 792,
+      "rotation": 0,
+      "coordinate_system": "pdf-cropbox-display-bottom-left-normalized/v1"
+    }
+  ],
+  "sections": [],
+  "blocks": [
+    {
+      "id": "b1",
+      "order": 1,
+      "page": 1,
+      "kind": "paragraph",
+      "text": "Yield was 93%.",
+      "line_count": 1,
+      "uncertain": false,
+      "extraction_method": "native-text",
+      "extraction_confidence": 1.0,
+      "anchor_id": "a1"
+    }
+  ],
+  "anchors": [
+    {
+      "id": "a1",
+      "block_id": "b1",
+      "page": 1,
+      "bbox": [
+        0.1,
+        0.1,
+        0.5,
+        0.2
+      ],
+      "anchored": true,
+      "text_evidence": "Yield was 93%.",
+      "span": {
+        "start": 0,
+        "end": 14
+      },
+      "coordinate_system": "pdf-cropbox-display-bottom-left-normalized/v1"
+    }
+  ],
+  "references": [],
+  "figures": [],
+  "tables": [],
+  "warnings": [],
+  "errors": [],
+  "quality": {
+    "page_coverage": {
+      "parsed": 1,
+      "total": 1,
+      "ratio": 1.0
+    },
+    "anchor_coverage": {
+      "anchored": 1,
+      "total": 1,
+      "ratio": 1.0
+    },
+    "text_characters": 14,
+    "section_count": 0,
+    "reference_count": 0,
+    "unresolved_reference_count": 0,
+    "figure_count": 0,
+    "figures_with_region_evidence": 0,
+    "table_count": 0,
+    "tables_with_cells": 0,
+    "mean_extraction_confidence": 1.0,
+    "stopped_early": false
+  }
+}

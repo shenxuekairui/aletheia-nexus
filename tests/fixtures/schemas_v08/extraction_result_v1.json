@@ -1,0 +1,140 @@
+{
+  "schema": "aletheia-nexus/extraction-result/v1",
+  "task": {
+    "schema": "aletheia-nexus/research-task/v1",
+    "id": "task_v08_sample",
+    "type": "extract",
+    "objective": "Extract catalyst yield from v0.8 fixture.",
+    "documents": [
+      {
+        "id": "doc1",
+        "artifact": "paper.parsed.json",
+        "pages": [
+          1
+        ]
+      }
+    ],
+    "fields": [
+      {
+        "id": "yield_pct",
+        "description": "Reported yield percentage",
+        "type": "string"
+      }
+    ],
+    "mode": "parsed",
+    "allow_remote": false,
+    "verify_original": false,
+    "rules": [],
+    "context_pages": 1,
+    "synthesize": false
+  },
+  "package": {
+    "schema": "aletheia-nexus/task-package/v1",
+    "documents": [
+      {
+        "id": "doc1",
+        "parsed_artifact_id": "an:parsed:v3:sha256:1184b8ec47bf3872407308264ef8bb3b1e836e8482cb4daf3b3aa56180626122",
+        "pages_requested": [
+          1
+        ],
+        "source": {
+          "doi": "10.1000/v08.sample",
+          "pdf_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "acquisition_sidecar_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "page_count": 1,
+          "acquisition_schema": "aletheia-nexus/acquisition-record/v1",
+          "artifact_id": "an:source:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "locators": {
+            "pdf": "paper.pdf",
+            "acquisition_sidecar": "paper.acquisition.json"
+          },
+          "document_role": "ARTICLE",
+          "identity_basis": "acquisition_verified",
+          "article_id": "doi:10.1000/v08.sample"
+        },
+        "corrections": [],
+        "blocks": [
+          {
+            "id": "b1",
+            "page": 1,
+            "text": "Yield was 93%.",
+            "evidence": {
+              "bbox": [
+                0.1,
+                0.1,
+                0.5,
+                0.2
+              ]
+            }
+          }
+        ]
+      }
+    ],
+    "images": []
+  },
+  "provider": {
+    "name": "mock",
+    "model": "mock-1"
+  },
+  "response": {
+    "records": [
+      {
+        "id": "record-1",
+        "subject": "Sample A",
+        "stage": "reaction",
+        "fields": {
+          "yield_pct": {
+            "status": "reported",
+            "value": "93%",
+            "raw_value": "93%",
+            "unit": "%",
+            "context": "Catalytic reaction yield.",
+            "nature": "reported",
+            "step_ids": [],
+            "citations": [
+              {
+                "source_id": "doc1",
+                "block_id": "b1",
+                "page": 1,
+                "quote": "Yield was 93%."
+              }
+            ]
+          }
+        },
+        "steps": []
+      }
+    ],
+    "claims": [],
+    "issues": [],
+    "requests": []
+  },
+  "comparison": false,
+  "history": [],
+  "validation": {
+    "record_states": {
+      "record-1": "source_located"
+    },
+    "citations": [
+      {
+        "source_id": "doc1",
+        "block_id": "b1",
+        "page": 1,
+        "quote": "Yield was 93%.",
+        "source_artifact_id": "an:source:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "parsed_artifact_id": "an:parsed:v3:sha256:1184b8ec47bf3872407308264ef8bb3b1e836e8482cb4daf3b3aa56180626122",
+        "pdf_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "bbox": [
+          0.1,
+          0.1,
+          0.5,
+          0.2
+        ],
+        "reading": "parsed",
+        "support": "not-verified"
+      }
+    ],
+    "scientific_support": "not-verified",
+    "absence_scope": "supplied_material_only"
+  },
+  "artifact_id": "an:extraction:sha256:f1d80db8a32fa82bb750c9da2342deec28ee16f8a6317c9aca1c3e46977c381e"
+}

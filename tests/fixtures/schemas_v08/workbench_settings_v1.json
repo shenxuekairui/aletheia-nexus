@@ -1,0 +1,7 @@
+{
+  "schema": "aletheia-nexus/workbench-settings/v1",
+  "defaults": {
+    "language": "zh"
+  },
+  "presets": {}
+}

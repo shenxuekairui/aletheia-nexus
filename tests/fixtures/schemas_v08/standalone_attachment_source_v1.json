@@ -1,0 +1,13 @@
+{
+  "schema": "aletheia-nexus/standalone-attachment-source/v1",
+  "id": "si_35c764efb241bedd630ab553",
+  "doi": "10.1000/v08.sample",
+  "title": "Supporting Information",
+  "role": "SUPPLEMENT",
+  "file_name": "supporting_info.pdf",
+  "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+  "source_url": "https://example.org/si.pdf",
+  "source_url_sha256": "1c897774041e13adb464ef66d286c9e87ef141e49365c029c4d9a5a46fa61809",
+  "association_status": "DOI_ONLY",
+  "acquired_at": "2026-09-28T00:00:00+00:00"
+}
