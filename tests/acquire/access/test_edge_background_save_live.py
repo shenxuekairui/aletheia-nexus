@@ -2,6 +2,7 @@
 
 import json
 import os
+from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
@@ -77,6 +78,13 @@ def test_edge_background_pdf_finishes_native_save_without_touching_other_pages(
 
     monkeypatch.setattr(core, "validate_browser_network_url", local_only)
     monkeypatch.setattr(browser_route, "validate_browser_network_url", local_only)
+    # This positive native-save scenario explicitly permits activating only
+    # the correlated owned PDF. Production callers retain the no-focus default.
+    monkeypatch.setattr(
+        browser_route,
+        "_trigger_pdf_viewer_save",
+        partial(viewer.trigger_pdf_viewer_save, allow_page_activation=True),
+    )
     config = BrowserAccessConfig(
         profile_root=tmp_path / "isolated",
         profile_name="edge-background",

@@ -2,6 +2,7 @@
 
 import json
 import os
+from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
@@ -15,6 +16,7 @@ from aletheia_nexus.acquire.access import (
     browser_route,
 )
 from aletheia_nexus.acquire.access import browser as browser_module
+from aletheia_nexus.acquire.access.browser_engine import viewer
 from aletheia_nexus.acquire.access.browser_engine.downloads import CdpDownloadCapture
 from aletheia_nexus.acquire.access.browser_engine.runtime import fixed_portable_browser
 from aletheia_nexus.acquire.access.models import BrowserFileAttempt
@@ -95,6 +97,14 @@ def test_main_inline_pdf_native_save_retains_unrelated_same_url_tab(
     monkeypatch.setattr(
         browser_route, "validate_browser_network_url", only_test_endpoint
     )
+    if channel == "msedge":
+        # Explicitly authorize owned-page activation for this positive Save
+        # scenario; the production no-focus default is covered independently.
+        monkeypatch.setattr(
+            browser_route,
+            "_trigger_pdf_viewer_save",
+            partial(viewer.trigger_pdf_viewer_save, allow_page_activation=True),
+        )
     # Force the exact reported failure: native document is rendered but SDK
     # response bytes are its shell, and ordinary credentialed HTTP cannot read.
     monkeypatch.setattr(
