@@ -70,7 +70,9 @@ def build_ui(context) -> None:
         )
 
     def spa_entry(
-        request: Request, task_id: str = "", artifact_id: str = ""  # noqa: ARG001
+        request: Request,
+        task_id: str = "",
+        artifact_id: str = "",  # noqa: ARG001
     ) -> None:
         if context.storage.busy or context.storage.restart_required:
             render_storage_lock_page(context)

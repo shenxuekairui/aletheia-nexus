@@ -117,7 +117,9 @@ def parameter_editor(values: dict, *, labels: dict | None = None, prefix: str = 
                 output[key] = element()
             elif kind == "lines":
                 output[key] = [
-                    line.strip() for line in (element.value or "").splitlines() if line.strip()
+                    line.strip()
+                    for line in (element.value or "").splitlines()
+                    if line.strip()
                 ]
             elif kind == "optional_boolean":
                 output[key] = {"default": None, "yes": True, "no": False}[element.value]

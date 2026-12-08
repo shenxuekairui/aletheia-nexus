@@ -30,7 +30,9 @@ def _launch_browser(pw):
             return pw.chromium.launch(**kwargs)
         except Exception:
             continue
-    raise RuntimeError("No headless Chromium/Edge/Chrome available for Playwright smoke test.")
+    raise RuntimeError(
+        "No headless Chromium/Edge/Chrome available for Playwright smoke test."
+    )
 
 
 def _write_pdf(path: Path, seed: int) -> None:
@@ -131,9 +133,11 @@ ui.run(host="127.0.0.1", port={port}, reload=False, show=False, storage_secret="
                     page.on("pageerror", lambda exc: errors.append(f"pageerror: {exc}"))
                     page.on(
                         "console",
-                        lambda msg: errors.append(f"console.{msg.type}: {msg.text}")
-                        if msg.type == "error"
-                        else None,
+                        lambda msg: (
+                            errors.append(f"console.{msg.type}: {msg.text}")
+                            if msg.type == "error"
+                            else None
+                        ),
                     )
 
                     page.goto(base + "/", wait_until="networkidle")
@@ -150,7 +154,9 @@ ui.run(host="127.0.0.1", port={port}, reload=False, show=False, storage_secret="
                         ("设置", "text=工作台设置与环境诊断"),
                         ("操作指南", "text=1. 本地零费用与安全边界"),
                     ):
-                        page.locator("aside.an-sidebar button.an-nav-item", has_text=nav_label).click()
+                        page.locator(
+                            "aside.an-sidebar button.an-nav-item", has_text=nav_label
+                        ).click()
                         page.wait_for_selector(marker, timeout=15000)
                         assert page.evaluate("window.__anSmokeSpa") == "alive", (
                             f"Navigation to {nav_label} caused a full page reload"

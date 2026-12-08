@@ -26,14 +26,23 @@ def render_search_page(app_ctx, query_params=None) -> None:
     saved = presenter.load_draft()
 
     handoff_raw = str(qp.get("ids") or "").strip()
-    handoff_ids = [s for s in handoff_raw.split(",") if s] if handoff_raw else list(
-        (app_ctx.drafts.load("search_handoff") or {}).get("data", {}).get("ids") or []
+    handoff_ids = (
+        [s for s in handoff_raw.split(",") if s]
+        if handoff_raw
+        else list(
+            (app_ctx.drafts.load("search_handoff") or {}).get("data", {}).get("ids")
+            or []
+        )
     )
-    init_scope = str(qp.get("scope") or saved.get("scope") or ("handoff" if handoff_ids else "all"))
+    init_scope = str(
+        qp.get("scope") or saved.get("scope") or ("handoff" if handoff_ids else "all")
+    )
 
     state: dict[str, Any] = {
         "query": str(qp.get("q") or saved.get("query") or ""),
-        "scope": init_scope if init_scope in {"handoff", "all", "basket", "collection"} else "all",
+        "scope": init_scope
+        if init_scope in {"handoff", "all", "basket", "collection"}
+        else "all",
         "collection": saved.get("collection") or None,
         "include_si": bool(saved.get("include_si", True)),
         "mode": str(saved.get("mode") or "and"),
@@ -98,7 +107,11 @@ def render_search_page(app_ctx, query_params=None) -> None:
                         "all": "全库范围",
                         "basket": "当前选材篮",
                         "collection": "按固定集合",
-                        **({"handoff": f"来自文献库交接 ({len(handoff_ids)} 篇)"} if handoff_ids else {}),
+                        **(
+                            {"handoff": f"来自文献库交接 ({len(handoff_ids)} 篇)"}
+                            if handoff_ids
+                            else {}
+                        ),
                     },
                     value=state["scope"],
                     label="检索范围",
@@ -120,7 +133,9 @@ def render_search_page(app_ctx, query_params=None) -> None:
                     on_click=action_guard(lambda: _run_search(q_input.value or "")),
                 ).props("color=primary dense").classes("shrink-0")
 
-            with ui.row().classes("w-full items-center gap-3 flex-wrap pt-1 border-t border-[var(--an-border-hairline)]"):
+            with ui.row().classes(
+                "w-full items-center gap-3 flex-wrap pt-1 border-t border-[var(--an-border-hairline)]"
+            ):
                 ui.select(
                     {"and": "AND 全词", "or": "OR 任一"},
                     value=state["mode"],
@@ -155,20 +170,26 @@ def render_search_page(app_ctx, query_params=None) -> None:
         # Split content: left evidence stream sheet | right sticky pure reading desk
         with ui.element("div").classes("an-search-studio w-full"):
             hits_col = ui.column().classes("an-evidence-stream w-full gap-1.5")
-            reader_col = ui.column().classes("w-full gap-2 sticky top-[74px] max-lg:static")
+            reader_col = ui.column().classes(
+                "w-full gap-2 sticky top-[74px] max-lg:static"
+            )
 
     def render_reader():
         reader_col.clear()
         with reader_col:
             hit = state["active_hit"]
             if hit is None:
-                with ui.element("div").classes("an-reading-sheet w-full items-center text-center py-10"):
+                with ui.element("div").classes(
+                    "an-reading-sheet w-full items-center text-center py-10"
+                ):
                     ui.label("原文上下文阅读纸页").classes("font-semibold text-base")
                     ui.label(
                         "在左侧执行检索并点击任意命中条目，此处直接展开物理页高清图像、前后多段上下文与完整 PDF。"
                     ).classes("an-muted text-xs mt-1")
                 return
-            with ui.element("div").classes("an-reading-sheet w-full flex flex-col gap-2"):
+            with ui.element("div").classes(
+                "an-reading-sheet w-full flex flex-col gap-2"
+            ):
                 embedded = ui.column().classes("w-full gap-2")
                 render_source_reader(
                     ctx,
@@ -190,27 +211,41 @@ def render_search_page(app_ctx, query_params=None) -> None:
                 )
                 return
             hits = report.get("hits") or []
-            with ui.row().classes("w-full items-center justify-between gap-2 pb-1.5 border-b border-[var(--an-border-hairline)]"):
+            with ui.row().classes(
+                "w-full items-center justify-between gap-2 pb-1.5 border-b border-[var(--an-border-hairline)]"
+            ):
                 ui.label(
                     f"命中 {report.get('returned_hits', len(hits))} 段证据 · 覆盖 {report.get('paper_count', 0)} 篇"
                 ).classes("text-xs font-semibold an-tabular")
                 if report.get("interpretation"):
-                    ui.label("?").classes("an-help-dot").tooltip(str(report.get("interpretation")))
+                    ui.label("?").classes("an-help-dot").tooltip(
+                        str(report.get("interpretation"))
+                    )
 
             if not hits:
                 with ui.column().classes("w-full py-5 gap-1"):
                     ui.label("未命中匹配段落。").classes("font-semibold text-sm")
-                    ui.label("可尝试切换 OR 逻辑、取消精确短语，或在文献库运行“本地解析”。").classes(
-                        "an-muted text-xs"
-                    )
+                    ui.label(
+                        "可尝试切换 OR 逻辑、取消精确短语，或在文献库运行“本地解析”。"
+                    ).classes("an-muted text-xs")
                 return
 
             if state["grouped_view"]:
                 for grp in report.get("paper_groups") or []:
-                    with ui.column().classes("w-full py-2 gap-1.5 border-b border-[var(--an-border-hairline)]"):
-                        with ui.row().classes("w-full items-center justify-between gap-2"):
-                            ui.label(grp["title"]).classes("font-semibold text-[13px] truncate grow an-serif")
-                            status_chip("parse", "PARSED", custom_label=f"{len(grp['hits'])} 处命中")
+                    with ui.column().classes(
+                        "w-full py-2 gap-1.5 border-b border-[var(--an-border-hairline)]"
+                    ):
+                        with ui.row().classes(
+                            "w-full items-center justify-between gap-2"
+                        ):
+                            ui.label(grp["title"]).classes(
+                                "font-semibold text-[13px] truncate grow an-serif"
+                            )
+                            status_chip(
+                                "parse",
+                                "PARSED",
+                                custom_label=f"{len(grp['hits'])} 处命中",
+                            )
                         for h in grp["hits"][:5]:
                             _render_hit_button(h)
             else:
@@ -222,11 +257,23 @@ def render_search_page(app_ctx, query_params=None) -> None:
         is_active = state["active_hit"] is h
         role_label = "SI" if h.get("role") == "SUPPLEMENT" else "正文"
         cls = "an-evidence-card w-full" + (" is-active" if is_active else "")
-        with ui.element("div").classes(cls).on(
-            "click",
-            action_guard(lambda hit=h: (state.update(active_hit=hit), render_hits(), render_reader())),
+        with (
+            ui.element("div")
+            .classes(cls)
+            .on(
+                "click",
+                action_guard(
+                    lambda hit=h: (
+                        state.update(active_hit=hit),
+                        render_hits(),
+                        render_reader(),
+                    )
+                ),
+            )
         ):
-            with ui.row().classes("w-full items-start justify-between gap-2 flex-nowrap"):
+            with ui.row().classes(
+                "w-full items-start justify-between gap-2 flex-nowrap"
+            ):
                 ui.label(hit_display_title(h)).classes(
                     "font-semibold text-[13px] line-clamp-2 grow an-serif leading-snug"
                 )
@@ -236,7 +283,9 @@ def render_search_page(app_ctx, query_params=None) -> None:
             if h.get("doi"):
                 ui.label(str(h["doi"])).classes("an-mono text-[11px] an-muted")
             if snippet:
-                ui.label(snippet[:180]).classes("text-xs an-muted line-clamp-2 leading-relaxed")
+                ui.label(snippet[:180]).classes(
+                    "text-xs an-muted line-clamp-2 leading-relaxed"
+                )
 
     async def _run_search(query_val: str):
         if state["searching"]:
@@ -302,7 +351,9 @@ def render_search_page(app_ctx, query_params=None) -> None:
             rows,
             lambda resolved: (
                 app_ctx.basket.set_ids(resolved, mode="add"),
-                ui.notify(f"已将 {len(resolved)} 篇命中论文加入选材篮", type="positive"),
+                ui.notify(
+                    f"已将 {len(resolved)} 篇命中论文加入选材篮", type="positive"
+                ),
             ),
             action_label="确认来源并加入选材篮",
         )
@@ -325,7 +376,10 @@ def render_search_page(app_ctx, query_params=None) -> None:
     def _export_pack():
         hits = (state["report"] or {}).get("hits") or []
         exported = presenter.export_hits_pack(hits, context_pages=1)
-        with ui.dialog() as dlg, ui.card().classes("an-modal-card w-[640px] max-w-[95vw] p-5 gap-3"):
+        with (
+            ui.dialog() as dlg,
+            ui.card().classes("an-modal-card w-[640px] max-w-[95vw] p-5 gap-3"),
+        ):
             ui.label("已生成本地检索证据包").classes("text-lg font-bold")
             for k in ("markdown", "json"):
                 if exported.get(k):

@@ -81,7 +81,9 @@ class RenamePresenter:
         current_signature: str,
     ) -> dict[str, Any]:
         if preview_bundle.get("signature") != current_signature:
-            raise ValueError("重命名条件或覆盖表在预览后已更改，请重新点击“生成路径预览”。")
+            raise ValueError(
+                "重命名条件或覆盖表在预览后已更改，请重新点击“生成路径预览”。"
+            )
         preview = preview_bundle["preview"]
         if preview.get("conflicts"):
             raise ValueError("预览存在目标路径冲突，请调整模板或单篇覆盖名后再执行。")
@@ -90,5 +92,8 @@ class RenamePresenter:
             f"整理并改名（{len(preview.get('rows') or [])} 篇）",
             [{"id": r.get("id")} for r in preview.get("rows") or []],
             lambda _job_ctx: self.ctx.library.execute_rename(preview),
-            parameters={"root": preview.get("root"), "count": len(preview.get("rows") or [])},
+            parameters={
+                "root": preview.get("root"),
+                "count": len(preview.get("rows") or []),
+            },
         )

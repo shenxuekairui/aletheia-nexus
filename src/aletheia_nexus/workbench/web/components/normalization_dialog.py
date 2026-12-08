@@ -26,7 +26,10 @@ def open_normalization_dialog(
     initial_fp = text_fingerprint(raw_text)
     large_input = is_large_normalization_input(raw_text)
 
-    with ui.dialog() as dialog, ui.card().classes("an-modal-card w-[820px] max-w-[96vw] p-5 gap-3"):
+    with (
+        ui.dialog() as dialog,
+        ui.card().classes("an-modal-card w-[820px] max-w-[96vw] p-5 gap-3"),
+    ):
         ui.label("AI 智能整理文献清单（可选外部模型）").classes("text-lg font-bold")
         ui.label(
             "仅整理输入文本中的文献线索；不会访问文库 PDF，也不会自动发起下载。"
@@ -140,7 +143,9 @@ def open_normalization_dialog(
             dialog.close()
             on_adopt(state["result_text"])
 
-        with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap pt-2"):
+        with ui.row().classes(
+            "w-full items-center justify-between gap-2 flex-wrap pt-2"
+        ):
             with ui.row().classes("gap-2"):
                 ui.button(
                     "查看上次整理（不调用模型）",
@@ -164,20 +169,26 @@ def open_normalization_dialog(
         norm_api = getattr(app_ctx.raw_context, "normalization_api", None)
         token = getattr(norm_api, "token", None)
         if token:
-            ui.label(
-                f"本机自动化接口令牌（X-AN-Preview-Token）：{token}"
-            ).classes("text-[11px] an-muted break-all")
+            ui.label(f"本机自动化接口令牌（X-AN-Preview-Token）：{token}").classes(
+                "text-[11px] an-muted break-all"
+            )
 
         unsub = app_ctx.hub.subscribe_page(
             "normalization_modal",
-            lambda snap: render_status(
-                next(
-                    (j for j in snap.get("jobs", []) if j.get("id") == state["job_id"]),
-                    None,
+            lambda snap: (
+                render_status(
+                    next(
+                        (
+                            j
+                            for j in snap.get("jobs", [])
+                            if j.get("id") == state["job_id"]
+                        ),
+                        None,
+                    )
                 )
-            )
-            if state["job_id"] and not dialog.is_deleted
-            else None,
+                if state["job_id"] and not dialog.is_deleted
+                else None
+            ),
         )
         dialog.on("hide", lambda: unsub())
 

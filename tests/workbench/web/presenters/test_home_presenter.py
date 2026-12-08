@@ -74,13 +74,28 @@ def test_home_presenter_empty_and_populated_metrics():
         },
     ]
     jobs = [
-        {"id": "j1", "kind": "acquire", "label": "批量获取", "status": "INTERACTION_REQUIRED"},
+        {
+            "id": "j1",
+            "kind": "acquire",
+            "label": "批量获取",
+            "status": "INTERACTION_REQUIRED",
+        },
         {"id": "j2", "kind": "parse", "label": "全文解析", "status": "COMPLETED"},
     ]
     results = [
-        {"id": "r1", "label": "高温对比", "comparison": True, "paper_count": 2, "records": 5, "claims": 3, "revisions": 2}
+        {
+            "id": "r1",
+            "label": "高温对比",
+            "comparison": True,
+            "paper_count": 2,
+            "records": 5,
+            "claims": 3,
+            "revisions": 2,
+        }
     ]
-    snap = HomePresenter(_fake_ctx(items, jobs=jobs, results=results, selection=["d1"])).snapshot()
+    snap = HomePresenter(
+        _fake_ctx(items, jobs=jobs, results=results, selection=["d1"])
+    ).snapshot()
     assert snap["is_empty"] is False
     assert snap["stats"]["papers"] == 2
     assert snap["stats"]["sources"] == 3

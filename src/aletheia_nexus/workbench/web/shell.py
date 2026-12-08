@@ -88,9 +88,11 @@ class AppShell:
         )
         self.command_palette.mount()
 
-        with ui.right_drawer(value=False, fixed=True, elevated=True).props(
-            "bordered overlay behavior=mobile width=360"
-        ).classes("an-basket-drawer") as drawer:
+        with (
+            ui.right_drawer(value=False, fixed=True, elevated=True)
+            .props("bordered overlay behavior=mobile width=360")
+            .classes("an-basket-drawer") as drawer
+        ):
             self.basket_drawer = drawer
             self._build_basket_drawer_header()
             self.basket_body = ui.column().classes("w-full gap-3 p-4")
@@ -144,7 +146,9 @@ class AppShell:
                 with ui.column().classes("gap-0 an-hide-collapsed min-w-0"):
                     ui.label(BRAND_SHORT).classes("an-brand-zh")
                     ui.label(BRAND_EN).classes("an-brand-en")
-                    ui.label(BRAND_SUBTITLE).classes("text-[10px] an-brand-en opacity-85")
+                    ui.label(BRAND_SUBTITLE).classes(
+                        "text-[10px] an-brand-en opacity-85"
+                    )
 
             for group in NAV_GROUPS:
                 if group.get("group"):
@@ -182,9 +186,9 @@ class AppShell:
             ).props("flat round dense").tooltip("折叠或展开导航栏")
 
             with ui.row().classes("items-baseline gap-1.5 min-w-0"):
-                self.breadcrumb_label = ui.label(route_title(self.current_route)).classes(
-                    "an-breadcrumb shrink-0"
-                )
+                self.breadcrumb_label = ui.label(
+                    route_title(self.current_route)
+                ).classes("an-breadcrumb shrink-0")
                 self.breadcrumb_sub_label = ui.label(
                     "/ " + _ROUTE_SUBTITLES.get(self.current_route, "")
                 ).classes("an-breadcrumb-sub truncate max-sm:hidden")
@@ -194,7 +198,12 @@ class AppShell:
                 ui.element("button")
                 .props("type=button")
                 .classes("an-cmd-trigger")
-                .on("click", lambda: self.command_palette.open() if self.command_palette else None)
+                .on(
+                    "click",
+                    lambda: (
+                        self.command_palette.open() if self.command_palette else None
+                    ),
+                )
             ):
                 ui.icon("search", size="15px").props("aria-hidden=true")
                 ui.label("搜索论文、DOI 或命令…").classes("truncate")
@@ -326,19 +335,31 @@ class AppShell:
                 return
 
             title_mode = str(
-                self.app_ctx.lease.settings.get("title_mode", "bilingual") or "bilingual"
+                self.app_ctx.lease.settings.get("title_mode", "bilingual")
+                or "bilingual"
             )
-            with ui.column().classes("w-full gap-0 max-h-[52vh] overflow-y-auto pr-1 an-scroll-soft border-t border-[var(--an-border-hairline)]"):
+            with ui.column().classes(
+                "w-full gap-0 max-h-[52vh] overflow-y-auto pr-1 an-scroll-soft border-t border-[var(--an-border-hairline)]"
+            ):
                 from .presenters.library_presenter import view_title
 
                 for group in summary["groups"]:
-                    group_ids = [str(group["id"]), *(str(s) for s in group.get("sibling_ids") or [])]
+                    group_ids = [
+                        str(group["id"]),
+                        *(str(s) for s in group.get("sibling_ids") or []),
+                    ]
                     display_title = view_title(
                         group, {"title_mode": title_mode}, default_mode=title_mode
                     ).replace("\n", " · ")
-                    with ui.column().classes("w-full py-2.5 gap-1 border-b border-[var(--an-border-hairline)]"):
-                        with ui.row().classes("w-full items-start justify-between gap-2 flex-nowrap"):
-                            ui.label(display_title or group.get("id") or "未命名文献").classes(
+                    with ui.column().classes(
+                        "w-full py-2.5 gap-1 border-b border-[var(--an-border-hairline)]"
+                    ):
+                        with ui.row().classes(
+                            "w-full items-start justify-between gap-2 flex-nowrap"
+                        ):
+                            ui.label(
+                                display_title or group.get("id") or "未命名文献"
+                            ).classes(
                                 "text-xs font-semibold leading-snug grow min-w-0 line-clamp-2 an-serif"
                             ).tooltip(display_title)
                             ui.button(

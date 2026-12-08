@@ -23,7 +23,9 @@ def render_browser_diagnostic_cards(
     with ui.column().classes("w-full gap-2"):
         for card in cards:
             with ui.card().classes("an-card w-full p-4 gap-2"):
-                with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap"):
+                with ui.row().classes(
+                    "w-full items-center justify-between gap-2 flex-wrap"
+                ):
                     with ui.row().classes("items-center gap-2"):
                         ui.icon("web_asset_off", color="warning", size="20px")
                         ui.label(card["heading"]).classes("font-bold text-sm")

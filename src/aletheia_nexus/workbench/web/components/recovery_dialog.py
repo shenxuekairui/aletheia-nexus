@@ -30,9 +30,14 @@ def open_recovery_dialog(
 
     preview = presenter.retry_preview(job_id)
     rows = preview["rows"]
-    selected: set[str] = {r["id"] for r in rows if r.get("selected") and r.get("can_retry")}
+    selected: set[str] = {
+        r["id"] for r in rows if r.get("selected") and r.get("can_retry")
+    }
 
-    with ui.dialog() as dialog, ui.card().classes("an-modal-card w-[820px] max-w-[96vw] p-5 gap-3"):
+    with (
+        ui.dialog() as dialog,
+        ui.card().classes("an-modal-card w-[820px] max-w-[96vw] p-5 gap-3"),
+    ):
         ui.label("部分失败重试 / 仅补取 SI 预览").classes("text-lg font-bold")
         ui.label(
             "已按当前磁盘字节重新核验：已完整论文自动排除；仅缺 SI 条目将复用正文并保留原物理文件名；本次重试已强制清除自动翻译付费授权。"
@@ -103,7 +108,9 @@ def open_recovery_dialog(
                 workflow=workflow,
             )
             dialog.close()
-            ui.notify(f"已提交恢复任务：{job.get('label', job.get('id'))}", type="positive")
+            ui.notify(
+                f"已提交恢复任务：{job.get('label', job.get('id'))}", type="positive"
+            )
             if on_submitted is not None:
                 on_submitted(job)
 
@@ -131,7 +138,10 @@ def open_refresh_dialog(
     label = str(job.get("label") or jid)
     req_count = len((job.get("parameters") or {}).get("requests") or [])
 
-    with ui.dialog() as dialog, ui.card().classes("an-modal-card w-[540px] max-w-[94vw] p-5 gap-3"):
+    with (
+        ui.dialog() as dialog,
+        ui.card().classes("an-modal-card w-[540px] max-w-[94vw] p-5 gap-3"),
+    ):
         ui.label("强制重新获取（忽略已验证正文缓存）").classes("text-lg font-bold")
         ui.label(
             f"将基于任务「{label}」的 {req_count} 篇请求列表发起新任务（refresh=True）："
@@ -141,7 +151,10 @@ def open_refresh_dialog(
         def submit():
             new_job = presenter.submit_refresh_acquisition(jid)
             dialog.close()
-            ui.notify(f"已提交重新获取任务：{new_job.get('label', new_job.get('id'))}", type="positive")
+            ui.notify(
+                f"已提交重新获取任务：{new_job.get('label', new_job.get('id'))}",
+                type="positive",
+            )
             if on_submitted is not None:
                 on_submitted(new_job)
 

@@ -26,9 +26,7 @@ def render_home_page(app_ctx) -> None:
     snap = presenter.snapshot()
     stats = snap["stats"]
     parsed_pct = (
-        round((stats["parsed"] / stats["papers"]) * 100)
-        if stats["papers"] > 0
-        else 0
+        round((stats["parsed"] / stats["papers"]) * 100) if stats["papers"] > 0 else 0
     )
 
     def go_acquire_with_example():
@@ -93,16 +91,16 @@ def render_home_page(app_ctx) -> None:
             ui.html(
                 '<svg width="164" height="72" viewBox="0 0 164 72" fill="none" role="img" '
                 'aria-label="溯光科研溯源坐标图形：从原始获取经过整理检索汇入可追溯核对">'
-                '<defs>'
+                "<defs>"
                 '<linearGradient id="anBeamA" x1="28" y1="36" x2="156" y2="14" gradientUnits="userSpaceOnUse">'
                 '<stop offset="0" stop-color="#16529E" stop-opacity="0.72"/>'
                 '<stop offset="1" stop-color="#0B7E8C" stop-opacity="0.18"/>'
-                '</linearGradient>'
+                "</linearGradient>"
                 '<linearGradient id="anBeamB" x1="28" y1="36" x2="156" y2="58" gradientUnits="userSpaceOnUse">'
                 '<stop offset="0" stop-color="#5B43A6" stop-opacity="0.58"/>'
                 '<stop offset="1" stop-color="#B85614" stop-opacity="0.20"/>'
-                '</linearGradient>'
-                '</defs>'
+                "</linearGradient>"
+                "</defs>"
                 '<circle cx="32" cy="36" r="24" stroke="#16529E" stroke-opacity="0.12" stroke-width="1"/>'
                 '<circle cx="32" cy="36" r="15" stroke="#0B7E8C" stroke-opacity="0.22" stroke-width="1" stroke-dasharray="2.5 2.5"/>'
                 '<line x1="32" y1="6" x2="32" y2="66" stroke="#16529E" stroke-opacity="0.18" stroke-width="1"/>'
@@ -130,14 +128,16 @@ def render_home_page(app_ctx) -> None:
                         .classes("an-hero-stage-btn")
                         .on("click", lambda r=route: ui.navigate.to(r))
                     ):
-                        ui.element("span").classes("w-1.5 h-1.5 rounded-full shrink-0").style(
-                            f"background:{color}"
-                        )
+                        ui.element("span").classes(
+                            "w-1.5 h-1.5 rounded-full shrink-0"
+                        ).style(f"background:{color}")
                         ui.label(text_lbl)
 
     if snap["is_empty"]:
         with ui.element("div").classes("an-clerestory-hero w-full"):
-            with ui.row().classes("w-full items-center justify-between gap-5 flex-nowrap"):
+            with ui.row().classes(
+                "w-full items-center justify-between gap-5 flex-nowrap"
+            ):
                 with ui.column().classes("gap-1.5 min-w-0 flex-1"):
                     ui.label("本地科研工作台 · 127.0.0.1 静默运行").classes(
                         "text-xs font-semibold text-[var(--an-accent-teal)]"
@@ -147,7 +147,9 @@ def render_home_page(app_ctx) -> None:
                     )
                     ui.label(
                         "从论文获取、分类整理、全文检索到分屏核对均在本地运行；不强制联网，不预设消耗外部费用。"
-                    ).classes("text-[13.5px] text-[var(--an-text-secondary)] max-w-2xl leading-relaxed")
+                    ).classes(
+                        "text-[13.5px] text-[var(--an-text-secondary)] max-w-2xl leading-relaxed"
+                    )
                 _render_provenance_optics(is_empty=True)
 
             with ui.row().classes("w-full items-center gap-2.5 flex-wrap"):
@@ -172,12 +174,14 @@ def render_home_page(app_ctx) -> None:
         ui.label(HOME_COPY["empty_banner"]).classes("an-info-banner w-full")
 
         with ui.card().classes("an-card w-full p-5 flex flex-col gap-3"):
-            with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap"):
+            with ui.row().classes(
+                "w-full items-center justify-between gap-2 flex-wrap"
+            ):
                 ui.label("五步构建本地科研文献库").classes("an-section-title")
                 with ui.row().classes("items-center gap-2"):
-                    ui.label("本地导入、分类与检索零模型费用，外发均需逐次授权").classes(
-                        "an-count-pill"
-                    )
+                    ui.label(
+                        "本地导入、分类与检索零模型费用，外发均需逐次授权"
+                    ).classes("an-count-pill")
                     if stats["active_jobs"] > 0:
                         ui.button(
                             f"查看进行中的 {stats['active_jobs']} 个任务",
@@ -196,14 +200,18 @@ def render_home_page(app_ctx) -> None:
                             step["action"],
                             icon="arrow_forward",
                             on_click=lambda r=step["route"]: ui.navigate.to(r),
-                        ).props("flat dense align=left").classes("an-btn-brand-link self-start")
+                        ).props("flat dense align=left").classes(
+                            "an-btn-brand-link self-start"
+                        )
         return
 
     # Populated Clerestory Workspace
     with ui.column().classes("w-full gap-3.5"):
         # Band 1: Clerestory Hero + Integrated Provenance Compass + Embedded Command Line
         with ui.element("div").classes("an-clerestory-hero w-full"):
-            with ui.row().classes("w-full items-center justify-between gap-5 flex-nowrap"):
+            with ui.row().classes(
+                "w-full items-center justify-between gap-5 flex-nowrap"
+            ):
                 with ui.column().classes("gap-1 min-w-0 flex-1"):
                     with ui.row().classes("items-center gap-2"):
                         ui.label("个人科研工作台 · 本地持续运行").classes(
@@ -218,12 +226,16 @@ def render_home_page(app_ctx) -> None:
                     ui.label(
                         f"文库已收录 {stats['papers']} 篇文献与 {stats['supplements']} 份补充材料，"
                         f"本地已解析覆盖 {parsed_pct}%。"
-                    ).classes("text-[13px] text-[var(--an-text-secondary)] leading-relaxed")
+                    ).classes(
+                        "text-[13px] text-[var(--an-text-secondary)] leading-relaxed"
+                    )
                 _render_provenance_optics(is_empty=False)
 
             with ui.row().classes("w-full items-center gap-2.5 flex-wrap"):
                 with ui.element("div").classes("grow min-w-[280px]"):
-                    _render_command_bar("粘贴 DOI 快速获取，或输入题名、关键词检索全库…")
+                    _render_command_bar(
+                        "粘贴 DOI 快速获取，或输入题名、关键词检索全库…"
+                    )
                 ui.button(
                     "刷新",
                     icon="refresh",
@@ -298,7 +310,9 @@ def render_home_page(app_ctx) -> None:
                             on_click=lambda: ui.navigate.to("/library"),
                         ).props("flat dense").classes("an-btn-brand-link")
                     if not snap["recent_papers"]:
-                        ui.label(HOME_COPY["empty_recent_papers"]).classes("an-muted text-sm py-3")
+                        ui.label(HOME_COPY["empty_recent_papers"]).classes(
+                            "an-muted text-sm py-3"
+                        )
                     else:
                         for paper in snap["recent_papers"]:
                             with (
@@ -313,7 +327,9 @@ def render_home_page(app_ctx) -> None:
                                     ),
                                 )
                             ):
-                                with ui.column().classes("gap-0.5 min-w-0 flex-1 overflow-hidden"):
+                                with ui.column().classes(
+                                    "gap-0.5 min-w-0 flex-1 overflow-hidden"
+                                ):
                                     ui.label(paper["title"]).classes(
                                         "text-[14px] font-semibold line-clamp-2 leading-snug w-full"
                                     ).tooltip(paper["title"])
@@ -325,8 +341,12 @@ def render_home_page(app_ctx) -> None:
                                         icon="playlist_add",
                                         on_click=action_guard(
                                             lambda pid=paper["id"]: (
-                                                app_ctx.basket.set_ids([pid], mode="add"),
-                                                ui.notify("已加入选材篮", type="positive"),
+                                                app_ctx.basket.set_ids(
+                                                    [pid], mode="add"
+                                                ),
+                                                ui.notify(
+                                                    "已加入选材篮", type="positive"
+                                                ),
                                             )
                                         ),
                                     ).props("flat round dense size=xs").on(
@@ -373,10 +393,14 @@ def render_home_page(app_ctx) -> None:
                                 )
                                 .on(
                                     "click",
-                                    lambda r=item["id"]: ui.navigate.to(f"/results/{r}"),
+                                    lambda r=item["id"]: ui.navigate.to(
+                                        f"/results/{r}"
+                                    ),
                                 )
                             ):
-                                with ui.column().classes("gap-0.5 min-w-0 flex-1 overflow-hidden"):
+                                with ui.column().classes(
+                                    "gap-0.5 min-w-0 flex-1 overflow-hidden"
+                                ):
                                     ui.label(item["title"]).classes(
                                         "text-[14px] font-semibold line-clamp-2 leading-snug w-full"
                                     )
@@ -386,7 +410,9 @@ def render_home_page(app_ctx) -> None:
                                 ui.button(
                                     "分屏核对",
                                     icon="open_in_new",
-                                    on_click=lambda r=item["id"]: ui.navigate.to(f"/results/{r}"),
+                                    on_click=lambda r=item["id"]: ui.navigate.to(
+                                        f"/results/{r}"
+                                    ),
                                 ).props("outline dense").classes("shrink-0")
 
             with ui.column().classes("w-full min-w-0 gap-3.5"):
@@ -424,7 +450,9 @@ def render_home_page(app_ctx) -> None:
                                     "hover:bg-[var(--an-bg-subtle)] rounded-lg px-2 -mx-2 transition-colors"
                                 )
                                 if idx > 0:
-                                    row_cls += " border-t border-[var(--an-border-hairline)]"
+                                    row_cls += (
+                                        " border-t border-[var(--an-border-hairline)]"
+                                    )
                                 with (
                                     ui.element("div")
                                     .classes(row_cls)
@@ -446,7 +474,9 @@ def render_home_page(app_ctx) -> None:
                                                 task["status_spec"].dimension,
                                                 task["status_spec"].code,
                                             )
-                                    ui.label(task["stage_text"]).classes("an-muted text-xs")
+                                    ui.label(task["stage_text"]).classes(
+                                        "an-muted text-xs"
+                                    )
                                     (
                                         render_stage_progress(
                                             {
@@ -473,8 +503,16 @@ def render_home_page(app_ctx) -> None:
                         "an-section-title pb-2 border-b border-[var(--an-border-hairline)]"
                     )
                     for label, route, desc in (
-                        ("科研检索与原文直读", "/search", "本地零费用关键词索引与高清页对照"),
-                        ("AI 研究方案编排", "/research", "从选材篮锁定材料范围与提取策略"),
+                        (
+                            "科研检索与原文直读",
+                            "/search",
+                            "本地零费用关键词索引与高清页对照",
+                        ),
+                        (
+                            "AI 研究方案编排",
+                            "/research",
+                            "从选材篮锁定材料范围与提取策略",
+                        ),
                         ("操作指南手册", "/guide", "安全边界、SI 目录规则与事务回滚"),
                     ):
                         with (
@@ -486,5 +524,9 @@ def render_home_page(app_ctx) -> None:
                         ):
                             with ui.column().classes("gap-0 min-w-0"):
                                 ui.label(label).classes("text-[13px] font-semibold")
-                                ui.label(desc).classes("text-[11.5px] an-muted truncate")
-                            ui.icon("arrow_forward", size="14px").classes("an-muted shrink-0")
+                                ui.label(desc).classes(
+                                    "text-[11.5px] an-muted truncate"
+                                )
+                            ui.icon("arrow_forward", size="14px").classes(
+                                "an-muted shrink-0"
+                            )

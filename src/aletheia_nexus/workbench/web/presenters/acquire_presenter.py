@@ -43,10 +43,15 @@ def text_fingerprint(text: str) -> str:
 
 def is_large_normalization_input(text: str) -> bool:
     raw = text or ""
-    return len(raw.encode("utf-8")) > LARGE_TEXT_BYTES or len(raw.splitlines()) > LARGE_TEXT_LINES
+    return (
+        len(raw.encode("utf-8")) > LARGE_TEXT_BYTES
+        or len(raw.splitlines()) > LARGE_TEXT_LINES
+    )
 
 
-def decorate_preview_rows(library, rows: list[dict[str, Any]], *, default_folder: str = "") -> list[dict[str, Any]]:
+def decorate_preview_rows(
+    library, rows: list[dict[str, Any]], *, default_folder: str = ""
+) -> list[dict[str, Any]]:
     """Attach safe metadata-only directory readiness labels without reading any PDF bytes."""
     folder_report = scan_library_folders(library)
     existing_folders = {item["relative"] for item in folder_report.get("items") or []}
@@ -61,8 +66,10 @@ def decorate_preview_rows(library, rows: list[dict[str, Any]], *, default_folder
             if mode == "custom"
             else (default_folder or "")
         )
-        folder_state = "已有目录（根目录）" if not eff_folder else (
-            "已有目录" if eff_folder in existing_folders else "下载时新建"
+        folder_state = (
+            "已有目录（根目录）"
+            if not eff_folder
+            else ("已有目录" if eff_folder in existing_folders else "下载时新建")
         )
         if eff_folder:
             try:
@@ -71,11 +78,17 @@ def decorate_preview_rows(library, rows: list[dict[str, Any]], *, default_folder
                 folder_state = "目录设置无效"
         doi = str(item.get("doi") or "").strip()
         title = str(item.get("title") or "").strip()
-        needs_doi = bool(not doi and title and item.get("resolve_status") not in {"RESOLVED", "CNKI_TITLE"})
+        needs_doi = bool(
+            not doi
+            and title
+            and item.get("resolve_status") not in {"RESOLVED", "CNKI_TITLE"}
+        )
         item["effective_folder"] = eff_folder
         item["folder_status"] = folder_state
         item["needs_title_resolution"] = needs_doi
-        item["display_title"] = scientific_filename_text(title or doi or item.get("id") or "")
+        item["display_title"] = scientific_filename_text(
+            title or doi or item.get("id") or ""
+        )
         decorated.append(item)
     return decorated
 
@@ -96,15 +109,27 @@ class AcquirePresenter:
     def default_workflow(self) -> dict[str, Any]:
         trans_defaults = self.ctx.settings.get("translation") or {}
         saved = self.ctx.settings.get("workflow") or {}
-        wf = acquisition_workflow_preferences(saved, translation_defaults=trans_defaults)
+        wf = acquisition_workflow_preferences(
+            saved, translation_defaults=trans_defaults
+        )
         if isinstance(wf.get("title_translation"), dict):
             wf["title_translation"]["consent"] = False
         return wf
 
-    def build_preview(self, text: str, *, fmt: str | None = None, default_folder: str = "") -> dict[str, Any]:
+    def build_preview(
+        self, text: str, *, fmt: str | None = None, default_folder: str = ""
+    ) -> dict[str, Any]:
         raw = text or ""
         if not raw.strip():
-            return {"items": [], "errors": [], "warnings": [], "conflicts": [], "ready": False, "rows": [], "request_map": {}}
+            return {
+                "items": [],
+                "errors": [],
+                "warnings": [],
+                "conflicts": [],
+                "ready": False,
+                "rows": [],
+                "request_map": {},
+            }
         report = self.ctx.acquisition.preview_inputs(raw, format=fmt)
         rows = []
         req_map = {}
@@ -133,7 +158,9 @@ class AcquirePresenter:
             }
             rows.append(row)
             req_map[item["id"]] = deepcopy(req)
-        decorated = decorate_preview_rows(self.ctx.library, rows, default_folder=default_folder)
+        decorated = decorate_preview_rows(
+            self.ctx.library, rows, default_folder=default_folder
+        )
         return {**report, "rows": decorated, "request_map": req_map}
 
     def resolve_title_candidates(self, row: dict[str, Any]) -> dict[str, Any]:
@@ -172,7 +199,9 @@ class AcquirePresenter:
             default_folder=default_folder or None,
             default_tags=default_tags,
         )
-        return decorate_preview_rows(self.ctx.library, updated, default_folder=default_folder)
+        return decorate_preview_rows(
+            self.ctx.library, updated, default_folder=default_folder
+        )
 
     def submit_paper_acquisition(
         self,
@@ -192,11 +221,21 @@ class AcquirePresenter:
         if preview_dirty:
             raise ValueError("输入文本已更改，请先点击“解析预览”后再启动获取。")
         unresolved = [
-            r for r in rows if r.get("enabled") and not str(r.get("doi") or "").strip() and r.get("resolve_status") not in {"RESOLVED", "CNKI_TITLE"}
+            r
+            for r in rows
+            if r.get("enabled")
+            and not str(r.get("doi") or "").strip()
+            and r.get("resolve_status") not in {"RESOLVED", "CNKI_TITLE"}
         ]
         if unresolved:
-            raise ValueError("仍有未解析 DOI 的无号标题行，请先选中对应行核对标题候选或取消勾选。")
-        tags_list = split_tags(default_tags) if isinstance(default_tags, str) else list(default_tags)
+            raise ValueError(
+                "仍有未解析 DOI 的无号标题行，请先选中对应行核对标题候选或取消勾选。"
+            )
+        tags_list = (
+            split_tags(default_tags)
+            if isinstance(default_tags, str)
+            else list(default_tags)
+        )
         requests = build_requests(
             rows,
             request_map,
@@ -208,26 +247,40 @@ class AcquirePresenter:
 
         trans_defaults = self.ctx.settings.get("translation") or {}
         clean_params = {k: v for k, v in (parameters or {}).items() if k != "refresh"}
-        raw_trans = workflow.get("title_translation") if isinstance(workflow, dict) else None
-        if isinstance(raw_trans, dict) and "consent" in raw_trans and type(raw_trans["consent"]) is not bool:
+        raw_trans = (
+            workflow.get("title_translation") if isinstance(workflow, dict) else None
+        )
+        if (
+            isinstance(raw_trans, dict)
+            and "consent" in raw_trans
+            and type(raw_trans["consent"]) is not bool
+        ):
             raise ValueError("title_translation.consent must be boolean")
-        explicit_consent = bool(raw_trans.get("consent")) if isinstance(raw_trans, dict) else False
+        explicit_consent = (
+            bool(raw_trans.get("consent")) if isinstance(raw_trans, dict) else False
+        )
         recipe = acquisition_recipe(
             clean_params,
             workflow,
             translation_defaults=trans_defaults,
         )
         parser_defaults = self.ctx.research.parser_options()
-        postprocess = acquisition_postprocess_snapshot(recipe["workflow"], parser_defaults)
+        postprocess = acquisition_postprocess_snapshot(
+            recipe["workflow"], parser_defaults
+        )
         worker_postprocess = deepcopy(postprocess)
         if isinstance(worker_postprocess.get("title_translation"), dict):
             worker_postprocess["title_translation"]["consent"] = bool(
-                worker_postprocess["title_translation"].get("enabled") and explicit_consent
+                worker_postprocess["title_translation"].get("enabled")
+                and explicit_consent
             )
 
         params = recipe["parameters"]
         ckpt = str(
-            (self.ctx.library.state_dir / f"acq_{text_fingerprint(str(len(requests)))}.checkpoint.json")
+            (
+                self.ctx.library.state_dir
+                / f"acq_{text_fingerprint(str(len(requests)))}.checkpoint.json"
+            )
         )
         submit_params = {
             **params,
@@ -237,7 +290,11 @@ class AcquirePresenter:
             "checkpoint": ckpt,
             "refresh": refresh,
         }
-        job_label = f"{label}（重新获取，{len(requests)} 篇）" if refresh else f"{label}（{len(requests)} 篇）"
+        job_label = (
+            f"{label}（重新获取，{len(requests)} 篇）"
+            if refresh
+            else f"{label}（{len(requests)} 篇）"
+        )
         return self.ctx.jobs.submit(
             "acquisition",
             job_label,
@@ -258,19 +315,33 @@ class AcquirePresenter:
         job = self.ctx.jobs.get(job_id)
         if job.get("kind") not in {"acquisition", "acquire"}:
             raise ValueError("仅论文获取任务支持强制重新获取。")
-        raw_params = job.get("parameters") if isinstance(job.get("parameters"), dict) else {}
+        raw_params = (
+            job.get("parameters") if isinstance(job.get("parameters"), dict) else {}
+        )
         requests = deepcopy(raw_params.get("requests") or [])
         if not requests:
             raise ValueError("该任务未记录可重新获取的论文请求列表。")
 
-        allowed_param_keys = set(self.default_parameters().keys()) - {"consent", "refresh"}
-        engine_params = {
-            k: deepcopy(v)
-            for k, v in raw_params.items()
-            if k in allowed_param_keys
+        allowed_param_keys = set(self.default_parameters().keys()) - {
+            "consent",
+            "refresh",
         }
-        raw_wf = raw_params.get("workflow") if isinstance(raw_params.get("workflow"), dict) else {}
-        allowed_wf_keys = {"template", "folder", "tags", "collection", "auto_parse", "title_translation"}
+        engine_params = {
+            k: deepcopy(v) for k, v in raw_params.items() if k in allowed_param_keys
+        }
+        raw_wf = (
+            raw_params.get("workflow")
+            if isinstance(raw_params.get("workflow"), dict)
+            else {}
+        )
+        allowed_wf_keys = {
+            "template",
+            "folder",
+            "tags",
+            "collection",
+            "auto_parse",
+            "title_translation",
+        }
         safe_wf = (
             {k: deepcopy(v) for k, v in raw_wf.items() if k in allowed_wf_keys}
             if raw_wf
@@ -280,7 +351,9 @@ class AcquirePresenter:
             safe_wf["title_translation"]["consent"] = False
 
         trans_defaults = self.ctx.settings.get("translation") or {}
-        recipe = acquisition_recipe(engine_params, safe_wf, translation_defaults=trans_defaults)
+        recipe = acquisition_recipe(
+            engine_params, safe_wf, translation_defaults=trans_defaults
+        )
         postprocess = acquisition_postprocess_snapshot(
             recipe["workflow"], self.ctx.research.parser_options()
         )
@@ -383,7 +456,9 @@ class AcquirePresenter:
         tags_list = split_tags(tags) if isinstance(tags, str) else list(tags)
         clean_folder = ""
         if folder.strip():
-            clean_folder = resolve_library_folder(self.ctx.library, folder, must_exist=False)["relative"]
+            clean_folder = resolve_library_folder(
+                self.ctx.library, folder, must_exist=False
+            )["relative"]
         resolved_paths = [Path(p) for p in paths]
         return self.ctx.jobs.submit(
             "import",
@@ -396,7 +471,11 @@ class AcquirePresenter:
                 folder=clean_folder,
                 tags=tuple(tags_list),
             ),
-            parameters={"folder": clean_folder, "tags": tags_list, "count": len(resolved_paths)},
+            parameters={
+                "folder": clean_folder,
+                "tags": tags_list,
+                "count": len(resolved_paths),
+            },
         )
 
     def standalone_si_pool(self) -> dict[str, Any]:
@@ -448,7 +527,9 @@ class AcquirePresenter:
         safe_wf = deepcopy(workflow)
         if isinstance(safe_wf.get("title_translation"), dict):
             safe_wf["title_translation"]["consent"] = False
-        recipe = acquisition_recipe(parameters, safe_wf, translation_defaults=trans_defaults)
+        recipe = acquisition_recipe(
+            parameters, safe_wf, translation_defaults=trans_defaults
+        )
         postprocess = acquisition_postprocess_snapshot(
             recipe["workflow"], self.ctx.research.parser_options()
         )
@@ -472,7 +553,9 @@ class AcquirePresenter:
             },
         )
 
-    def active_or_recent_acquisition_jobs(self, jobs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    def active_or_recent_acquisition_jobs(
+        self, jobs: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
         acq_kinds = {"acquisition", "acquire", "si_acquisition", "import"}
         relevant = [j for j in jobs if j.get("kind") in acq_kinds]
         active = [j for j in relevant if j.get("status") not in TERMINAL]

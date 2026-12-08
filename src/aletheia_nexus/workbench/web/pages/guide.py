@@ -142,7 +142,9 @@ def render_guide_page(app_ctx) -> None:  # noqa: ARG001
                 for topic in GUIDE_TOPICS
                 if not needle
                 or needle
-                in " ".join([topic["title"], topic["summary"], *topic["bullets"]]).casefold()
+                in " ".join(
+                    [topic["title"], topic["summary"], *topic["bullets"]]
+                ).casefold()
             ]
             toc_col.clear()
             with toc_col:
@@ -176,18 +178,24 @@ def render_guide_page(app_ctx) -> None:  # noqa: ARG001
                     "解析（本地文本/页覆盖率） · 人工（登录/验证码/人工确认） · 科学（原文报告/推断/冲突）。",
                 )
                 if not visible_topics:
-                    ui.label("没有匹配的指南条目，请清空关键词查看全部 8 项指南。").classes(
-                        "an-info-banner w-full"
-                    )
+                    ui.label(
+                        "没有匹配的指南条目，请清空关键词查看全部 8 项指南。"
+                    ).classes("an-info-banner w-full")
                     return
 
                 for topic in visible_topics:
-                    with ui.element("section").props(f"id=guide-{topic['id']}").classes(
-                        "an-chapter-block w-full"
+                    with (
+                        ui.element("section")
+                        .props(f"id=guide-{topic['id']}")
+                        .classes("an-chapter-block w-full")
                     ):
-                        with ui.row().classes("w-full items-start justify-between gap-3 flex-wrap"):
+                        with ui.row().classes(
+                            "w-full items-start justify-between gap-3 flex-wrap"
+                        ):
                             with ui.column().classes("gap-0.5 min-w-0 flex-1"):
-                                ui.label(f"第 {topic['num']} 章").classes("an-section-kicker")
+                                ui.label(f"第 {topic['num']} 章").classes(
+                                    "an-section-kicker"
+                                )
                                 ui.label(topic["title"]).classes(
                                     "text-[18px] font-bold an-serif text-[var(--an-text-primary)] leading-snug"
                                 )
@@ -199,7 +207,9 @@ def render_guide_page(app_ctx) -> None:  # noqa: ARG001
                         ui.label(topic["summary"]).classes(
                             "text-[14px] font-medium text-[var(--an-text-primary)] leading-relaxed pt-1"
                         )
-                        with ui.column().classes("gap-1.5 pl-3 pt-1 border-l-2 border-[#DCE6F5]"):
+                        with ui.column().classes(
+                            "gap-1.5 pl-3 pt-1 border-l-2 border-[#DCE6F5]"
+                        ):
                             for bullet in topic["bullets"]:
                                 ui.label(bullet).classes(
                                     "text-[12.5px] text-[var(--an-text-secondary)] leading-relaxed"

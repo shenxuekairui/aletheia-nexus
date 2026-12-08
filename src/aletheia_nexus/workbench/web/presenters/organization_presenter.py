@@ -14,7 +14,9 @@ class OrganizationPresenter:
 
     def snapshot(self) -> dict[str, Any]:
         items = self.ctx.library.scan()["items"]
-        tags = sorted({t for row in items for t in row.get("tags", [])}, key=str.casefold)
+        tags = sorted(
+            {t for row in items for t in row.get("tags", [])}, key=str.casefold
+        )
         return {
             "items": items,
             "all_tags": tags,

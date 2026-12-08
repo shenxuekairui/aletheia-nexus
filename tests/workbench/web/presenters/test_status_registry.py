@@ -37,7 +37,10 @@ def test_cross_dimension_shared_codes_do_not_collide():
     assert acq_partial.dimension_label == "获取"
     assert si_partial.dimension_label == "SI"
     assert parse_partial.dimension_label == "解析"
-    assert len({acq_partial.badge_text, si_partial.badge_text, parse_partial.badge_text}) == 3
+    assert (
+        len({acq_partial.badge_text, si_partial.badge_text, parse_partial.badge_text})
+        == 3
+    )
 
 
 def test_source_human_and_science_tones_are_distinct():

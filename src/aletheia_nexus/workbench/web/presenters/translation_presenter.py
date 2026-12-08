@@ -12,7 +12,10 @@ def _has_cjk(text: str) -> bool:
 
 def is_manually_protected(row: dict[str, Any]) -> bool:
     trans = row.get("translation") or {}
-    return bool(row.get("title_zh") and (trans.get("confirmed") or trans.get("source") == "manual"))
+    return bool(
+        row.get("title_zh")
+        and (trans.get("confirmed") or trans.get("source") == "manual")
+    )
 
 
 def title_translation_scope(
@@ -73,7 +76,13 @@ class TranslationPresenter:
         est = (
             self.ctx.translation.estimate(scope["eligible_ids"], opts)
             if scope["eligible_ids"]
-            else {"total": 0, "confirmed": 0, "cached": 0, "pending": 0, "estimated_cost": 0.0}
+            else {
+                "total": 0,
+                "confirmed": 0,
+                "cached": 0,
+                "pending": 0,
+                "estimated_cost": 0.0,
+            }
         )
         return {**scope, "estimate": est, "options": opts}
 
@@ -93,7 +102,9 @@ class TranslationPresenter:
         est = analysis["estimate"]
         needs_remote = _est_count(est.get("pending")) > 0
         if needs_remote and not consent:
-            raise ValueError("存在未缓存英文标题待调用模型翻译，请先明确勾选授权并确认费用上限。")
+            raise ValueError(
+                "存在未缓存英文标题待调用模型翻译，请先明确勾选授权并确认费用上限。"
+            )
 
         snapshot_ids = list(dict.fromkeys(ids))
 
@@ -102,7 +113,11 @@ class TranslationPresenter:
             fresh_rows = [r for r in fresh_rows if r]
             recomputed = title_translation_scope(fresh_rows, mode=mode)["eligible_ids"]
             if not recomputed:
-                return {"status": "COMPLETED", "translated": 0, "skipped_manual": len(fresh_rows)}
+                return {
+                    "status": "COMPLETED",
+                    "translated": 0,
+                    "skipped_manual": len(fresh_rows),
+                }
             return self.ctx.translation.translate(
                 recomputed,
                 opts,

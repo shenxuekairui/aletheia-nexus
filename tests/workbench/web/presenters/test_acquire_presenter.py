@@ -22,7 +22,9 @@ def test_large_input_detection_and_preview_guards(tmp_path):
     ctx = create_context(lib, ws)
     try:
         p = AcquirePresenter(ctx.lease())
-        prev = p.build_preview("10.1038/s41467-019-08805-x\nA Missing DOI Paper Title Without DOI")
+        prev = p.build_preview(
+            "10.1038/s41467-019-08805-x\nA Missing DOI Paper Title Without DOI"
+        )
         assert len(prev["rows"]) == 2
         doi_row = next(r for r in prev["rows"] if r["doi"])
         title_row = next(r for r in prev["rows"] if not r["doi"])
@@ -115,7 +117,15 @@ def test_submit_refresh_acquisition_and_refresh_flag(tmp_path, monkeypatch):
     ctx = create_context(lib, ws)
     seen_refresh = []
 
-    def fake_run(requests, options=None, context=None, checkpoint_path=None, *, on_item=None, refresh=False):
+    def fake_run(
+        requests,
+        options=None,
+        context=None,
+        checkpoint_path=None,
+        *,
+        on_item=None,
+        refresh=False,
+    ):
         seen_refresh.append(refresh)
         return {"status": "COMPLETED", "items": []}
 
@@ -145,13 +155,20 @@ def test_submit_refresh_acquisition_and_refresh_flag(tmp_path, monkeypatch):
         refreshed_stored = _wait_job(ctx.jobs, refreshed["id"])
         assert refreshed_stored["parameters"]["refresh"] is True
         assert refreshed_stored["parameters"]["source_job_id"] == job["id"]
-        assert refreshed_stored["parameters"]["workflow"]["title_translation"].get("consent", False) is False
+        assert (
+            refreshed_stored["parameters"]["workflow"]["title_translation"].get(
+                "consent", False
+            )
+            is False
+        )
         assert seen_refresh[-1] is True
     finally:
         ctx.jobs.close(wait=True)
 
 
-def test_submit_paper_acquisition_forwards_explicit_consent_without_persisting(tmp_path, monkeypatch):
+def test_submit_paper_acquisition_forwards_explicit_consent_without_persisting(
+    tmp_path, monkeypatch
+):
     lib = tmp_path / "lib"
     ws = tmp_path / "ws"
     lib.mkdir()
@@ -167,9 +184,22 @@ def test_submit_paper_acquisition_forwards_explicit_consent_without_persisting(t
         writer.write(fh)
     imported = ctx.library.import_pdf(pdf_path, title="Nickel Alloy Catalyst")
 
-    def fake_run(requests, options=None, context=None, checkpoint_path=None, *, on_item=None, refresh=False):
+    def fake_run(
+        requests,
+        options=None,
+        context=None,
+        checkpoint_path=None,
+        *,
+        on_item=None,
+        refresh=False,
+    ):
         current_pdf = ctx.library.scan()["items"][0]["pdf_path"]
-        row = {"id": "item_1", "status": "VERIFIED", "pdf": current_pdf, "request": requests[0]}
+        row = {
+            "id": "item_1",
+            "status": "VERIFIED",
+            "pdf": current_pdf,
+            "request": requests[0],
+        }
         if on_item is not None:
             row = on_item(row)
         return {"status": "COMPLETED", "items": [row]}

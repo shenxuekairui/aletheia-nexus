@@ -36,8 +36,12 @@ def allowed_job_controls(job: dict[str, Any] | None) -> dict[str, bool]:
     kind = str(job.get("kind") or "")
     phase = str(job.get("task_phase") or "")
     interaction = job.get("interaction")
-    inter_stage = str(interaction.get("stage") or "") if isinstance(interaction, dict) else ""
-    inter_kind = str(interaction.get("kind") or "") if isinstance(interaction, dict) else ""
+    inter_stage = (
+        str(interaction.get("stage") or "") if isinstance(interaction, dict) else ""
+    )
+    inter_kind = (
+        str(interaction.get("kind") or "") if isinstance(interaction, dict) else ""
+    )
 
     is_atomic_rename = kind in {"rename", "rollback"} and status not in TERMINAL
     is_paper_boundary = (
@@ -66,7 +70,9 @@ def allowed_job_controls(job: dict[str, Any] | None) -> dict[str, bool]:
     }
     raw_params = job.get("parameters")
     has_requests = isinstance(raw_params, dict) and bool(raw_params.get("requests"))
-    can_refresh_acq = kind in {"acquisition", "acquire"} and status in TERMINAL and has_requests
+    can_refresh_acq = (
+        kind in {"acquisition", "acquire"} and status in TERMINAL and has_requests
+    )
     return {
         "pause": can_pause,
         "resume": can_resume,

@@ -71,14 +71,14 @@ class DraftStore:
         if not isinstance(payload, dict):
             raise ValueError("草稿数据必须是键值对象。")
         sanitized = strip_sensitive_draft_fields(deepcopy(payload))
-        if allowed_doc_ids is not None and isinstance(sanitized.get("document_ids"), list):
+        if allowed_doc_ids is not None and isinstance(
+            sanitized.get("document_ids"), list
+        ):
             sanitized["document_ids"] = prune_document_ids(
                 sanitized["document_ids"], allowed_doc_ids
             )
         next_revision = (
-            int(revision)
-            if revision is not None
-            else self._revisions.get(slot, 0) + 1
+            int(revision) if revision is not None else self._revisions.get(slot, 0) + 1
         )
         self._revisions[slot] = next_revision
         envelope = {

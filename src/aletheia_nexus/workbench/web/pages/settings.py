@@ -271,48 +271,100 @@ def render_settings_page(app_ctx, query_params=None) -> None:
                     ("ui", "界面密度与显示"),
                 ):
                     btn = (
-                        ui.button(sec_label, on_click=lambda k=sec_key: _switch_section(k))
+                        ui.button(
+                            sec_label, on_click=lambda k=sec_key: _switch_section(k)
+                        )
                         .props("flat no-caps align=left")
-                        .classes("an-filter-item" + (" is-selected" if sec_key == init_tab else ""))
+                        .classes(
+                            "an-filter-item"
+                            + (" is-selected" if sec_key == init_tab else "")
+                        )
                     )
                     nav_btns[sec_key] = btn
 
             panel_target = tab_objs[init_tab]
-            with ui.tab_panels(tabs, value=panel_target).classes("an-reading-sheet w-full p-0") as panels:
+            with ui.tab_panels(tabs, value=panel_target).classes(
+                "an-reading-sheet w-full p-0"
+            ) as panels:
                 # ==================== TAB 1: DEFAULTS & DIAGNOSTICS ====================
                 with ui.tab_panel(t_def).classes("p-0 flex flex-col"):
-                    with ui.element("div").classes("an-protocol-step flex flex-col gap-3 px-6"):
-                        ui.label("本地运行环境诊断（仅读取本机依赖，无外网请求）").classes("an-section-title")
+                    with ui.element("div").classes(
+                        "an-protocol-step flex flex-col gap-3 px-6"
+                    ):
+                        ui.label(
+                            "本地运行环境诊断（仅读取本机依赖，无外网请求）"
+                        ).classes("an-section-title")
                         with ui.element("div").classes("an-env-grid w-full"):
                             with ui.element("div").classes("an-env-card"):
-                                with ui.row().classes("w-full items-center justify-between gap-2"):
-                                    ui.label("PDF 光栅化引擎").classes("text-[13px] font-semibold")
-                                    with ui.element("span").classes("an-status-chip shrink-0 " + ("tone-source" if diag["pdftoppm"] else "tone-warn")):
+                                with ui.row().classes(
+                                    "w-full items-center justify-between gap-2"
+                                ):
+                                    ui.label("PDF 光栅化引擎").classes(
+                                        "text-[13px] font-semibold"
+                                    )
+                                    with ui.element("span").classes(
+                                        "an-status-chip shrink-0 "
+                                        + (
+                                            "tone-source"
+                                            if diag["pdftoppm"]
+                                            else "tone-warn"
+                                        )
+                                    ):
                                         ui.element("span").classes("an-status-dot")
-                                        ui.label("已就绪" if diag["pdftoppm"] else "未安装")
-                                ui.label("pdftoppm · 用于渲染高清原页图像；未安装仍可浏览文本与原 PDF。").classes(
-                                    "an-field-hint"
-                                )
+                                        ui.label(
+                                            "已就绪" if diag["pdftoppm"] else "未安装"
+                                        )
+                                ui.label(
+                                    "pdftoppm · 用于渲染高清原页图像；未安装仍可浏览文本与原 PDF。"
+                                ).classes("an-field-hint")
 
                             with ui.element("div").classes("an-env-card"):
-                                with ui.row().classes("w-full items-center justify-between gap-2"):
-                                    ui.label("OCR 光学识别").classes("text-[13px] font-semibold")
-                                    with ui.element("span").classes("an-status-chip shrink-0 " + ("tone-source" if diag["tesseract"] else "tone-neutral")):
+                                with ui.row().classes(
+                                    "w-full items-center justify-between gap-2"
+                                ):
+                                    ui.label("OCR 光学识别").classes(
+                                        "text-[13px] font-semibold"
+                                    )
+                                    with ui.element("span").classes(
+                                        "an-status-chip shrink-0 "
+                                        + (
+                                            "tone-source"
+                                            if diag["tesseract"]
+                                            else "tone-neutral"
+                                        )
+                                    ):
                                         ui.element("span").classes("an-status-dot")
-                                        ui.label("已就绪" if diag["tesseract"] else "默认关闭")
-                                ui.label("tesseract · 仅扫描版图片 PDF 需要，电子版学术文献无需安装。").classes(
-                                    "an-field-hint"
-                                )
+                                        ui.label(
+                                            "已就绪"
+                                            if diag["tesseract"]
+                                            else "默认关闭"
+                                        )
+                                ui.label(
+                                    "tesseract · 仅扫描版图片 PDF 需要，电子版学术文献无需安装。"
+                                ).classes("an-field-hint")
 
                             with ui.element("div").classes("an-env-card"):
-                                with ui.row().classes("w-full items-center justify-between gap-2"):
-                                    ui.label("外部模型凭据").classes("text-[13px] font-semibold")
-                                    with ui.element("span").classes("an-status-chip shrink-0 " + ("tone-acquisition" if diag["api"].get("configured") else "tone-neutral")):
+                                with ui.row().classes(
+                                    "w-full items-center justify-between gap-2"
+                                ):
+                                    ui.label("外部模型凭据").classes(
+                                        "text-[13px] font-semibold"
+                                    )
+                                    with ui.element("span").classes(
+                                        "an-status-chip shrink-0 "
+                                        + (
+                                            "tone-acquisition"
+                                            if diag["api"].get("configured")
+                                            else "tone-neutral"
+                                        )
+                                    ):
                                         ui.element("span").classes("an-status-dot")
-                                        ui.label(str(diag["api"].get("source", "missing")))
-                                ui.label("仅在每次任务中你明确勾选授权后，才会读取并使用该凭据。").classes(
-                                    "an-field-hint"
-                                )
+                                        ui.label(
+                                            str(diag["api"].get("source", "missing"))
+                                        )
+                                ui.label(
+                                    "仅在每次任务中你明确勾选授权后，才会读取并使用该凭据。"
+                                ).classes("an-field-hint")
                         json_view(diag["browser"], label="浏览器就绪详情（专家）")
 
                     defaults_map = presenter.defaults_sections()
@@ -321,30 +373,40 @@ def render_settings_page(app_ctx, query_params=None) -> None:
                         "payload": deepcopy(defaults_map.get("acquisition") or {}),
                     }
 
-                    with ui.element("div").classes("an-protocol-step flex flex-col gap-3 px-6 pb-6"):
-                        with ui.row().classes("w-full items-center justify-between gap-3 flex-wrap"):
+                    with ui.element("div").classes(
+                        "an-protocol-step flex flex-col gap-3 px-6 pb-6"
+                    ):
+                        with ui.row().classes(
+                            "w-full items-center justify-between gap-3 flex-wrap"
+                        ):
                             with ui.column().classes("gap-0.5"):
-                                ui.label("工作流默认习惯设置").classes("an-section-title")
-                                ui.label("按下方分类切换调整常用默认值，自动过滤并保护任何敏感密钥字段。").classes(
-                                    "an-field-hint"
+                                ui.label("工作流默认习惯设置").classes(
+                                    "an-section-title"
                                 )
+                                ui.label(
+                                    "按下方分类切换调整常用默认值，自动过滤并保护任何敏感密钥字段。"
+                                ).classes("an-field-hint")
                             ui.button(
                                 "保存此节默认设置",
                                 icon="save",
                                 on_click=action_guard(lambda: save_section()),
                             ).props("color=primary dense")
 
-                        sec_sel = ui.select(
-                            {
-                                "acquisition": "论文获取习惯",
-                                "workflow": "入库后处理与命名",
-                                "naming": "科研命名模板",
-                                "research": "AI 研究任务默认习惯",
-                                "translation": "标题翻译费用上限",
-                            },
-                            value="acquisition",
-                            label="选择要调整的功能模块",
-                        ).props("outlined dense").classes("w-72")
+                        sec_sel = (
+                            ui.select(
+                                {
+                                    "acquisition": "论文获取习惯",
+                                    "workflow": "入库后处理与命名",
+                                    "naming": "科研命名模板",
+                                    "research": "AI 研究任务默认习惯",
+                                    "translation": "标题翻译费用上限",
+                                },
+                                value="acquisition",
+                                label="选择要调整的功能模块",
+                            )
+                            .props("outlined dense")
+                            .classes("w-72")
+                        )
 
                         controls_col = ui.column().classes("w-full gap-2")
 
@@ -354,68 +416,118 @@ def render_settings_page(app_ctx, query_params=None) -> None:
                             value=False,
                         ).classes("an-advanced-panel w-full mt-2"):
                             with ui.column().classes("w-full gap-1.5 p-3"):
-                                ui.label("适合批量粘贴配置字典；与上方中文表单实时双向保持结构完整。").classes(
-                                    "an-field-hint"
+                                ui.label(
+                                    "适合批量粘贴配置字典；与上方中文表单实时双向保持结构完整。"
+                                ).classes("an-field-hint")
+                                json_box = (
+                                    ui.textarea(
+                                        "配置 JSON",
+                                        value=json.dumps(
+                                            edit_state["payload"],
+                                            ensure_ascii=False,
+                                            indent=2,
+                                        ),
+                                    )
+                                    .props("outlined dense rows=8")
+                                    .classes("w-full font-mono text-xs")
                                 )
-                                json_box = ui.textarea(
-                                    "配置 JSON",
-                                    value=json.dumps(edit_state["payload"], ensure_ascii=False, indent=2),
-                                ).props("outlined dense rows=8").classes("w-full font-mono text-xs")
 
                         def _sync_json_box() -> None:
-                            json_box.set_value(json.dumps(edit_state["payload"], ensure_ascii=False, indent=2))
+                            json_box.set_value(
+                                json.dumps(
+                                    edit_state["payload"], ensure_ascii=False, indent=2
+                                )
+                            )
 
                         def _set_field(key: str, val: Any) -> None:
                             edit_state["payload"][key] = val
                             _sync_json_box()
 
-                        def _render_field_row(desc: tuple[str, str, str, str, dict[str, Any], bool]) -> None:
+                        def _render_field_row(
+                            desc: tuple[str, str, str, str, dict[str, Any], bool],
+                        ) -> None:
                             key, label_txt, hint_txt, kind, extra, _adv = desc
                             payload = edit_state["payload"]
                             raw_val = payload.get(key, extra.get("default"))
 
-                            row_cls = "an-option-row w-full" + (" items-center" if kind != "bool" else "")
+                            row_cls = "an-option-row w-full" + (
+                                " items-center" if kind != "bool" else ""
+                            )
                             with ui.element("div").classes(row_cls):
                                 with ui.column().classes("gap-0.5 min-w-0 flex-1"):
-                                    ui.label(label_txt).classes("text-[13px] font-medium")
+                                    ui.label(label_txt).classes(
+                                        "text-[13px] font-medium"
+                                    )
                                     ui.label(hint_txt).classes("an-field-hint")
 
                                 if kind == "bool":
                                     ui.checkbox(
                                         "",
                                         value=bool(raw_val),
-                                        on_change=lambda e, k=key: _set_field(k, bool(e.value)),
+                                        on_change=lambda e, k=key: _set_field(
+                                            k, bool(e.value)
+                                        ),
                                     ).props("dense")
                                 elif kind == "mib":
-                                    if isinstance(raw_val, (int, float)) and raw_val > 1024 * 10:
+                                    if (
+                                        isinstance(raw_val, (int, float))
+                                        and raw_val > 1024 * 10
+                                    ):
                                         mib_val = max(1, round(raw_val / (1024 * 1024)))
                                     else:
-                                        mib_val = int(raw_val or extra.get("default", 100))
+                                        mib_val = int(
+                                            raw_val or extra.get("default", 100)
+                                        )
                                     ui.number(
                                         value=mib_val,
                                         min=extra.get("min", 1),
                                         max=extra.get("max", 2048),
-                                        on_change=lambda e, k=key, d=extra.get("default", 100): _set_field(
-                                            k, max(1, int(e.value or d)) * 1024 * 1024
+                                        on_change=lambda e, k=key, d=extra.get("default", 100): (
+                                            _set_field(
+                                                k,
+                                                max(1, int(e.value or d)) * 1024 * 1024,
+                                            )
                                         ),
                                     ).props("outlined dense").classes("w-32 shrink-0")
                                 elif kind == "int":
                                     ui.number(
-                                        value=int(raw_val if raw_val is not None else extra.get("default", 0)),
+                                        value=int(
+                                            raw_val
+                                            if raw_val is not None
+                                            else extra.get("default", 0)
+                                        ),
                                         min=extra.get("min", 0),
                                         max=extra.get("max", 3600),
-                                        on_change=lambda e, k=key, d=extra.get("default", 0): _set_field(
-                                            k, int(e.value if e.value is not None else d)
+                                        on_change=lambda e, k=key, d=extra.get("default", 0): (
+                                            _set_field(
+                                                k,
+                                                int(
+                                                    e.value
+                                                    if e.value is not None
+                                                    else d
+                                                ),
+                                            )
                                         ),
                                     ).props("outlined dense").classes("w-32 shrink-0")
                                 elif kind == "float":
                                     ui.number(
-                                        value=float(raw_val if raw_val is not None else extra.get("default", 0.0)),
+                                        value=float(
+                                            raw_val
+                                            if raw_val is not None
+                                            else extra.get("default", 0.0)
+                                        ),
                                         min=extra.get("min", 0.0),
                                         max=extra.get("max", 300.0),
                                         step=extra.get("step", 0.5),
-                                        on_change=lambda e, k=key, d=extra.get("default", 0.0): _set_field(
-                                            k, float(e.value if e.value is not None else d)
+                                        on_change=lambda e, k=key, d=extra.get("default", 0.0): (
+                                            _set_field(
+                                                k,
+                                                float(
+                                                    e.value
+                                                    if e.value is not None
+                                                    else d
+                                                ),
+                                            )
                                         ),
                                     ).props("outlined dense").classes("w-32 shrink-0")
                                 elif kind == "select":
@@ -426,13 +538,17 @@ def render_settings_page(app_ctx, query_params=None) -> None:
                                     ui.select(
                                         opts,
                                         value=cur,
-                                        on_change=lambda e, k=key: _set_field(k, e.value),
+                                        on_change=lambda e, k=key: _set_field(
+                                            k, e.value
+                                        ),
                                     ).props("outlined dense").classes("w-64 shrink-0")
                                 else:
                                     ui.input(
                                         value=str(raw_val or ""),
                                         placeholder=str(extra.get("placeholder") or ""),
-                                        on_change=lambda e, k=key: _set_field(k, e.value or ""),
+                                        on_change=lambda e, k=key: _set_field(
+                                            k, e.value or ""
+                                        ),
                                     ).props("outlined dense").classes("w-64 shrink-0")
 
                         def _render_controls(sec_name: str) -> None:
@@ -450,7 +566,9 @@ def render_settings_page(app_ctx, query_params=None) -> None:
                                         icon="tune",
                                         value=False,
                                     ).classes("an-advanced-panel w-full mt-2"):
-                                        with ui.column().classes("w-full gap-0 px-4 pb-2"):
+                                        with ui.column().classes(
+                                            "w-full gap-0 px-4 pb-2"
+                                        ):
                                             for f in adv_fields:
                                                 _render_field_row(f)
 
@@ -458,11 +576,15 @@ def render_settings_page(app_ctx, query_params=None) -> None:
 
                         def _on_section_switch(sec_name: str) -> None:
                             edit_state["section"] = sec_name
-                            edit_state["payload"] = deepcopy(defaults_map.get(sec_name) or {})
+                            edit_state["payload"] = deepcopy(
+                                defaults_map.get(sec_name) or {}
+                            )
                             _render_controls(sec_name)
                             _sync_json_box()
 
-                        sec_sel.on_value_change(lambda e: _on_section_switch(str(e.value or "acquisition")))
+                        sec_sel.on_value_change(
+                            lambda e: _on_section_switch(str(e.value or "acquisition"))
+                        )
 
                         def save_section():
                             parsed = json.loads(json_box.value or "{}")
@@ -472,14 +594,16 @@ def render_settings_page(app_ctx, query_params=None) -> None:
                             defaults_map[sec_sel.value] = deepcopy(parsed)
                             edit_state["payload"] = deepcopy(parsed)
                             _render_controls(sec_sel.value)
-                            ui.notify(f"已安全保存“{sec_sel.value}”默认设置", type="positive")
+                            ui.notify(
+                                f"已安全保存“{sec_sel.value}”默认设置", type="positive"
+                            )
 
                 # ==================== TAB 2: API SETTINGS ====================
                 with ui.tab_panel(t_api).classes("p-6 flex flex-col gap-3"):
                     ui.label("外部模型 API 配置").classes("an-section-title")
-                    ui.label("绝不回显已有密钥，打开页面也不会发起外网请求；仅在你主动触发外发研究或译名时使用。").classes(
-                        "an-field-hint -mt-1"
-                    )
+                    ui.label(
+                        "绝不回显已有密钥，打开页面也不会发起外网请求；仅在你主动触发外发研究或译名时使用。"
+                    ).classes("an-field-hint -mt-1")
                     if api_state["locked"]:
                         ui.label(
                             "检测到存在运行中任务或存储切换尚未完成，已安全锁定 API 配置修改。"
@@ -489,18 +613,26 @@ def render_settings_page(app_ctx, query_params=None) -> None:
                         f"当前密钥来源：{api_state.get('source', 'missing')} · 已配置：{'是' if api_state.get('configured') else '否'}"
                     ).classes("text-xs an-muted")
 
-                    base_url_in = ui.input(
-                        "官方服务地址 (Base URL)",
-                        value=str(api_state.get("base_url") or ""),
-                    ).props("outlined dense").classes("w-full")
-                    ui.label("保持官方默认地址即可；如使用兼容网关可在此填写完整 HTTPS 地址。").classes(
-                        "an-field-hint -mt-2"
+                    base_url_in = (
+                        ui.input(
+                            "官方服务地址 (Base URL)",
+                            value=str(api_state.get("base_url") or ""),
+                        )
+                        .props("outlined dense")
+                        .classes("w-full")
                     )
-                    key_in = ui.input(
-                        "新 API 密钥（留空可沿用当前环境变量/凭据）",
-                        password=True,
-                        password_toggle_button=True,
-                    ).props("outlined dense").classes("w-full")
+                    ui.label(
+                        "保持官方默认地址即可；如使用兼容网关可在此填写完整 HTTPS 地址。"
+                    ).classes("an-field-hint -mt-2")
+                    key_in = (
+                        ui.input(
+                            "新 API 密钥（留空可沿用当前环境变量/凭据）",
+                            password=True,
+                            password_toggle_button=True,
+                        )
+                        .props("outlined dense")
+                        .classes("w-full")
+                    )
                     persist_cb = ui.checkbox(
                         "持久化保存到本机 Windows 凭据管理器（取消勾选则仅当前会话有效）",
                         value=False,
@@ -547,28 +679,53 @@ def render_settings_page(app_ctx, query_params=None) -> None:
                     ).classes("an-info-banner w-full text-xs")
 
                     for kind, label_txt, desc_txt in (
-                        ("library", "文献库根目录 (library)", "存放你的正式论文 PDF、补充材料 SI 与分类目录。"),
-                        ("library_state", "独立索引目录 (library_state)", "保存全文解析段落、缩略页缓存与检索索引文件。"),
-                        ("workspace", "工作区草稿与任务目录 (workspace)", "保存临时草稿、下载日志与研究任务产出记录。"),
+                        (
+                            "library",
+                            "文献库根目录 (library)",
+                            "存放你的正式论文 PDF、补充材料 SI 与分类目录。",
+                        ),
+                        (
+                            "library_state",
+                            "独立索引目录 (library_state)",
+                            "保存全文解析段落、缩略页缓存与检索索引文件。",
+                        ),
+                        (
+                            "workspace",
+                            "工作区草稿与任务目录 (workspace)",
+                            "保存临时草稿、下载日志与研究任务产出记录。",
+                        ),
                     ):
                         with ui.element("div").classes("an-storage-card w-full"):
                             ui.label(label_txt).classes("text-sm font-semibold")
-                            ui.label(f"当前路径：{stor_state['paths'].get(kind, '')}").classes(
-                                "text-[11px] an-muted break-all an-mono"
-                            )
+                            ui.label(
+                                f"当前路径：{stor_state['paths'].get(kind, '')}"
+                            ).classes("text-[11px] an-muted break-all an-mono")
                             ui.label(desc_txt).classes("an-field-hint")
-                            dest_in = ui.input("新目录完整绝对路径").props("outlined dense").classes("w-full")
-                            with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap"):
-                                mig_cb = ui.checkbox("迁移并逐文件核验已有数据（推荐）", value=True).props("dense")
+                            dest_in = (
+                                ui.input("新目录完整绝对路径")
+                                .props("outlined dense")
+                                .classes("w-full")
+                            )
+                            with ui.row().classes(
+                                "w-full items-center justify-between gap-2 flex-wrap"
+                            ):
+                                mig_cb = ui.checkbox(
+                                    "迁移并逐文件核验已有数据（推荐）", value=True
+                                ).props("dense")
                                 btn = ui.button(
                                     f"切换并应用 {kind}",
                                     icon="drive_file_move",
                                     on_click=action_guard(
                                         lambda k=kind, di=dest_in, mc=mig_cb: (
                                             presenter.change_storage(
-                                                k, di.value or "", migrate=bool(mc.value)
+                                                k,
+                                                di.value or "",
+                                                migrate=bool(mc.value),
                                             ),
-                                            ui.notify("存储路径切换已受理，请按提示重启工作台。", type="warning"),
+                                            ui.notify(
+                                                "存储路径切换已受理，请按提示重启工作台。",
+                                                type="warning",
+                                            ),
                                             ui.navigate.to("/"),
                                         )
                                     ),
@@ -578,30 +735,45 @@ def render_settings_page(app_ctx, query_params=None) -> None:
 
                 # ==================== TAB 4: UI PREFERENCES ====================
                 with ui.tab_panel(t_ui).classes("p-6 flex flex-col gap-3"):
-                    ui.label("文献列表行高密度与双语标题显示偏好").classes("an-section-title")
-                    ui.label("调整文献库默认显示的标题语言格式以及表格行高紧凑度。").classes("an-field-hint -mt-1")
-                    t_mode = ui.select(
-                        {
-                            "bilingual": "双语（中文译名 + 原题，推荐）",
-                            "zh": "优先显示中文译名",
-                            "original": "仅显示原题",
-                            "custom": "优先显示自定义名",
-                        },
-                        value=ui_prefs["title_mode"],
-                        label="默认标题显示模式",
-                    ).props("outlined dense").classes("w-72")
-                    r_height = ui.select(
-                        ui_prefs["row_height_options"],
-                        value=ui_prefs["row_height"],
-                        label="表格行高密度",
-                    ).props("outlined dense").classes("w-72")
+                    ui.label("文献列表行高密度与双语标题显示偏好").classes(
+                        "an-section-title"
+                    )
+                    ui.label(
+                        "调整文献库默认显示的标题语言格式以及表格行高紧凑度。"
+                    ).classes("an-field-hint -mt-1")
+                    t_mode = (
+                        ui.select(
+                            {
+                                "bilingual": "双语（中文译名 + 原题，推荐）",
+                                "zh": "优先显示中文译名",
+                                "original": "仅显示原题",
+                                "custom": "优先显示自定义名",
+                            },
+                            value=ui_prefs["title_mode"],
+                            label="默认标题显示模式",
+                        )
+                        .props("outlined dense")
+                        .classes("w-72")
+                    )
+                    r_height = (
+                        ui.select(
+                            ui_prefs["row_height_options"],
+                            value=ui_prefs["row_height"],
+                            label="表格行高密度",
+                        )
+                        .props("outlined dense")
+                        .classes("w-72")
+                    )
 
                     def save_ui():
                         presenter.save_ui_preferences(
                             title_mode=t_mode.value,
                             row_height=r_height.value,
                         )
-                        ui.notify("已保存界面显示偏好（刷新页面或切换路由生效）", type="positive")
+                        ui.notify(
+                            "已保存界面显示偏好（刷新页面或切换路由生效）",
+                            type="positive",
+                        )
 
                     ui.button(
                         "保存界面偏好",

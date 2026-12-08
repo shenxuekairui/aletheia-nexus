@@ -49,7 +49,9 @@ def stat_card(
                     ui.label(index).classes("an-stat-index")
                 ui.label(label).classes("an-stat-label")
             if is_interactive:
-                ui.icon("north_east", size="13px").classes("an-stat-arrow").props("aria-hidden=true")
+                ui.icon("north_east", size="13px").classes("an-stat-arrow").props(
+                    "aria-hidden=true"
+                )
 
         with ui.element("div").classes("an-stat-main"):
             with ui.element("div").classes("an-stat-value-row"):

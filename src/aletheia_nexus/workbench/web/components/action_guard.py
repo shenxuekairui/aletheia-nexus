@@ -51,10 +51,14 @@ def action_guard(callback):
                 if not record["known"]:
                     with (
                         ui.dialog() as diagnostic,
-                        ui.card().classes("an-modal-card w-[760px] max-w-[95vw] p-5 gap-3"),
+                        ui.card().classes(
+                            "an-modal-card w-[760px] max-w-[95vw] p-5 gap-3"
+                        ),
                     ):
                         ui.label("操作未完成").classes("text-lg font-bold")
-                        ui.label(record["message"]).classes("whitespace-pre-wrap text-sm")
+                        ui.label(record["message"]).classes(
+                            "whitespace-pre-wrap text-sm"
+                        )
                         with ui.expansion(
                             "原始诊断（专家）", icon="data_object"
                         ).classes("an-advanced-panel w-full"):
@@ -73,6 +77,7 @@ def action_guard(callback):
                     diagnostic.open()
 
     if wants_arg:
+
         async def run_with_event(event):
             return await _invoke(event)
 

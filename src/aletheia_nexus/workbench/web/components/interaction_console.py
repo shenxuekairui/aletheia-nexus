@@ -14,23 +14,36 @@ def interaction_console_state(job: dict[str, Any]) -> dict[str, Any] | None:
     if not job or job.get("status") != "INTERACTION_REQUIRED":
         return None
     interaction = job.get("interaction")
-    info = dict(interaction) if isinstance(interaction, dict) else {"message": str(interaction or "")}
+    info = (
+        dict(interaction)
+        if isinstance(interaction, dict)
+        else {"message": str(interaction or "")}
+    )
     stage = str(info.get("stage") or job.get("task_phase") or job.get("stage") or "")
     kind = str(info.get("kind") or info.get("challenge_type") or "INTERACTION_REQUIRED")
     is_paper_boundary = stage == "paper_boundary" or kind == "paper_boundary"
     recheck_at = job.get("interaction_recheck_requested_at")
     return {
         "job_id": str(job.get("id") or ""),
-        "site": str(info.get("site") or info.get("host") or info.get("publisher") or "机构/出版商站点"),
+        "site": str(
+            info.get("site")
+            or info.get("host")
+            or info.get("publisher")
+            or "机构/出版商站点"
+        ),
         "doi": str(info.get("doi") or job.get("current_item") or "—"),
-        "browser_session": str(info.get("browser_session") or info.get("session") or "AN 浏览器会话"),
+        "browser_session": str(
+            info.get("browser_session") or info.get("session") or "AN 浏览器会话"
+        ),
         "challenge_code": kind,
         "message": str(
             info.get("message")
             or info.get("instructions")
             or "请在已打开的本地受控浏览器中完成机构登录或人机验证，然后点击下方继续检查。"
         ),
-        "auto_resume": bool(info.get("auto_resume") or job.get("auto_resume_interaction")),
+        "auto_resume": bool(
+            info.get("auto_resume") or job.get("auto_resume_interaction")
+        ),
         "recheck_requested": bool(recheck_at),
         "is_paper_boundary": is_paper_boundary,
         "continue_label": "继续后续论文" if is_paper_boundary else "立即重新检查",
@@ -54,9 +67,13 @@ def render_interaction_console(
     def invoke(action: str):
         latest = ctx.jobs.get(state["job_id"])
         if latest.get("status") != "INTERACTION_REQUIRED":
-            raise ValueError("当前任务状态已变化，无需继续人工验证操作，已同步最新状态。")
+            raise ValueError(
+                "当前任务状态已变化，无需继续人工验证操作，已同步最新状态。"
+            )
         if action == "skip" and not state["skip_enabled"]:
-            raise ValueError("当前处于多篇边界确认阶段，请使用“继续后续论文”或取消任务。")
+            raise ValueError(
+                "当前处于多篇边界确认阶段，请使用“继续后续论文”或取消任务。"
+            )
         ctx.jobs.control(state["job_id"], action)
         if on_control is not None:
             on_control(action)

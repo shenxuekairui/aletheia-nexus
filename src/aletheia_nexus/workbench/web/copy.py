@@ -9,9 +9,7 @@ BRAND_SUBTITLE = "本地科研工作台 · v0.8"
 NAV_GROUPS = (
     {
         "group": None,
-        "items": (
-            {"route": "/", "label": "主页", "icon": "space_dashboard"},
-        ),
+        "items": ({"route": "/", "label": "主页", "icon": "space_dashboard"},),
     },
     {
         "group": "资料",
@@ -31,7 +29,12 @@ NAV_GROUPS = (
     {
         "group": "系统",
         "items": (
-            {"route": "/tasks", "label": "任务中心", "icon": "pending_actions", "badge": True},
+            {
+                "route": "/tasks",
+                "label": "任务中心",
+                "icon": "pending_actions",
+                "badge": True,
+            },
             {"route": "/settings", "label": "设置", "icon": "settings"},
             {"route": "/guide", "label": "操作指南", "icon": "menu_book"},
         ),

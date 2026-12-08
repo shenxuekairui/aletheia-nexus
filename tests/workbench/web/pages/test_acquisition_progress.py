@@ -65,16 +65,22 @@ def test_nested_progress_preserves_batch_position_and_stage(paper_count):
             for index, paper in enumerate(papers, 1):
                 current_paper = index
                 context.progress(
-                    index - 1, paper_count,
-                    stage="acquisition", task_phase="acquisition",
+                    index - 1,
+                    paper_count,
+                    stage="acquisition",
+                    task_phase="acquisition",
                 )
-                rows.append(on_item({
-                    "id": paper["id"],
-                    "status": "VERIFIED",
-                    "si_status": "COMPLETED",
-                    "pdf": paper["pdf_path"],
-                    "request": {},
-                }))
+                rows.append(
+                    on_item(
+                        {
+                            "id": paper["id"],
+                            "status": "VERIFIED",
+                            "si_status": "COMPLETED",
+                            "pdf": paper["pdf_path"],
+                            "request": {},
+                        }
+                    )
+                )
                 context.progress(index, paper_count, stage="acquisition")
             return {"status": "COMPLETED", "items": rows}
 
@@ -105,7 +111,8 @@ def test_nested_progress_preserves_batch_position_and_stage(paper_count):
     assert report["status"] == "COMPLETED"
 
     postprocess = [
-        (number, snapshot) for number, snapshot in snapshots
+        (number, snapshot)
+        for number, snapshot in snapshots
         if snapshot.get("task_phase") == "postprocess"
     ]
     assert {number for number, _ in postprocess} == set(range(1, paper_count + 1))
@@ -121,7 +128,8 @@ def test_nested_progress_preserves_batch_position_and_stage(paper_count):
             assert snapshot["postprocess_progress"]["total"] == 2
 
     acquisition = [
-        (number, snapshot) for number, snapshot in snapshots
+        (number, snapshot)
+        for number, snapshot in snapshots
         if snapshot.get("stage") == "acquisition"
     ]
     assert acquisition[-1][1]["current_index"] == paper_count

@@ -18,7 +18,14 @@ def test_completed_acquisition_without_si_translation_or_parse_does_not_claim_10
             },
         },
         "result": {
-            "items": [{"id": "1", "status": "VERIFIED", "main_status": "VERIFIED", "si_status": "NOT_REQUESTED"}],
+            "items": [
+                {
+                    "id": "1",
+                    "status": "VERIFIED",
+                    "main_status": "VERIFIED",
+                    "si_status": "NOT_REQUESTED",
+                }
+            ],
             "translation": {"status": "NOT_REQUESTED", "calls": []},
         },
     }
@@ -107,7 +114,14 @@ def test_partial_acquisition_verified_main_failed_si_shows_warn_si_and_verified_
             "workflow": {"template": "{title_original}", "auto_parse": False},
         },
         "result": {
-            "items": [{"id": "1", "status": "VERIFIED", "main_status": "VERIFIED", "si_status": "FAILED"}],
+            "items": [
+                {
+                    "id": "1",
+                    "status": "VERIFIED",
+                    "main_status": "VERIFIED",
+                    "si_status": "FAILED",
+                }
+            ],
         },
     }
     stages = {s["name"]: s for s in compute_task_stages(job)}
@@ -117,21 +131,41 @@ def test_partial_acquisition_verified_main_failed_si_shows_warn_si_and_verified_
 
 
 def test_parse_si_import_and_rename_jobs_only_fill_relevant_stages():
-    parse_stages = {s["name"]: s for s in compute_task_stages({"kind": "parse", "status": "COMPLETED"})}
-    assert parse_stages["正文"]["pct"] == 0 and parse_stages["正文"]["state"] == "文库已有"
-    assert parse_stages["解析"]["pct"] == 100 and parse_stages["解析"]["state"] == "已解析"
+    parse_stages = {
+        s["name"]: s
+        for s in compute_task_stages({"kind": "parse", "status": "COMPLETED"})
+    }
+    assert (
+        parse_stages["正文"]["pct"] == 0 and parse_stages["正文"]["state"] == "文库已有"
+    )
+    assert (
+        parse_stages["解析"]["pct"] == 100 and parse_stages["解析"]["state"] == "已解析"
+    )
 
-    si_stages = {s["name"]: s for s in compute_task_stages({"kind": "si_acquisition", "status": "COMPLETED"})}
+    si_stages = {
+        s["name"]: s
+        for s in compute_task_stages({"kind": "si_acquisition", "status": "COMPLETED"})
+    }
     assert si_stages["正文"]["pct"] == 0
     assert si_stages["SI"]["pct"] == 100
 
-    imp_stages = {s["name"]: s for s in compute_task_stages({"kind": "import", "status": "COMPLETED"})}
+    imp_stages = {
+        s["name"]: s
+        for s in compute_task_stages({"kind": "import", "status": "COMPLETED"})
+    }
     assert imp_stages["正文"]["pct"] == 100 and imp_stages["正文"]["state"] == "已导入"
     assert imp_stages["SI"]["pct"] == 0 and imp_stages["解析"]["pct"] == 0
 
-    rename_stages = {s["name"]: s for s in compute_task_stages({"kind": "rename", "status": "COMPLETED"})}
+    rename_stages = {
+        s["name"]: s
+        for s in compute_task_stages({"kind": "rename", "status": "COMPLETED"})
+    }
     assert rename_stages["翻译命名"]["pct"] == 100
-    assert rename_stages["正文"]["pct"] == 0 and rename_stages["SI"]["pct"] == 0 and rename_stages["解析"]["pct"] == 0
+    assert (
+        rename_stages["正文"]["pct"] == 0
+        and rename_stages["SI"]["pct"] == 0
+        and rename_stages["解析"]["pct"] == 0
+    )
 
 
 def test_running_batch_postprocess_does_not_claim_100_percent_after_first_paper():

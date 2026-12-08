@@ -26,7 +26,9 @@ def open_rename_dialog(
     presenter = RenamePresenter(ctx)
     templates = presenter.saved_templates()
     naming_defaults = ctx.settings.get("naming") or {}
-    default_tpl = str(naming_defaults.get("template") or "{year}-{first_author}-{title_zh}")
+    default_tpl = str(
+        naming_defaults.get("template") or "{year}-{first_author}-{title_zh}"
+    )
 
     state: dict[str, Any] = {
         "preview_bundle": None,
@@ -34,7 +36,10 @@ def open_rename_dialog(
         "folder": "",
     }
 
-    with ui.dialog() as dialog, ui.card().classes("an-modal-card w-[860px] max-w-[96vw] p-5 gap-3"):
+    with (
+        ui.dialog() as dialog,
+        ui.card().classes("an-modal-card w-[860px] max-w-[96vw] p-5 gap-3"),
+    ):
         ui.label(f"科研命名与物理分类移动（已选 {len(selected_ids)} 篇）").classes(
             "text-lg font-bold"
         )
@@ -47,21 +52,33 @@ def open_rename_dialog(
                 ui.select(
                     list(templates.keys()),
                     label="套用命名模板",
-                    on_change=lambda e: tpl_input.set_value(templates.get(e.value) or default_tpl),
+                    on_change=lambda e: tpl_input.set_value(
+                        templates.get(e.value) or default_tpl
+                    ),
                 ).props("outlined dense").classes("w-48")
-            tpl_input = ui.input("命名模板", value=default_tpl).props("outlined dense").classes("grow")
+            tpl_input = (
+                ui.input("命名模板", value=default_tpl)
+                .props("outlined dense")
+                .classes("grow")
+            )
 
         with ui.row().classes("w-full gap-3 items-center flex-wrap"):
-            move_sel = ui.select(
-                {
-                    "keep": "保持各篇当前物理分类",
-                    "folder": "移动到指定分类目录",
-                    "root": "全部移回文库根目录",
-                },
-                value="keep",
-                label="物理目录迁移策略",
-            ).props("outlined dense").classes("w-56")
-            folder_input = ui.input("目标分类目录").props("outlined dense").classes("w-56")
+            move_sel = (
+                ui.select(
+                    {
+                        "keep": "保持各篇当前物理分类",
+                        "folder": "移动到指定分类目录",
+                        "root": "全部移回文库根目录",
+                    },
+                    value="keep",
+                    label="物理目录迁移策略",
+                )
+                .props("outlined dense")
+                .classes("w-56")
+            )
+            folder_input = (
+                ui.input("目标分类目录").props("outlined dense").classes("w-56")
+            )
             ui.button(
                 "选目录",
                 icon="folder_open",
@@ -73,11 +90,15 @@ def open_rename_dialog(
                     ),
                 ),
             ).props("outline dense")
-            missing_sel = ui.select(
-                {"fallback": "缺中文译名时回退原题", "skip": "缺译名则跳过此篇"},
-                value="fallback",
-                label="缺中文译名策略",
-            ).props("outlined dense").classes("w-52")
+            missing_sel = (
+                ui.select(
+                    {"fallback": "缺中文译名时回退原题", "skip": "缺译名则跳过此篇"},
+                    value="fallback",
+                    label="缺中文译名策略",
+                )
+                .props("outlined dense")
+                .classes("w-52")
+            )
 
         preview_area = ui.column().classes("w-full gap-2 max-h-72 overflow-y-auto")
 
@@ -106,7 +127,9 @@ def open_rename_dialog(
             with preview_area:
                 if prev.get("conflicts"):
                     for c in prev["conflicts"]:
-                        ui.label(f"命名冲突：{c}").classes("an-warn-banner w-full text-xs")
+                        ui.label(f"命名冲突：{c}").classes(
+                            "an-warn-banner w-full text-xs"
+                        )
                 for row in prev.get("rows") or []:
                     with ui.row().classes(
                         "w-full items-center justify-between gap-2 py-1.5 px-2 border-b border-[var(--an-border-subtle)] text-xs"
@@ -120,7 +143,9 @@ def open_rename_dialog(
                                     f"联动迁移 SI：{len(row['attachments'])} 份（至同分类共享 SI/）"
                                 ).classes("an-muted text-[11px]")
                         if row.get("status"):
-                            ui.label(str(row["status"])).classes("an-status-chip tone-neutral")
+                            ui.label(str(row["status"])).classes(
+                                "an-status-chip tone-neutral"
+                            )
 
         def submit():
             if state["preview_bundle"] is None:
@@ -130,7 +155,9 @@ def open_rename_dialog(
                 current_signature=current_sig(),
             )
             dialog.close()
-            ui.notify("已提交原子改名与移动事务，可在任务中心核对并支持回滚", type="positive")
+            ui.notify(
+                "已提交原子改名与移动事务，可在任务中心核对并支持回滚", type="positive"
+            )
             if on_submitted is not None:
                 on_submitted(job)
 

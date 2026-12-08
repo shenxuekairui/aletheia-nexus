@@ -36,7 +36,9 @@ def prepare_revision_submission(
     if authority not in {"human", "assistant"}:
         raise ValueError("修订来源必须为人工或 AI 辅助。")
 
-    safe_confirm = bool(confirm) if (authority == "human" and target_kind != "issue") else False
+    safe_confirm = (
+        bool(confirm) if (authority == "human" and target_kind != "issue") else False
+    )
 
     if raw_json_text is not None and raw_json_text.strip():
         replacement = json.loads(raw_json_text)
@@ -52,7 +54,15 @@ def prepare_revision_submission(
     else:
         replacement = deepcopy(original_item)
         if field_values:
-            for key in ("text", "statement", "summary", "severity", "message", "status", "nature"):
+            for key in (
+                "text",
+                "statement",
+                "summary",
+                "severity",
+                "message",
+                "status",
+                "nature",
+            ):
                 if key in field_values and field_values[key] is not None:
                     replacement[key] = field_values[key]
 
@@ -81,7 +91,10 @@ def open_revision_dialog(
     """Open immutable revision modal with not_reported clearing and confirm gating."""
     from nicegui import run, ui
 
-    with ui.dialog() as dialog, ui.card().classes("an-modal-card w-[760px] max-w-[96vw] p-5 gap-3"):
+    with (
+        ui.dialog() as dialog,
+        ui.card().classes("an-modal-card w-[760px] max-w-[96vw] p-5 gap-3"),
+    ):
         with ui.row().classes("w-full items-center justify-between"):
             ui.label(
                 f"创建不可变修订版本（{target_kind}"
@@ -128,13 +141,17 @@ def open_revision_dialog(
             if target_kind == "record"
             else original_item
         )
-        status_sel = ui.select(
-            FIELD_STATUS,
-            value=orig_field.get("status")
-            if orig_field.get("status") in FIELD_STATUS
-            else "reported",
-            label="科学报告状态",
-        ).props("outlined dense").classes("w-full")
+        status_sel = (
+            ui.select(
+                FIELD_STATUS,
+                value=orig_field.get("status")
+                if orig_field.get("status") in FIELD_STATUS
+                else "reported",
+                label="科学报告状态",
+            )
+            .props("outlined dense")
+            .classes("w-full")
+        )
 
         nature_options = {k: v for k, v in NATURE_LABELS.items() if k is not None}
         default_nature = (
@@ -142,31 +159,53 @@ def open_revision_dialog(
             if orig_field.get("nature") in NATURE["enum"]
             else "reported"
         )
-        nature_sel = ui.select(
-            nature_options,
-            value=default_nature,
-            label="证据性质",
-        ).props("outlined dense").classes("w-full")
+        nature_sel = (
+            ui.select(
+                nature_options,
+                value=default_nature,
+                label="证据性质",
+            )
+            .props("outlined dense")
+            .classes("w-full")
+        )
 
         init_val = orig_field.get("value")
         val_str = (
             "\n".join(str(x) for x in init_val)
             if isinstance(init_val, list)
-            else "" if init_val is None else str(init_val)
+            else ""
+            if init_val is None
+            else str(init_val)
         )
-        value_input = ui.textarea("修订值", value=val_str).props("outlined dense rows=2").classes("w-full")
-        raw_input = ui.input(
-            "原文拼写（raw_value）",
-            value=str(orig_field.get("raw_value") or ""),
-        ).props("outlined dense").classes("w-full")
-        unit_input = ui.input(
-            "单位（可选）",
-            value=str(orig_field.get("unit") or ""),
-        ).props("outlined dense").classes("w-full")
-        context_input = ui.textarea(
-            "上下文与说明（context）",
-            value=str(orig_field.get("context") or ""),
-        ).props("outlined dense rows=2").classes("w-full")
+        value_input = (
+            ui.textarea("修订值", value=val_str)
+            .props("outlined dense rows=2")
+            .classes("w-full")
+        )
+        raw_input = (
+            ui.input(
+                "原文拼写（raw_value）",
+                value=str(orig_field.get("raw_value") or ""),
+            )
+            .props("outlined dense")
+            .classes("w-full")
+        )
+        unit_input = (
+            ui.input(
+                "单位（可选）",
+                value=str(orig_field.get("unit") or ""),
+            )
+            .props("outlined dense")
+            .classes("w-full")
+        )
+        context_input = (
+            ui.textarea(
+                "上下文与说明（context）",
+                value=str(orig_field.get("context") or ""),
+            )
+            .props("outlined dense rows=2")
+            .classes("w-full")
+        )
 
         def on_status_change(e):
             if e.value == "not_reported":
@@ -203,22 +242,48 @@ def open_revision_dialog(
             context_input.set_visibility(False)
 
         with ui.row().classes("w-full gap-2"):
-            author_input = ui.input("修订者署名", value="研究者").props("outlined dense").classes("w-48")
-            reason_input = ui.input("修订原因（必填）").props("outlined dense").classes("grow")
+            author_input = (
+                ui.input("修订者署名", value="研究者")
+                .props("outlined dense")
+                .classes("w-48")
+            )
+            reason_input = (
+                ui.input("修订原因（必填）").props("outlined dense").classes("grow")
+            )
 
-        with ui.expansion("专家 · 直接替换原始 JSON（高级）", icon="data_object").classes("w-full"):
-            raw_json_editor = ui.textarea(
-                value=json.dumps(original_item, ensure_ascii=False, indent=2)
-            ).props("outlined dense rows=6").classes("w-full font-mono text-xs")
-            use_raw_cb = ui.checkbox("使用下方 JSON 直接替换目标项", value=False).props("dense")
+        with ui.expansion(
+            "专家 · 直接替换原始 JSON（高级）", icon="data_object"
+        ).classes("w-full"):
+            raw_json_editor = (
+                ui.textarea(
+                    value=json.dumps(original_item, ensure_ascii=False, indent=2)
+                )
+                .props("outlined dense rows=6")
+                .classes("w-full font-mono text-xs")
+            )
+            use_raw_cb = ui.checkbox("使用下方 JSON 直接替换目标项", value=False).props(
+                "dense"
+            )
 
         async def submit():
             parsed_val: Any = value_input.value
-            if field_type == "number" and isinstance(parsed_val, str) and parsed_val.strip():
+            if (
+                field_type == "number"
+                and isinstance(parsed_val, str)
+                and parsed_val.strip()
+            ):
                 parsed_val = float(parsed_val)
-            elif field_type == "integer" and isinstance(parsed_val, str) and parsed_val.strip():
+            elif (
+                field_type == "integer"
+                and isinstance(parsed_val, str)
+                and parsed_val.strip()
+            ):
                 parsed_val = int(parsed_val)
-            elif field_type == "boolean" and isinstance(parsed_val, str) and parsed_val.strip():
+            elif (
+                field_type == "boolean"
+                and isinstance(parsed_val, str)
+                and parsed_val.strip()
+            ):
                 parsed_val = parsed_val.strip().lower()
 
             fvals = (

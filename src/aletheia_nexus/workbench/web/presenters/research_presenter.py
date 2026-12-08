@@ -123,7 +123,9 @@ class ResearchPresenter:
         max_calls: int = 10,
     ) -> dict[str, Any]:
         if not planning_consent:
-            raise ValueError("远程自然语言规划需先勾选“明确授权发送元数据以生成研究方案”。")
+            raise ValueError(
+                "远程自然语言规划需先勾选“明确授权发送元数据以生成研究方案”。"
+            )
         defaults = self.default_settings()
         return self.ctx.jobs.submit(
             "research_plan",
@@ -177,7 +179,9 @@ class ResearchPresenter:
         checked = self.ctx.research.validate_plan(task)["task"]
         mode = checked.get("mode") or "local"
         if mode != "local" and not content_consent:
-            raise ValueError("执行外部模型研究任务前，请明确勾选发送已选材料内容的外发授权。")
+            raise ValueError(
+                "执行外部模型研究任务前，请明确勾选发送已选材料内容的外发授权。"
+            )
         if task_requires_extra_pages_consent(checked) and not extra_pages_consent:
             raise ValueError(
                 "当前预算允许额外补充页推理（max_supplement_rounds > 0），请勾选额外页授权。"
@@ -203,5 +207,9 @@ class ResearchPresenter:
                 allow_extra_pages=bool(extra_pages_consent),
                 context=_ctx,
             ),
-            parameters={"task_digest": plan_hash, "mode": mode, "task_id": checked.get("id")},
+            parameters={
+                "task_digest": plan_hash,
+                "mode": mode,
+                "task_id": checked.get("id"),
+            },
         )

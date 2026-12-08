@@ -33,14 +33,24 @@ def test_si_inventory_presenter_projects_limits_and_never_claims_article_complet
         },
         items=[cand_a, cand_b, cand_rev],
     )
-    inv = reconcile_inventory("10.1038/s41467-019-08805-x", sources, [cand_a, cand_b, cand_rev])
+    inv = reconcile_inventory(
+        "10.1038/s41467-019-08805-x", sources, [cand_a, cand_b, cand_rev]
+    )
     from aletheia_nexus.workbench.supplement_inventory import candidate_id
 
     reconciled = reconcile_delivery(
         inv,
         deliveries=[
-            {"candidate_id": candidate_id(cand_a), "status": "SAVED", "sha256": "a" * 64},
-            {"candidate_id": candidate_id(cand_b), "status": "SKIPPED_TOO_LARGE", "size_bytes": 120_000_000},
+            {
+                "candidate_id": candidate_id(cand_a),
+                "status": "SAVED",
+                "sha256": "a" * 64,
+            },
+            {
+                "candidate_id": candidate_id(cand_b),
+                "status": "SKIPPED_TOO_LARGE",
+                "size_bytes": 120_000_000,
+            },
         ],
         excluded_roles=("PEER_REVIEW",),
     )
@@ -78,7 +88,11 @@ def test_si_inventory_presenter_exposes_reference_only_count():
                 "status": "REFERENCE_ONLY",
                 "error": "attachment_archive_contains_only_external_references",
             },
-            {"candidate_id": candidate_id(cand_real), "status": "SAVED", "sha256": "b" * 64},
+            {
+                "candidate_id": candidate_id(cand_real),
+                "status": "SAVED",
+                "sha256": "b" * 64,
+            },
         ],
     )
     summary = summarize_si_inventory(reconciled)

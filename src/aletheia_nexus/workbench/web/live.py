@@ -107,7 +107,8 @@ class ClientSnapshotHub:
                 *list(self._page_subscribers.values()),
             ):
                 if self._closed or (
-                    self.client is not None and getattr(self.client, "is_deleted", False)
+                    self.client is not None
+                    and getattr(self.client, "is_deleted", False)
                 ):
                     break
                 result = callback(snapshot)

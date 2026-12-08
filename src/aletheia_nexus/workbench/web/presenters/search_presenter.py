@@ -83,7 +83,9 @@ class SearchPresenter:
             rows = self.ctx.library.scan(collection=collection_name)["items"]
             return [r["id"] for r in rows]
         if folder or tags:
-            rows = self.ctx.library.scan(folder=folder or None, tags=tuple(tags))["items"]
+            rows = self.ctx.library.scan(folder=folder or None, tags=tuple(tags))[
+                "items"
+            ]
             return [r["id"] for r in rows]
         return None
 
@@ -159,12 +161,22 @@ class SearchPresenter:
             if not hit.get("doi") and (src.get("doi") or row.get("doi")):
                 hit["doi"] = src.get("doi") or row.get("doi")
             zh = str(row.get("title_zh") or hit.get("title_zh") or "").strip()
-            orig = str(row.get("title_original") or row.get("title") or src.get("title") or hit.get("title") or "").strip()
+            orig = str(
+                row.get("title_original")
+                or row.get("title")
+                or src.get("title")
+                or hit.get("title")
+                or ""
+            ).strip()
             suffix = "（SI 附件）" if role == "SUPPLEMENT" else ""
             if zh:
-                hit["title_zh"] = f"{zh}{suffix}" if suffix and not zh.endswith(suffix) else zh
+                hit["title_zh"] = (
+                    f"{zh}{suffix}" if suffix and not zh.endswith(suffix) else zh
+                )
             if orig and not hit.get("title"):
-                hit["title"] = f"{orig}{suffix}" if suffix and not orig.endswith(suffix) else orig
+                hit["title"] = (
+                    f"{orig}{suffix}" if suffix and not orig.endswith(suffix) else orig
+                )
 
     def is_response_current(
         self,
@@ -173,9 +185,14 @@ class SearchPresenter:
         expected_token: int,
         current_token: int,
     ) -> bool:
-        return str(self.ctx.library.root) == expected_root and expected_token == current_token
+        return (
+            str(self.ctx.library.root) == expected_root
+            and expected_token == current_token
+        )
 
-    def export_hits_pack(self, hits: list[dict[str, Any]], *, context_pages: int = 1) -> dict[str, Any]:
+    def export_hits_pack(
+        self, hits: list[dict[str, Any]], *, context_pages: int = 1
+    ) -> dict[str, Any]:
         if not hits:
             raise ValueError("当前没有可导出的检索命中证据。")
         return self.ctx.research.export_evidence(hits, context_pages=int(context_pages))

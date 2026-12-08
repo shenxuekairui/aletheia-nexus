@@ -179,7 +179,8 @@ class _AcquisitionProgressContext:
     def progress(self, index=None, total=None, item=None, stage=None, **details):
         # These are the acquisition service's explicit batch boundary events.
         batch = details.get("task_phase") == "acquisition" or stage in {
-            "acquisition_prepared", "acquisition",
+            "acquisition_prepared",
+            "acquisition",
         }
         if batch:
             if index is not None:
@@ -188,7 +189,8 @@ class _AcquisitionProgressContext:
                 self.total = total
             self.phase, self.postprocess_stage = "acquisition", ""
             details.update(
-                task_phase="acquisition", postprocess_stage="",
+                task_phase="acquisition",
+                postprocess_stage="",
                 postprocess_progress=None,
             )
         else:
@@ -196,17 +198,13 @@ class _AcquisitionProgressContext:
             if "postprocess_stage" in details:
                 self.postprocess_stage = details["postprocess_stage"]
                 details["postprocess_progress"] = None
-            if self.phase == "postprocess" and (
-                index is not None or total is not None
-            ):
+            if self.phase == "postprocess" and (index is not None or total is not None):
                 details["postprocess_progress"] = {
                     "stage": self.postprocess_stage,
                     "index": index or 0,
                     "total": total,
                 }
-        self.context.progress(
-            self.index, self.total, item=item, stage=stage, **details
-        )
+        self.context.progress(self.index, self.total, item=item, stage=stage, **details)
 
 
 class _PostprocessContext:
@@ -222,7 +220,9 @@ class _PostprocessContext:
         return False
 
 
-def acquisition_worker(ctx, requests, options, postprocess, *, checkpoint_path=None, refresh=False):
+def acquisition_worker(
+    ctx, requests, options, postprocess, *, checkpoint_path=None, refresh=False
+):
     """One application path for initial acquisition and reviewed recovery."""
     if type(refresh) is not bool:
         raise ValueError("refresh must be boolean")
@@ -312,7 +312,9 @@ def acquisition_worker(ctx, requests, options, postprocess, *, checkpoint_path=N
             if hasattr(context, "checkpoint"):
                 context.checkpoint()
             context.progress(
-                stage="逐篇整理已入库论文", task_phase="postprocess", item=row,
+                stage="逐篇整理已入库论文",
+                task_phase="postprocess",
+                item=row,
                 postprocess_stage="",
             )
 
@@ -631,7 +633,9 @@ class AcquisitionPostprocessor:
     def translate_missing_english(self, ids, configuration, context):
         return translate_missing_english(self.ctx, ids, configuration, context)
 
-    def worker(self, requests, options, postprocess, *, checkpoint_path=None, refresh=False):
+    def worker(
+        self, requests, options, postprocess, *, checkpoint_path=None, refresh=False
+    ):
         return acquisition_worker(
             self.ctx,
             requests,

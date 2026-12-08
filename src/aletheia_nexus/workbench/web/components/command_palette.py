@@ -81,7 +81,9 @@ def build_palette_sections(
         raw_items = []
     for grp in catalog_groups(raw_items):
         zh = display_scientific_text(grp.get("title_zh") or "")
-        orig = display_scientific_text(grp.get("title_original") or grp.get("title") or "")
+        orig = display_scientific_text(
+            grp.get("title_original") or grp.get("title") or ""
+        )
         doi = str(grp.get("doi") or "")
         title = zh or orig or str(grp.get("id") or "未命名文献")
         hay = f"{zh} {orig} {doi} {grp.get('journal') or ''} {grp.get('folder') or ''}".lower()
@@ -125,7 +127,10 @@ class CommandPalette:
     def mount(self) -> None:
         from nicegui import ui
 
-        with ui.dialog().props("position=top") as dlg, ui.card().classes("an-cmd-dialog p-0 gap-0"):
+        with (
+            ui.dialog().props("position=top") as dlg,
+            ui.card().classes("an-cmd-dialog p-0 gap-0"),
+        ):
             self.dialog = dlg
             with ui.row().classes(
                 "w-full items-center gap-2 px-4 py-3 border-b border-[var(--an-border-hairline)] flex-nowrap"
@@ -230,9 +235,9 @@ class CommandPalette:
         self.results_box.clear()
         with self.results_box:
             if not ordered:
-                ui.label("未找到匹配论文或命令，可直接按 Enter 或尝试其他关键词。").classes(
-                    "an-muted text-xs px-3 py-4 text-center w-full"
-                )
+                ui.label(
+                    "未找到匹配论文或命令，可直接按 Enter 或尝试其他关键词。"
+                ).classes("an-muted text-xs px-3 py-4 text-center w-full")
                 return
 
             first_rendered = True
@@ -247,13 +252,23 @@ class CommandPalette:
                 for entry in items:
                     cls = "an-cmd-item" + (" is-highlighted" if first_rendered else "")
                     first_rendered = False
-                    with ui.element("button").classes(cls).on(
-                        "click",
-                        action_guard(lambda item=entry: self._run_entry(item)),
+                    with (
+                        ui.element("button")
+                        .classes(cls)
+                        .on(
+                            "click",
+                            action_guard(lambda item=entry: self._run_entry(item)),
+                        )
                     ):
-                        with ui.row().classes("items-center gap-2.5 min-w-0 flex-1 flex-nowrap"):
-                            ui.icon(entry["icon"], size="16px").classes("an-muted shrink-0")
-                            ui.label(entry["label"]).classes("truncate text-[13px] font-medium")
+                        with ui.row().classes(
+                            "items-center gap-2.5 min-w-0 flex-1 flex-nowrap"
+                        ):
+                            ui.icon(entry["icon"], size="16px").classes(
+                                "an-muted shrink-0"
+                            )
+                            ui.label(entry["label"]).classes(
+                                "truncate text-[13px] font-medium"
+                            )
                         ui.label(entry["hint"]).classes(
                             "an-muted text-[11px] truncate max-w-[180px] shrink-0"
                         )

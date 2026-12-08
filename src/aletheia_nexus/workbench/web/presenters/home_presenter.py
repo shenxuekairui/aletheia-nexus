@@ -39,7 +39,9 @@ def summarize_tasks_for_home(jobs: list[dict[str, Any]]) -> dict[str, Any]:
             else 2
         ),
     )
-    interaction = [j for j in active_sorted if j.get("status") == "INTERACTION_REQUIRED"]
+    interaction = [
+        j for j in active_sorted if j.get("status") == "INTERACTION_REQUIRED"
+    ]
     shown = (active_sorted if active_sorted else jobs)[:4]
     cards = []
     for job in shown:
@@ -126,7 +128,9 @@ class HomePresenter:
                 )
                 if part
             ]
-            si_count = sum(int(v.get("si_count") or 0) for v in grp.get("variants", [grp]))
+            si_count = sum(
+                int(v.get("si_count") or 0) for v in grp.get("variants", [grp])
+            )
             recent_papers.append(
                 {
                     "id": grp["id"],
@@ -138,7 +142,9 @@ class HomePresenter:
                         "MAIN_LINKED" if si_count > 0 else "SI_NOT_FOUND",
                     ),
                     "si_label": f"SI · {si_count} 份" if si_count > 0 else "SI · 暂无",
-                    "parse_spec": status_spec("parse", grp.get("parse_status") or "UNPARSED"),
+                    "parse_spec": status_spec(
+                        "parse", grp.get("parse_status") or "UNPARSED"
+                    ),
                 }
             )
 
@@ -146,7 +152,9 @@ class HomePresenter:
             {
                 "id": item.get("run") or item.get("path"),
                 "path": item.get("path"),
-                "title": (item.get("title") or item.get("objective") or "研究结果")[:72],
+                "title": (item.get("title") or item.get("objective") or "研究结果")[
+                    :72
+                ],
                 "summary": format_result_summary(item),
             }
             for item in results[:3]

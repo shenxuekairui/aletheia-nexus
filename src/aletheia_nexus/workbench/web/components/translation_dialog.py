@@ -30,8 +30,13 @@ def open_translation_dialog(
     est = analysis["estimate"]
     first_item = ctx.library.get(selected_ids[0]) or {}
 
-    with ui.dialog() as dialog, ui.card().classes("an-modal-card w-[760px] max-w-[96vw] p-5 gap-3"):
-        ui.label(f"中文标题管理与批译（已选 {len(selected_ids)} 篇）").classes("text-lg font-bold")
+    with (
+        ui.dialog() as dialog,
+        ui.card().classes("an-modal-card w-[760px] max-w-[96vw] p-5 gap-3"),
+    ):
+        ui.label(f"中文标题管理与批译（已选 {len(selected_ids)} 篇）").classes(
+            "text-lg font-bold"
+        )
         ui.label(
             "人工确认或手填的中文标题始终受保护；批量补译默认仅处理缺失译名的英文原题，且必须显式勾选付费授权。"
         ).classes("an-info-banner w-full text-xs")
@@ -46,7 +51,9 @@ def open_translation_dialog(
                 .props("outlined dense")
                 .classes("w-full")
             )
-            manual_confirm = ui.checkbox("标记为“人工已确认译名”（后续批译跳过保护）", value=True).props("dense")
+            manual_confirm = ui.checkbox(
+                "标记为“人工已确认译名”（后续批译跳过保护）", value=True
+            ).props("dense")
             ui.button(
                 "保存此篇人工中文标题",
                 icon="save",

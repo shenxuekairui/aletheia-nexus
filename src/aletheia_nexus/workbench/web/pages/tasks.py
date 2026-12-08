@@ -91,12 +91,20 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                             ("attention", "需处理"),
                             ("done", "历史"),
                         ):
-                            seg_cls = "an-seg-btn" + (" is-active" if state["filter"] == key else "")
+                            seg_cls = "an-seg-btn" + (
+                                " is-active" if state["filter"] == key else ""
+                            )
                             with (
                                 ui.element("button")
                                 .props("type=button")
                                 .classes(seg_cls)
-                                .on("click", lambda k=key: (state.update(filter=k), render_body()))
+                                .on(
+                                    "click",
+                                    lambda k=key: (
+                                        state.update(filter=k),
+                                        render_body(),
+                                    ),
+                                )
                             ):
                                 if key == "attention" and attention_count > 0:
                                     ui.element("span").classes("an-seg-dot")
@@ -111,7 +119,10 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                     )
                     q_input.on(
                         "keydown",
-                        lambda: (state.update(query=q_input.value or ""), render_body()),
+                        lambda: (
+                            state.update(query=q_input.value or ""),
+                            render_body(),
+                        ),
                         js_handler="""(e) => {
                             if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
                                 e.preventDefault();
@@ -147,12 +158,49 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                             "rename": "重命名",
                         }
                         buckets = [
-                            ("需人工处理", [j for j in filtered if j.get("status") in {"INTERACTION_REQUIRED", "FAILED", "PARTIAL", "INTERRUPTED"}]),
-                            ("运行中", [j for j in filtered if j.get("status") in {"RUNNING", "QUEUED"}]),
-                            ("已完成", [j for j in filtered if j.get("status") not in {"INTERACTION_REQUIRED", "FAILED", "PARTIAL", "INTERRUPTED", "RUNNING", "QUEUED"}]),
+                            (
+                                "需人工处理",
+                                [
+                                    j
+                                    for j in filtered
+                                    if j.get("status")
+                                    in {
+                                        "INTERACTION_REQUIRED",
+                                        "FAILED",
+                                        "PARTIAL",
+                                        "INTERRUPTED",
+                                    }
+                                ],
+                            ),
+                            (
+                                "运行中",
+                                [
+                                    j
+                                    for j in filtered
+                                    if j.get("status") in {"RUNNING", "QUEUED"}
+                                ],
+                            ),
+                            (
+                                "已完成",
+                                [
+                                    j
+                                    for j in filtered
+                                    if j.get("status")
+                                    not in {
+                                        "INTERACTION_REQUIRED",
+                                        "FAILED",
+                                        "PARTIAL",
+                                        "INTERRUPTED",
+                                        "RUNNING",
+                                        "QUEUED",
+                                    }
+                                ],
+                            ),
                         ]
                         non_empty_buckets = [(g, rows) for g, rows in buckets if rows]
-                        show_group_headers = len(non_empty_buckets) > 1 or len(filtered) > 2
+                        show_group_headers = (
+                            len(non_empty_buckets) > 1 or len(filtered) > 2
+                        )
                         for group_title, group_rows in non_empty_buckets:
                             if show_group_headers:
                                 with ui.element("div").classes("an-queue-group-label"):
@@ -163,27 +211,71 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                                 sel = card["id"] == state["selected_id"]
                                 cls = "an-queue-card" + (" is-selected" if sel else "")
                                 st = str(card["status"] or "")
-                                kind_lbl = kind_labels.get(str(j.get("kind") or ""), "任务")
+                                kind_lbl = kind_labels.get(
+                                    str(j.get("kind") or ""), "任务"
+                                )
                                 progress = j.get("progress") or {}
-                                pct = 100 if st in {"COMPLETED", "DONE"} else (
-                                    int(max(12, min(92, round(100 * int(progress.get("index") or 1) / max(1, int(progress.get("total") or 1))))))
-                                    if progress.get("total")
-                                    else (48 if st == "INTERACTION_REQUIRED" else 28)
+                                pct = (
+                                    100
+                                    if st in {"COMPLETED", "DONE"}
+                                    else (
+                                        int(
+                                            max(
+                                                12,
+                                                min(
+                                                    92,
+                                                    round(
+                                                        100
+                                                        * int(
+                                                            progress.get("index") or 1
+                                                        )
+                                                        / max(
+                                                            1,
+                                                            int(
+                                                                progress.get("total")
+                                                                or 1
+                                                            ),
+                                                        )
+                                                    ),
+                                                ),
+                                            )
+                                        )
+                                        if progress.get("total")
+                                        else (
+                                            48 if st == "INTERACTION_REQUIRED" else 28
+                                        )
+                                    )
                                 )
                                 bar_cls = "an-queue-mini-bar" + (
-                                    " is-human" if st == "INTERACTION_REQUIRED" else (" is-done" if st in {"COMPLETED", "DONE"} else "")
+                                    " is-human"
+                                    if st == "INTERACTION_REQUIRED"
+                                    else (
+                                        " is-done"
+                                        if st in {"COMPLETED", "DONE"}
+                                        else ""
+                                    )
                                 )
-                                with ui.element("button").classes(cls).on(
-                                    "click",
-                                    lambda jid=card["id"]: (
-                                        state.update(selected_id=jid),
-                                        render_body(),
-                                    ),
+                                with (
+                                    ui.element("button")
+                                    .classes(cls)
+                                    .on(
+                                        "click",
+                                        lambda jid=card["id"]: (
+                                            state.update(selected_id=jid),
+                                            render_body(),
+                                        ),
+                                    )
                                 ):
-                                    with ui.row().classes("w-full items-center justify-between gap-1.5 flex-nowrap"):
-                                        ui.label(kind_lbl).classes("an-queue-kind-pill shrink-0")
+                                    with ui.row().classes(
+                                        "w-full items-center justify-between gap-1.5 flex-nowrap"
+                                    ):
+                                        ui.label(kind_lbl).classes(
+                                            "an-queue-kind-pill shrink-0"
+                                        )
                                         status_chip(
-                                            "human" if st == "INTERACTION_REQUIRED" else "acquisition",
+                                            "human"
+                                            if st == "INTERACTION_REQUIRED"
+                                            else "acquisition",
                                             st,
                                         )
                                     ui.label(card["label"]).classes(
@@ -214,12 +306,18 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                         jid = str(job_obj.get("id") or "")
 
                         with ui.card().classes("an-card w-full p-4 gap-3"):
-                            with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap"):
+                            with ui.row().classes(
+                                "w-full items-center justify-between gap-2 flex-wrap"
+                            ):
                                 with ui.column().classes("gap-1"):
                                     ui.label(
-                                        job_obj.get("label") or job_obj.get("kind") or jid
+                                        job_obj.get("label")
+                                        or job_obj.get("kind")
+                                        or jid
                                     ).classes("text-base font-bold")
-                                    with ui.row().classes("items-center gap-2 flex-wrap"):
+                                    with ui.row().classes(
+                                        "items-center gap-2 flex-wrap"
+                                    ):
                                         with (
                                             ui.element("button")
                                             .props("type=button")
@@ -231,13 +329,20 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                                                     ui.run_javascript(
                                                         f"navigator.clipboard?.writeText({json.dumps(full_id)});"
                                                     ),
-                                                    ui.notify("已复制完整任务 ID", type="positive"),
+                                                    ui.notify(
+                                                        "已复制完整任务 ID",
+                                                        type="positive",
+                                                    ),
                                                 ),
                                             )
                                         ):
-                                            ui.icon("content_copy", size="12px").props("aria-hidden=true")
+                                            ui.icon("content_copy", size="12px").props(
+                                                "aria-hidden=true"
+                                            )
                                             ui.label(f"#{jid[:8]}")
-                                        ui.label(details["stage_text"]).classes("an-muted text-xs")
+                                        ui.label(details["stage_text"]).classes(
+                                            "an-muted text-xs"
+                                        )
                                 status_chip(
                                     "human"
                                     if job_obj.get("status") == "INTERACTION_REQUIRED"
@@ -253,24 +358,32 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                                 state["jobs"] = ctx.jobs.list()
                                 render_body()
 
-                            with ui.row().classes("w-full items-center gap-2 flex-wrap"):
+                            with ui.row().classes(
+                                "w-full items-center gap-2 flex-wrap"
+                            ):
                                 if controls["pause"]:
                                     ui.button(
                                         "安全暂停",
                                         icon="pause",
-                                        on_click=action_guard(lambda: run_control("pause")),
+                                        on_click=action_guard(
+                                            lambda: run_control("pause")
+                                        ),
                                     ).props("outline dense")
                                 if controls["resume"]:
                                     ui.button(
                                         "恢复执行",
                                         icon="play_arrow",
-                                        on_click=action_guard(lambda: run_control("resume")),
+                                        on_click=action_guard(
+                                            lambda: run_control("resume")
+                                        ),
                                     ).props("color=primary dense")
                                 if controls["cancel"]:
                                     ui.button(
                                         "安全取消",
                                         icon="cancel",
-                                        on_click=action_guard(lambda: run_control("cancel")),
+                                        on_click=action_guard(
+                                            lambda: run_control("cancel")
+                                        ),
                                     ).props("flat dense color=negative")
                                 if controls["retry_acq"]:
                                     ui.button(
@@ -285,16 +398,20 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                                         "重新获取（忽略缓存）",
                                         icon="refresh",
                                         on_click=action_guard(
-                                            lambda target_job=job_obj: open_refresh_dialog(
-                                                AcquirePresenter(ctx),
-                                                target_job,
-                                                on_submitted=lambda new_job: (
-                                                    state.update(
-                                                        jobs=ctx.jobs.list(),
-                                                        selected_id=str(new_job.get("id") or ""),
+                                            lambda target_job=job_obj: (
+                                                open_refresh_dialog(
+                                                    AcquirePresenter(ctx),
+                                                    target_job,
+                                                    on_submitted=lambda new_job: (
+                                                        state.update(
+                                                            jobs=ctx.jobs.list(),
+                                                            selected_id=str(
+                                                                new_job.get("id") or ""
+                                                            ),
+                                                        ),
+                                                        render_body(),
                                                     ),
-                                                    render_body(),
-                                                ),
+                                                )
                                             )
                                         ),
                                     ).props("outline dense")
@@ -316,7 +433,9 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                         # Closed-code browser diagnostics
                         render_browser_diagnostic_cards(
                             job_obj,
-                            on_retry_open=lambda r=jid: ui.navigate.to(f"/acquire?retry={r}"),
+                            on_retry_open=lambda r=jid: ui.navigate.to(
+                                f"/acquire?retry={r}"
+                            ),
                         )
 
                         # Supplement inventory reconciliation panels
@@ -325,34 +444,59 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
 
                         # Per-paper & per-attachment rows + cost summary
                         if details["rows"]:
-                            reused_count = sum(1 for r in details["rows"] if r.get("reused"))
+                            reused_count = sum(
+                                1 for r in details["rows"] if r.get("reused")
+                            )
                             with ui.card().classes("an-card w-full p-4 gap-2"):
-                                with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap"):
-                                    ui.label(f"逐文献处理明细（{len(details['rows'])} 条）").classes(
-                                        "font-bold text-sm"
-                                    )
+                                with ui.row().classes(
+                                    "w-full items-center justify-between gap-2 flex-wrap"
+                                ):
+                                    ui.label(
+                                        f"逐文献处理明细（{len(details['rows'])} 条）"
+                                    ).classes("font-bold text-sm")
                                     if reused_count:
-                                        ui.label(f"其中 {reused_count} 篇复用已验证正文").classes(
-                                            "an-muted text-xs"
-                                        )
+                                        ui.label(
+                                            f"其中 {reused_count} 篇复用已验证正文"
+                                        ).classes("an-muted text-xs")
                                 for row in details["rows"][:30]:
                                     with ui.row().classes(
                                         "w-full items-center justify-between gap-2 py-1.5 border-b border-[var(--an-border-subtle)] text-xs"
                                     ):
-                                        with ui.column().classes("gap-0 min-w-0 flex-1"):
-                                            ui.label(row["title"]).classes("font-semibold truncate")
+                                        with ui.column().classes(
+                                            "gap-0 min-w-0 flex-1"
+                                        ):
+                                            ui.label(row["title"]).classes(
+                                                "font-semibold truncate"
+                                            )
                                             if row.get("reason"):
-                                                ui.label(row["reason"]).classes("an-muted text-[11px]")
-                                        with ui.row().classes("gap-1 shrink-0 items-center"):
+                                                ui.label(row["reason"]).classes(
+                                                    "an-muted text-[11px]"
+                                                )
+                                        with ui.row().classes(
+                                            "gap-1 shrink-0 items-center"
+                                        ):
                                             if row.get("reused"):
-                                                with ui.element("span").classes("an-status-chip tone-source").tooltip(
-                                                    "已直接复用文库中通过来源与内容核验的正文 PDF，未重复下载"
+                                                with (
+                                                    ui.element("span")
+                                                    .classes(
+                                                        "an-status-chip tone-source"
+                                                    )
+                                                    .tooltip(
+                                                        "已直接复用文库中通过来源与内容核验的正文 PDF，未重复下载"
+                                                    )
                                                 ):
-                                                    ui.icon("recycling", size="12px").props("aria-hidden=true")
+                                                    ui.icon(
+                                                        "recycling", size="12px"
+                                                    ).props("aria-hidden=true")
                                                     ui.label("复用已验证正文")
                                             status_chip("acquisition", row["status"])
-                                            if row.get("si_status") and row["si_status"] != "NOT_REQUESTED":
-                                                status_chip("supplement", row["si_status"])
+                                            if (
+                                                row.get("si_status")
+                                                and row["si_status"] != "NOT_REQUESTED"
+                                            ):
+                                                status_chip(
+                                                    "supplement", row["si_status"]
+                                                )
 
                         if details["attachment_rows"]:
                             with ui.card().classes("an-card w-full p-4 gap-2"):
@@ -363,17 +507,23 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                                     with ui.row().classes(
                                         "w-full items-center justify-between gap-2 py-1 border-b border-[var(--an-border-subtle)] text-xs"
                                     ):
-                                        with ui.column().classes("gap-0 min-w-0 flex-1"):
+                                        with ui.column().classes(
+                                            "gap-0 min-w-0 flex-1"
+                                        ):
                                             ui.label(
                                                 f"{att['title']} · {att['filename']}"
                                             ).classes("truncate")
                                             if att.get("reason"):
-                                                ui.label(att["reason"]).classes("an-muted text-[11px]")
+                                                ui.label(att["reason"]).classes(
+                                                    "an-muted text-[11px]"
+                                                )
                                         status_chip("supplement", att["status"])
 
                         if details["costs"]:
                             with ui.card().classes("an-card w-full p-4 gap-1"):
-                                ui.label("模型与调用费用记录").classes("font-bold text-sm")
+                                ui.label("模型与调用费用记录").classes(
+                                    "font-bold text-sm"
+                                )
                                 for c in details["costs"]:
                                     ui.label(str(c)).classes("text-xs an-muted")
 
@@ -384,7 +534,9 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                     active_tx = presenter.active_rename_transaction(jobs)
                     if ops:
                         with ui.card().classes("an-card w-full p-4 gap-2"):
-                            ui.label("文库文件改名与回滚事务历史").classes("font-bold text-sm")
+                            ui.label("文库文件改名与回滚事务历史").classes(
+                                "font-bold text-sm"
+                            )
                             for op in ops[:10]:
                                 op_id = str(op.get("id") or "")
                                 with ui.row().classes(
@@ -399,7 +551,10 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                                         on_click=action_guard(
                                             lambda oid=op_id: (
                                                 ctx.library.rollback(oid),
-                                                ui.notify("已执行事务回滚并核验文件还原", type="positive"),
+                                                ui.notify(
+                                                    "已执行事务回滚并核验文件还原",
+                                                    type="positive",
+                                                ),
                                                 render_body(),
                                             )
                                         ),

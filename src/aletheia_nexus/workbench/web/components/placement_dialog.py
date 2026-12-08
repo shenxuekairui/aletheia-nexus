@@ -23,28 +23,43 @@ def open_placement_dialog(
         raise ValueError("请先勾选或双击要安排分类与标签的文献行。")
 
     first = selected_rows[0]
-    with ui.dialog() as dialog, ui.card().classes("an-modal-card w-[660px] max-w-[95vw] p-5 gap-3"):
-        ui.label(f"安排分类与标签（已选 {len(selected_rows)} 行）").classes("text-lg font-bold")
+    with (
+        ui.dialog() as dialog,
+        ui.card().classes("an-modal-card w-[660px] max-w-[95vw] p-5 gap-3"),
+    ):
+        ui.label(f"安排分类与标签（已选 {len(selected_rows)} 行）").classes(
+            "text-lg font-bold"
+        )
         ui.label(
             "仅根据当前目录元数据校验目标分类；下载前绝不读取已有 PDF 内容。"
         ).classes("an-info-banner w-full text-xs")
 
-        folder_action = ui.select(
-            {
-                "keep": "保持各行当前设置",
-                "inherit": "沿用批次默认分类",
-                "set": "指定分类目录",
-                "root": "放入文库根目录",
-            },
-            value="set" if len(selected_rows) == 1 and first.get("folder") else "keep",
-            label="物理分类动作",
-        ).props("outlined dense").classes("w-full")
+        folder_action = (
+            ui.select(
+                {
+                    "keep": "保持各行当前设置",
+                    "inherit": "沿用批次默认分类",
+                    "set": "指定分类目录",
+                    "root": "放入文库根目录",
+                },
+                value="set"
+                if len(selected_rows) == 1 and first.get("folder")
+                else "keep",
+                label="物理分类动作",
+            )
+            .props("outlined dense")
+            .classes("w-full")
+        )
 
         with ui.row().classes("w-full items-center gap-2"):
-            folder_input = ui.input(
-                "目标分类目录",
-                value=str(first.get("folder") or ""),
-            ).props("outlined dense").classes("grow")
+            folder_input = (
+                ui.input(
+                    "目标分类目录",
+                    value=str(first.get("folder") or ""),
+                )
+                .props("outlined dense")
+                .classes("grow")
+            )
             ui.button(
                 "浏览/新建目录",
                 icon="folder_open",
@@ -58,23 +73,33 @@ def open_placement_dialog(
                 ),
             ).props("outline dense")
 
-        tag_action = ui.select(
-            {
-                "keep": "保持各行当前标签",
-                "inherit": "沿用批次默认标签",
-                "add": "追加以下标签",
-                "remove": "移除以下标签",
-                "replace": "替换为以下标签",
-                "clear": "清空自定义标签",
-            },
-            value="keep",
-            label="标签操作",
-        ).props("outlined dense").classes("w-full")
+        tag_action = (
+            ui.select(
+                {
+                    "keep": "保持各行当前标签",
+                    "inherit": "沿用批次默认标签",
+                    "add": "追加以下标签",
+                    "remove": "移除以下标签",
+                    "replace": "替换为以下标签",
+                    "clear": "清空自定义标签",
+                },
+                value="keep",
+                label="标签操作",
+            )
+            .props("outlined dense")
+            .classes("w-full")
+        )
 
-        tags_input = ui.input(
-            "标签（逗号分隔）",
-            value=", ".join(first.get("tags") or []) if len(selected_rows) == 1 else "",
-        ).props("outlined dense").classes("w-full")
+        tags_input = (
+            ui.input(
+                "标签（逗号分隔）",
+                value=", ".join(first.get("tags") or [])
+                if len(selected_rows) == 1
+                else "",
+            )
+            .props("outlined dense")
+            .classes("w-full")
+        )
 
         def apply():
             payload = {
@@ -93,6 +118,8 @@ def open_placement_dialog(
 
         with ui.row().classes("w-full justify-end gap-2 mt-2"):
             ui.button("取消", on_click=dialog.close).props("flat")
-            ui.button("应用安排", icon="check", on_click=action_guard(apply)).props("color=primary")
+            ui.button("应用安排", icon="check", on_click=action_guard(apply)).props(
+                "color=primary"
+            )
 
     dialog.open()

@@ -9,7 +9,11 @@ from aletheia_nexus.workbench.scientific_text import scientific_filename_text
 
 
 def result_version_label(summary: dict[str, Any]) -> str:
-    prefix = f"[跨论文比较 · {summary.get('paper_count', 0)} 篇]" if summary.get("comparison") else "[单文/组任务]"
+    prefix = (
+        f"[跨论文比较 · {summary.get('paper_count', 0)} 篇]"
+        if summary.get("comparison")
+        else "[单文/组任务]"
+    )
     goal = scientific_filename_text(
         str(
             summary.get("goal")
@@ -25,7 +29,9 @@ def result_version_label(summary: dict[str, Any]) -> str:
 
 def build_source_aliases(result: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """Map immutable source_id -> human-readable 文献N / 文献N的SIk aliases."""
-    sources = result.get("sources") or (result.get("package") or {}).get("documents") or []
+    sources = (
+        result.get("sources") or (result.get("package") or {}).get("documents") or []
+    )
     article_index_by_sha: dict[str, int] = {}
     article_count = 0
     si_counts: dict[int, int] = {}
@@ -74,7 +80,9 @@ def build_source_aliases(result: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return aliases
 
 
-def format_citations_summary(citations: list[dict[str, Any]] | None, aliases: dict[str, dict[str, Any]]) -> str:
+def format_citations_summary(
+    citations: list[dict[str, Any]] | None, aliases: dict[str, dict[str, Any]]
+) -> str:
     if not citations:
         return "无引用定位"
     parts = []
@@ -113,10 +121,14 @@ class ResultsPresenter:
             "source_count": len(aliases),
         }
 
-    def verify_citation_locator(self, result_path: str, source_id: str) -> dict[str, Any]:
+    def verify_citation_locator(
+        self, result_path: str, source_id: str
+    ) -> dict[str, Any]:
         return self.ctx.research.citation_document(result_path, source_id)
 
-    def create_supplement_task(self, result_path: str, request_index: int) -> dict[str, Any]:
+    def create_supplement_task(
+        self, result_path: str, request_index: int
+    ) -> dict[str, Any]:
         return self.ctx.research.supplement_task(result_path, int(request_index))
 
     def export_bundle(

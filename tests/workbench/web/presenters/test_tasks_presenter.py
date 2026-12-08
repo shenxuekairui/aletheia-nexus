@@ -42,7 +42,12 @@ def test_allowed_job_controls_atomic_postprocess_and_paper_boundary():
 
     partial = {"id": "a3", "kind": "acquisition", "status": "PARTIAL"}
     assert allowed_job_controls(partial)["retry_acq"] is True
-    assert allowed_job_controls({"id": "c1", "kind": "acquisition", "status": "COMPLETED"})["retry_acq"] is False
+    assert (
+        allowed_job_controls(
+            {"id": "c1", "kind": "acquisition", "status": "COMPLETED"}
+        )["retry_acq"]
+        is False
+    )
 
     completed_with_reqs = {
         "id": "c2",
@@ -53,15 +58,48 @@ def test_allowed_job_controls_atomic_postprocess_and_paper_boundary():
     ctrl_done = allowed_job_controls(completed_with_reqs)
     assert ctrl_done["retry_acq"] is False
     assert ctrl_done["refresh_acq"] is True
-    assert allowed_job_controls({"id": "r2", "kind": "acquisition", "status": "RUNNING", "parameters": {"requests": [{"doi": "10.1000/a"}]}})["refresh_acq"] is False
-    assert allowed_job_controls({"id": "c3", "kind": "acquisition", "status": "COMPLETED"})["refresh_acq"] is False
+    assert (
+        allowed_job_controls(
+            {
+                "id": "r2",
+                "kind": "acquisition",
+                "status": "RUNNING",
+                "parameters": {"requests": [{"doi": "10.1000/a"}]},
+            }
+        )["refresh_acq"]
+        is False
+    )
+    assert (
+        allowed_job_controls(
+            {"id": "c3", "kind": "acquisition", "status": "COMPLETED"}
+        )["refresh_acq"]
+        is False
+    )
 
 
 def test_tasks_presenter_filter_and_stale_control_validation():
     jobs = [
-        {"id": "j1", "label": "高熵获取", "kind": "acquisition", "status": "INTERACTION_REQUIRED", "current_item": "10.1/a"},
-        {"id": "j2", "label": "全文解析", "kind": "parse", "status": "RUNNING", "current_item": ""},
-        {"id": "j3", "label": "批量改名", "kind": "rename", "status": "COMPLETED", "current_item": ""},
+        {
+            "id": "j1",
+            "label": "高熵获取",
+            "kind": "acquisition",
+            "status": "INTERACTION_REQUIRED",
+            "current_item": "10.1/a",
+        },
+        {
+            "id": "j2",
+            "label": "全文解析",
+            "kind": "parse",
+            "status": "RUNNING",
+            "current_item": "",
+        },
+        {
+            "id": "j3",
+            "label": "批量改名",
+            "kind": "rename",
+            "status": "COMPLETED",
+            "current_item": "",
+        },
     ]
     ctx = SimpleNamespace(
         jobs=SimpleNamespace(

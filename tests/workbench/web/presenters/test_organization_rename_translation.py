@@ -34,8 +34,12 @@ def test_organization_translation_and_rename_presenters(tmp_path):
 
     ctx = create_context(lib, ws)
     try:
-        it1 = ctx.library.import_pdf(pdf1, title="Catalyst Study One", doi="10.1000/c1", tags=["HEA"])
-        it2 = ctx.library.import_pdf(pdf2, title="Catalyst Study Two", doi="10.1000/c2", tags=["DFT"])
+        it1 = ctx.library.import_pdf(
+            pdf1, title="Catalyst Study One", doi="10.1000/c1", tags=["HEA"]
+        )
+        it2 = ctx.library.import_pdf(
+            pdf2, title="Catalyst Study Two", doi="10.1000/c2", tags=["DFT"]
+        )
 
         # 1. Organization optimistic lock & filter collection protection
         org = OrganizationPresenter(ctx.lease())
@@ -43,8 +47,15 @@ def test_organization_translation_and_rename_presenters(tmp_path):
         with pytest.raises(ValueError, match="其他操作修改"):
             org.save_collection("核心组", [it1["id"], it2["id"]], baseline=[])
         with pytest.raises(ValueError, match="确认"):
-            org.save_collection("核心组", [it1["id"], it2["id"]], baseline=[it1["id"]], confirm_changes=False)
-        res_col = org.save_collection("核心组", [it1["id"], it2["id"]], baseline=[it1["id"]], confirm_changes=True)
+            org.save_collection(
+                "核心组",
+                [it1["id"], it2["id"]],
+                baseline=[it1["id"]],
+                confirm_changes=False,
+            )
+        res_col = org.save_collection(
+            "核心组", [it1["id"], it2["id"]], baseline=[it1["id"]], confirm_changes=True
+        )
         assert res_col["added"] == [it2["id"]]
 
         org.save_filter("核心筛选", {"collection": "核心组"})

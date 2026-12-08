@@ -16,17 +16,23 @@ def summarize_si_inventory(inventory: dict[str, Any] | None) -> dict[str, Any] |
     manifests = list(inventory.get("manifests") or [])
     entries = list(inventory.get("entries") or [])
     sources = list(inventory.get("sources") or [])
-    incomplete_errs = incomplete_discovery_errors(inventory) if "sources" in inventory else []
+    incomplete_errs = (
+        incomplete_discovery_errors(inventory) if "sources" in inventory else []
+    )
 
     by_status = counts.get("by_status") or {}
     skipped_large = [
-        e for e in entries if (e.get("delivery") or {}).get("status") == "SKIPPED_TOO_LARGE"
+        e
+        for e in entries
+        if (e.get("delivery") or {}).get("status") == "SKIPPED_TOO_LARGE"
     ]
     excluded = [
         e for e in entries if (e.get("delivery") or {}).get("status") == "EXCLUDED"
     ]
     reference_only = [
-        e for e in entries if (e.get("delivery") or {}).get("status") == "REFERENCE_ONLY"
+        e
+        for e in entries
+        if (e.get("delivery") or {}).get("status") == "REFERENCE_ONLY"
     ]
 
     expected_total = sum(
@@ -69,8 +75,12 @@ def summarize_si_inventory(inventory: dict[str, Any] | None) -> dict[str, Any] |
 
     completeness_code = str(inventory.get("article_completeness") or "UNCONFIRMED")
     completeness_spec: StatusSpec = status_spec("supplement", completeness_code)
-    discovery_status = str((inventory.get("discovery") or {}).get("status") or "CHECKED")
-    delivery_status = str((inventory.get("delivery") or {}).get("status") or "NOT_DELIVERED")
+    discovery_status = str(
+        (inventory.get("discovery") or {}).get("status") or "CHECKED"
+    )
+    delivery_status = str(
+        (inventory.get("delivery") or {}).get("status") or "NOT_DELIVERED"
+    )
 
     return {
         "doi": inventory.get("doi") or "—",
@@ -79,9 +89,12 @@ def summarize_si_inventory(inventory: dict[str, Any] | None) -> dict[str, Any] |
         "discovery_spec": status_spec("supplement", discovery_status),
         "delivery_spec": status_spec("supplement", delivery_status),
         "expected_count": expected_total if has_expected else None,
-        "discovered_candidates": int(counts.get("discovered_candidates") or len(entries)),
+        "discovered_candidates": int(
+            counts.get("discovered_candidates") or len(entries)
+        ),
         "unique_delivered_files": int(counts.get("unique_delivered_files") or 0),
-        "skipped_too_large_count": len(skipped_large) or int(by_status.get("SKIPPED_TOO_LARGE") or 0),
+        "skipped_too_large_count": len(skipped_large)
+        or int(by_status.get("SKIPPED_TOO_LARGE") or 0),
         "excluded_count": len(excluded) or int(by_status.get("EXCLUDED") or 0),
         "reference_only_count": (
             len(reference_only)
