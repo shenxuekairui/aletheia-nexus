@@ -116,3 +116,41 @@ def open_recovery_dialog(
             ).props("color=primary")
 
     dialog.open()
+
+
+def open_refresh_dialog(
+    presenter,
+    job: dict[str, Any],
+    *,
+    on_submitted: Callable[[dict[str, Any]], Any] | None = None,
+) -> None:
+    """Confirm forced re-acquisition with refresh=True (ignoring verified main PDF cache)."""
+    from nicegui import ui
+
+    jid = str(job.get("id") or "")
+    label = str(job.get("label") or jid)
+    req_count = len((job.get("parameters") or {}).get("requests") or [])
+
+    with ui.dialog() as dialog, ui.card().classes("an-modal-card w-[540px] max-w-[94vw] p-5 gap-3"):
+        ui.label("强制重新获取（忽略已验证正文缓存）").classes("text-lg font-bold")
+        ui.label(
+            f"将基于任务「{label}」的 {req_count} 篇请求列表发起新任务（refresh=True）："
+            "系统会忽略文库中已验证的正文缓存并重新从来源下载，同时默认清除自动翻译付费授权。"
+        ).classes("an-info-banner w-full text-xs")
+
+        def submit():
+            new_job = presenter.submit_refresh_acquisition(jid)
+            dialog.close()
+            ui.notify(f"已提交重新获取任务：{new_job.get('label', new_job.get('id'))}", type="positive")
+            if on_submitted is not None:
+                on_submitted(new_job)
+
+        with ui.row().classes("w-full justify-end gap-2 mt-1"):
+            ui.button("取消", on_click=dialog.close).props("flat")
+            ui.button(
+                "确认强制重新获取",
+                icon="refresh",
+                on_click=action_guard(submit),
+            ).props("color=primary")
+
+    dialog.open()

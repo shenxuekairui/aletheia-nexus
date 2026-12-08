@@ -12,11 +12,13 @@ from aletheia_nexus.workbench.web.components.browser_diagnostic_card import (
 from aletheia_nexus.workbench.web.components.interaction_console import (
     render_interaction_console,
 )
+from aletheia_nexus.workbench.web.components.recovery_dialog import open_refresh_dialog
 from aletheia_nexus.workbench.web.components.si_inventory_panel import (
     render_si_inventory_panel,
 )
 from aletheia_nexus.workbench.web.components.stage_progress import render_stage_progress
 from aletheia_nexus.workbench.web.components.status_chip import status_chip
+from aletheia_nexus.workbench.web.presenters.acquire_presenter import AcquirePresenter
 from aletheia_nexus.workbench.web.presenters.tasks_presenter import TasksPresenter
 
 
@@ -278,6 +280,24 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                                             f"/acquire?retry={r}"
                                         ),
                                     ).props("outline dense")
+                                if controls.get("refresh_acq"):
+                                    ui.button(
+                                        "重新获取（忽略缓存）",
+                                        icon="refresh",
+                                        on_click=action_guard(
+                                            lambda target_job=job_obj: open_refresh_dialog(
+                                                AcquirePresenter(ctx),
+                                                target_job,
+                                                on_submitted=lambda new_job: (
+                                                    state.update(
+                                                        jobs=ctx.jobs.list(),
+                                                        selected_id=str(new_job.get("id") or ""),
+                                                    ),
+                                                    render_body(),
+                                                ),
+                                            )
+                                        ),
+                                    ).props("outline dense")
                                 if controls["is_atomic_rename"]:
                                     ui.label(
                                         "正在执行文件改名/回滚原子事务，运行期间禁止强行暂停或取消。"
@@ -305,10 +325,16 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
 
                         # Per-paper & per-attachment rows + cost summary
                         if details["rows"]:
+                            reused_count = sum(1 for r in details["rows"] if r.get("reused"))
                             with ui.card().classes("an-card w-full p-4 gap-2"):
-                                ui.label(f"逐文献处理明细（{len(details['rows'])} 条）").classes(
-                                    "font-bold text-sm"
-                                )
+                                with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap"):
+                                    ui.label(f"逐文献处理明细（{len(details['rows'])} 条）").classes(
+                                        "font-bold text-sm"
+                                    )
+                                    if reused_count:
+                                        ui.label(f"其中 {reused_count} 篇复用已验证正文").classes(
+                                            "an-muted text-xs"
+                                        )
                                 for row in details["rows"][:30]:
                                     with ui.row().classes(
                                         "w-full items-center justify-between gap-2 py-1.5 border-b border-[var(--an-border-subtle)] text-xs"
@@ -317,7 +343,13 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                                             ui.label(row["title"]).classes("font-semibold truncate")
                                             if row.get("reason"):
                                                 ui.label(row["reason"]).classes("an-muted text-[11px]")
-                                        with ui.row().classes("gap-1 shrink-0"):
+                                        with ui.row().classes("gap-1 shrink-0 items-center"):
+                                            if row.get("reused"):
+                                                with ui.element("span").classes("an-status-chip tone-source").tooltip(
+                                                    "已直接复用文库中通过来源与内容核验的正文 PDF，未重复下载"
+                                                ):
+                                                    ui.icon("recycling", size="12px").props("aria-hidden=true")
+                                                    ui.label("复用已验证正文")
                                             status_chip("acquisition", row["status"])
                                             if row.get("si_status") and row["si_status"] != "NOT_REQUESTED":
                                                 status_chip("supplement", row["si_status"])
@@ -331,9 +363,12 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                                     with ui.row().classes(
                                         "w-full items-center justify-between gap-2 py-1 border-b border-[var(--an-border-subtle)] text-xs"
                                     ):
-                                        ui.label(
-                                            f"{att['title']} · {att['filename']}"
-                                        ).classes("truncate grow min-w-0")
+                                        with ui.column().classes("gap-0 min-w-0 flex-1"):
+                                            ui.label(
+                                                f"{att['title']} · {att['filename']}"
+                                            ).classes("truncate")
+                                            if att.get("reason"):
+                                                ui.label(att["reason"]).classes("an-muted text-[11px]")
                                         status_chip("supplement", att["status"])
 
                         if details["costs"]:

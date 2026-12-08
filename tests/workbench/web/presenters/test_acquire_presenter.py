@@ -92,3 +92,126 @@ def test_standalone_si_validation(tmp_path):
             p.submit_standalone_si("10.1038/s41467-019-08805-x", max_size_mib=4096)
     finally:
         ctx.jobs.close(wait=True)
+
+
+def _wait_job(jobs, job_id: str, timeout: float = 5.0) -> dict:
+    import time
+
+    from aletheia_nexus.workbench.jobs import TERMINAL
+
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        snap = jobs.get(job_id)
+        if snap.get("status") in TERMINAL:
+            return snap
+        time.sleep(0.02)
+    raise AssertionError(f"Job {job_id} did not finish within {timeout}s")
+
+
+def test_submit_refresh_acquisition_and_refresh_flag(tmp_path, monkeypatch):
+    lib = tmp_path / "lib"
+    ws = tmp_path / "ws"
+    lib.mkdir()
+    ctx = create_context(lib, ws)
+    seen_refresh = []
+
+    def fake_run(requests, options=None, context=None, checkpoint_path=None, *, on_item=None, refresh=False):
+        seen_refresh.append(refresh)
+        return {"status": "COMPLETED", "items": []}
+
+    monkeypatch.setattr(ctx.acquisition, "run", fake_run)
+    try:
+        p = AcquirePresenter(ctx.lease())
+        prev = p.build_preview("10.1038/s41467-019-08805-x")
+        wf = p.default_workflow()
+        wf["auto_parse"] = True
+        wf["title_translation"]["enabled"] = True
+        wf["title_translation"]["consent"] = True
+
+        job = p.submit_paper_acquisition(
+            prev["rows"],
+            prev["request_map"],
+            parameters=p.default_parameters(),
+            workflow=wf,
+            preview_dirty=False,
+            refresh=True,
+        )
+        stored = _wait_job(ctx.jobs, job["id"])
+        assert stored["parameters"]["refresh"] is True
+        assert "parse_options" in stored["parameters"]["workflow"]
+        assert seen_refresh[-1] is True
+
+        refreshed = p.submit_refresh_acquisition(job["id"])
+        refreshed_stored = _wait_job(ctx.jobs, refreshed["id"])
+        assert refreshed_stored["parameters"]["refresh"] is True
+        assert refreshed_stored["parameters"]["source_job_id"] == job["id"]
+        assert refreshed_stored["parameters"]["workflow"]["title_translation"].get("consent", False) is False
+        assert seen_refresh[-1] is True
+    finally:
+        ctx.jobs.close(wait=True)
+
+
+def test_submit_paper_acquisition_forwards_explicit_consent_without_persisting(tmp_path, monkeypatch):
+    lib = tmp_path / "lib"
+    ws = tmp_path / "ws"
+    lib.mkdir()
+    ctx = create_context(lib, ws)
+    observed_translation = []
+
+    from pypdf import PdfWriter
+
+    pdf_path = tmp_path / "sample.pdf"
+    writer = PdfWriter()
+    writer.add_blank_page(width=200, height=200)
+    with pdf_path.open("wb") as fh:
+        writer.write(fh)
+    imported = ctx.library.import_pdf(pdf_path, title="Nickel Alloy Catalyst")
+
+    def fake_run(requests, options=None, context=None, checkpoint_path=None, *, on_item=None, refresh=False):
+        current_pdf = ctx.library.scan()["items"][0]["pdf_path"]
+        row = {"id": "item_1", "status": "VERIFIED", "pdf": current_pdf, "request": requests[0]}
+        if on_item is not None:
+            row = on_item(row)
+        return {"status": "COMPLETED", "items": [row]}
+
+    def fake_create_budget(options, *, context=None):
+        from types import SimpleNamespace
+
+        return SimpleNamespace(calls=[]), ws / "budget.json"
+
+    def fake_translate(ids, options, *, consent=False, context=None, budget=None):
+        observed_translation.append((list(ids), bool(consent)))
+        if not consent:
+            return {"status": "FAILED", "code": "consent_required", "calls": []}
+        return {"status": "COMPLETED", "items": ids, "calls": []}
+
+    monkeypatch.setattr(ctx.acquisition, "run", fake_run)
+    monkeypatch.setattr(ctx.translation, "create_budget", fake_create_budget)
+    monkeypatch.setattr(ctx.translation, "translate", fake_translate)
+    try:
+        p = AcquirePresenter(ctx.lease())
+        prev = p.build_preview("10.1038/s41467-019-08805-x")
+        wf = p.default_workflow()
+        wf["auto_parse"] = False
+        wf["title_translation"]["enabled"] = True
+        wf["title_translation"]["consent"] = True
+
+        job = p.submit_paper_acquisition(
+            prev["rows"],
+            prev["request_map"],
+            parameters=p.default_parameters(),
+            workflow=wf,
+            preview_dirty=False,
+        )
+        stored = _wait_job(ctx.jobs, job["id"])
+        assert stored["status"] == "COMPLETED"
+        assert observed_translation == [([imported["id"]], True)]
+        assert "consent" not in stored["parameters"]["workflow"]["title_translation"]
+
+        # Refresh job must NOT inherit prior one-shot paid consent
+        refreshed = p.submit_refresh_acquisition(job["id"])
+        refreshed_stored = _wait_job(ctx.jobs, refreshed["id"])
+        assert observed_translation[-1] == ([imported["id"]], False)
+        assert refreshed_stored["status"] == "PARTIAL"
+    finally:
+        ctx.jobs.close(wait=True)

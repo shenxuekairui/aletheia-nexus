@@ -140,7 +140,7 @@ def test_acquisition_per_item_automatic_naming_uses_same_rendering_without_trans
     source_bytes = Path(paper["sidecar_path"]).read_bytes()
 
     class Acquisition:
-        def run(self, requests, options, *, context, checkpoint_path, on_item):
+        def run(self, requests, options, *, context, checkpoint_path, on_item, refresh=False):
             row = {
                 "id": "engineering-fixture",
                 "status": "VERIFIED",

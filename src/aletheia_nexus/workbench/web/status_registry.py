@@ -178,6 +178,7 @@ for _code, _label, _tone, _icon, _exp in (
     ("EXCLUDED_ATTACHMENT", "已排除链接", "neutral", "filter_alt_off", "按当前策略排除的附件链接"),
     ("EXCLUDED", "已主动排除", "neutral", "filter_alt_off", "按本次范围（如排除审稿材料）未下载"),
     ("EMPTY_SUPPLEMENT_PLACEHOLDER", "空占位节点", "neutral", "check_box_outline_blank", "同组实际附件已核对"),
+    ("REFERENCE_ONLY", "仅外部链接说明", "neutral", "open_in_new", "出版社附件压缩包仅含外部材料链接或说明，不含实际可交付 SI 文件"),
     ("PEER_REVIEW_EXCLUDED", "已排除审稿材料", "neutral", "visibility_off", "审稿材料默认排除，仍保留在清单记录中"),
     ("METADATA_UNAVAILABLE", "元数据不可用", "warn", "cloud_off", "本次元数据查询未返回"),
     ("PMC_LOOKUP_UNAVAILABLE", "PMC 线索不可用", "warn", "cloud_off", "本次 PMC 线索查询不可用"),

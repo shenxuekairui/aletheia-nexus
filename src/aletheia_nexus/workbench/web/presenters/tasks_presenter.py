@@ -29,6 +29,7 @@ def allowed_job_controls(job: dict[str, Any] | None) -> dict[str, bool]:
             "skip": False,
             "cancel": False,
             "retry_acq": False,
+            "refresh_acq": False,
             "rollback_safe": False,
         }
     status = str(job.get("status") or "")
@@ -63,6 +64,9 @@ def allowed_job_controls(job: dict[str, Any] | None) -> dict[str, bool]:
         "CANCELLED",
         "INTERRUPTED",
     }
+    raw_params = job.get("parameters")
+    has_requests = isinstance(raw_params, dict) and bool(raw_params.get("requests"))
+    can_refresh_acq = kind in {"acquisition", "acquire"} and status in TERMINAL and has_requests
     return {
         "pause": can_pause,
         "resume": can_resume,
@@ -70,6 +74,7 @@ def allowed_job_controls(job: dict[str, Any] | None) -> dict[str, bool]:
         "skip": can_skip,
         "cancel": can_cancel,
         "retry_acq": can_retry_acq,
+        "refresh_acq": can_refresh_acq,
         "is_atomic_rename": is_atomic_rename,
     }
 

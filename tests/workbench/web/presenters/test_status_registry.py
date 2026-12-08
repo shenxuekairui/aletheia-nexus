@@ -57,3 +57,9 @@ def test_source_human_and_science_tones_are_distinct():
         acq_spec.tone,
     }
     assert len(tones) == 6
+
+
+def test_reference_only_supplement_status_is_registered_in_chinese():
+    spec = status_spec("supplement", "REFERENCE_ONLY")
+    assert spec.label == "仅外部链接说明"
+    assert spec.tone == "neutral"

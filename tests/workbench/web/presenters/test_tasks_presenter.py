@@ -44,6 +44,18 @@ def test_allowed_job_controls_atomic_postprocess_and_paper_boundary():
     assert allowed_job_controls(partial)["retry_acq"] is True
     assert allowed_job_controls({"id": "c1", "kind": "acquisition", "status": "COMPLETED"})["retry_acq"] is False
 
+    completed_with_reqs = {
+        "id": "c2",
+        "kind": "acquisition",
+        "status": "COMPLETED",
+        "parameters": {"requests": [{"doi": "10.1000/a"}]},
+    }
+    ctrl_done = allowed_job_controls(completed_with_reqs)
+    assert ctrl_done["retry_acq"] is False
+    assert ctrl_done["refresh_acq"] is True
+    assert allowed_job_controls({"id": "r2", "kind": "acquisition", "status": "RUNNING", "parameters": {"requests": [{"doi": "10.1000/a"}]}})["refresh_acq"] is False
+    assert allowed_job_controls({"id": "c3", "kind": "acquisition", "status": "COMPLETED"})["refresh_acq"] is False
+
 
 def test_tasks_presenter_filter_and_stale_control_validation():
     jobs = [

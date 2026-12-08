@@ -165,6 +165,50 @@ def translate_missing_english(ctx, ids, configuration, context):
     return report
 
 
+class _AcquisitionProgressContext:
+    """Keep paper counters separate from per-paper translation/parse counters."""
+
+    def __init__(self, context, total):
+        self.context = context
+        self.index, self.total = 0, total
+        self.phase, self.postprocess_stage = "", ""
+
+    def __getattr__(self, name):
+        return getattr(self.context, name)
+
+    def progress(self, index=None, total=None, item=None, stage=None, **details):
+        # These are the acquisition service's explicit batch boundary events.
+        batch = details.get("task_phase") == "acquisition" or stage in {
+            "acquisition_prepared", "acquisition",
+        }
+        if batch:
+            if index is not None:
+                self.index = index
+            if total is not None:
+                self.total = total
+            self.phase, self.postprocess_stage = "acquisition", ""
+            details.update(
+                task_phase="acquisition", postprocess_stage="",
+                postprocess_progress=None,
+            )
+        else:
+            self.phase = details.get("task_phase", self.phase)
+            if "postprocess_stage" in details:
+                self.postprocess_stage = details["postprocess_stage"]
+                details["postprocess_progress"] = None
+            if self.phase == "postprocess" and (
+                index is not None or total is not None
+            ):
+                details["postprocess_progress"] = {
+                    "stage": self.postprocess_stage,
+                    "index": index or 0,
+                    "total": total,
+                }
+        self.context.progress(
+            self.index, self.total, item=item, stage=stage, **details
+        )
+
+
 class _PostprocessContext:
     def __init__(self, context):
         self.context = context
@@ -178,8 +222,10 @@ class _PostprocessContext:
         return False
 
 
-def acquisition_worker(ctx, requests, options, postprocess, *, checkpoint_path=None):
+def acquisition_worker(ctx, requests, options, postprocess, *, checkpoint_path=None, refresh=False):
     """One application path for initial acquisition and reviewed recovery."""
+    if type(refresh) is not bool:
+        raise ValueError("refresh must be boolean")
     requests, options, postprocess = (
         deepcopy(requests),
         deepcopy(options),
@@ -193,6 +239,8 @@ def acquisition_worker(ctx, requests, options, postprocess, *, checkpoint_path=N
         from .jobs import TaskCancelled
         from .messages import error_record
 
+        if context is not None:
+            context = _AcquisitionProgressContext(context, len(requests))
         reports = {"translation": [], "organization": [], "parsing": []}
         budget, budget_path = None, None
         warnings = []
@@ -264,11 +312,13 @@ def acquisition_worker(ctx, requests, options, postprocess, *, checkpoint_path=N
             if hasattr(context, "checkpoint"):
                 context.checkpoint()
             context.progress(
-                stage="逐篇整理已入库论文", task_phase="postprocess", item=row
+                stage="逐篇整理已入库论文", task_phase="postprocess", item=row,
+                postprocess_stage="",
             )
 
             def step(name, operation):
                 nonlocal partial
+                context.progress(postprocess_stage=name)
                 try:
                     result = operation()
                 except TaskCancelled:
@@ -390,6 +440,7 @@ def acquisition_worker(ctx, requests, options, postprocess, *, checkpoint_path=N
             context=context,
             checkpoint_path=checkpoint_path,
             on_item=on_item,
+            refresh=refresh,
         )
         for name, values in reports.items():
             if not values:
@@ -580,11 +631,12 @@ class AcquisitionPostprocessor:
     def translate_missing_english(self, ids, configuration, context):
         return translate_missing_english(self.ctx, ids, configuration, context)
 
-    def worker(self, requests, options, postprocess, *, checkpoint_path=None):
+    def worker(self, requests, options, postprocess, *, checkpoint_path=None, refresh=False):
         return acquisition_worker(
             self.ctx,
             requests,
             options,
             postprocess,
             checkpoint_path=checkpoint_path,
+            refresh=refresh,
         )

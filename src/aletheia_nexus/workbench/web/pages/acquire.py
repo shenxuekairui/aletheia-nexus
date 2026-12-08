@@ -9,6 +9,7 @@ from typing import Any
 from aletheia_nexus.workbench.defaults import browser_profile_choices
 from aletheia_nexus.workbench.file_delivery import split_tags
 from aletheia_nexus.workbench.standalone_supplements import StandaloneSupplementService
+from aletheia_nexus.workbench.task_view import task_rows
 from aletheia_nexus.workbench.web.components.action_guard import action_guard, json_view
 from aletheia_nexus.workbench.web.components.browser_diagnostic_card import (
     render_browser_diagnostic_cards,
@@ -23,7 +24,10 @@ from aletheia_nexus.workbench.web.components.normalization_dialog import (
 from aletheia_nexus.workbench.web.components.placement_dialog import (
     open_placement_dialog,
 )
-from aletheia_nexus.workbench.web.components.recovery_dialog import open_recovery_dialog
+from aletheia_nexus.workbench.web.components.recovery_dialog import (
+    open_recovery_dialog,
+    open_refresh_dialog,
+)
 from aletheia_nexus.workbench.web.components.si_inventory_panel import (
     render_si_inventory_panel,
 )
@@ -67,6 +71,7 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
         "selected_ids": set(),
         "params": params,
         "workflow": workflow,
+        "refresh": False,
         "uploaded_pdfs": [],
         "jobs": list(app_ctx.hub.latest_snapshot().get("jobs") or ctx.jobs.list()),
     }
@@ -392,6 +397,18 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                                         value=str(state["workflow"].get("template") or "{title_original}"),
                                         on_change=lambda e: state["workflow"].__setitem__("template", e.value),
                                     ).props("outlined dense").classes("w-64")
+
+                                with ui.element("div").classes("an-option-row w-full"):
+                                    with ui.column().classes("gap-0.5 min-w-0 flex-1"):
+                                        ui.label("强制重新获取正文（忽略已验证缓存）").classes("text-[13px] font-medium")
+                                        ui.label("默认复用文库中已验证的同源正文以节省时间；仅在需要从来源重新下载时勾选（单次生效，不随预设保存）。").classes(
+                                            "an-field-hint"
+                                        )
+                                    refresh_cb = ui.checkbox(
+                                        "",
+                                        value=bool(state["refresh"]),
+                                        on_change=lambda e: state.__setitem__("refresh", bool(e.value)),
+                                    ).props("dense")
 
                         with ui.row().classes("w-full items-center justify-between gap-2 pt-3 border-t border-[var(--an-border-hairline)] flex-wrap"):
                             ui.label("仅在本地运行；遇机构登录或人机验证时将进入人工续取台，由你亲自确认完成。").classes(
@@ -777,7 +794,10 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
             parameters=state["params"],
             workflow=state["workflow"],
             preview_dirty=state["dirty"],
+            refresh=bool(state["refresh"]),
         )
+        state["refresh"] = False
+        refresh_cb.set_value(False)
         ui.notify(f"已启动获取任务：{job.get('label', job.get('id'))}", type="positive")
         state["jobs"] = ctx.jobs.list()
         render_live_panel()
@@ -907,6 +927,27 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                                         )
                                     ),
                                 ).props("outline dense size=sm color=primary")
+                            if controls.get("refresh_acq"):
+                                ui.button(
+                                    "重新获取",
+                                    icon="refresh",
+                                    on_click=action_guard(
+                                        lambda target_job=job: open_refresh_dialog(
+                                            presenter,
+                                            target_job,
+                                            on_submitted=lambda _: (
+                                                state.update(jobs=ctx.jobs.list()),
+                                                render_live_panel(),
+                                            ),
+                                        )
+                                    ),
+                                ).props("outline dense size=sm")
+
+                    reused_cnt = sum(1 for r in task_rows(job) if r.get("reused"))
+                    if reused_cnt:
+                        ui.label(
+                            f"本次任务有 {reused_cnt} 篇论文复用已验证正文（未重复下载）；如需忽略缓存重新从来源下载，可点击“重新获取”。"
+                        ).classes("an-info-banner w-full text-xs")
 
                     render_stage_progress(job)
                     render_interaction_console(

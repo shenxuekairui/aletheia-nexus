@@ -185,7 +185,10 @@ class AcquirePresenter:
         workflow: dict[str, Any],
         preview_dirty: bool = False,
         label: str = "论文获取",
+        refresh: bool = False,
     ) -> dict[str, Any]:
+        if type(refresh) is not bool:
+            raise ValueError("refresh must be boolean")
         if preview_dirty:
             raise ValueError("输入文本已更改，请先点击“解析预览”后再启动获取。")
         unresolved = [
@@ -204,13 +207,23 @@ class AcquirePresenter:
             raise ValueError("没有已启用的待获取论文条目。")
 
         trans_defaults = self.ctx.settings.get("translation") or {}
+        clean_params = {k: v for k, v in (parameters or {}).items() if k != "refresh"}
+        raw_trans = workflow.get("title_translation") if isinstance(workflow, dict) else None
+        if isinstance(raw_trans, dict) and "consent" in raw_trans and type(raw_trans["consent"]) is not bool:
+            raise ValueError("title_translation.consent must be boolean")
+        explicit_consent = bool(raw_trans.get("consent")) if isinstance(raw_trans, dict) else False
         recipe = acquisition_recipe(
-            parameters,
+            clean_params,
             workflow,
             translation_defaults=trans_defaults,
         )
         parser_defaults = self.ctx.research.parser_options()
         postprocess = acquisition_postprocess_snapshot(recipe["workflow"], parser_defaults)
+        worker_postprocess = deepcopy(postprocess)
+        if isinstance(worker_postprocess.get("title_translation"), dict):
+            worker_postprocess["title_translation"]["consent"] = bool(
+                worker_postprocess["title_translation"].get("enabled") and explicit_consent
+            )
 
         params = recipe["parameters"]
         ckpt = str(
@@ -222,17 +235,75 @@ class AcquirePresenter:
             "requests": requests,
             "workflow": postprocess,
             "checkpoint": ckpt,
+            "refresh": refresh,
+        }
+        job_label = f"{label}（重新获取，{len(requests)} 篇）" if refresh else f"{label}（{len(requests)} 篇）"
+        return self.ctx.jobs.submit(
+            "acquisition",
+            job_label,
+            requests,
+            acquisition_worker(
+                self.ctx,
+                requests,
+                params,
+                worker_postprocess,
+                checkpoint_path=ckpt,
+                refresh=refresh,
+            ),
+            parameters=submit_params,
+        )
+
+    def submit_refresh_acquisition(self, job_id: str) -> dict[str, Any]:
+        """Re-run an acquisition job with refresh=True (ignoring verified main PDF cache)."""
+        job = self.ctx.jobs.get(job_id)
+        if job.get("kind") not in {"acquisition", "acquire"}:
+            raise ValueError("仅论文获取任务支持强制重新获取。")
+        raw_params = job.get("parameters") if isinstance(job.get("parameters"), dict) else {}
+        requests = deepcopy(raw_params.get("requests") or [])
+        if not requests:
+            raise ValueError("该任务未记录可重新获取的论文请求列表。")
+
+        allowed_param_keys = set(self.default_parameters().keys()) - {"consent", "refresh"}
+        engine_params = {
+            k: deepcopy(v)
+            for k, v in raw_params.items()
+            if k in allowed_param_keys
+        }
+        raw_wf = raw_params.get("workflow") if isinstance(raw_params.get("workflow"), dict) else {}
+        allowed_wf_keys = {"template", "folder", "tags", "collection", "auto_parse", "title_translation"}
+        safe_wf = (
+            {k: deepcopy(v) for k, v in raw_wf.items() if k in allowed_wf_keys}
+            if raw_wf
+            else self.default_workflow()
+        )
+        if isinstance(safe_wf.get("title_translation"), dict):
+            safe_wf["title_translation"]["consent"] = False
+
+        trans_defaults = self.ctx.settings.get("translation") or {}
+        recipe = acquisition_recipe(engine_params, safe_wf, translation_defaults=trans_defaults)
+        postprocess = acquisition_postprocess_snapshot(
+            recipe["workflow"], self.ctx.research.parser_options()
+        )
+        params = recipe["parameters"]
+        submit_params = {
+            **params,
+            "library": str(self.ctx.library.root),
+            "requests": requests,
+            "workflow": postprocess,
+            "refresh": True,
+            "source_job_id": job_id,
         }
         return self.ctx.jobs.submit(
             "acquisition",
-            f"{label}（{len(requests)} 篇）",
+            f"重新获取（{len(requests)} 篇）",
             requests,
-            lambda job_ctx: acquisition_worker(
+            acquisition_worker(
                 self.ctx,
                 requests,
                 params,
                 postprocess,
-                checkpoint_path=ckpt,
+                checkpoint_path=None,
+                refresh=True,
             ),
             parameters=submit_params,
         )
@@ -318,7 +389,7 @@ class AcquirePresenter:
             "import",
             f"导入本地 PDF（{len(resolved_paths)} 份）",
             [{"path": str(p)} for p in resolved_paths],
-            lambda _ctx: import_papers_worker(
+            import_papers_worker(
                 self.ctx,
                 resolved_paths,
                 title=title,
@@ -385,7 +456,7 @@ class AcquirePresenter:
             "acquisition",
             f"恢复获取（{len(reqs)} 篇）",
             reqs,
-            lambda _ctx: acquisition_worker(
+            acquisition_worker(
                 self.ctx,
                 reqs,
                 recipe["parameters"],

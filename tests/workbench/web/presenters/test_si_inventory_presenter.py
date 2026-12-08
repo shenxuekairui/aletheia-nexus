@@ -52,4 +52,36 @@ def test_si_inventory_presenter_projects_limits_and_never_claims_article_complet
     assert summary["unique_delivered_files"] == 1
     assert summary["skipped_too_large_count"] == 1
     assert summary["excluded_count"] == 1
+    assert summary["reference_only_count"] == 0
     assert "MATCHED ≠ 整篇已穷尽" in summary["completeness_notice"]
+
+
+def test_si_inventory_presenter_exposes_reference_only_count():
+    cand_ref = {"role": "SUPPLEMENT", "url": "https://example.org/ext_refs.zip"}
+    cand_real = {"role": "SUPPLEMENT", "url": "https://example.org/si_actual.pdf"}
+    sources = []
+    record_source(
+        sources,
+        "publisher:html",
+        "publisher_html",
+        {"status": "DISCOVERED", "manifests": []},
+        items=[cand_ref, cand_real],
+    )
+    inv = reconcile_inventory("10.1038/ref-only-test", sources, [cand_ref, cand_real])
+    from aletheia_nexus.workbench.supplement_inventory import candidate_id
+
+    reconciled = reconcile_delivery(
+        inv,
+        deliveries=[
+            {
+                "candidate_id": candidate_id(cand_ref),
+                "status": "REFERENCE_ONLY",
+                "error": "attachment_archive_contains_only_external_references",
+            },
+            {"candidate_id": candidate_id(cand_real), "status": "SAVED", "sha256": "b" * 64},
+        ],
+    )
+    summary = summarize_si_inventory(reconciled)
+    assert summary is not None
+    assert summary["reference_only_count"] == 1
+    assert summary["unique_delivered_files"] == 1

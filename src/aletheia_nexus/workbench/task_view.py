@@ -330,11 +330,17 @@ def task_rows(job: dict) -> list[dict]:
                 entry.get("status") == "SKIPPED_TOO_LARGE"
                 for entry in item.get("items", [])
             )
+            reference_only = sum(
+                entry.get("status") == "REFERENCE_ONLY"
+                for entry in item.get("items", [])
+            )
             reason = f"已保存或复用 {saved} 份附件；正文未请求。" + (reason or "")
             if oversized:
                 reason += f" {oversized} 份文件过大，未下载；可调高单文件上限后重试。"
             if state == "SI_NOT_FOUND":
                 reason = "已核对可访问来源，未发现 SI；正文未请求。"
+            if reference_only:
+                reason += f" {reference_only} 项为仅外部链接说明（非实际文件）。"
             item = {
                 **item,
                 "phase": "独立 SI 获取",
@@ -342,11 +348,19 @@ def task_rows(job: dict) -> list[dict]:
                 "document_role": "SUPPLEMENT",
                 "si_status": state,
             }
+        reused = bool(item.get("reused"))
         if state == "VERIFIED":
             # Old receipts may retain failed candidate hints even after a later
             # route delivered a verified main. Keep the audit bytes unchanged,
             # while the ordinary row describes its final main/SI states.
-            reason = connection_reason or "正文已取得并通过来源身份核验。"
+            if reused:
+                reason = (
+                    f"{connection_reason} 复用已验证正文（未重复下载）。"
+                    if connection_reason
+                    else "复用已验证正文：正文已取得并通过来源身份核验，未重复下载。"
+                )
+            else:
+                reason = connection_reason or "正文已取得并通过来源身份核验。"
             postprocess = item.get("postprocess")
             if isinstance(postprocess, dict) and postprocess.get("status") in {
                 "PARTIAL",
@@ -370,6 +384,7 @@ def task_rows(job: dict) -> list[dict]:
                 or (str(Path(path).parent) if path else ""),
                 "reason": reason,
                 "resumed": bool(item.get("resumed")),
+                "reused": reused,
             }
         )
     return rows
@@ -398,6 +413,11 @@ def attachment_rows(job: dict) -> list[dict]:
                 else "附件浏览器连接未完成；请查看本批恢复提示。"
                 if _connection_diagnostics(item)
                 else _reason(item.get("error") or item.get("errors"))
+                or (
+                    "压缩包仅包含外部材料链接说明，未取得实际 SI 文件。"
+                    if item.get("status") == "REFERENCE_ONLY"
+                    else ""
+                )
             )
             rows.append(
                 {

@@ -59,6 +59,12 @@ def render_si_inventory_panel(inventory: dict[str, Any] | None) -> None:
                 with ui.element("div").classes("an-metric-cell"):
                     ui.label("按范围排除 (审稿等)").classes("an-metric-label")
                     ui.label(f"{summary['excluded_count']} 项").classes("an-metric-val")
+            if summary.get("reference_only_count"):
+                with ui.element("div").classes("an-metric-cell"):
+                    ui.label("仅外部链接说明").classes("an-metric-label")
+                    ui.label(f"{summary['reference_only_count']} 项").classes("an-metric-val").tooltip(
+                        "仅包含外部链接或说明的压缩包/条目，不含实际可交付 SI 文件"
+                    )
 
         if summary["incomplete_errors"]:
             with ui.column().classes("w-full gap-1"):

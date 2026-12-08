@@ -25,6 +25,9 @@ def summarize_si_inventory(inventory: dict[str, Any] | None) -> dict[str, Any] |
     excluded = [
         e for e in entries if (e.get("delivery") or {}).get("status") == "EXCLUDED"
     ]
+    reference_only = [
+        e for e in entries if (e.get("delivery") or {}).get("status") == "REFERENCE_ONLY"
+    ]
 
     expected_total = sum(
         int(m["expected_count"])
@@ -80,6 +83,11 @@ def summarize_si_inventory(inventory: dict[str, Any] | None) -> dict[str, Any] |
         "unique_delivered_files": int(counts.get("unique_delivered_files") or 0),
         "skipped_too_large_count": len(skipped_large) or int(by_status.get("SKIPPED_TOO_LARGE") or 0),
         "excluded_count": len(excluded) or int(by_status.get("EXCLUDED") or 0),
+        "reference_only_count": (
+            len(reference_only)
+            or int(counts.get("non_material_candidates") or 0)
+            or int(by_status.get("REFERENCE_ONLY") or 0)
+        ),
         "incomplete_errors": incomplete_errs,
         "route_rows": route_rows,
         "manifest_rows": manifest_rows,
