@@ -70,9 +70,13 @@ DEFAULT_VISIBLE_COLUMNS = [
 ]
 
 
-def view_title(row: dict[str, Any], view: dict[str, Any], *, default_mode: str = "bilingual") -> str:
+def view_title(
+    row: dict[str, Any], view: dict[str, Any], *, default_mode: str = "bilingual"
+) -> str:
     mode = view.get("title_mode", default_mode)
-    original = display_scientific_text(row.get("title_original") or row.get("title") or "")
+    original = display_scientific_text(
+        row.get("title_original") or row.get("title") or ""
+    )
     zh = display_scientific_text(row.get("title_zh") or "")
     custom = display_scientific_text(row.get("custom_name") or "")
     if mode == "bilingual" and zh and zh != original:
@@ -84,7 +88,9 @@ def view_title(row: dict[str, Any], view: dict[str, Any], *, default_mode: str =
     return original
 
 
-def marked_library_ids(selected_rows: list[dict], visible_rows: list[dict]) -> list[str]:
+def marked_library_ids(
+    selected_rows: list[dict], visible_rows: list[dict]
+) -> list[str]:
     """Expand only server-held matching member IDs, never client-supplied IDs."""
     known = {row["id"]: row for row in visible_rows}
     ids = list(dict.fromkeys(row.get("id") for row in selected_rows))
@@ -114,10 +120,14 @@ def _source_code(row: dict[str, Any]) -> str:
     return "UNKNOWN"
 
 
-def _pill_payload(dimension: str, code: str, custom_text: str | None = None) -> dict[str, str]:
+def _pill_payload(
+    dimension: str, code: str, custom_text: str | None = None
+) -> dict[str, str]:
     spec = status_spec(dimension, code)  # type: ignore[arg-type]
     return {
-        "text": f"{spec.dimension_label} · {custom_text}" if custom_text else spec.badge_text,
+        "text": f"{spec.dimension_label} · {custom_text}"
+        if custom_text
+        else spec.badge_text,
         "tone": spec.tone,
         "tooltip": f"[{spec.dimension}:{spec.code}] {spec.explanation}",
     }
@@ -177,7 +187,9 @@ def library_table_row(row: dict[str, Any], title: str) -> dict[str, Any]:
         result["si_count"] = si_total
         result["parse_status"] = " · ".join(
             f"{status_spec('parse', status or 'UNPARSED').label} {number}"
-            for status, number in Counter(v.get("parse_status") for v in variants).items()
+            for status, number in Counter(
+                v.get("parse_status") for v in variants
+            ).items()
         )
         for field, label in (
             ("folder", "分类目录"),
@@ -193,7 +205,9 @@ def library_table_row(row: dict[str, Any], title: str) -> dict[str, Any]:
     return result
 
 
-def build_library_columns(visible: list[str], *, wrap: bool = True) -> list[dict[str, Any]]:
+def build_library_columns(
+    visible: list[str], *, wrap: bool = True
+) -> list[dict[str, Any]]:
     columns: list[dict[str, Any]] = [
         {
             "colId": SELECTION_COLUMN,
@@ -293,7 +307,11 @@ class LibraryPresenter:
         for entry in getlist("tag"):
             raw_tags.extend(t.strip() for t in str(entry).split(",") if t.strip())
         parsed_raw = get("parsed") or None
-        untranslated_raw = str(get("untranslated") or "").lower() in {"1", "true", "yes"}
+        untranslated_raw = str(get("untranslated") or "").lower() in {
+            "1",
+            "true",
+            "yes",
+        }
         source_view_raw = str(get("source_view") or "").lower() in {"1", "true", "yes"}
         return {
             "query": str(get("q") or ""),
@@ -308,7 +326,9 @@ class LibraryPresenter:
         }
 
     @staticmethod
-    def serialize_query_params(filters: dict[str, Any], *, view: str | None = None, source_view: bool = False) -> str:
+    def serialize_query_params(
+        filters: dict[str, Any], *, view: str | None = None, source_view: bool = False
+    ) -> str:
         params: list[tuple[str, str]] = []
         if filters.get("query"):
             params.append(("q", filters["query"]))
@@ -351,22 +371,51 @@ class LibraryPresenter:
 
     def filter_tree(self, all_rows: list[dict[str, Any]]) -> dict[str, Any]:
         folder_counts = Counter(row.get("folder") or "" for row in all_rows)
-        folders = sorted(
-            ({"name": k or "文库根目录", "value": k, "count": v} for k, v in folder_counts.items()),
-            key=lambda item: (item["value"] != "", item["value"].casefold()),
-        )
+        nodes: dict[str, dict[str, Any]] = {}
+        for folder, count in folder_counts.items():
+            parts = [
+                part.strip()
+                for part in str(folder or "").replace("\\", "/").split("/")
+                if part.strip()
+            ]
+            if not parts:
+                root = nodes.setdefault(
+                    "",
+                    {"name": "文库根目录", "value": "", "count": 0, "children": []},
+                )
+                root["count"] += count
+                continue
+            for depth, _name in enumerate(parts):
+                value = "/".join(parts[: depth + 1])
+                node = nodes.setdefault(
+                    value,
+                    {"name": parts[depth], "value": value, "count": 0, "children": []},
+                )
+                node["count"] += count
+        folders = []
+        for value, node in sorted(nodes.items(), key=lambda item: item[0].casefold()):
+            if "/" in value:
+                nodes[value.rsplit("/", 1)[0]]["children"].append(node)
+            else:
+                folders.append(node)
         collections_map = self.ctx.library.collections()
         collections = [
             {"name": name, "count": len(ids)}
-            for name, ids in sorted(collections_map.items(), key=lambda kv: kv[0].casefold())
+            for name, ids in sorted(
+                collections_map.items(), key=lambda kv: kv[0].casefold()
+            )
         ]
         tag_groups = [
             {"name": name, "tags": list(tags)}
-            for name, tags in sorted(self.ctx.library.tag_groups().items(), key=lambda kv: kv[0].casefold())
+            for name, tags in sorted(
+                self.ctx.library.tag_groups().items(), key=lambda kv: kv[0].casefold()
+            )
         ]
         saved_filters = [
             {"name": name, "rules": rules}
-            for name, rules in sorted(self.ctx.library.filters().items(), key=lambda kv: kv[0].casefold())
+            for name, rules in sorted(
+                self.ctx.library.filters().items(), key=lambda kv: kv[0].casefold()
+            )
         ]
         all_tags = sorted(
             {tag for row in all_rows for tag in row.get("tags", [])},
@@ -406,7 +455,9 @@ class LibraryPresenter:
         matched_ids = [row["id"] for row in matched_rows]
 
         views = self.ctx.library.views()
-        active_view_name = view_name or self.ctx.settings.get("active_view") or "默认视图"
+        active_view_name = (
+            view_name or self.ctx.settings.get("active_view") or "默认视图"
+        )
         view_cfg = views.get(active_view_name) or {
             "columns": list(DEFAULT_VISIBLE_COLUMNS),
             "wrap": True,
@@ -415,7 +466,10 @@ class LibraryPresenter:
         default_title_mode = self.ctx.settings.get("title_mode", "bilingual")
 
         if source_view:
-            visible_groups = [{**row, "member_ids": [row["id"]], "matched_variants": [row]} for row in matched_rows]
+            visible_groups = [
+                {**row, "member_ids": [row["id"]], "matched_variants": [row]}
+                for row in matched_rows
+            ]
         else:
             visible_groups = catalog_groups(all_rows, matching_ids=matched_ids)
 
@@ -429,7 +483,9 @@ class LibraryPresenter:
         # Ensure new 6-dim badge columns stay visible in default views if none stored explicitly
         if "columns" not in view_cfg:
             visible_cols = list(DEFAULT_VISIBLE_COLUMNS)
-        column_defs = build_library_columns(visible_cols, wrap=bool(view_cfg.get("wrap", True)))
+        column_defs = build_library_columns(
+            visible_cols, wrap=bool(view_cfg.get("wrap", True))
+        )
 
         return {
             "all_rows": all_rows,
@@ -473,7 +529,10 @@ class LibraryPresenter:
         return {
             **paper,
             "display_title": display_scientific_text(
-                paper.get("title_zh") or paper.get("title_original") or paper.get("title") or ""
+                paper.get("title_zh")
+                or paper.get("title_original")
+                or paper.get("title")
+                or ""
             ),
             "source_spec": status_spec("source", _source_code(paper)),
             "parse_spec": status_spec("parse", paper.get("parse_status") or "UNPARSED"),

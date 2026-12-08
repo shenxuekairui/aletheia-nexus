@@ -1248,6 +1248,67 @@ body::before {
   background: var(--an-primary);
 }
 
+.an-folder-node {
+  width: 100%;
+  min-width: 0;
+}
+
+.an-folder-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 0;
+}
+
+.an-folder-toggle,
+.an-folder-toggle-spacer {
+  flex: 0 0 18px;
+  width: 18px;
+  min-height: 32px;
+}
+
+.an-folder-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--an-text-muted);
+  cursor: pointer;
+}
+
+.an-folder-toggle:hover {
+  background: var(--an-bg-rail-hover);
+  color: var(--an-primary);
+}
+
+.an-folder-item {
+  flex: 1;
+  width: auto;
+  min-width: 0;
+  align-items: flex-start;
+  gap: 5px;
+  padding-inline: 5px;
+}
+
+.an-folder-name {
+  flex: 1;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+
+.an-folder-children {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-left: 9px;
+  padding-left: 8px;
+  border-left: 1px solid var(--an-border-hairline);
+}
+
 .an-toolbar-surface {
   background: rgba(255, 255, 255, 0.80);
   -webkit-backdrop-filter: blur(18px);
@@ -2169,17 +2230,18 @@ body::before {
   }
   .an-library-shell > .an-filter-tree {
     flex-direction: row;
-    flex-wrap: nowrap;
-    align-items: center;
+    flex-wrap: wrap;
+    align-items: flex-start;
     gap: 6px;
     padding: 6px 10px;
-    max-block-size: none;
+    max-block-size: 220px;
     overflow-x: auto;
-    overflow-y: hidden;
-    scrollbar-width: none;
+    overflow-y: auto;
   }
-  .an-library-shell > .an-filter-tree::-webkit-scrollbar {
-    display: none;
+  .an-library-shell > .an-filter-tree .an-folder-node {
+    flex: 1 0 200px;
+    width: 200px;
+    min-width: 0;
   }
   .an-library-shell > .an-filter-tree .an-tree-top-row,
   .an-library-shell > .an-filter-tree .an-tree-heading {
@@ -2190,6 +2252,10 @@ body::before {
     flex-shrink: 0;
     padding: 4px 10px;
     white-space: nowrap;
+  }
+  .an-library-shell > .an-filter-tree .an-folder-item {
+    flex-shrink: 1;
+    padding-inline: 5px;
   }
   .an-library-grid {
     height: calc(100dvb - 244px);
@@ -2203,10 +2269,9 @@ body::before {
     gap: 10px;
   }
   .an-sidebar {
-    width: var(--an-sidebar-collapsed-width);
-    flex-basis: var(--an-sidebar-collapsed-width);
-    padding: 12px 6px;
-    align-items: center;
+    width: 156px;
+    flex-basis: 156px;
+    padding: 12px 8px;
     top: 8px;
     block-size: calc(100dvb - 16px);
   }
@@ -2214,7 +2279,7 @@ body::before {
     top: 8px;
     padding: 6px 12px;
   }
-  .an-hide-collapsed {
+  .an-brand-lockup .an-brand-en {
     display: none !important;
   }
   .an-kpi-grid {

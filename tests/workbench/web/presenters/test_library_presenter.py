@@ -45,6 +45,75 @@ def test_query_param_roundtrip():
     assert "source_view=1" in qs
 
 
+def test_folder_tree_includes_parent_categories_with_descendant_counts(tmp_path):
+    with workbench_app_context(tmp_path) as app_ctx:
+        tree = LibraryPresenter(app_ctx.lease).filter_tree(
+            [
+                {"folder": "催化/电还原/论文甲"},
+                {"folder": "催化/电还原/论文乙"},
+                {"folder": "催化/电还原"},
+                {"folder": "催化/电还原旁支/论文丙"},
+                {"folder": "光谱/论文丁"},
+                {"folder": ""},
+            ]
+        )
+    assert tree["all_count"] == 6
+    assert [(node["value"], node["count"]) for node in tree["folders"]] == [
+        ("", 1),
+        ("催化", 4),
+        ("光谱", 1),
+    ]
+    catalysis = tree["folders"][1]
+    assert [(node["name"], node["count"]) for node in catalysis["children"]] == [
+        ("电还原", 3),
+        ("电还原旁支", 1),
+    ]
+    reduction = catalysis["children"][0]
+    assert reduction["value"] == "催化/电还原"
+    assert [node["value"] for node in reduction["children"]] == [
+        "催化/电还原/论文乙",
+        "催化/电还原/论文甲",
+    ]
+
+
+def test_parent_folder_filter_includes_descendants_without_prefix_siblings(tmp_path):
+    with workbench_app_context(tmp_path) as app_ctx:
+        for name, folder in (
+            ("Reduction", "催化/电还原/论文甲"),
+            ("Other", "催化/电还原旁支/论文乙"),
+        ):
+            pdf = tmp_path / f"{name}.pdf"
+            write_pdf(pdf, title=name)
+            app_ctx.lease.library.import_pdf(pdf, title=name, folder=folder)
+        presenter = LibraryPresenter(app_ctx.lease)
+        result = presenter.query({"folder": "催化/电还原"})
+        assert result["counts"]["matched_sources"] == 1
+        assert result["matched_rows"][0]["title_original"] == "Reduction"
+        assert presenter.query({"folder": "催化"})["counts"]["matched_sources"] == 2
+
+
+def test_folder_tree_normalizes_slashes_and_whitespace(tmp_path):
+    with workbench_app_context(tmp_path) as app_ctx:
+        tree = LibraryPresenter(app_ctx.lease).filter_tree(
+            [
+                {"folder": "/催化//电还原/"},
+                {"folder": "\\催化\\电还原\\论文甲"},
+                {"folder": "   "},
+            ]
+        )
+    assert tree["all_count"] == 3
+    assert [(node["value"], node["count"]) for node in tree["folders"]] == [
+        ("", 1),
+        ("催化", 2),
+    ]
+    catalysis = tree["folders"][1]
+    assert [(node["name"], node["count"]) for node in catalysis["children"]] == [
+        ("电还原", 2),
+    ]
+    reduction = catalysis["children"][0]
+    assert [node["value"] for node in reduction["children"]] == ["催化/电还原/论文甲"]
+
+
 def test_marked_library_ids_rejects_client_spoofed_ids():
     visible = [{"id": "d1", "member_ids": ["d1", "d2"]}]
     assert marked_library_ids([{"id": "d1"}], visible) == ["d1", "d2"]

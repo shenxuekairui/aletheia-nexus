@@ -48,6 +48,23 @@ def render_library_page(app_ctx, query_params=None) -> None:
         "view_name": initial["view"],
         "source_view": initial["source_view"],
         "tree_open": True,
+        "expanded_folders": (
+            {
+                "/".join(parts[:depth])
+                for parts in (
+                    [
+                        p.strip()
+                        for p in str(initial["folder"] or "")
+                        .replace("\\", "/")
+                        .split("/")
+                        if p.strip()
+                    ],
+                )
+                for depth in range(1, len(parts))
+            }
+            if initial["folder"]
+            else set()
+        ),
         "inspected_id": None,
         "selected_rows": [],
         "result": None,
@@ -74,10 +91,17 @@ def render_library_page(app_ctx, query_params=None) -> None:
         details = presenter.paper_details(paper_id)
         if not details:
             raise ValueError("未找到该文献记录，请刷新文献库后重试。")
-        with ui.dialog() as dialog, ui.card().classes("an-modal-card w-[760px] max-w-[96vw] p-5 gap-3"):
+        with (
+            ui.dialog() as dialog,
+            ui.card().classes("an-modal-card w-[760px] max-w-[96vw] p-5 gap-3"),
+        ):
             with ui.row().classes("w-full items-start justify-between gap-2"):
-                ui.label(details["display_title"]).classes("text-lg font-bold an-serif grow min-w-0 leading-snug")
-                ui.button(icon="close", on_click=dialog.close).props("flat round dense size=sm").classes("shrink-0")
+                ui.label(details["display_title"]).classes(
+                    "text-lg font-bold an-serif grow min-w-0 leading-snug"
+                )
+                ui.button(icon="close", on_click=dialog.close).props(
+                    "flat round dense size=sm"
+                ).classes("shrink-0")
             with ui.row().classes("gap-2 flex-wrap"):
                 status_chip("source", details["source_spec"].code)
                 status_chip("parse", details["parse_spec"].code)
@@ -89,28 +113,64 @@ def render_library_page(app_ctx, query_params=None) -> None:
                     else "暂无",
                 )
             with ui.element("div").classes("an-inset-panel w-full flex flex-col gap-1"):
-                ui.label(f"原题：{details.get('title_original') or '—'}").classes("text-xs an-muted")
-                ui.label(f"磁盘路径：{details.get('pdf_path')}").classes("text-xs an-muted break-all an-mono")
+                ui.label(f"原题：{details.get('title_original') or '—'}").classes(
+                    "text-xs an-muted"
+                )
+                ui.label(f"磁盘路径：{details.get('pdf_path')}").classes(
+                    "text-xs an-muted break-all an-mono"
+                )
                 ui.label(
                     f"分类：{details.get('folder') or '文库根目录'} · 标签：{', '.join(details.get('tags', [])) or '无'}"
                 ).classes("text-xs font-medium")
 
-            with ui.expansion("编辑名称、人工译名、标签与阅读状态", icon="edit").classes("an-advanced-panel w-full"):
-                custom_in = ui.input("自定义显示名", value=str(details.get("custom_name") or "")).props("outlined dense").classes("w-full")
-                zh_in = ui.input("中文标题", value=str(details.get("title_zh") or "")).props("outlined dense").classes("w-full")
-                zh_confirm = ui.checkbox("标记中文译名为“人工已确认”", value=bool((details.get("translation") or {}).get("confirmed", True))).props("dense")
-                tags_in = ui.input("标签（逗号分隔）", value=", ".join(details.get("tags") or [])).props("outlined dense").classes("w-full")
+            with ui.expansion(
+                "编辑名称、人工译名、标签与阅读状态", icon="edit"
+            ).classes("an-advanced-panel w-full"):
+                custom_in = (
+                    ui.input(
+                        "自定义显示名", value=str(details.get("custom_name") or "")
+                    )
+                    .props("outlined dense")
+                    .classes("w-full")
+                )
+                zh_in = (
+                    ui.input("中文标题", value=str(details.get("title_zh") or ""))
+                    .props("outlined dense")
+                    .classes("w-full")
+                )
+                zh_confirm = ui.checkbox(
+                    "标记中文译名为“人工已确认”",
+                    value=bool(
+                        (details.get("translation") or {}).get("confirmed", True)
+                    ),
+                ).props("dense")
+                tags_in = (
+                    ui.input(
+                        "标签（逗号分隔）", value=", ".join(details.get("tags") or [])
+                    )
+                    .props("outlined dense")
+                    .classes("w-full")
+                )
                 raw_reading = str(details.get("reading_status") or "未读").strip()
-                reading_alias = {"unread": "未读", "reading": "在读", "read": "已精读", "skipped": "略读"}
+                reading_alias = {
+                    "unread": "未读",
+                    "reading": "在读",
+                    "read": "已精读",
+                    "skipped": "略读",
+                }
                 reading_val = reading_alias.get(raw_reading, raw_reading or "未读")
                 reading_options = ["未读", "在读", "已精读", "略读"]
                 if reading_val not in reading_options:
                     reading_options.append(reading_val)
-                reading_sel = ui.select(
-                    reading_options,
-                    value=reading_val,
-                    label="阅读状态",
-                ).props("outlined dense").classes("w-48")
+                reading_sel = (
+                    ui.select(
+                        reading_options,
+                        value=reading_val,
+                        label="阅读状态",
+                    )
+                    .props("outlined dense")
+                    .classes("w-48")
+                )
 
                 def save_meta():
                     app_ctx.lease.library.update_metadata(
@@ -120,7 +180,9 @@ def render_library_page(app_ctx, query_params=None) -> None:
                     )
                     if (zh_in.value or "").strip():
                         app_ctx.lease.translation.edit(
-                            paper_id, zh_in.value.strip(), confirmed=bool(zh_confirm.value)
+                            paper_id,
+                            zh_in.value.strip(),
+                            confirmed=bool(zh_confirm.value),
                         )
                     old_tags = set(details.get("tags") or [])
                     new_tags = set(split_tags(tags_in.value or ""))
@@ -132,26 +194,46 @@ def render_library_page(app_ctx, query_params=None) -> None:
                         )
                     ui.notify("已保存文献元数据与人工译名", type="positive")
                     dialog.close()
-                    ui.timer(0.01, action_guard(lambda: refresh_data(update_url=False)), once=True)
+                    ui.timer(
+                        0.01,
+                        action_guard(lambda: refresh_data(update_url=False)),
+                        once=True,
+                    )
 
-                ui.button("保存详情修改", icon="save", on_click=action_guard(save_meta)).props("color=primary dense")
+                ui.button(
+                    "保存详情修改", icon="save", on_click=action_guard(save_meta)
+                ).props("color=primary dense")
 
-            with ui.expansion("导入关联 SI / 附件（存入同分类共享 SI/）", icon="attach_file").classes("an-advanced-panel w-full"):
-                att_role = ui.select(
-                    {
-                        "SUPPLEMENT": "补充材料（SUPPLEMENT）",
-                        "DATA": "配套数据（DATA）",
-                        "CODE": "脚本与代码（CODE）",
-                        "CORRECTION": "勘误（CORRECTION）",
-                        "OTHER": "其他附件（OTHER）",
-                    },
-                    value="SUPPLEMENT",
-                    label="附件角色",
-                ).props("outlined dense").classes("w-60")
-                att_title = ui.input("附件备注名称（可选）").props("outlined dense").classes("w-full")
+            with ui.expansion(
+                "导入关联 SI / 附件（存入同分类共享 SI/）", icon="attach_file"
+            ).classes("an-advanced-panel w-full"):
+                att_role = (
+                    ui.select(
+                        {
+                            "SUPPLEMENT": "补充材料（SUPPLEMENT）",
+                            "DATA": "配套数据（DATA）",
+                            "CODE": "脚本与代码（CODE）",
+                            "CORRECTION": "勘误（CORRECTION）",
+                            "OTHER": "其他附件（OTHER）",
+                        },
+                        value="SUPPLEMENT",
+                        label="附件角色",
+                    )
+                    .props("outlined dense")
+                    .classes("w-60")
+                )
+                att_title = (
+                    ui.input("附件备注名称（可选）")
+                    .props("outlined dense")
+                    .classes("w-full")
+                )
 
                 def on_att_upload(e):
-                    staging = Path(app_ctx.raw_context.workspace) / "uploads" / uuid.uuid4().hex
+                    staging = (
+                        Path(app_ctx.raw_context.workspace)
+                        / "uploads"
+                        / uuid.uuid4().hex
+                    )
                     staging.mkdir(parents=True, exist_ok=True)
                     dest = staging / (Path(e.name).name or "supplement.bin")
                     e.content.seek(0)
@@ -164,7 +246,11 @@ def render_library_page(app_ctx, query_params=None) -> None:
                     )
                     ui.notify("已校验并关联附件至共享 SI/ 目录", type="positive")
                     dialog.close()
-                    ui.timer(0.01, action_guard(lambda: refresh_data(update_url=False)), once=True)
+                    ui.timer(
+                        0.01,
+                        action_guard(lambda: refresh_data(update_url=False)),
+                        once=True,
+                    )
 
                 ui.upload(
                     label="选择附件（支持 .pdf/.zip/.tar.gz/.csv 等）",
@@ -173,12 +259,14 @@ def render_library_page(app_ctx, query_params=None) -> None:
                 ).classes("w-full")
 
             if details.get("attachments"):
-                ui.label("关联 SI / 附件（同分类共享 SI/）").classes("font-semibold text-sm mt-2")
+                ui.label("关联 SI / 附件（同分类共享 SI/）").classes(
+                    "font-semibold text-sm mt-2"
+                )
                 for att in details["attachments"]:
                     with ui.row().classes("w-full items-center justify-between py-1"):
-                        ui.label(f"{att.get('role')} · {att.get('filename') or att.get('path')}").classes(
-                            "text-xs truncate grow"
-                        )
+                        ui.label(
+                            f"{att.get('role')} · {att.get('filename') or att.get('path')}"
+                        ).classes("text-xs truncate grow")
                         try:
                             href = app_ctx.files.register(att["path"])
                             ui.link("打开文件", href, new_tab=True).classes("text-xs")
@@ -254,7 +342,10 @@ def render_library_page(app_ctx, query_params=None) -> None:
     async def add_checked_to_basket():
         ids = await selected_member_ids()
         summary = app_ctx.basket.set_ids(ids, mode="add")
-        ui.notify(f"已将勾选的 {len(ids)} 条来源加入选材篮（当前共 {len(summary)} 条）", type="positive")
+        ui.notify(
+            f"已将勾选的 {len(ids)} 条来源加入选材篮（当前共 {len(summary)} 条）",
+            type="positive",
+        )
 
     async def add_all_filtered_to_basket():
         all_ids = [
@@ -355,7 +446,9 @@ def render_library_page(app_ctx, query_params=None) -> None:
         insp_el.set_visibility(True)
         in_basket = str(pid) in set(app_ctx.basket.ids())
         with insp_el:
-            with ui.row().classes("w-full items-center justify-between gap-2 pb-1 border-b border-[var(--an-border-hairline)]"):
+            with ui.row().classes(
+                "w-full items-center justify-between gap-2 pb-1 border-b border-[var(--an-border-hairline)]"
+            ):
                 ui.label("文献速览").classes("an-tree-heading pt-0")
                 ui.button(
                     icon="close",
@@ -365,9 +458,16 @@ def render_library_page(app_ctx, query_params=None) -> None:
                     ),
                 ).props("flat round dense size=xs")
 
-            ui.label(details["display_title"]).classes("text-[15px] font-bold leading-snug an-serif")
-            if details.get("title_original") and details["title_original"] != details["display_title"]:
-                ui.label(details["title_original"]).classes("text-xs an-muted leading-snug")
+            ui.label(details["display_title"]).classes(
+                "text-[15px] font-bold leading-snug an-serif"
+            )
+            if (
+                details.get("title_original")
+                and details["title_original"] != details["display_title"]
+            ):
+                ui.label(details["title_original"]).classes(
+                    "text-xs an-muted leading-snug"
+                )
 
             with ui.row().classes("gap-1.5 flex-wrap"):
                 status_chip("source", details["source_spec"].code, show_dimension=False)
@@ -380,10 +480,14 @@ def render_library_page(app_ctx, query_params=None) -> None:
                 )
                 status_chip("parse", details["parse_spec"].code, show_dimension=False)
 
-            with ui.column().classes("w-full gap-1.5 text-xs pt-1 p-3 rounded-xl bg-[var(--an-bg-subtle)] border border-[var(--an-border-hairline)]"):
+            with ui.column().classes(
+                "w-full gap-1.5 text-xs pt-1 p-3 rounded-xl bg-[var(--an-bg-subtle)] border border-[var(--an-border-hairline)]"
+            ):
                 journal = details.get("journal") or "未登记期刊"
                 year = details.get("year") or "—"
-                ui.label(f"{journal} · {year}").classes("font-semibold text-[var(--an-text-primary)]")
+                ui.label(f"{journal} · {year}").classes(
+                    "font-semibold text-[var(--an-text-primary)]"
+                )
                 if details.get("doi"):
                     with (
                         ui.element("button")
@@ -393,35 +497,47 @@ def render_library_page(app_ctx, query_params=None) -> None:
                         .on(
                             "click",
                             lambda d=str(details["doi"]): (
-                                ui.run_javascript(f"navigator.clipboard?.writeText({d!r});"),
+                                ui.run_javascript(
+                                    f"navigator.clipboard?.writeText({d!r});"
+                                ),
                                 ui.notify("已复制 DOI", type="positive"),
                             ),
                         )
                     ):
                         ui.icon("content_copy", size="12px").props("aria-hidden=true")
                         ui.label(str(details["doi"])).classes("truncate max-w-[230px]")
-                ui.label(f"物理分类：{details.get('folder') or '文库根目录'}").classes("an-muted")
+                ui.label(f"物理分类：{details.get('folder') or '文库根目录'}").classes(
+                    "an-muted"
+                )
                 if details.get("tags"):
                     with ui.row().classes("gap-1 flex-wrap pt-0.5"):
                         for t in details["tags"]:
                             ui.label(str(t)).classes("an-count-pill")
 
             if details.get("attachments"):
-                ui.label(f"关联 SI / 附件（{len(details['attachments'])}）").classes("text-xs font-semibold pt-1")
+                ui.label(f"关联 SI / 附件（{len(details['attachments'])}）").classes(
+                    "text-xs font-semibold pt-1"
+                )
                 for att in details["attachments"]:
                     att_path = str(att.get("path") or "")
                     att_name = Path(str(att.get("filename") or att_path or "附件")).name
-                    with ui.row().classes("w-full items-center justify-between gap-2 text-xs"):
-                        ui.label(att_name).classes("truncate grow min-w-0 font-medium").tooltip(
-                            att_path or att_name
-                        )
+                    with ui.row().classes(
+                        "w-full items-center justify-between gap-2 text-xs"
+                    ):
+                        ui.label(att_name).classes(
+                            "truncate grow min-w-0 font-medium"
+                        ).tooltip(att_path or att_name)
                         try:
                             href = app_ctx.files.register(att["path"])
-                            ui.link("打开", href, new_tab=True).classes("text-xs shrink-0")
+                            ui.link("打开", href, new_tab=True).classes(
+                                "text-xs shrink-0"
+                            )
                         except ValueError:
                             pass
 
-            with ui.column().classes("w-full gap-2 pt-2 border-t border-[var(--an-border-hairline)]"):
+            with ui.column().classes(
+                "w-full gap-2 pt-2 border-t border-[var(--an-border-hairline)]"
+            ):
                 ui.button(
                     "已加入选材篮" if in_basket else "加入选材篮",
                     icon="check" if in_basket else "playlist_add",
@@ -458,9 +574,60 @@ def render_library_page(app_ctx, query_params=None) -> None:
             return
         col_state = await state["grid"].run_grid_method("getColumnState")
         if col_state:
-            presenter.save_view_columns(
-                state["result"]["view_name"], col_state
-            )
+            presenter.save_view_columns(state["result"]["view_name"], col_state)
+
+    def toggle_folder(value: str):
+        expanded = state["expanded_folders"]
+        if value in expanded:
+            expanded.remove(value)
+        else:
+            expanded.add(value)
+        render_shell()
+
+    def render_folder(folder):
+        value = folder["value"]
+        selected = state["filters"]["folder"] == value and value != ""
+        expanded = value in state["expanded_folders"]
+        with ui.element("div").classes("an-folder-node"):
+            with ui.element("div").classes("an-folder-row"):
+                if folder["children"]:
+                    safe_name = str(folder["name"]).replace('"', "'")
+                    with (
+                        ui.element("button")
+                        .props(
+                            f'type=button aria-label="{"收起" if expanded else "展开"}分类：{safe_name}" '
+                            f"aria-expanded={str(expanded).lower()}"
+                        )
+                        .classes("an-folder-toggle")
+                        .on("click", action_guard(lambda v=value: toggle_folder(v)))
+                    ):
+                        ui.icon(
+                            "expand_more" if expanded else "chevron_right", size="16px"
+                        )
+                else:
+                    ui.element("span").classes("an-folder-toggle-spacer")
+                cls = "an-filter-item an-folder-item" + (
+                    " is-selected" if selected else ""
+                )
+                with (
+                    ui.element("button")
+                    .props("type=button")
+                    .classes(cls)
+                    .on(
+                        "click",
+                        action_guard(
+                            lambda v=value: apply_filter(
+                                folder=v or None, collection=None
+                            )
+                        ),
+                    )
+                ):
+                    ui.label(folder["name"]).classes("an-folder-name")
+                    ui.label(str(folder["count"])).classes("an-count-pill shrink-0")
+            if expanded and folder["children"]:
+                with ui.element("div").classes("an-folder-children"):
+                    for child in folder["children"]:
+                        render_folder(child)
 
     def render_shell():
         result = state["result"]
@@ -498,7 +665,9 @@ def render_library_page(app_ctx, query_params=None) -> None:
         with shell_container:
             if state["tree_open"]:
                 with ui.element("aside").classes("an-filter-tree"):
-                    with ui.row().classes("an-tree-top-row w-full items-center justify-between pb-1"):
+                    with ui.row().classes(
+                        "an-tree-top-row w-full items-center justify-between pb-1"
+                    ):
                         ui.label("索引目录").classes("an-tree-heading pt-0")
                         ui.button(
                             "清空",
@@ -514,69 +683,86 @@ def render_library_page(app_ctx, query_params=None) -> None:
                         and not state["filters"]["untranslated"]
                         else ""
                     )
-                    with ui.element("button").classes(all_cls).on("click", action_guard(clear_filters)):
+                    with (
+                        ui.element("button")
+                        .classes(all_cls)
+                        .on("click", action_guard(clear_filters))
+                    ):
                         ui.label(LIBRARY_COPY["tree_all"])
                         ui.label(str(tree["all_count"])).classes("an-count-pill")
 
                     ui.label(LIBRARY_COPY["tree_folders"]).classes("an-tree-heading")
                     for folder in tree["folders"]:
-                        sel = state["filters"]["folder"] == folder["value"] and folder["value"] != ""
-                        cls = "an-filter-item" + (" is-selected" if sel else "")
-                        with ui.element("button").classes(cls).on(
-                            "click",
-                            action_guard(
-                                lambda v=folder["value"]: apply_filter(
-                                    folder=None if not v else v, collection=None
-                                )
-                            ),
-                        ):
-                            ui.label(folder["name"]).classes("truncate")
-                            ui.label(str(folder["count"])).classes("an-count-pill")
+                        render_folder(folder)
 
                     if tree["collections"]:
-                        ui.label(LIBRARY_COPY["tree_collections"]).classes("an-tree-heading")
+                        ui.label(LIBRARY_COPY["tree_collections"]).classes(
+                            "an-tree-heading"
+                        )
                         for col in tree["collections"]:
                             sel = state["filters"]["collection"] == col["name"]
                             cls = "an-filter-item" + (" is-selected" if sel else "")
-                            with ui.element("button").classes(cls).on(
-                                "click",
-                                action_guard(
-                                    lambda n=col["name"]: apply_filter(
-                                        collection=None if state["filters"]["collection"] == n else n
-                                    )
-                                ),
+                            with (
+                                ui.element("button")
+                                .classes(cls)
+                                .on(
+                                    "click",
+                                    action_guard(
+                                        lambda n=col["name"]: apply_filter(
+                                            collection=None
+                                            if state["filters"]["collection"] == n
+                                            else n
+                                        )
+                                    ),
+                                )
                             ):
                                 ui.label(col["name"]).classes("truncate")
                                 ui.label(str(col["count"])).classes("an-count-pill")
 
                     if tree["tag_groups"]:
-                        ui.label(LIBRARY_COPY["tree_tag_groups"]).classes("an-tree-heading")
+                        ui.label(LIBRARY_COPY["tree_tag_groups"]).classes(
+                            "an-tree-heading"
+                        )
                         for grp in tree["tag_groups"]:
-                            with ui.element("button").classes("an-filter-item").on(
-                                "click",
-                                action_guard(
-                                    lambda tags=grp["tags"]: apply_filter(tags=list(tags), tag_mode="OR")
-                                ),
+                            with (
+                                ui.element("button")
+                                .classes("an-filter-item")
+                                .on(
+                                    "click",
+                                    action_guard(
+                                        lambda tags=grp["tags"]: apply_filter(
+                                            tags=list(tags), tag_mode="OR"
+                                        )
+                                    ),
+                                )
                             ):
                                 ui.label(grp["name"]).classes("truncate")
                                 ui.label(str(len(grp["tags"]))).classes("an-count-pill")
 
                     if tree["saved_filters"]:
-                        ui.label(LIBRARY_COPY["tree_saved_filters"]).classes("an-tree-heading")
+                        ui.label(LIBRARY_COPY["tree_saved_filters"]).classes(
+                            "an-tree-heading"
+                        )
                         for sf in tree["saved_filters"]:
-                            with ui.element("button").classes("an-filter-item").on(
-                                "click",
-                                action_guard(
-                                    lambda rules=sf["rules"]: apply_filter(
-                                        query=rules.get("query") or "",
-                                        folder=rules.get("folder"),
-                                        tags=list(rules.get("tags") or ()),
-                                        tag_mode=rules.get("tag_mode") or "AND",
-                                        collection=rules.get("collection"),
-                                        parsed=rules.get("parsed"),
-                                        untranslated=bool(rules.get("untranslated")),
-                                    )
-                                ),
+                            with (
+                                ui.element("button")
+                                .classes("an-filter-item")
+                                .on(
+                                    "click",
+                                    action_guard(
+                                        lambda rules=sf["rules"]: apply_filter(
+                                            query=rules.get("query") or "",
+                                            folder=rules.get("folder"),
+                                            tags=list(rules.get("tags") or ()),
+                                            tag_mode=rules.get("tag_mode") or "AND",
+                                            collection=rules.get("collection"),
+                                            parsed=rules.get("parsed"),
+                                            untranslated=bool(
+                                                rules.get("untranslated")
+                                            ),
+                                        )
+                                    ),
+                                )
                             ):
                                 ui.label(sf["name"]).classes("truncate")
 
@@ -595,7 +781,9 @@ def render_library_page(app_ctx, query_params=None) -> None:
                         )
                         q_input.on(
                             "keydown",
-                            action_guard(lambda: apply_filter(query=q_input.value or "")),
+                            action_guard(
+                                lambda: apply_filter(query=q_input.value or "")
+                            ),
                             js_handler="""(e) => {
                                 if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
                                     e.preventDefault();
@@ -621,16 +809,22 @@ def render_library_page(app_ctx, query_params=None) -> None:
                             .props("outlined dense")
                             .classes("w-36 shrink-0")
                         )
-                        view_options = list(dict.fromkeys(["默认视图", *result["views"].keys()]))
+                        view_options = list(
+                            dict.fromkeys(["默认视图", *result["views"].keys()])
+                        )
                         ui.select(
                             view_options,
-                            value=result["view_name"] if result["view_name"] in view_options else "默认视图",
+                            value=result["view_name"]
+                            if result["view_name"] in view_options
+                            else "默认视图",
                             label="视图",
                             on_change=action_guard(
                                 lambda e: (
                                     state.update(view_name=e.value),
                                     app_ctx.lease.settings.set("active_view", e.value),
-                                    ui.timer(0.01, action_guard(refresh_data), once=True),
+                                    ui.timer(
+                                        0.01, action_guard(refresh_data), once=True
+                                    ),
                                 )
                             ),
                         ).props("outlined dense").classes("w-32 shrink-0")
@@ -640,11 +834,19 @@ def render_library_page(app_ctx, query_params=None) -> None:
                             on_change=action_guard(
                                 lambda e: (
                                     state.update(source_view=bool(e.value)),
-                                    ui.timer(0.01, action_guard(refresh_data), once=True),
+                                    ui.timer(
+                                        0.01, action_guard(refresh_data), once=True
+                                    ),
                                 )
                             ),
-                        ).props("dense").classes("shrink-0").tooltip("按物理来源逐条显示")
-                        with ui.button("更多", icon="more_horiz").props("outline dense").classes("shrink-0"):
+                        ).props("dense").classes("shrink-0").tooltip(
+                            "按物理来源逐条显示"
+                        )
+                        with (
+                            ui.button("更多", icon="more_horiz")
+                            .props("outline dense")
+                            .classes("shrink-0")
+                        ):
                             with ui.menu():
                                 ui.menu_item(
                                     "全选当前页",
@@ -667,17 +869,32 @@ def render_library_page(app_ctx, query_params=None) -> None:
                 f = state["filters"]
                 active_chips = []
                 if f["folder"]:
-                    active_chips.append(("目录：" + str(f["folder"]), lambda: apply_filter(folder=None)))
+                    active_chips.append(
+                        ("目录：" + str(f["folder"]), lambda: apply_filter(folder=None))
+                    )
                 if f["collection"]:
-                    active_chips.append(("集合：" + str(f["collection"]), lambda: apply_filter(collection=None)))
+                    active_chips.append(
+                        (
+                            "集合：" + str(f["collection"]),
+                            lambda: apply_filter(collection=None),
+                        )
+                    )
                 if f["tags"]:
-                    active_chips.append(("标签：" + ",".join(f["tags"]), lambda: apply_filter(tags=[])))
+                    active_chips.append(
+                        ("标签：" + ",".join(f["tags"]), lambda: apply_filter(tags=[]))
+                    )
                 if f["parsed"]:
-                    active_chips.append(("解析：" + str(f["parsed"]), lambda: apply_filter(parsed=None)))
+                    active_chips.append(
+                        ("解析：" + str(f["parsed"]), lambda: apply_filter(parsed=None))
+                    )
                 if f["query"]:
-                    active_chips.append(("检索：" + str(f["query"]), lambda: apply_filter(query="")))
+                    active_chips.append(
+                        ("检索：" + str(f["query"]), lambda: apply_filter(query=""))
+                    )
                 if f["untranslated"]:
-                    active_chips.append(("仅未译中文", lambda: apply_filter(untranslated=False)))
+                    active_chips.append(
+                        ("仅未译中文", lambda: apply_filter(untranslated=False))
+                    )
 
                 if active_chips:
                     with ui.element("div").classes("an-active-chips w-full"):
@@ -690,19 +907,31 @@ def render_library_page(app_ctx, query_params=None) -> None:
                             ):
                                 ui.label(chip_label)
                                 ui.icon("close", size="13px").props("aria-hidden=true")
-                        ui.button("清空全部", on_click=action_guard(clear_filters)).props("flat dense size=xs")
+                        ui.button(
+                            "清空全部", on_click=action_guard(clear_filters)
+                        ).props("flat dense size=xs")
 
                 if result["warnings"]:
-                    ui.label(f"索引提示：{result['warnings'][0]}").classes("an-warn-banner w-full")
+                    ui.label(f"索引提示：{result['warnings'][0]}").classes(
+                        "an-warn-banner w-full"
+                    )
 
                 with ui.element("div").classes("an-library-workbench"):
                     with ui.column().classes("w-full min-w-0 flex-1 gap-3"):
                         if not result["grid_rows"]:
-                            with ui.card().classes("an-card w-full p-8 items-center text-center gap-2"):
-                                ui.label(LIBRARY_COPY["empty_title"]).classes("text-base font-semibold")
-                                ui.label(LIBRARY_COPY["empty_hint"]).classes("an-muted text-sm")
+                            with ui.card().classes(
+                                "an-card w-full p-8 items-center text-center gap-2"
+                            ):
+                                ui.label(LIBRARY_COPY["empty_title"]).classes(
+                                    "text-base font-semibold"
+                                )
+                                ui.label(LIBRARY_COPY["empty_hint"]).classes(
+                                    "an-muted text-sm"
+                                )
                                 with ui.row().classes("gap-2 mt-2"):
-                                    ui.button("清空筛选", on_click=action_guard(clear_filters)).props("outline")
+                                    ui.button(
+                                        "清空筛选", on_click=action_guard(clear_filters)
+                                    ).props("outline")
                                     ui.button(
                                         "前往获取论文",
                                         on_click=lambda: ui.navigate.to("/acquire"),
@@ -743,13 +972,17 @@ def render_library_page(app_ctx, query_params=None) -> None:
                                     render_inspector()
 
                             grid.on("cellClicked", action_guard(on_cell_click))
-                            grid.on("selectionChanged", action_guard(sync_selection_dock))
+                            grid.on(
+                                "selectionChanged", action_guard(sync_selection_dock)
+                            )
                             grid.on(
                                 "cellDoubleClicked",
                                 action_guard(
-                                    lambda e: open_details_drawer(e.args["data"]["id"])
-                                    if e.args and e.args.get("data")
-                                    else None
+                                    lambda e: (
+                                        open_details_drawer(e.args["data"]["id"])
+                                        if e.args and e.args.get("data")
+                                        else None
+                                    )
                                 ),
                             )
                             for ev in ("columnResized", "columnMoved", "sortChanged"):
