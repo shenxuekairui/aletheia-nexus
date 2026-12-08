@@ -2000,6 +2000,14 @@ class SupplementBrowserTransport:
                     )
                     if delivery is not None:
                         return delivery
+                if owned_guids and all(
+                    not capture.pending_for(observed)
+                    for observed in owned_guids.values()
+                ):
+                    # Terminal transfers without a usable file cannot progress
+                    # through more polling. Leave the remaining read budget for
+                    # the bounded viewer fallback, while active transfers wait.
+                    return None
                 if owner.is_closed():
                     break
                 owner.wait_for_timeout(100)

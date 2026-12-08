@@ -384,6 +384,10 @@ def test_real_local_inline_pdf_after_article_fetch_denial_is_delivered_from_owne
                     content_type="text/html",
                     body=f'<title>Local parent</title><h1>Local parent</h1><meta name="citation_doi" content="{doi}">',
                 )
+            elif request.url == "https://chemistry-europe.onlinelibrary.wiley.com/":
+                # Deliberately deny the optional origin-bootstrap fallback so
+                # this fixture exercises delivery from the inline PDF viewer.
+                route.abort("blockedbyclient")
             elif request.url == attachment:
                 denied = (
                     request.resource_type == "fetch" and request.frame.url == parent

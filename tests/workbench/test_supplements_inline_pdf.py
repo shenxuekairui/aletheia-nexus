@@ -411,6 +411,54 @@ def test_readable_pdf_response_uses_core_native_save_when_body_is_a_shell(
     )
 
 
+@pytest.mark.parametrize("pending", [False, True])
+def test_native_save_fallback_only_after_transfer_is_terminal(
+    tmp_path, monkeypatch, pending
+):
+    viewer = {"url": FILE, "status": 200, "bodyBase64": base64.b64encode(PDF).decode()}
+    adapter, page, _, scripts, captures = native_fixture(
+        monkeypatch, body=SHELL, viewer=viewer
+    )
+    clock = SimpleNamespace(now=0.0)
+    monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: clock.now))
+
+    def advance(milliseconds):
+        clock.now += milliseconds / 1000
+
+    page.wait_for_timeout = advance
+
+    def save(context, owner, **options):
+        capture = captures[0]
+        capture.wait = lambda *args, **kwargs: None
+        capture.pending_for = lambda url: pending
+        capture.handlers["Browser.downloadWillBegin"](
+            {"guid": "owned-empty", "url": FILE, "frameId": "owned-frame"}
+        )
+        capture.handlers["Browser.downloadProgress"](
+            {
+                "guid": "owned-empty",
+                "state": "inProgress" if pending else "completed",
+                "receivedBytes": 0,
+            }
+        )
+        assert options["download_wait"](owner, 1.0) is None
+        raise module.NativeViewerDownloadError("OwnedNativeDownloadIncomplete", FILE)
+
+    monkeypatch.setattr(module, "trigger_pdf_viewer_save", save)
+    if pending:
+        with pytest.raises(
+            module.SupplementBrowserError, match="attachment_interaction_required"
+        ):
+            fetch(adapter, tmp_path, timeout=1)
+        assert not scripts and not page.closed
+        return
+    resource = fetch(adapter, tmp_path, timeout=1)
+
+    assert resource.local_path.read_bytes() == PDF
+    assert scripts and page.closed
+    assert clock.now < 1
+
+
 def test_opened_pdf_without_save_capability_is_retained_and_requires_manual_action(
     tmp_path, monkeypatch
 ):
