@@ -37,12 +37,13 @@ from aletheia_nexus.acquire.metadata.titles import contains_cjk
 from aletheia_nexus.acquire.metadata.transport import get_json
 from aletheia_nexus.content.gate import sha256_file, validate_parser_input
 from aletheia_nexus.core.artifact_paths import acquisition_sidecar_path
-from aletheia_nexus.core.identifiers.doi import normalize_doi
 from aletheia_nexus.core.organization import destination
 from aletheia_nexus.core.paper_request import PaperRequest, compact_bibliography
 from aletheia_nexus.core.urls import redact_url_for_record
+from aletheia_nexus.services.acquisition_input import (
+    normalize_request as normalize_request,
+)
 
-_INPUT_FIELDS = {f.name for f in fields(PaperRequest)}
 _PRIVATE_OPTIONS = {
     "doi",
     "output_dir",
@@ -274,30 +275,6 @@ def get_acquisition_defaults() -> dict:
         "auto_official_api": False,
         "browser": dict(_BROWSER_DEFAULTS),
     }
-
-
-def normalize_request(value) -> PaperRequest:
-    if isinstance(value, PaperRequest):
-        return value
-    if isinstance(value, str):
-        value = value.strip()
-        try:
-            return PaperRequest(doi=normalize_doi(value))
-        except (ValueError, TypeError):
-            return PaperRequest(title=value)
-    if not isinstance(value, dict) or value.keys() - _INPUT_FIELDS:
-        raise ValueError("paper fields: " + ", ".join(sorted(_INPUT_FIELDS)))
-    payload = {k: v for k, v in value.items() if v is not None and v != ""}
-    for key in ("authors", "tags"):
-        if isinstance(payload.get(key), str):
-            payload[key] = tuple(
-                p.strip() for p in payload[key].split(";") if p.strip()
-            )
-        elif key in payload:
-            payload[key] = tuple(payload[key])
-    if isinstance(payload.get("year"), str):
-        payload["year"] = int(payload["year"])
-    return PaperRequest(**payload)
 
 
 def _options(value: dict | None) -> dict:

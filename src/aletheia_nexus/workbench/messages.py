@@ -576,6 +576,10 @@ _add(
     "设置和预设不能保存 API 密钥、认证令牌、密码或登录 Cookie。请使用系统环境变量或现有浏览器会话配置。",
 )
 _add(
+    ("install_normalization_api requires an explicit FastAPI app instance",),
+    "本地规范化接口挂载必须显式传入 FastAPI 应用实例，未自动回退到前端框架。",
+)
+_add(
     (
         "unsupported acquisition checkpoint schema",
         "invalid acquisition checkpoint records",

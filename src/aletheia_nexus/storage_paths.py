@@ -6,7 +6,7 @@ import json
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from .workbench.settings import SettingsStore, atomic_json
+from .services.settings import SettingsStore, atomic_json
 
 
 def user_data_dir() -> Path:
