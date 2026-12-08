@@ -114,8 +114,22 @@ def test_closed_challenge_target_preserves_last_known_challenge(tmp_path):
     assert interaction_used is True
 
 
-def test_browser_native_challenge_can_clear_without_human_interaction(tmp_path):
-    page = _Page(
+def test_browser_native_challenge_can_clear_without_human_interaction(
+    tmp_path, monkeypatch
+):
+    # The page is synthetic; advance only its polling time, rather than requiring
+    # several HTML classifications to finish in 10 ms on a shared CI runner.
+    clock = SimpleNamespace(now=0.0)
+    monkeypatch.setattr(
+        browser_route, "time", SimpleNamespace(monotonic=lambda: clock.now)
+    )
+
+    class Page(_Page):
+        def wait_for_timeout(self, milliseconds):
+            clock.now += milliseconds / 1000
+            super().wait_for_timeout(milliseconds)
+
+    page = Page(
         [
             (
                 "Verify you are human",
