@@ -1,8 +1,8 @@
-# 溯光 (Aletheia Nexus) v0.8.1: Chinese research entry point and local MCP
+# 溯光 (Aletheia Nexus) v0.8.2: Chinese research entry point and local MCP
 
 [中文主文档](V08_ENTRYPOINTS.md) · English translation
 
-This guide covers v0.8.1. GitHub Releases and the PyPI project page establish release identity; use the actual checked-out commit or installed package version. Both entry points share
+This guide covers the v0.8.2 source. GitHub Releases and the PyPI project page establish release identity; use the actual checked-out commit or installed package version. Both entry points share
 `ResearchApplication → research-task/v1 → run_task → export_results`.
 Planning determines what to organize; scientific extraction reads the papers. A plan is not a verified scientific conclusion.
 This page retains actual CLI, official-SDK protocol, and engineering records from development snapshot `8e3e82b`; they are not test results for the final integrated source.
@@ -104,6 +104,23 @@ with the execution command above. The old fingerprint cannot authorize a changed
 retain their existing values. Omitting the argument does not automatically raise the input limit; new natural-language tasks also accept this explicit argument.
 
 ## MCP: local stdio
+
+UI, the `library` command's default root, and MCP share `~/.aletheia-nexus/storage-paths.json`.
+Explicit CLI arguments override saved locations, which override user-level defaults. Recommended PowerShell launch:
+
+```powershell
+aletheia-nexus ui --library "$env:USERPROFILE\AN-Library" --workspace "$env:USERPROFILE\AN-Workspace"
+```
+
+Without `--workspace`, use the saved location or `~/.aletheia-nexus/workbench`; the library defaults to its saved location or `~/.aletheia-nexus/library`.
+The JSON index defaults to `<library>/.an-workbench`; `--library-state-dir` selects it separately.
+Migrate through Settings → Data storage management, then restart. Visit `http://127.0.0.1:8080` after launch. Closing the service requires restarting it, not reinstalling.
+
+`aletheia-nexus mcp serve` uses these saved locations. `--library`, `--library-state-dir`, and `--workspace` provide temporary overrides without changing UI preferences.
+Omitting `--allow-dir` authorizes the configured library only. Providing it preserves the explicit directory boundary and does not additionally authorize the library.
+`get_library_catalog` reads the configured native JSON registry, tags and collections through the same LibraryService.
+UI research snapshots and results live in the workspace's `research-workspace` subdirectory; pass that directory to `list_research_runs` to discover them.
+Restart MCP services using changed locations, and do not let other processes write to these directories during copying.
 
 ```powershell
 aletheia-nexus mcp serve --allow-dir "F:\papers" --workspace "F:\results\an08"
@@ -211,6 +228,20 @@ Without `region`, the original whole-page view is returned, without changing ord
 A selection may omit legends, shared headers, axes, or footnotes. Valid coordinates do not establish sufficient context or scientific meaning.
 Read the whole page or enlarge the selection when needed. This interface supplies traceable region reading only. AN's current research request contract still
 automatically supplements pages, without default autonomous model region selection, image correction, or a new multiround extraction strategy.
+
+### Independent public SI without a main PDF
+
+The CLI supports `aletheia-nexus si acquire DOI --library "your-library-directory"`, multiple space-separated DOIs, `si list --pending-only`, and `si attach --main-pdf "real-main-paper.pdf"`. Explicit paths override saved preferences and user-level defaults. See [workbench instructions](WORKBENCH_USER_GUIDE.en.md#independent-si-without-the-main-text) for limits and linking.
+
+MCP adds a mode to the existing `acquire_documents` tool:
+
+```json
+{"papers":[{"doi":"10.1063/5.0334034"}],"si_only":true}
+```
+
+The server still requires `--enable-acquisition`. Obtain the plan, review/approve it with the local authorization command below, and pass its single-use `authorization`. No `--enable-remote` or model key is needed. The grant binds `si_only` and its limits; a main-text grant cannot authorize this mode. Limits are 10 papers per call, 20 files per paper, 100 MiB per file and a 30-second network timeout. Peer review is excluded by default. No main PDF, browser, institutional credentials or AI calls are used.
+
+Read results through the existing `job_id` and `get_run_status`. Files are confined to the current workspace's `jobs/<job_id>/downloads`, without expanding global library write access. Attachments are `DOI_ONLY`, with `main_status=NOT_REQUESTED`; no ARTICLE/parser identity or fabricated main text is created. Main-text `resume_job_id` checkpoints are not accepted for this mode; another attempt needs a fresh scoped plan/grant. Later, CLI/UI can use that attachment directory as a library and link a real main paper, retaining independent originals/receipts.
 
 ### Authorized public full-text acquisition
 

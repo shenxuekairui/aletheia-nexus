@@ -1,0 +1,10 @@
+{
+  "before_engine_runs": true,
+  "DOIs_replaced": 0,
+  "notes": [
+    "Crossref 429 honored with rate-limited retry; cached public catalog metadata preserved.",
+    "Elsevier legacy linkinghub navigation failed; exact-DOI current ScienceDirect article independently verified.",
+    "Reference collector initially mislabeled graphical abstract links and observed the page before the real supplement section loaded. Before freezing or AN acceptance, removed broad -s00 path heuristic and performed three complete-page observations confirming the sole mmc1 PDF. Earlier evidence preserved."
+  ],
+  "evidence": "F:\\AI4S\\outputs\\AN_PAPER_SI20_REFERENCE_BROWSER_20261203\\elsevier01-independent-control-review.json"
+}

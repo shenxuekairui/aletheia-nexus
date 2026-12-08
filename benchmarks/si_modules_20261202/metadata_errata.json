@@ -1,0 +1,21 @@
+{
+  "schema": "aletheia-nexus/si-dataset-metadata-errata/v1",
+  "date": "2026-12-02",
+  "author": "assistant_checked_official_source",
+  "reason": "Correct bibliographic transcription without changing selected DOI, SI references or counts; preserve original manifest and all original results.",
+  "corrections": [
+    {
+      "case": "royal-01",
+      "doi": "10.1098/rsos.242151",
+      "field": "title",
+      "old": "Lack of significant effect of gut microbiota on weight gain in newly emerged worker honeybee",
+      "new": "Lack of significant effect of gut microbiota on weight gain in newly emerged worker honey bees",
+      "evidence": {
+        "url": "https://api.figshare.com/v2/articles/28639547",
+        "resource_doi": "10.1098/rsos.242151",
+        "resource_title": "Lack of significant effect of gut microbiota on weight gain in newly emerged worker honey bees",
+        "publisher_portal": "rs.figshare.com"
+      }
+    }
+  ]
+}

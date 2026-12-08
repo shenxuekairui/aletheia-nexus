@@ -28,6 +28,7 @@ from aletheia_nexus.acquire.access.browser import (
 from aletheia_nexus.acquire.access.browser import (
     _validate_config as _validate_browser_config,
 )
+from aletheia_nexus.acquire.access.cache import VerifiedArticleCache
 from aletheia_nexus.acquire.access.models import BrowserAccessConfig
 from aletheia_nexus.acquire.access.service import acquire_full_text_maximized
 from aletheia_nexus.acquire.metadata.crossref import CROSSREF_API, parse_crossref_work
@@ -720,6 +721,7 @@ class AcquisitionService:
         checkpoint_path=None,
         *,
         on_item=None,
+        refresh=False,
     ) -> dict:
         """Run sequentially with safe paper and browser-interaction boundaries.
 
@@ -728,6 +730,8 @@ class AcquisitionService:
         the engine returns, so persisted files and provenance remain consistent.
         """
         options = _options(options)
+        if type(refresh) is not bool:
+            raise ValueError("refresh must be boolean")
         if on_item is not None and not callable(on_item):
             raise ValueError("逐篇入库处理必须是可调用操作。")
         prepared = list(dict.fromkeys(normalize_request(r) for r in requests))
@@ -755,7 +759,12 @@ class AcquisitionService:
         if not checkpoint.is_relative_to(self.state_dir):
             raise ValueError("checkpoint must be inside acquisition state directory")
         checkpoint.parent.mkdir(parents=True, exist_ok=True)
-        checkpoint, prepared, relocations = self._resume_locations(checkpoint, prepared)
+        checkpoint, prepared, relocations = (
+            (checkpoint, prepared, [])
+            if refresh
+            else self._resume_locations(checkpoint, prepared)
+        )
+        verified_cache = VerifiedArticleCache(self.root)
         if context:
             context.progress(
                 0,
@@ -909,6 +918,8 @@ class AcquisitionService:
                     "output_dir": self.root,
                     "checkpoint_path": checkpoint,
                     "resume": options["resume"],
+                    "refresh": refresh,
+                    "verified_cache": verified_cache,
                     "max_item_attempts": options["max_item_attempts"],
                     "retry_backoff": options["retry_backoff"],
                     **engine_options,
@@ -972,6 +983,7 @@ class AcquisitionService:
                     "status": _value(item.status),
                     **_outcome(item),
                     "resumed": item.resumed,
+                    "reused": getattr(item, "reused", False),
                     "elapsed_seconds": item.elapsed_seconds,
                     "folder": str(destination(self.root, current.folder)),
                     "checkpoint": str(checkpoint),
@@ -1048,6 +1060,18 @@ class AcquisitionService:
                     bibliography = self._store_bibliography(item, source)
                     if bibliography is not None:
                         row["bibliography"] = bibliography
+                    if (self.root / "SI" / "independent").is_dir():
+                        from .standalone_supplements import StandaloneSupplementService
+
+                        try:
+                            row["independent_si_binding"] = StandaloneSupplementService(
+                                self.library
+                            ).bind(source.pdf_path)
+                        except Exception as exc:
+                            row["independent_si_binding"] = {
+                                "status": "FAILED",
+                                "error": type(exc).__name__,
+                            }
                     if options["include_si"]:
                         from aletheia_nexus.workbench.supplements import (
                             acquire_supplements,
@@ -1075,14 +1099,23 @@ class AcquisitionService:
                                 max_files=options["max_si_files"],
                                 max_bytes=options["si_max_bytes"],
                                 timeout=options["timeout"],
+                                context=context,
+                                auto_resume_interaction=automatic_wait,
+                                interaction_timeout=options["interaction_timeout"],
                             )
                             row.update(si_status=si["status"], supplements=si)
                         except Exception as exc:
                             # SI is independent: never rewrite successful main state.
+                            from .jobs import TaskCancelled
+
+                            if isinstance(exc, TaskCancelled):
+                                raise
                             row.update(si_status="FAILED", si_error=type(exc).__name__)
                         row["phase"] = (
                             "正文与附件获取结束"
                             if row["si_status"] == "COMPLETED"
+                            else "正文已验证，未发现 SI"
+                            if row["si_status"] == "SI_NOT_FOUND"
                             else "正文已验证，附件需核对"
                         )
                 connection = session.connection_diagnostic
@@ -1155,7 +1188,7 @@ class AcquisitionService:
             if options["include_si"]
             and row["status"] == "VERIFIED"
             and (
-                row.get("si_status") != "COMPLETED"
+                row.get("si_status") not in {"COMPLETED", "SI_NOT_FOUND"}
                 or (row.get("supplements") or {}).get("truncated", False)
             )
         ]

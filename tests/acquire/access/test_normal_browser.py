@@ -16,6 +16,8 @@ from aletheia_nexus.acquire.access.models import (
 )
 from aletheia_nexus.acquire.discovery.models import FullTextCandidate
 
+pytestmark = pytest.mark.usefixtures("in_memory_background_pages")
+
 
 def test_profile_lease_excludes_other_clients_and_releases(tmp_path):
     first = launcher.ProfileLease(tmp_path)

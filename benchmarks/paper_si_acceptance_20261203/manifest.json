@@ -1,0 +1,1521 @@
+{
+  "schema": "aletheia-nexus/paper-si-acceptance/v1",
+  "name": "PAPER-SI-HOLDOUT-20-20261203",
+  "date": "2026-12-03",
+  "status": "FROZEN_BEFORE_ENGINE_ACCEPTANCE",
+  "selection_rule": "Two previously untested research articles per ten publishers, independent official evidence before AN acceptance; no DOI replacement after AN acceptance starts.",
+  "limits": {
+    "max_bytes": 104857600,
+    "max_files": 20,
+    "timeout_seconds": 30
+  },
+  "cases": [
+    {
+      "id": "nature-01",
+      "publisher": "Springer_Nature",
+      "doi": "10.1038/s41467-025-63181-z",
+      "title": "Adsorbed oxygen dynamics at forced convection interface in the oxygen evolution reaction",
+      "article_url": "https://www.nature.com/articles/s41467-025-63181-z",
+      "page_family": "publisher_cdn_source_data",
+      "catalog_source": "https://api.crossref.org/works/10.1038/s41467-025-63181-z",
+      "reference": {
+        "status": "KNOWN_POSITIVE",
+        "scope": "OBSERVED_OFFICIAL_RENDERED_LISTING",
+        "files": [
+          {
+            "id": "ref_f48647763e0285595075",
+            "urls": [
+              "https://static-content.springer.com/esm/art%3A10.1038%2Fs41467-025-63181-z/MediaObjects/41467_2025_63181_MOESM1_ESM.pdf"
+            ],
+            "label": "Supplementary Information (download PDF  ) Supplementary information",
+            "role": "SUPPLEMENT",
+            "size_bytes": null,
+            "md5": null,
+            "attachment": null,
+            "extension": ".pdf"
+          },
+          {
+            "id": "ref_fea00ca77d82dfcfb231",
+            "urls": [
+              "https://static-content.springer.com/esm/art%3A10.1038%2Fs41467-025-63181-z/MediaObjects/41467_2025_63181_MOESM2_ESM.pdf"
+            ],
+            "label": "Description of Additional Supplementary Files (download PDF  ) Supplementary Information (download PDF  )",
+            "role": "SUPPLEMENT",
+            "size_bytes": null,
+            "md5": null,
+            "attachment": null,
+            "extension": ".pdf"
+          },
+          {
+            "id": "ref_e58ee0468d6ba1659659",
+            "urls": [
+              "https://static-content.springer.com/esm/art%3A10.1038%2Fs41467-025-63181-z/MediaObjects/41467_2025_63181_MOESM3_ESM.docx"
+            ],
+            "label": "Supplementary Data 1 (download DOCX  ) Description of Additional Supplementary Files (download PDF  )",
+            "role": "SUPPLEMENT",
+            "size_bytes": null,
+            "md5": null,
+            "attachment": null,
+            "extension": ".docx"
+          },
+          {
+            "id": "ref_08e65af4358f9b66b4b8",
+            "urls": [
+              "https://static-content.springer.com/esm/art%3A10.1038%2Fs41467-025-63181-z/MediaObjects/41467_2025_63181_MOESM4_ESM.pdf"
+            ],
+            "label": "Transparent Peer Review file (download PDF  ) Supplementary Data 1 (download DOCX  )",
+            "role": "PEER_REVIEW",
+            "size_bytes": null,
+            "md5": null,
+            "attachment": null,
+            "extension": ".pdf"
+          },
+          {
+            "id": "ref_aac9d666dbf466f43b8a",
+            "urls": [
+              "https://static-content.springer.com/esm/art%3A10.1038%2Fs41467-025-63181-z/MediaObjects/41467_2025_63181_MOESM5_ESM.xlsx"
+            ],
+            "label": "Source Data (download XLSX  ) Source data",
+            "role": "SOURCE_DATA",
+            "size_bytes": null,
+            "md5": null,
+            "attachment": null,
+            "extension": ".xlsx"
+          }
+        ],
+        "evidence": [
+          {
+            "page": "https://www.nature.com/articles/s41467-025-63181-z",
+            "html_sha256": "f1bec9c92fc0345048935e4b325c7aa8bd921b52c79d6db19bce328516130e54",
+            "parent_doi": "10.1038/s41467-025-63181-z",
+            "enumerated_links": 605
+          }
+        ],
+        "errors": [],
+        "complete_article_gold": false,
+        "label_author": "assistant_independent_reference_capture"
+      },
+      "reference_counts": {
+        "si_files": 3,
+        "source_data_files": 1,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 1,
+        "downloadable_files": 4
+      }
+    },
+    {
+      "id": "nature-02",
+      "publisher": "Springer_Nature",
+      "doi": "10.1038/s41467-025-63844-x",
+      "title": "Iron and oxygen vacancies co-modulated adsorption evolution and lattice oxygen dual-path mechanism for water oxidation",
+      "article_url": "https://www.nature.com/articles/s41467-025-63844-x",
+      "page_family": "publisher_cdn_source_data",
+      "catalog_source": "https://api.crossref.org/works/10.1038/s41467-025-63844-x",
+      "reference": {
+        "status": "KNOWN_POSITIVE",
+        "scope": "OBSERVED_OFFICIAL_RENDERED_LISTING",
+        "files": [
+          {
+            "id": "ref_6830329e74987660f22c",
+            "urls": [
+              "https://static-content.springer.com/esm/art%3A10.1038%2Fs41467-025-63844-x/MediaObjects/41467_2025_63844_MOESM1_ESM.pdf"
+            ],
+            "label": "Supplementary Information (download PDF  ) Supplementary information",
+            "role": "SUPPLEMENT",
+            "size_bytes": null,
+            "md5": null,
+            "attachment": null,
+            "extension": ".pdf"
+          },
+          {
+            "id": "ref_0b13a25a00ba90589687",
+            "urls": [
+              "https://static-content.springer.com/esm/art%3A10.1038%2Fs41467-025-63844-x/MediaObjects/41467_2025_63844_MOESM2_ESM.pdf"
+            ],
+            "label": "Description of Additional Supplementary Files (download PDF  ) Supplementary Information (download PDF  )",
+            "role": "SUPPLEMENT",
+            "size_bytes": null,
+            "md5": null,
+            "attachment": null,
+            "extension": ".pdf"
+          },
+          {
+            "id": "ref_cb71e76256857418f7e2",
+            "urls": [
+              "https://static-content.springer.com/esm/art%3A10.1038%2Fs41467-025-63844-x/MediaObjects/41467_2025_63844_MOESM3_ESM.xlsx"
+            ],
+            "label": "Supplementary Data 1 (download XLSX  ) Description of Additional Supplementary Files (download PDF  )",
+            "role": "SUPPLEMENT",
+            "size_bytes": null,
+            "md5": null,
+            "attachment": null,
+            "extension": ".xlsx"
+          },
+          {
+            "id": "ref_fb7b349e4b81bd07002d",
+            "urls": [
+              "https://static-content.springer.com/esm/art%3A10.1038%2Fs41467-025-63844-x/MediaObjects/41467_2025_63844_MOESM4_ESM.pdf"
+            ],
+            "label": "Transparent Peer Review file (download PDF  ) Supplementary Data 1 (download XLSX  )",
+            "role": "PEER_REVIEW",
+            "size_bytes": null,
+            "md5": null,
+            "attachment": null,
+            "extension": ".pdf"
+          },
+          {
+            "id": "ref_eb86f954f5ef20d88753",
+            "urls": [
+              "https://static-content.springer.com/esm/art%3A10.1038%2Fs41467-025-63844-x/MediaObjects/41467_2025_63844_MOESM5_ESM.xlsx"
+            ],
+            "label": "Source data (download XLSX  ) Source data",
+            "role": "SOURCE_DATA",
+            "size_bytes": null,
+            "md5": null,
+            "attachment": null,
+            "extension": ".xlsx"
+          }
+        ],
+        "evidence": [
+          {
+            "page": "https://www.nature.com/articles/s41467-025-63844-x",
+            "html_sha256": "9e0482dc5ea0c0d208462e75e1e6d2027f843eb1f321e8ea1f6be4ead066f678",
+            "parent_doi": "10.1038/s41467-025-63844-x",
+            "enumerated_links": 652
+          }
+        ],
+        "errors": [],
+        "complete_article_gold": false,
+        "label_author": "assistant_independent_reference_capture"
+      },
+      "reference_counts": {
+        "si_files": 3,
+        "source_data_files": 1,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 1,
+        "downloadable_files": 4
+      }
+    },
+    {
+      "id": "rsc-01",
+      "publisher": "RSC",
+      "doi": "10.1039/d5sc04541j",
+      "title": "Regulating metal–oxygen covalency in reconstructed sulfurized high-entropy perovskite to activate and stabilize lattice oxygen for the oxygen evolution reaction",
+      "article_url": "https://pubs.rsc.org/sc/article/16/42/19752-19761/910770",
+      "page_family": "typed_article_supplement",
+      "catalog_source": "https://api.crossref.org/works/10.1039/d5sc04541j",
+      "reference": {
+        "status": "KNOWN_POSITIVE",
+        "scope": "OBSERVED_OFFICIAL_RENDERED_LISTING",
+        "files": [
+          {
+            "id": "ref_ffda29b5b8cce0488e9d",
+            "urls": [
+              "https://pubs.rsc.org/sc/article-supplement/910770/pdf/d5sc04541j1_suppl/"
+            ],
+            "label": "Supplementary information (PDF)  Download Supplementary information (PDF) ",
+            "role": "SUPPLEMENT",
+            "size_bytes": null,
+            "md5": null,
+            "attachment": null,
+            "extension": ".pdf"
+          }
+        ],
+        "evidence": [
+          {
+            "page": "https://pubs.rsc.org/sc/article/16/42/19752/910770/Regulating-metal-oxygen-covalency-in-reconstructed",
+            "html_sha256": "cac1576b2a83712a6e669b90fe360610ae1076793d71a96ebb01ff5798561197",
+            "parent_doi": "10.1039/d5sc04541j",
+            "enumerated_links": 476
+          }
+        ],
+        "errors": [],
+        "complete_article_gold": false,
+        "label_author": "assistant_independent_reference_capture"
+      },
+      "reference_counts": {
+        "si_files": 1,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 1
+      }
+    },
+    {
+      "id": "rsc-02",
+      "publisher": "RSC",
+      "doi": "10.1039/d4sc01841a",
+      "title": "Interplay between element-specific distortions and electrocatalytic oxygen evolution for cobalt–iron hydroxides",
+      "article_url": "https://pubs.rsc.org/sc/article/15/37/15339-15351/869076",
+      "page_family": "typed_article_supplement",
+      "catalog_source": "https://api.crossref.org/works/10.1039/d4sc01841a",
+      "reference": {
+        "status": "KNOWN_POSITIVE",
+        "scope": "OBSERVED_OFFICIAL_RENDERED_LISTING",
+        "files": [
+          {
+            "id": "ref_c4afdc34869d5c07ee3f",
+            "urls": [
+              "https://pubs.rsc.org/sc/article-supplement/869076/pdf/d4sc01841a1_suppl/"
+            ],
+            "label": "Supplementary information (PDF)  Download Supplementary information (PDF) ",
+            "role": "SUPPLEMENT",
+            "size_bytes": null,
+            "md5": null,
+            "attachment": null,
+            "extension": ".pdf"
+          }
+        ],
+        "evidence": [
+          {
+            "page": "https://pubs.rsc.org/sc/article/15/37/15339/869076/Interplay-between-element-specific-distortions-and",
+            "html_sha256": "18086121b1133873e265d5289e8783485a2c04799e044359b9b7e615cb439b33",
+            "parent_doi": "10.1039/d4sc01841a",
+            "enumerated_links": 743
+          }
+        ],
+        "errors": [],
+        "complete_article_gold": false,
+        "label_author": "assistant_independent_reference_capture"
+      },
+      "reference_counts": {
+        "si_files": 1,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 1
+      }
+    },
+    {
+      "id": "acs-01",
+      "publisher": "ACS",
+      "doi": "10.1021/acsomega.4c11115",
+      "title": "Efficient NiFe-Layered Double Hydroxide Electrocatalyst Synthesized via a Solvent-Free Mechanochemical Method for Oxygen Evolution Reaction",
+      "article_url": "https://pubs.acs.org/doi/10.1021/acsomega.4c11115",
+      "page_family": "open_article_registry",
+      "catalog_source": "https://api.crossref.org/works/10.1021/acsomega.4c11115",
+      "reference": {
+        "status": "KNOWN_POSITIVE",
+        "scope": "OFFICIAL_RECORD_VERSIONS",
+        "files": [
+          {
+            "id": "ref_0e93d5e3fb9e61eb785a",
+            "urls": [
+              "https://ndownloader.figshare.com/files/54963197"
+            ],
+            "label": "ao4c11115_si_001.pdf",
+            "role": "SUPPLEMENT",
+            "size_bytes": 297332,
+            "md5": "f00a7ef950d9d46b8f4a8607b51402fa",
+            "attachment": {
+              "url": "https://ndownloader.figshare.com/files/54963197",
+              "page": "https://acs.figshare.com/articles/journal_contribution/Efficient_NiFe-Layered_Double_Hydroxide_Electrocatalyst_Synthesized_via_a_Solvent-Free_Mechanochemical_Method_for_Oxygen_Evolution_Reaction/29195672",
+              "label": "ao4c11115_si_001.pdf",
+              "role": "SUPPLEMENT",
+              "extension": ".pdf",
+              "expected_size": 297332,
+              "expected_md5": "f00a7ef950d9d46b8f4a8607b51402fa",
+              "association_basis": "official_ACS_Figshare_parent_DOI_title_and_file_manifest",
+              "evidence": {
+                "record_id": 29195672,
+                "version": 1,
+                "file_id": 54963197,
+                "filename": "ao4c11115_si_001.pdf",
+                "computed_md5": "f00a7ef950d9d46b8f4a8607b51402fa",
+                "size_bytes": 297332,
+                "resource_doi": "10.1021/acsomega.4c11115",
+                "supplement_doi": "10.1021/acsomega.4c11115.s001",
+                "metadata_url": "https://api.figshare.com/v2/articles/29195672",
+                "metadata_sha256": "ffa2737ba1ff09cf9ebe17c2b5d53fc2967084b8c50c1947f459fc5866029dba",
+                "publisher": "ACS"
+              }
+            },
+            "extension": ".pdf"
+          }
+        ],
+        "evidence": [
+          {
+            "url": "https://api.figshare.com/v2/articles/search",
+            "sha256": "8a6d2ea9dde9750f6a138adfabeda5af20125ce09dda33f5163ec556aa7262de",
+            "record_ids": [
+              29195672
+            ]
+          },
+          {
+            "url": "https://api.figshare.com/v2/articles/29195672",
+            "sha256": "ffa2737ba1ff09cf9ebe17c2b5d53fc2967084b8c50c1947f459fc5866029dba",
+            "version": 1,
+            "declared_file_count": 1,
+            "parent_doi": "10.1021/acsomega.4c11115"
+          }
+        ],
+        "errors": [],
+        "complete_article_gold": false,
+        "label_author": "assistant_independent_reference_capture"
+      },
+      "reference_counts": {
+        "si_files": 1,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 1
+      }
+    },
+    {
+      "id": "acs-02",
+      "publisher": "ACS",
+      "doi": "10.1021/acsomega.4c05968",
+      "title": "Hausmannite–Carbon Nanofiber Composite Electrocatalyst for High Areal-Discharge Energy Rechargeable Zinc–Air Battery",
+      "article_url": "https://pubs.acs.org/doi/10.1021/acsomega.4c05968",
+      "page_family": "open_article_registry",
+      "catalog_source": "https://api.crossref.org/works/10.1021/acsomega.4c05968",
+      "reference": {
+        "status": "KNOWN_POSITIVE",
+        "scope": "OFFICIAL_RECORD_VERSIONS",
+        "files": [
+          {
+            "id": "ref_a005d99a9fc2c9a9598f",
+            "urls": [
+              "https://ndownloader.figshare.com/files/49024710"
+            ],
+            "label": "ao4c05968_si_001.pdf",
+            "role": "SUPPLEMENT",
+            "size_bytes": 1233609,
+            "md5": "24aa1213c4fa91eafd9f9db5d2c41df2",
+            "attachment": {
+              "url": "https://ndownloader.figshare.com/files/49024710",
+              "page": "https://acs.figshare.com/articles/journal_contribution/Hausmannite_Carbon_Nanofiber_Composite_Electrocatalyst_for_High_Areal-Discharge_Energy_Rechargeable_Zinc_Air_Battery/26946639",
+              "label": "ao4c05968_si_001.pdf",
+              "role": "SUPPLEMENT",
+              "extension": ".pdf",
+              "expected_size": 1233609,
+              "expected_md5": "24aa1213c4fa91eafd9f9db5d2c41df2",
+              "association_basis": "official_ACS_Figshare_parent_DOI_title_and_file_manifest",
+              "evidence": {
+                "record_id": 26946639,
+                "version": 1,
+                "file_id": 49024710,
+                "filename": "ao4c05968_si_001.pdf",
+                "computed_md5": "24aa1213c4fa91eafd9f9db5d2c41df2",
+                "size_bytes": 1233609,
+                "resource_doi": "10.1021/acsomega.4c05968",
+                "supplement_doi": "10.1021/acsomega.4c05968.s001",
+                "metadata_url": "https://api.figshare.com/v2/articles/26946639",
+                "metadata_sha256": "cb8967fd8d8256790d2f4c4172610f5235e6610500f461d6321204a7cefc79c6",
+                "publisher": "ACS"
+              }
+            },
+            "extension": ".pdf"
+          }
+        ],
+        "evidence": [
+          {
+            "url": "https://api.figshare.com/v2/articles/search",
+            "sha256": "beab39221d90e798e75512cc661203a3b2a3a3a9baea5b0b818f33eab19bf10d",
+            "record_ids": [
+              26946639
+            ]
+          },
+          {
+            "url": "https://api.figshare.com/v2/articles/26946639",
+            "sha256": "cb8967fd8d8256790d2f4c4172610f5235e6610500f461d6321204a7cefc79c6",
+            "version": 1,
+            "declared_file_count": 1,
+            "parent_doi": "10.1021/acsomega.4c05968"
+          }
+        ],
+        "errors": [],
+        "complete_article_gold": false,
+        "label_author": "assistant_independent_reference_capture"
+      },
+      "reference_counts": {
+        "si_files": 1,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 1
+      }
+    },
+    {
+      "id": "aip-01",
+      "publisher": "AIP",
+      "doi": "10.1063/5.0345451",
+      "title": "Color-tunable WO3/α-Fe2O3 composite electrochromic thin films fabricated from blend inks by a solution-coating process for automotive smart glazing",
+      "article_url": "https://pubs.aip.org/adv/article/16/8/085043/3403300/Color-tunable-WO3-Fe2O3-composite-electrochromic",
+      "page_family": "open_article_registry",
+      "catalog_source": "https://api.crossref.org/works/10.1063/5.0345451",
+      "reference": {
+        "status": "KNOWN_POSITIVE",
+        "scope": "OFFICIAL_RECORD_VERSIONS",
+        "files": [
+          {
+            "id": "ref_64b38c7980b763be08c8",
+            "urls": [
+              "https://ndownloader.figshare.com/files/67424811"
+            ],
+            "label": "Supplementary Material.docx",
+            "role": "SUPPLEMENT",
+            "size_bytes": 1436756,
+            "md5": "a183e5874590da3f4b6320e8776734ca",
+            "attachment": {
+              "url": "https://ndownloader.figshare.com/files/67424811",
+              "page": "https://aip.figshare.com/articles/figure/Supplementary_Material/33205209",
+              "label": "Supplementary Material.docx",
+              "role": "SUPPLEMENT",
+              "extension": ".docx",
+              "expected_size": 1436756,
+              "expected_md5": "a183e5874590da3f4b6320e8776734ca",
+              "association_basis": "official_publisher_Figshare_parent_DOI_title_and_file_manifest",
+              "evidence": {
+                "record_id": 33205209,
+                "version": 1,
+                "file_id": 67424811,
+                "filename": "Supplementary Material.docx",
+                "computed_md5": "a183e5874590da3f4b6320e8776734ca",
+                "size_bytes": 1436756,
+                "resource_doi": "10.1063/5.0345451",
+                "supplement_doi": "10.60893/figshare.adv.33205209.v1",
+                "metadata_url": "https://api.figshare.com/v2/articles/33205209",
+                "metadata_sha256": "9ed1621246988a6bec8229bc871b9c888127721f0b63b0ff09e8241f87de6f67",
+                "publisher": "AIP"
+              }
+            },
+            "extension": ".docx"
+          }
+        ],
+        "evidence": [
+          {
+            "url": "https://api.figshare.com/v2/articles/search",
+            "sha256": "b8a7dc339ca27a55c35443d0ef8854714910d23c2d11931c056c202e9c1f1de2",
+            "record_ids": [
+              33205209
+            ]
+          },
+          {
+            "url": "https://api.figshare.com/v2/articles/33205209",
+            "sha256": "9ed1621246988a6bec8229bc871b9c888127721f0b63b0ff09e8241f87de6f67",
+            "version": 1,
+            "declared_file_count": 1,
+            "parent_doi": "10.1063/5.0345451"
+          }
+        ],
+        "errors": [],
+        "complete_article_gold": false,
+        "label_author": "assistant_independent_reference_capture"
+      },
+      "reference_counts": {
+        "si_files": 1,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 1
+      }
+    },
+    {
+      "id": "aip-02",
+      "publisher": "AIP",
+      "doi": "10.1063/5.0335085",
+      "title": "Continuous-wave laser-induced formation of ZnGa2O4 at Ga2O3/ZnO heterointerfaces with enhanced electrical conductivity",
+      "article_url": "https://pubs.aip.org/adv/article/16/10/105017/3406180/Continuous-wave-laser-induced-formation-of-ZnGa2O4",
+      "page_family": "open_article_registry",
+      "catalog_source": "https://api.crossref.org/works/10.1063/5.0335085",
+      "reference": {
+        "status": "KNOWN_POSITIVE",
+        "scope": "OFFICIAL_RECORD_VERSIONS",
+        "files": [
+          {
+            "id": "ref_9a0cb64ef8235a143312",
+            "urls": [
+              "https://ndownloader.figshare.com/files/69263173"
+            ],
+            "label": "Supplementary Material-Xiaomeng.pdf",
+            "role": "SUPPLEMENT",
+            "size_bytes": 640575,
+            "md5": "3b3f1e57db756f404eebb46e98ac2d0b",
+            "attachment": {
+              "url": "https://ndownloader.figshare.com/files/69263173",
+              "page": "https://aip.figshare.com/articles/figure/Supplement_Number_1/33973120",
+              "label": "Supplementary Material-Xiaomeng.pdf",
+              "role": "SUPPLEMENT",
+              "extension": ".pdf",
+              "expected_size": 640575,
+              "expected_md5": "3b3f1e57db756f404eebb46e98ac2d0b",
+              "association_basis": "official_publisher_Figshare_parent_DOI_title_and_file_manifest",
+              "evidence": {
+                "record_id": 33973120,
+                "version": 1,
+                "file_id": 69263173,
+                "filename": "Supplementary Material-Xiaomeng.pdf",
+                "computed_md5": "3b3f1e57db756f404eebb46e98ac2d0b",
+                "size_bytes": 640575,
+                "resource_doi": "10.1063/5.0335085",
+                "supplement_doi": "10.60893/figshare.adv.33973120.v1",
+                "metadata_url": "https://api.figshare.com/v2/articles/33973120",
+                "metadata_sha256": "b9d453e36a334fd9eacff2ec623767a9033dea15e64130067acd962b6c1a16f0",
+                "publisher": "AIP"
+              }
+            },
+            "extension": ".pdf"
+          }
+        ],
+        "evidence": [
+          {
+            "url": "https://api.figshare.com/v2/articles/search",
+            "sha256": "7adec4ea0673140e01b83a555c99e50a49de09841664724aa63290e4f6aabf71",
+            "record_ids": [
+              33973120
+            ]
+          },
+          {
+            "url": "https://api.figshare.com/v2/articles/33973120",
+            "sha256": "b9d453e36a334fd9eacff2ec623767a9033dea15e64130067acd962b6c1a16f0",
+            "version": 1,
+            "declared_file_count": 1,
+            "parent_doi": "10.1063/5.0335085"
+          }
+        ],
+        "errors": [],
+        "complete_article_gold": false,
+        "label_author": "assistant_independent_reference_capture"
+      },
+      "reference_counts": {
+        "si_files": 1,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 1
+      }
+    },
+    {
+      "id": "wiley-01",
+      "publisher": "Wiley",
+      "doi": "10.1002/cey2.608",
+      "title": "Determining materials for energy conversion across scales: The alkaline oxygen evolution reaction",
+      "article_url": "https://onlinelibrary.wiley.com/doi/10.1002/cey2.608",
+      "page_family": "supporting_information_table",
+      "catalog_source": "https://api.crossref.org/works/10.1002/cey2.608",
+      "reference": {
+        "status": "KNOWN_POSITIVE",
+        "scope": "OBSERVED_OFFICIAL_RENDERED_LISTING",
+        "files": [
+          {
+            "id": "ref_1093cbadcf25a9e51bb5",
+            "urls": [
+              "https://onlinelibrary.wiley.com/action/downloadSupplement?doi=10.1002%2Fcey2.608&file=cey2608-sup-0001-Supporting_Information_24_05_24.pdf"
+            ],
+            "label": "cey2608-sup-0001-Supporting_Information_24_05_24.pdf \n                           cey2608-sup-0001-Supporting_Information_24_05_24.pdf4.2 MB\n                           Supporting information.\n                        ",
+            "role": "SUPPLEMENT",
+            "size_bytes": null,
+            "md5": null,
+            "attachment": null,
+            "extension": ".pdf"
+          }
+        ],
+        "evidence": [
+          {
+            "page": "https://onlinelibrary.wiley.com/doi/10.1002/cey2.608",
+            "html_sha256": "ea30820278e4b53ee98a03fd4a8a1137be8701e3c62040f2044bd96a7f39d4d6",
+            "parent_doi": "10.1002/cey2.608",
+            "enumerated_links": 709
+          }
+        ],
+        "errors": [],
+        "complete_article_gold": false,
+        "label_author": "assistant_independent_reference_capture"
+      },
+      "reference_counts": {
+        "si_files": 1,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 1
+      }
+    },
+    {
+      "id": "wiley-02",
+      "publisher": "Wiley",
+      "doi": "10.1002/adsu.202300475",
+      "title": "Effect of the Substrate Materials in the Fabrication of an Electrode Based on Mixed Nickel‐Iron Oxide Electrocatalyst",
+      "article_url": "https://advanced.onlinelibrary.wiley.com/doi/10.1002/adsu.202300475",
+      "page_family": "supporting_information_table",
+      "catalog_source": "https://api.crossref.org/works/10.1002/adsu.202300475",
+      "reference": {
+        "status": "KNOWN_POSITIVE",
+        "scope": "OBSERVED_OFFICIAL_RENDERED_LISTING",
+        "files": [
+          {
+            "id": "ref_e8e5a6f67724915df281",
+            "urls": [
+              "https://advanced.onlinelibrary.wiley.com/action/downloadSupplement?doi=10.1002%2Fadsu.202300475&file=adsu202300475-sup-0001-SuppMat.pdf"
+            ],
+            "label": "adsu202300475-sup-0001-SuppMat.pdf \n                           adsu202300475-sup-0001-SuppMat.pdf1.3 MB\n                           Supporting Information\n                        ",
+            "role": "SUPPLEMENT",
+            "size_bytes": null,
+            "md5": null,
+            "attachment": null,
+            "extension": ".pdf"
+          }
+        ],
+        "evidence": [
+          {
+            "page": "https://advanced.onlinelibrary.wiley.com/doi/10.1002/adsu.202300475",
+            "html_sha256": "c6e62db50f20a75066efbc8cb0586d2b66be8b9bb77579d5ffda970d8c4d2da0",
+            "parent_doi": "10.1002/adsu.202300475",
+            "enumerated_links": 484
+          }
+        ],
+        "errors": [],
+        "complete_article_gold": false,
+        "label_author": "assistant_independent_reference_capture"
+      },
+      "reference_counts": {
+        "si_files": 1,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 1
+      }
+    },
+    {
+      "id": "elsevier-01",
+      "publisher": "Elsevier",
+      "doi": "10.1016/j.electacta.2024.144193",
+      "title": "Influence of nanocolumnar electrode geometry on electrochemical sensor performance",
+      "article_url": "https://www.sciencedirect.com/science/article/pii/S0013468624004353",
+      "page_family": "dynamic_article_mmc_cdn",
+      "catalog_source": "https://api.crossref.org/works/10.1016/j.electacta.2024.144193",
+      "reference": {
+        "status": "KNOWN_POSITIVE",
+        "scope": "OBSERVED_OFFICIAL_RENDERED_LISTING",
+        "files": [
+          {
+            "id": "ref_f9a2b1aa4ac9ed8e5db9",
+            "urls": [
+              "https://ars.els-cdn.com/content/image/1-s2.0-S0013468624004353-mmc1.pdf"
+            ],
+            "label": "Download Acrobat PDF file (2MB)  Download:  Download Acrobat PDF file (2MB) Appendix A. Supplementary data",
+            "role": "SUPPLEMENT",
+            "size_bytes": null,
+            "md5": null,
+            "attachment": null,
+            "extension": ".pdf"
+          }
+        ],
+        "evidence": [
+          {
+            "page": "https://www.sciencedirect.com/science/article/pii/S0013468624004353",
+            "html_sha256": "1e0b4111ea96261515caad79c4f4a093bad945740e13afab55016d612be68d48",
+            "parent_doi": "10.1016/j.electacta.2024.144193",
+            "enumerated_links": 29
+          },
+          {
+            "page": "https://www.sciencedirect.com/science/article/pii/S0013468624004353",
+            "html_sha256": "26fdd75587ac774be3825fda7329fea004d95d7d218096444b2ee58556514b45",
+            "parent_doi": "10.1016/j.electacta.2024.144193",
+            "enumerated_links": 524
+          }
+        ],
+        "errors": [],
+        "complete_article_gold": false,
+        "label_author": "assistant_independent_reference_capture",
+        "browser_errors": [
+          {
+            "error_type": "Error"
+          }
+        ],
+        "independent_stability_review": "F:\\AI4S\\outputs\\AN_PAPER_SI20_REFERENCE_BROWSER_20261203\\elsevier01-independent-control-review.json"
+      },
+      "catalog_article_url": "https://linkinghub.elsevier.com/retrieve/pii/S0013468624004353",
+      "reference_counts": {
+        "si_files": 1,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 1
+      }
+    },
+    {
+      "id": "elsevier-02",
+      "publisher": "Elsevier",
+      "doi": "10.1016/j.bios.2024.116124",
+      "title": "NFC-enabled potentiostat and nitrocellulose-based metal electrodes for electrochemical lateral flow assay",
+      "article_url": "https://linkinghub.elsevier.com/retrieve/pii/S0956566324001295",
+      "page_family": "dynamic_article_mmc_cdn",
+      "catalog_source": "https://api.crossref.org/works/10.1016/j.bios.2024.116124",
+      "reference": {
+        "status": "KNOWN_POSITIVE",
+        "scope": "OBSERVED_OFFICIAL_RENDERED_LISTING",
+        "files": [
+          {
+            "id": "ref_1ea76122f5e6ccd71698",
+            "urls": [
+              "https://ars.els-cdn.com/content/image/1-s2.0-S0956566324001295-mmc1.docx"
+            ],
+            "label": "Download Word document (3MB)  Download:  Download Word document (3MB) Appendix A. Supplementary data",
+            "role": "SUPPLEMENT",
+            "size_bytes": null,
+            "md5": null,
+            "attachment": null,
+            "extension": ".docx"
+          },
+          {
+            "id": "ref_1be001e982ee8249d5b6",
+            "urls": [
+              "https://ars.els-cdn.com/content/image/1-s2.0-S0956566324001295-mmc2.mp4"
+            ],
+            "label": "Download video (2MB)  Download:  Download video (2MB) Appendix A. Supplementary data",
+            "role": "SUPPLEMENT",
+            "size_bytes": null,
+            "md5": null,
+            "attachment": null,
+            "extension": ".mp4"
+          }
+        ],
+        "evidence": [
+          {
+            "page": "https://www.sciencedirect.com/science/article/pii/S0956566324001295?via%3Dihub",
+            "html_sha256": "e960ea0ae97916c3f09f850c6b64fb516a50749ac3158d74b979520a68ddaef6",
+            "parent_doi": "10.1016/j.bios.2024.116124",
+            "enumerated_links": 545
+          }
+        ],
+        "errors": [],
+        "complete_article_gold": false,
+        "label_author": "assistant_independent_reference_capture"
+      },
+      "reference_counts": {
+        "si_files": 2,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 2
+      }
+    },
+    {
+      "id": "royal-01",
+      "publisher": "Royal_Society",
+      "doi": "10.1098/rsos.240601",
+      "title": "Fine-scale genetic structure and phenotypic divergence of a passerine bird population inhabiting a continuous Mediterranean woodland",
+      "article_url": "https://royalsocietypublishing.org/doi/10.1098/rsos.240601",
+      "page_family": "article_collection_registry",
+      "catalog_source": "https://api.crossref.org/works/10.1098/rsos.240601",
+      "reference": {
+        "status": "KNOWN_POSITIVE",
+        "scope": "OFFICIAL_RECORD_VERSIONS",
+        "files": [
+          {
+            "id": "ref_c70bdfaa2c33838b3565",
+            "urls": [
+              "https://ndownloader.figshare.com/files/46746195"
+            ],
+            "label": "rsos240601_si_002.rar",
+            "role": "SUPPLEMENT",
+            "size_bytes": 12282,
+            "md5": "db60e3742d21f8c577201cc5b86acff4",
+            "attachment": {
+              "url": "https://ndownloader.figshare.com/files/46746195",
+              "page": "https://rs.figshare.com/articles/dataset/Dataset_from_Fine-scale_genetic_structure_and_phenotypic_divergence_of_a_passerine_bird_population_inhabiting_a_continuous_Mediterranean_woodland/25943373",
+              "label": "rsos240601_si_002.rar",
+              "role": "SUPPLEMENT",
+              "extension": ".rar",
+              "expected_size": 12282,
+              "expected_md5": "db60e3742d21f8c577201cc5b86acff4",
+              "association_basis": "official_publisher_Figshare_parent_DOI_title_and_file_manifest",
+              "evidence": {
+                "record_id": 25943373,
+                "version": 1,
+                "file_id": 46746195,
+                "filename": "rsos240601_si_002.rar",
+                "computed_md5": "db60e3742d21f8c577201cc5b86acff4",
+                "size_bytes": 12282,
+                "resource_doi": "10.1098/rsos.240601",
+                "supplement_doi": "10.6084/m9.figshare.25943373.v1",
+                "metadata_url": "https://api.figshare.com/v2/articles/25943373",
+                "metadata_sha256": "bd452f630d5da6d8d2198c4d1cced5e1fb46c39c54fc33191d7cedf2f4cdbef5",
+                "publisher": "Royal_Society"
+              }
+            },
+            "extension": ".rar"
+          },
+          {
+            "id": "ref_f6a0fd16b5641d5f2def",
+            "urls": [
+              "https://ndownloader.figshare.com/files/46746192"
+            ],
+            "label": "rsos240601_si_001.docx",
+            "role": "SUPPLEMENT",
+            "size_bytes": 568417,
+            "md5": "9279d0074ecc1595c0b1088380de9046",
+            "attachment": {
+              "url": "https://ndownloader.figshare.com/files/46746192",
+              "page": "https://rs.figshare.com/articles/journal_contribution/Supplemetary_methods_from_Fine-scale_genetic_structure_and_phenotypic_divergence_of_a_passerine_bird_population_inhabiting_a_continuous_Mediterranean_woodland/25943370",
+              "label": "rsos240601_si_001.docx",
+              "role": "SUPPLEMENT",
+              "extension": ".docx",
+              "expected_size": 568417,
+              "expected_md5": "9279d0074ecc1595c0b1088380de9046",
+              "association_basis": "official_publisher_Figshare_parent_DOI_title_and_file_manifest",
+              "evidence": {
+                "record_id": 25943370,
+                "version": 1,
+                "file_id": 46746192,
+                "filename": "rsos240601_si_001.docx",
+                "computed_md5": "9279d0074ecc1595c0b1088380de9046",
+                "size_bytes": 568417,
+                "resource_doi": "10.1098/rsos.240601",
+                "supplement_doi": "10.6084/m9.figshare.25943370.v1",
+                "metadata_url": "https://api.figshare.com/v2/articles/25943370",
+                "metadata_sha256": "0a0be2898c8c1db81737e891b52adab6fe83a50eedaf71a3b21720c29f08bf3b",
+                "publisher": "Royal_Society"
+              }
+            },
+            "extension": ".docx"
+          }
+        ],
+        "evidence": [
+          {
+            "url": "https://api.figshare.com/v2/articles/search",
+            "sha256": "dbc3ce9dd51759c23036b84ca14ea19bb294f151605cdfc8afe3e2b57cb605a9",
+            "record_ids": [
+              25943373,
+              25943370
+            ]
+          },
+          {
+            "url": "https://api.figshare.com/v2/articles/25943373",
+            "sha256": "bd452f630d5da6d8d2198c4d1cced5e1fb46c39c54fc33191d7cedf2f4cdbef5",
+            "version": 1,
+            "declared_file_count": 1,
+            "parent_doi": "10.1098/rsos.240601"
+          },
+          {
+            "url": "https://api.figshare.com/v2/articles/25943370",
+            "sha256": "0a0be2898c8c1db81737e891b52adab6fe83a50eedaf71a3b21720c29f08bf3b",
+            "version": 1,
+            "declared_file_count": 1,
+            "parent_doi": "10.1098/rsos.240601"
+          }
+        ],
+        "errors": [],
+        "complete_article_gold": false,
+        "label_author": "assistant_independent_reference_capture"
+      },
+      "reference_counts": {
+        "si_files": 2,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 2
+      }
+    },
+    {
+      "id": "royal-02",
+      "publisher": "Royal_Society",
+      "doi": "10.1098/rsos.240274",
+      "title": "Microalgal biofilm induces larval settlement in the model marine worm Platynereis dumerilii",
+      "article_url": "https://royalsocietypublishing.org/doi/10.1098/rsos.240274",
+      "page_family": "article_collection_registry",
+      "catalog_source": "https://api.crossref.org/works/10.1098/rsos.240274",
+      "reference": {
+        "status": "KNOWN_POSITIVE",
+        "scope": "OFFICIAL_RECORD_VERSIONS",
+        "files": [
+          {
+            "id": "ref_c811f21eeba710dd9d3c",
+            "urls": [
+              "https://ndownloader.figshare.com/files/49105249"
+            ],
+            "label": "rsos240274_si_003.xlsx",
+            "role": "SUPPLEMENT",
+            "size_bytes": 11997,
+            "md5": "ff396b8cd56bc5df6a987bf4323fb038",
+            "attachment": {
+              "url": "https://ndownloader.figshare.com/files/49105249",
+              "page": "https://rs.figshare.com/articles/dataset/Supplementary_Material_from_Microalgal_biofilm_induces_larval_settlement_in_the_model_marine_worm_Platynereis_dumerilii/26978497",
+              "label": "rsos240274_si_003.xlsx",
+              "role": "SUPPLEMENT",
+              "extension": ".xlsx",
+              "expected_size": 11997,
+              "expected_md5": "ff396b8cd56bc5df6a987bf4323fb038",
+              "association_basis": "official_publisher_Figshare_parent_DOI_title_and_file_manifest",
+              "evidence": {
+                "record_id": 26978497,
+                "version": 2,
+                "file_id": 49105249,
+                "filename": "rsos240274_si_003.xlsx",
+                "computed_md5": "ff396b8cd56bc5df6a987bf4323fb038",
+                "size_bytes": 11997,
+                "resource_doi": "10.1098/rsos.240274",
+                "supplement_doi": "10.6084/m9.figshare.26978497.v2",
+                "metadata_url": "https://api.figshare.com/v2/articles/26978497",
+                "metadata_sha256": "83dc6dc96e7841c1570b2c187308a21a2e08cb73a8bfd1b5453db1b916b48a40",
+                "publisher": "Royal_Society"
+              }
+            },
+            "extension": ".xlsx"
+          },
+          {
+            "id": "ref_9aec6e1727404a735fcb",
+            "urls": [
+              "https://ndownloader.figshare.com/files/49105252"
+            ],
+            "label": "rsos240274_si_002.xlsx",
+            "role": "SUPPLEMENT",
+            "size_bytes": 17306,
+            "md5": "e1040f39ca9527e526a077d4df1f6ee8",
+            "attachment": {
+              "url": "https://ndownloader.figshare.com/files/49105252",
+              "page": "https://rs.figshare.com/articles/dataset/Supplementary_Material_from_Microalgal_biofilm_induces_larval_settlement_in_the_model_marine_worm_Platynereis_dumerilii/26978500",
+              "label": "rsos240274_si_002.xlsx",
+              "role": "SUPPLEMENT",
+              "extension": ".xlsx",
+              "expected_size": 17306,
+              "expected_md5": "e1040f39ca9527e526a077d4df1f6ee8",
+              "association_basis": "official_publisher_Figshare_parent_DOI_title_and_file_manifest",
+              "evidence": {
+                "record_id": 26978500,
+                "version": 2,
+                "file_id": 49105252,
+                "filename": "rsos240274_si_002.xlsx",
+                "computed_md5": "e1040f39ca9527e526a077d4df1f6ee8",
+                "size_bytes": 17306,
+                "resource_doi": "10.1098/rsos.240274",
+                "supplement_doi": "10.6084/m9.figshare.26978500.v2",
+                "metadata_url": "https://api.figshare.com/v2/articles/26978500",
+                "metadata_sha256": "415572869531e227cd27136bb2c5afde1b26a41ce52fd89ffdfcbb7731976879",
+                "publisher": "Royal_Society"
+              }
+            },
+            "extension": ".xlsx"
+          },
+          {
+            "id": "ref_44f778359314a5e810de",
+            "urls": [
+              "https://ndownloader.figshare.com/files/49105246"
+            ],
+            "label": "rsos240274_si_001.docx",
+            "role": "SUPPLEMENT",
+            "size_bytes": 13729902,
+            "md5": "ca664be94e89333a0142e9aa1becca31",
+            "attachment": {
+              "url": "https://ndownloader.figshare.com/files/49105246",
+              "page": "https://rs.figshare.com/articles/journal_contribution/Supplementary_Material_from_Microalgal_biofilm_induces_larval_settlement_in_the_model_marine_worm_Platynereis_dumerilii/26978494",
+              "label": "rsos240274_si_001.docx",
+              "role": "SUPPLEMENT",
+              "extension": ".docx",
+              "expected_size": 13729902,
+              "expected_md5": "ca664be94e89333a0142e9aa1becca31",
+              "association_basis": "official_publisher_Figshare_parent_DOI_title_and_file_manifest",
+              "evidence": {
+                "record_id": 26978494,
+                "version": 1,
+                "file_id": 49105246,
+                "filename": "rsos240274_si_001.docx",
+                "computed_md5": "ca664be94e89333a0142e9aa1becca31",
+                "size_bytes": 13729902,
+                "resource_doi": "10.1098/rsos.240274",
+                "supplement_doi": "10.6084/m9.figshare.26978494.v1",
+                "metadata_url": "https://api.figshare.com/v2/articles/26978494",
+                "metadata_sha256": "5b22c7cfe36d73b9f2df413c128d37632196870afada2201afb349422ec1ffbe",
+                "publisher": "Royal_Society"
+              }
+            },
+            "extension": ".docx"
+          }
+        ],
+        "evidence": [
+          {
+            "url": "https://api.figshare.com/v2/articles/search",
+            "sha256": "a0d766bfdfc1b0b311680a9dcab298cbcbb035c85160002adfb2bd194635f65f",
+            "record_ids": [
+              26978497,
+              26978500,
+              26978494
+            ]
+          },
+          {
+            "url": "https://api.figshare.com/v2/articles/26978497",
+            "sha256": "83dc6dc96e7841c1570b2c187308a21a2e08cb73a8bfd1b5453db1b916b48a40",
+            "version": 2,
+            "declared_file_count": 1,
+            "parent_doi": "10.1098/rsos.240274"
+          },
+          {
+            "url": "https://api.figshare.com/v2/articles/26978500",
+            "sha256": "415572869531e227cd27136bb2c5afde1b26a41ce52fd89ffdfcbb7731976879",
+            "version": 2,
+            "declared_file_count": 1,
+            "parent_doi": "10.1098/rsos.240274"
+          },
+          {
+            "url": "https://api.figshare.com/v2/articles/26978494",
+            "sha256": "5b22c7cfe36d73b9f2df413c128d37632196870afada2201afb349422ec1ffbe",
+            "version": 1,
+            "declared_file_count": 1,
+            "parent_doi": "10.1098/rsos.240274"
+          }
+        ],
+        "errors": [],
+        "complete_article_gold": false,
+        "label_author": "assistant_independent_reference_capture"
+      },
+      "reference_counts": {
+        "si_files": 3,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 3
+      }
+    },
+    {
+      "id": "tandf-01",
+      "publisher": "Taylor_Francis",
+      "doi": "10.1080/14686996.2024.2327274",
+      "title": "Two-in-one strategy for optimizing chemical and structural properties of carbon felt electrodes for vanadium redox flow batteries",
+      "article_url": "https://www.tandfonline.com/doi/full/10.1080/14686996.2024.2327274",
+      "page_family": "article_supplemental_registry",
+      "catalog_source": "https://api.crossref.org/works/10.1080/14686996.2024.2327274",
+      "reference": {
+        "status": "KNOWN_POSITIVE",
+        "scope": "OFFICIAL_RECORD_VERSIONS",
+        "files": [
+          {
+            "id": "ref_3e3d14f09246bd970ced",
+            "urls": [
+              "https://ndownloader.figshare.com/files/44875356"
+            ],
+            "label": "tsta_a_2327274_sm6848.docx",
+            "role": "SUPPLEMENT",
+            "size_bytes": 2985113,
+            "md5": "a3cb37d63c5249f5cd0575e056c8d918",
+            "attachment": {
+              "url": "https://ndownloader.figshare.com/files/44875356",
+              "page": "https://tandf.figshare.com/articles/journal_contribution/_i_Two-in-one_i_strategy_for_optimizing_chemical_and_structural_properties_of_carbon_felt_electrodes_for_vanadium_redox_flow_batteries/25347873",
+              "label": "tsta_a_2327274_sm6848.docx",
+              "role": "SUPPLEMENT",
+              "extension": ".docx",
+              "expected_size": 2985113,
+              "expected_md5": "a3cb37d63c5249f5cd0575e056c8d918",
+              "association_basis": "official_publisher_Figshare_parent_DOI_title_and_file_manifest",
+              "evidence": {
+                "record_id": 25347873,
+                "version": 1,
+                "file_id": 44875356,
+                "filename": "tsta_a_2327274_sm6848.docx",
+                "computed_md5": "a3cb37d63c5249f5cd0575e056c8d918",
+                "size_bytes": 2985113,
+                "resource_doi": "10.1080/14686996.2024.2327274",
+                "supplement_doi": "10.6084/m9.figshare.25347873.v1",
+                "metadata_url": "https://api.figshare.com/v2/articles/25347873",
+                "metadata_sha256": "9c7bb004978d2507ea19f3971f7271336548b5ad0cde5ef0aa13c0cfbf291b98",
+                "publisher": "Taylor_Francis"
+              }
+            },
+            "extension": ".docx"
+          }
+        ],
+        "evidence": [
+          {
+            "url": "https://api.figshare.com/v2/articles/search",
+            "sha256": "8463b29fe9ff0c41cc83d1b498958ba6c68a956aef721a31dd6da328ebda0f94",
+            "record_ids": [
+              25347873
+            ]
+          },
+          {
+            "url": "https://api.figshare.com/v2/articles/25347873",
+            "sha256": "9c7bb004978d2507ea19f3971f7271336548b5ad0cde5ef0aa13c0cfbf291b98",
+            "version": 1,
+            "declared_file_count": 1,
+            "parent_doi": "10.1080/14686996.2024.2327274"
+          }
+        ],
+        "errors": [],
+        "complete_article_gold": false,
+        "label_author": "assistant_independent_reference_capture"
+      },
+      "reference_counts": {
+        "si_files": 1,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 1
+      }
+    },
+    {
+      "id": "tandf-02",
+      "publisher": "Taylor_Francis",
+      "doi": "10.1080/14686996.2024.2309912",
+      "title": "Framework confinement of multi-metals within silica hollow spheres by one-pot synthesis process",
+      "article_url": "https://www.tandfonline.com/doi/full/10.1080/14686996.2024.2309912",
+      "page_family": "article_supplemental_registry",
+      "catalog_source": "https://api.crossref.org/works/10.1080/14686996.2024.2309912",
+      "reference": {
+        "status": "KNOWN_POSITIVE",
+        "scope": "OFFICIAL_RECORD_VERSIONS",
+        "files": [
+          {
+            "id": "ref_90df6b9602916dc08a2e",
+            "urls": [
+              "https://ndownloader.figshare.com/files/44440120"
+            ],
+            "label": "tsta_a_2309912_sm2668.pdf",
+            "role": "SUPPLEMENT",
+            "size_bytes": 2808687,
+            "md5": "a273f8f5c2620c4e577534ab32f825ec",
+            "attachment": {
+              "url": "https://ndownloader.figshare.com/files/44440120",
+              "page": "https://tandf.figshare.com/articles/journal_contribution/Framework_confinement_of_multi-metals_within_silica_hollow_spheres_by_one-pot_synthesis_process/25158667",
+              "label": "tsta_a_2309912_sm2668.pdf",
+              "role": "SUPPLEMENT",
+              "extension": ".pdf",
+              "expected_size": 2808687,
+              "expected_md5": "a273f8f5c2620c4e577534ab32f825ec",
+              "association_basis": "official_publisher_Figshare_parent_DOI_title_and_file_manifest",
+              "evidence": {
+                "record_id": 25158667,
+                "version": 1,
+                "file_id": 44440120,
+                "filename": "tsta_a_2309912_sm2668.pdf",
+                "computed_md5": "a273f8f5c2620c4e577534ab32f825ec",
+                "size_bytes": 2808687,
+                "resource_doi": "10.1080/14686996.2024.2309912",
+                "supplement_doi": "10.6084/m9.figshare.25158667.v1",
+                "metadata_url": "https://api.figshare.com/v2/articles/25158667",
+                "metadata_sha256": "9fc99ea368c207df6a614c078e01d2b4f3afe24753ed084a39806f034c88dba2",
+                "publisher": "Taylor_Francis"
+              }
+            },
+            "extension": ".pdf"
+          }
+        ],
+        "evidence": [
+          {
+            "url": "https://api.figshare.com/v2/articles/search",
+            "sha256": "508ef0372db289fc17b4948dc6de0b8a0aeec56a480302dfcfbea27f209a74a9",
+            "record_ids": [
+              25158667
+            ]
+          },
+          {
+            "url": "https://api.figshare.com/v2/articles/25158667",
+            "sha256": "9fc99ea368c207df6a614c078e01d2b4f3afe24753ed084a39806f034c88dba2",
+            "version": 1,
+            "declared_file_count": 1,
+            "parent_doi": "10.1080/14686996.2024.2309912"
+          }
+        ],
+        "errors": [],
+        "complete_article_gold": false,
+        "label_author": "assistant_independent_reference_capture"
+      },
+      "reference_counts": {
+        "si_files": 1,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 1
+      }
+    },
+    {
+      "id": "plos-01",
+      "publisher": "PLOS",
+      "doi": "10.1371/journal.pone.0293734",
+      "title": "Considerations on the use of microsensors to profile dissolved H2 concentrations in microbial electrochemical reactors",
+      "article_url": "https://dx.plos.org/10.1371/journal.pone.0293734",
+      "page_family": "numbered_query_supporting_information",
+      "catalog_source": "https://api.crossref.org/works/10.1371/journal.pone.0293734",
+      "reference": {
+        "status": "KNOWN_POSITIVE",
+        "scope": "OBSERVED_OFFICIAL_RENDERED_LISTING",
+        "files": [
+          {
+            "id": "ref_0138950a7aa31c2935c5",
+            "urls": [
+              "https://journals.plos.org/plosone/article/file?type=supplementary&id=10.1371/journal.pone.0293734.s001"
+            ],
+            "label": "S1 Appendix. S1 Appendix. Supporting figs and table.\n\nhttps://doi.org/10.1371/journal.pone.0293734.s001\n\n(PDF)",
+            "role": "SUPPLEMENT",
+            "size_bytes": null,
+            "md5": null,
+            "attachment": null,
+            "extension": ".pdf"
+          }
+        ],
+        "evidence": [
+          {
+            "page": "https://journals.plos.org/plosone/article?id=10.1371/journal.pone.0293734",
+            "html_sha256": "64d2dbb480728047c255329b7d8998806271bc66093804d0bdf165e9f75d0c6c",
+            "parent_doi": "10.1371/journal.pone.0293734",
+            "enumerated_links": 336
+          }
+        ],
+        "errors": [],
+        "complete_article_gold": false,
+        "label_author": "assistant_independent_reference_capture"
+      },
+      "reference_counts": {
+        "si_files": 1,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 1
+      }
+    },
+    {
+      "id": "plos-02",
+      "publisher": "PLOS",
+      "doi": "10.1371/journal.pone.0315779",
+      "title": "Quantification of safe operation conditions for large-area platinum-iridium electrodes in neurostimulation application",
+      "article_url": "https://dx.plos.org/10.1371/journal.pone.0315779",
+      "page_family": "numbered_query_supporting_information",
+      "catalog_source": "https://api.crossref.org/works/10.1371/journal.pone.0315779",
+      "reference": {
+        "status": "KNOWN_POSITIVE",
+        "scope": "OBSERVED_OFFICIAL_RENDERED_LISTING",
+        "files": [
+          {
+            "id": "ref_4d72212b7f3417cf53b8",
+            "urls": [
+              "https://journals.plos.org/plosone/article/file?type=supplementary&id=10.1371/journal.pone.0315779.s001"
+            ],
+            "label": "S1 File. S1 File. Accelerated stimulation protocol data.\n\nhttps://doi.org/10.1371/journal.pone.0315779.s001\n\n(TXT)",
+            "role": "SUPPLEMENT",
+            "size_bytes": null,
+            "md5": null,
+            "attachment": null,
+            "extension": ".txt"
+          },
+          {
+            "id": "ref_49e9b8cac55d9bf908f1",
+            "urls": [
+              "https://journals.plos.org/plosone/article/file?type=supplementary&id=10.1371/journal.pone.0315779.s002"
+            ],
+            "label": "S2 File. S2 File. CV scanrate data.\n\nhttps://doi.org/10.1371/journal.pone.0315779.s002\n\n(TXT)",
+            "role": "SUPPLEMENT",
+            "size_bytes": null,
+            "md5": null,
+            "attachment": null,
+            "extension": ".txt"
+          },
+          {
+            "id": "ref_a6dd30381ea04f81f717",
+            "urls": [
+              "https://journals.plos.org/plosone/article/file?type=supplementary&id=10.1371/journal.pone.0315779.s003"
+            ],
+            "label": "S3 File. S3 File. CSC data.\n\nhttps://doi.org/10.1371/journal.pone.0315779.s003\n\n(TXT)",
+            "role": "SUPPLEMENT",
+            "size_bytes": null,
+            "md5": null,
+            "attachment": null,
+            "extension": ".txt"
+          },
+          {
+            "id": "ref_947e4a67e3e69b461da8",
+            "urls": [
+              "https://journals.plos.org/plosone/article/file?type=supplementary&id=10.1371/journal.pone.0315779.s004"
+            ],
+            "label": "S4 File. S4 File. EIS data.\n\nhttps://doi.org/10.1371/journal.pone.0315779.s004\n\n(TXT)",
+            "role": "SUPPLEMENT",
+            "size_bytes": null,
+            "md5": null,
+            "attachment": null,
+            "extension": ".txt"
+          },
+          {
+            "id": "ref_983325818303eb8b0013",
+            "urls": [
+              "https://journals.plos.org/plosone/article/file?type=supplementary&id=10.1371/journal.pone.0315779.s005"
+            ],
+            "label": "S5 File. S5 File. Transient voltage measurement data DLS pulse experiment 1 mA– 6 mA.\n\nhttps://doi.org/10.1371/journal.pone.0315779.s005\n\n(TXT)",
+            "role": "SUPPLEMENT",
+            "size_bytes": null,
+            "md5": null,
+            "attachment": null,
+            "extension": ".txt"
+          },
+          {
+            "id": "ref_e76ef01038833d579856",
+            "urls": [
+              "https://journals.plos.org/plosone/article/file?type=supplementary&id=10.1371/journal.pone.0315779.s006"
+            ],
+            "label": "S6 File. S6 File. Transient voltage measurement data DLS pulse experiment 7 mA– 16 mA.\n\nhttps://doi.org/10.1371/journal.pone.0315779.s006\n\n(TXT)",
+            "role": "SUPPLEMENT",
+            "size_bytes": null,
+            "md5": null,
+            "attachment": null,
+            "extension": ".txt"
+          },
+          {
+            "id": "ref_5d362234e21c749838bc",
+            "urls": [
+              "https://journals.plos.org/plosone/article/file?type=supplementary&id=10.1371/journal.pone.0315779.s007"
+            ],
+            "label": "S7 File. S7 File. Table Y overview of asymmetric DLS pulse experiment.\n\nhttps://doi.org/10.1371/journal.pone.0315779.s007\n\n(PDF)",
+            "role": "SUPPLEMENT",
+            "size_bytes": null,
+            "md5": null,
+            "attachment": null,
+            "extension": ".pdf"
+          }
+        ],
+        "evidence": [
+          {
+            "page": "https://journals.plos.org/plosone/article?id=10.1371/journal.pone.0315779",
+            "html_sha256": "bc50a7e3f06057883d934a93745e497221f175defb2fae280fdc58aec8d16f80",
+            "parent_doi": "10.1371/journal.pone.0315779",
+            "enumerated_links": 298
+          }
+        ],
+        "errors": [],
+        "complete_article_gold": false,
+        "label_author": "assistant_independent_reference_capture"
+      },
+      "reference_counts": {
+        "si_files": 7,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 7
+      }
+    },
+    {
+      "id": "mdpi-01",
+      "publisher": "MDPI",
+      "doi": "10.3390/molecules29071518",
+      "title": "Intercalated PtCo Electrocatalyst of Vanadium Metal Oxide Increases Charge Density to Facilitate Hydrogen Evolution",
+      "article_url": "https://www.mdpi.com/1420-3049/29/7/1518",
+      "page_family": "article_s1_binary_package",
+      "catalog_source": "https://api.crossref.org/works/10.3390/molecules29071518",
+      "reference": {
+        "status": "KNOWN_POSITIVE",
+        "scope": "OBSERVED_OFFICIAL_RENDERED_LISTING",
+        "files": [
+          {
+            "id": "ref_3bbc415aebd154c6ad14",
+            "urls": [
+              "https://www.mdpi.com/article/10.3390/molecules29071518/s1"
+            ],
+            "label": "molecules-29-01518-s001.zip",
+            "role": "SUPPLEMENT",
+            "size_bytes": null,
+            "md5": null,
+            "attachment": null,
+            "extension": ".zip"
+          }
+        ],
+        "evidence": [
+          {
+            "url": "https://www.mdpi.com/1420-3049/29/7/1518",
+            "sha256": "3f37e70632c149f9e3ee6d23d95bfd8ed9ab602e1170c78582fba722c7bc054e",
+            "parent_doi": "10.3390/molecules29071518",
+            "observed_links": 449
+          },
+          {
+            "page": "https://www.mdpi.com/1420-3049/29/7/1518",
+            "html_sha256": "fea770d58df7c937b3d222d7458294eb3a26dafa57c754dbd9cfa4b82467707e",
+            "parent_doi": "10.3390/molecules29071518",
+            "enumerated_links": 462,
+            "directory": "https://www.mdpi.com/article/10.3390/molecules29071518/s1",
+            "filename": "molecules-29-01518-s001.zip",
+            "reference_body_cancelled": true
+          }
+        ],
+        "errors": [],
+        "complete_article_gold": false,
+        "label_author": "assistant_independent_reference_capture"
+      },
+      "reference_counts": {
+        "si_files": 1,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 1
+      }
+    },
+    {
+      "id": "mdpi-02",
+      "publisher": "MDPI",
+      "doi": "10.3390/catal14110757",
+      "title": "Boosting Hydrogen Evolution Behaviors of Porous Nickel Phosphate by Phosphorization Engineering",
+      "article_url": "https://www.mdpi.com/2073-4344/14/11/757",
+      "page_family": "article_s1_binary_package",
+      "catalog_source": "https://api.crossref.org/works/10.3390/catal14110757",
+      "reference": {
+        "status": "KNOWN_POSITIVE",
+        "scope": "OBSERVED_OFFICIAL_RENDERED_LISTING",
+        "files": [
+          {
+            "id": "ref_6e9f01c4fe65aae75419",
+            "urls": [
+              "https://www.mdpi.com/article/10.3390/catal14110757/s1"
+            ],
+            "label": "catalysts-14-00757-s001.zip",
+            "role": "SUPPLEMENT",
+            "size_bytes": null,
+            "md5": null,
+            "attachment": null,
+            "extension": ".zip"
+          }
+        ],
+        "evidence": [
+          {
+            "url": "https://www.mdpi.com/2073-4344/14/11/757",
+            "sha256": "9063280f2b4ac5902e9d47c4855c03d4aed87dbc7f3fb833a642fe88bc191c11",
+            "parent_doi": "10.3390/catal14110757",
+            "observed_links": 292
+          },
+          {
+            "page": "https://www.mdpi.com/2073-4344/14/11/757",
+            "html_sha256": "55805f1edf140dfbe569db46c3ae0dcc7b145a9dd23b14b2e1bf619f5f8ea22d",
+            "parent_doi": "10.3390/catal14110757",
+            "enumerated_links": 305,
+            "directory": "https://www.mdpi.com/article/10.3390/catal14110757/s1",
+            "filename": "catalysts-14-00757-s001.zip",
+            "reference_body_cancelled": true
+          }
+        ],
+        "errors": [],
+        "complete_article_gold": false,
+        "label_author": "assistant_independent_reference_capture"
+      },
+      "reference_counts": {
+        "si_files": 1,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 1
+      }
+    }
+  ],
+  "frozen_at": "2026-12-03T07:30:58.167538+00:00",
+  "reference_policy": {
+    "authority": "Assistant-independent official page/registry checks; not human/expert gold",
+    "scope": "Listed official files; whole-article completeness unconfirmed",
+    "graded_roles": [
+      "SUPPLEMENT",
+      "SOURCE_DATA",
+      "REPORTING_SUMMARY"
+    ],
+    "peer_review": "Recorded separately and excluded from SI coverage scoring",
+    "unit": "Distinct delivered file; archive members not counted separately"
+  },
+  "acceptance_contract": {
+    "engine_input": "DOI only for main and SI; no reference titles or file URLs supplied",
+    "cold": "Initially empty isolated library per DOI; authenticated browser/network caches retained",
+    "main": "VERIFIED article, requested DOI, existing content gate and current PDF/source hashes",
+    "si": "Actual payload format/hash and exact current main PDF/sidecar/article ID/DOI parent association; official size/MD5 where available",
+    "listed_joint_pass": "Verified main plus every listed non-peer reference file delivered; strict engine SI execution status separately reported",
+    "fallback_diagnostic": "If main fails, DOI-only standalone SI is tested separately and never counted as coupled success",
+    "warm": "Repeat successful main cases in the same libraries; compare artifact and receipt hashes",
+    "interaction": "Existing Edge human-handoff; ordinary tabs background; genuine manual gates wait indefinitely",
+    "source_policy": "Frozen production engine; no production edits during acceptance",
+    "limits": {
+      "max_bytes": 104857600,
+      "max_files": 20,
+      "timeout_seconds": 30
+    },
+    "unrecorded": "Remain in denominator 20; unknown or blocked never counted as SI absence"
+  },
+  "engine_revision_at_freeze": "b3f7c6d7461384cfe302697605546d6c2d10f8d91de7307f40f85489625bd9a6"
+}

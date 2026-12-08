@@ -1,0 +1,910 @@
+{
+  "schema": "aletheia-nexus/si-edge-batch-acceptance/v1",
+  "task_date": "2026-11-29",
+  "timezone": "Asia/Singapore",
+  "base_commit": "5ac7db2713b8f6cb25480390a4f3e82cb1d890a5",
+  "execution": {
+    "started_at": "2026-11-29T15:45:14.470805+00:00",
+    "source_sha256": {
+      "src/aletheia_nexus/cli.py": "20b5f7de8b2480bd2ca944207099a16eb407b53de4fae1b76873d9a416608fd9",
+      "src/aletheia_nexus/library.py": "e92e627c304e0b3453f21d8c5fd922bbfb1803a8824ede0e50d463adc93dd1e9",
+      "src/aletheia_nexus/mcp_server.py": "0e0567bbe5a7b4f2f9847c6df29e5bf2da82c80e440918f3e9fd28a250bc7583",
+      "src/aletheia_nexus/parsing_cli.py": "058266cef274fdd551af34b21997aed7b0304f635b356dd873adfdef9b766e82",
+      "src/aletheia_nexus/processing_cli.py": "2c36905f0b0f3d269ae09d5485ee644b5b9efcc9ae1cd9007773441249da445f",
+      "src/aletheia_nexus/research_acquisition.py": "35464578c2c8b19e9f22ad26202ab25d70e8d2a68717dafe292d8642f8ba3d2b",
+      "src/aletheia_nexus/research_app.py": "7a89b3f6474d71aea22e844a3cbdc585dab635136943aa1501a8e6624a40473f",
+      "src/aletheia_nexus/research_ask.py": "027575a3e8bfd043aad50817dc2e60d9cec7b1e9a61dd7857619cc9e37d69c46",
+      "src/aletheia_nexus/research_cli.py": "494aef3276e990e4155ba589089990f5e4adc2e9285e15b81cb4157e717e6f81",
+      "src/aletheia_nexus/research_discovery.py": "4080c6d564fad936444b40240241414bb98e3d8aa96bddcaaee76713ad393de3",
+      "src/aletheia_nexus/research_planner.py": "d170e903213a7bd0eec0e30e373af74028c27d9348debde7665f58ec3dbbef93",
+      "src/aletheia_nexus/si_cli.py": "8afdc2b9d504155aaa5d78354c3a86716adb5b839a2aa87437c65ce57dc4f61e",
+      "src/aletheia_nexus/storage_paths.py": "f494e850c42a5254df251640fff57d98cbf130fb520cd734cf4c9179aae3e7ae",
+      "src/aletheia_nexus/ui_cli.py": "42e9871a8bce7980889df6b0501387d39565579719bc9554c325b37213f40681",
+      "src/aletheia_nexus/__init__.py": "d11790a33dc66fde962a8c6516b34a351f49359c4f86e529c35bd0ec7f24011f",
+      "src/aletheia_nexus/acquire/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "src/aletheia_nexus/content/artifact.py": "3080f2ac1ea5c3d305b3ea16f31a6379397b360ef1449453e324cc418af75bc0",
+      "src/aletheia_nexus/content/batch.py": "5d738083351d32bbb7f01199b474c60bf1740091b4a077c8b3b574776b9cf9b0",
+      "src/aletheia_nexus/content/captions.py": "bc05b569a73977bf335131e3601275279205c06a2097d6b140cc9458802e0b10",
+      "src/aletheia_nexus/content/closed_table_cells.py": "1f439bcf5c8a244946f9b9d5d1addc4e8fa4652cf2fce639afc07d090b363631",
+      "src/aletheia_nexus/content/corpus.py": "3a81f5b8ffe8b4b38c88258fdc1d1c564431a42e8ace4fa2cacd09e2e6e513d0",
+      "src/aletheia_nexus/content/diagnostics.py": "ca308c9ff587e7a755c2992a78fbc81f9dc09da90ba6c63ceeb8fb8446967ac0",
+      "src/aletheia_nexus/content/embedded_tables.py": "e63f2c614ff8a3582c74d0119e4525200206673484d188f0f5f4704065b590c0",
+      "src/aletheia_nexus/content/errors.py": "2af9755743860888db0227bdadd9c80366d493d2475eab5b44c9fa1775ada8c1",
+      "src/aletheia_nexus/content/evaluation.py": "554b1dc404c6973203d39f8208603096b5a1c1ec72d7961e92e18393640b3cdf",
+      "src/aletheia_nexus/content/evidence.py": "b2f92b06622434574c8ab8a2ede5db4238bc8243aa2e24510f6137cd18057e4a",
+      "src/aletheia_nexus/content/export.py": "a66ea6000a0be198ead7855a126fd6b8956c45fb08f237caecf0756ba4a66347",
+      "src/aletheia_nexus/content/figure_labels.py": "ecf5943d9889d0bca39e193b4b3e5e8d567aa4f1d5a91c833a174b9f5c6ef851",
+      "src/aletheia_nexus/content/gate.py": "0f1ba352cdfa0793a091242a5b86689e08aecee20e7da345f522c0fbe3f8a2de",
+      "src/aletheia_nexus/content/geometry.py": "05e5f76a39d65b96b4e664bab6537848e3af582085ab2f2dc46aab5eaf17647f",
+      "src/aletheia_nexus/content/image_tiles.py": "3f3e78a0891441d00e7f708222f791b629f5db5c4fce8d7489d6bcf48e73d590",
+      "src/aletheia_nexus/content/indexed_tables.py": "1fb4cc3490a11c81c60ee224fdc923a07c693fb9aaef3503b43c65f11c950ca5",
+      "src/aletheia_nexus/content/judgment.py": "57bf721ea2ea7060a3aa63d7e302cd879c967e426d3e68a101941cf1bd6dd00d",
+      "src/aletheia_nexus/content/local.py": "1e15efe302074e3d16d4b89d0b1c3c78123b9ea36477b182823dbcf5bc3f981e",
+      "src/aletheia_nexus/content/models.py": "1cfba4280ad1dd7530772ab961940c7166fee696a4088077bdcde4a5f6eef66d",
+      "src/aletheia_nexus/content/parser.py": "e85e004e46c85574169d526ab349a89c319823c59ab185bf5a9e98c4ffe5638c",
+      "src/aletheia_nexus/content/pipeline.py": "c8a0a1560d760230d4dfaab3d6e2491c7257157b3eeb521deb94ebb390190a96",
+      "src/aletheia_nexus/content/query.py": "ce3a995326c7483355b0f7cf827043c540516266649443ea6469c00d714c09b2",
+      "src/aletheia_nexus/content/ruled_tables.py": "151e348bab3a1729e719b293244780246cde98024daff29022c7a7a2034c3328",
+      "src/aletheia_nexus/content/schema.py": "b9266e3fcead5e5b85de004f2311a013bdc66861bea45d3b07d79dd9094f8266",
+      "src/aletheia_nexus/content/service.py": "43ab5beca8cd5db0662dbef8406a2e6394765a273bbd08cc1f2ab4bcc728e8cb",
+      "src/aletheia_nexus/content/table_layout.py": "1e0136906979626b655724bde0f4a64ce080a876c508efb505371d8a82cf8353",
+      "src/aletheia_nexus/content/__init__.py": "034248e3e47f62ee238e2d026b35510b54a52de57d8cbab951137f013a49b90c",
+      "src/aletheia_nexus/core/artifact_paths.py": "672793064cf9d094705c4ec66c4b01fb3fdf261fe6b4e1b87e174467a0fef90f",
+      "src/aletheia_nexus/core/models.py": "7ec2152b562955ed893086f0ea6be09d15f56363885f20636f5b38ff87b19f71",
+      "src/aletheia_nexus/core/organization.py": "651146fe25026f5781a2a51a3bbe5d0ea8aaf29566ec9e498344f601fe24f7d6",
+      "src/aletheia_nexus/core/paper_request.py": "7f3770f97d27ce061373f545449ca7d5c10d1174f8942b33a386842e5692f421",
+      "src/aletheia_nexus/core/urls.py": "52974421516c6db827c09c9923d8f055b0efc4d8014fa12414cdeb24c4b9f415",
+      "src/aletheia_nexus/core/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "src/aletheia_nexus/processing/api_config.py": "7e88691ad1767e4ff0f0b9a63af66eb25077201ff2711b1683bfaf259aceb8c8",
+      "src/aletheia_nexus/processing/contracts.py": "459c92f1e2c44330d5d53d8b3c9d0449d8c4aa605d89aa79aecf65029355a38d",
+      "src/aletheia_nexus/processing/engine.py": "f7f12cca3e1edac47f1127b6b713bcfb3f0bd6804b686cd74966fb173e22cb31",
+      "src/aletheia_nexus/processing/json_closure.py": "e0a9f801e76764194fbe006ccdf94526d4bbf2fefc52f540c5d5ca02b126a588",
+      "src/aletheia_nexus/processing/materials.py": "f05c86812fa870a1067961ae0791711ae06bfd66a280142d3fc2d97666e62b58",
+      "src/aletheia_nexus/processing/native_table.py": "19b278cc3687ca82334f1bf955f9b98d51908c93751d9042820e60706e827497",
+      "src/aletheia_nexus/processing/presentation.py": "1580706a7ed6bb2f31c2e57990b1cbc457c101e09944f389e0a463c540cc43e5",
+      "src/aletheia_nexus/processing/provider.py": "ca53f50ba3be7c65e178f85d715113bfd9300f0ca6014c5b7431b960b0bf3237",
+      "src/aletheia_nexus/processing/readings.py": "0817d9a2ac1b59975dd56c1a198b3e41a1a2334e7619bc44d39f3640c3d25611",
+      "src/aletheia_nexus/processing/results.py": "ac3bf5c136f5c6cea3038230bd48fa253939e5f742f56cab9da61eb233ba54c2",
+      "src/aletheia_nexus/processing/review.py": "12eb58bba91120981bce1f389c818188eb2e4edb36cb4c502321504f88c59a33",
+      "src/aletheia_nexus/processing/source_first.py": "234b7d3c8bc46803a4d9a363f2b23ab20e0937f97716b5e33c7d4073dad4b37b",
+      "src/aletheia_nexus/processing/__init__.py": "a768f74c598fec1a227558ee91b329b1961a2827f1e9d976fe1e53f77796cbb0",
+      "src/aletheia_nexus/workbench/acquisition.py": "0ca43a81d472f65a9144a70f6dbb03c5ebf7ae221fd4304603ea757434a0d114",
+      "src/aletheia_nexus/workbench/acquisition_batch.py": "fda5e884b99b15a28c23f240f3ff92c76b8c867fdb46469c56a86bf2c8726e1f",
+      "src/aletheia_nexus/workbench/acquisition_input.py": "b95ea5e08ebebc812953a66301d984be70570c0a8d2bfd05a5a51be23332a604",
+      "src/aletheia_nexus/workbench/acquisition_labels.py": "98c4dc34e45a115d007726d51ad79f05d015a4b945bc9d5b0597df7de6ceedae",
+      "src/aletheia_nexus/workbench/acquisition_recovery.py": "c26d6f0e6e3468530d934f6896b2e88febf98b7a0e230c5720c43f5e694f97c5",
+      "src/aletheia_nexus/workbench/api_settings.py": "52dcff34478f25ce9e8c7127a34012c05d2003b48ff6433267f19c51149d5122",
+      "src/aletheia_nexus/workbench/catalog_groups.py": "c9718067bdbd8cc979c72aae9e3fc849ea2706096d1f9ab68ed529b26f61c9f7",
+      "src/aletheia_nexus/workbench/defaults.py": "a980174001916d470537461484908d26fa5ab960d0cb4ccc637a189356de73e9",
+      "src/aletheia_nexus/workbench/input_normalization.py": "26906e9f246f6adcd6264d68cea62ca83a8632854d034ae177945817f8520186",
+      "src/aletheia_nexus/workbench/jobs.py": "1792b89e93fa72fa33d6c3652511a62955fc88c9d2349d3b4c5404caf13ee9e3",
+      "src/aletheia_nexus/workbench/labels.py": "623417be56fb8f982a217b843dffec5562e669a09c97a739ae082ea6fe3385ec",
+      "src/aletheia_nexus/workbench/library.py": "9acf22f83e3d19fa5a4fbaaea45e4e179ec1d6d00d804ab455b764b09e1a6f8a",
+      "src/aletheia_nexus/workbench/messages.py": "12f20d6d774f306d4d467373362a01e10f97cdcfa99bb626557b6ed339264f7f",
+      "src/aletheia_nexus/workbench/normalization_api.py": "f737704cf3eff7f284e73484d0599fa5ca306c23091ab4513eb31a64e055d4c1",
+      "src/aletheia_nexus/workbench/research.py": "ddb0ab7d21745e78cd4e1e176e1917fab2e17763b9148a0ec9250e160c0c1d93",
+      "src/aletheia_nexus/workbench/research_defaults.py": "ac143dab1eb649ac471f555b0ac189e942f1130846a2e73538fd289fe7031cc5",
+      "src/aletheia_nexus/workbench/research_live.py": "563221bdb5d9837740cea47c2e0acaa558cc122a5125518631b6cd795833bfb4",
+      "src/aletheia_nexus/workbench/scientific_text.py": "d74a726d88d90407542e4ffc29a57ed03f67a8bd35a67a1d7c88adb347c07583",
+      "src/aletheia_nexus/workbench/security.py": "c5cde2e57c7d628cd2be164a66c118d62bf25585a1cb56ec9aa8a859b0b80a05",
+      "src/aletheia_nexus/workbench/settings.py": "6bffe493534450c6fda9fd14cffdccfaae61fd64e5bdf7ead5581607901e9a3e",
+      "src/aletheia_nexus/workbench/standalone_supplements.py": "b290fd4f10856fb04f43fd78ceef4452bdfa8c29eda9269448a09efb0f51c1b8",
+      "src/aletheia_nexus/workbench/storage.py": "32b3f0f8cf008af62f1339cdfc3cffa01ff6f32fccb8359311e88ebd21c8980d",
+      "src/aletheia_nexus/workbench/supplements.py": "a1ffe3bf5da5d8ab95b3496775c92a1472d17081e695dacef223b1bd1c8953f9",
+      "src/aletheia_nexus/workbench/supplements_browser.py": "a6e2f040144bed90c84104ba4d0ba8299a2c63339c87ece08769d4f0ef25d591",
+      "src/aletheia_nexus/workbench/supplement_browser_repository.py": "4903179d21a5089e8ad0fda6d94ade7157a3af63925161f4b5abf2545c7895b8",
+      "src/aletheia_nexus/workbench/supplement_figshare.py": "14c52fac047fc503745e973e4f2bcd70475ee33178cfd19ad88436dedf11204d",
+      "src/aletheia_nexus/workbench/supplement_formats.py": "fa3e894d2987664101ffb85b7db003750aafb0167db1925d7cbe4439fdf0014e",
+      "src/aletheia_nexus/workbench/supplement_markup.py": "b4003557c0aaf36e12d4f1b07ac334ff2827bde113740c966ea7a29f66040a77",
+      "src/aletheia_nexus/workbench/supplement_pages.py": "d9110b26c6f6176548cb478c06a311b6ec75478fe50f01b50541be2962ea3508",
+      "src/aletheia_nexus/workbench/supplement_plos.py": "acf330b54d8304d28937096e878666aa069f19a872ff7342b60bd56ceb1e4a61",
+      "src/aletheia_nexus/workbench/supplement_repositories.py": "a44d2f3b01435ee4b5bfdda26c9bbd7ba9da2b4c941949b3e0351806a4fed733",
+      "src/aletheia_nexus/workbench/task_view.py": "953ed34a1e8169cb57d45acb1e506db3691b85e3356819ac4751e0f6c1d5dd1d",
+      "src/aletheia_nexus/workbench/translation.py": "58d3879a9e59d3c99d07d72e2a093f78376016b7784456850f554cf2a9bd13a5",
+      "src/aletheia_nexus/workbench/ui.py": "920cecb52869e2e53eeff3b58781f61181fdc9443d000a66fd2530288a2602ab",
+      "src/aletheia_nexus/workbench/ui_acquisition.py": "0235e0492f94b39dc183126037fe5e5906360d090791737d07365db1783a5980",
+      "src/aletheia_nexus/workbench/ui_acquisition_batch.py": "7dfc65d2e794c8b7fe722b4309bb8c7a2592627bd1ee0041d5e032f4811100f4",
+      "src/aletheia_nexus/workbench/ui_acquisition_groups.py": "fd9d39ff53cf03e1746e89796601ee3851202c2d1e22bb4b5d20d3991c2b32b1",
+      "src/aletheia_nexus/workbench/ui_acquisition_progress.py": "748b63c367a830a5764c21bf421ff6c6fa44f032e36d64f468e31a1b93932a85",
+      "src/aletheia_nexus/workbench/ui_api_settings.py": "f09f87d7d5eae99b59c775a674ff60f0aefabc2f7e61844e15657bdfbb6edd35",
+      "src/aletheia_nexus/workbench/ui_catalog_sources.py": "177d34ffe008d24e0c2792b3a33b78bbf51be2d7cd1f0dd6a4ef52354de6596c",
+      "src/aletheia_nexus/workbench/ui_common.py": "63c71cef1a254350148364d9811a5018c5cbe808d9211a0d76e5a9b0e33dec0d",
+      "src/aletheia_nexus/workbench/ui_folders.py": "95723226da286d676fe0cbddd6c0e349d58f828800c742fcc4330ff811894b2b",
+      "src/aletheia_nexus/workbench/ui_grids.py": "335aa180da41f5cc0b69ea82c772f292203b8d2cb002e0b3185fb5cb217118bb",
+      "src/aletheia_nexus/workbench/ui_home.py": "cc32266101435c9fc2c24fd3495b94684c55d77966a095a496279ee864ac9c09",
+      "src/aletheia_nexus/workbench/ui_import_folders.py": "f9c2adcb4eb1eba12284f5110bbf3c2ec8a1b7f401569110c3fbe6e34ecf5765",
+      "src/aletheia_nexus/workbench/ui_input_normalization.py": "70d837181df326915e3bf3bcabb88b6d9f1ec9bca76200d565f007349635fcd3",
+      "src/aletheia_nexus/workbench/ui_library.py": "2bea23dea73dcaa6bbfab4e96cc7e57b692cd997a9a753390e65c42b9f6894e8",
+      "src/aletheia_nexus/workbench/ui_naming.py": "83b293189f172dc27600e66007dbde5bf22c506bb1a0595230064f9fbc8b3ba1",
+      "src/aletheia_nexus/workbench/ui_organization.py": "d5c7b0e6d6b23f1fbc2de494bfd31ee4bbc005cc8c0fcabd44e75bad0b0374db",
+      "src/aletheia_nexus/workbench/ui_parameters.py": "3367483304c1b4a3089b89141efcb6dd84cdfd2f8e5390d6802462180888dba8",
+      "src/aletheia_nexus/workbench/ui_presets.py": "1bf026352781f15bc34818b5aa8530e2a1364b7ca0dec4c24d5160d0be147064",
+      "src/aletheia_nexus/workbench/ui_research.py": "4b960a7ebbf919efcd364abd30651f7b1432b658a9f26611498271defa59af65",
+      "src/aletheia_nexus/workbench/ui_revisions.py": "d5591798a8ad81f34547854e5f12f668f1f88f19d7c33f6ef86c720f754246a6",
+      "src/aletheia_nexus/workbench/ui_storage.py": "6a2fd014a2d9656b88d51f587cd773861f802504f4c07b788dfc904dfb9d504b",
+      "src/aletheia_nexus/workbench/ui_supplements.py": "f7eb8623d9060302871dc877dec6476845651e57c22d71b5680634ae706ccbbd",
+      "src/aletheia_nexus/workbench/ui_tasks.py": "95563aba2b037620aeba5abc8e6db6848a3418e83c8376c4f12678e997f97115",
+      "src/aletheia_nexus/workbench/ui_title_translation.py": "ad2e92b65e67ae1bb048270d41c1b62b58eb0a2111e2746fdb922168434cc0e0",
+      "src/aletheia_nexus/workbench/__init__.py": "46a1b65131dd3db1dd896f998cea1795da02ea00dd83a987ed4dde5ef71be5d8",
+      "src/aletheia_nexus/core/identifiers/doi.py": "9ea48f57f2df93a41152559c0b1fb8805255ae191867569baf824d4855103c36",
+      "src/aletheia_nexus/core/identifiers/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "src/aletheia_nexus/content/backends/adaptive.py": "3cc3cab6cf16501eb0a9f4071d13eb2c5850be5d6d2416abafe0bcb30d92db1d",
+      "src/aletheia_nexus/content/backends/base.py": "ec7a30cd9703d0c13945edbff91a986d5f484d4c00a238d8e5ec08a4ed5ff689",
+      "src/aletheia_nexus/content/backends/font_symbols.py": "a0dec1e24d7cc944dd1646d4b134efe49551e24a5db0e9c5eaa1fa21d1aeafd7",
+      "src/aletheia_nexus/content/backends/glyph_readings.py": "bc694268d784968fc9fbd53b6dfb1ed0564ba7325f99b51ed851161b01ab52f7",
+      "src/aletheia_nexus/content/backends/image_annotations.py": "9e3917ade5fc09ecbbecf4bcfec56e1396f6b21fcba177c55f62ec0c8a224f1a",
+      "src/aletheia_nexus/content/backends/image_axes.py": "7ad24bd236f3f6418a402bd16f5964593ad1b38e14aa31e39f9642143b10b3ce",
+      "src/aletheia_nexus/content/backends/image_bars.py": "28efa4789566933ed83ad4204d50bb9383a2cf641c0ec796a4861387d1b905cb",
+      "src/aletheia_nexus/content/backends/image_panels.py": "be91976c7b3a9eaa8b93cc16cc21c1804bb1d301a1b6879087a8c952533e55d1",
+      "src/aletheia_nexus/content/backends/image_readings.py": "b106b94243f6fe9ec23c0c12e6a5e3e57c359f22bd645bea3cf4be35c4f0bbba",
+      "src/aletheia_nexus/content/backends/image_tick_crops.py": "571d3a6b4dcc15297d3015c253f5f5e643a0f2ad50f5c31fb559747b0a457a7f",
+      "src/aletheia_nexus/content/backends/image_vertical.py": "106ea712fe9bbb383904b6cc48678aef75806d1e228b2e07f120124fd9e3e4b3",
+      "src/aletheia_nexus/content/backends/layout.py": "812080e87c03d398aab1af78f61338073bcfb7d93a14c3c85ac538b454df5130",
+      "src/aletheia_nexus/content/backends/native.py": "7796f8d5ae2032eaf2598334b8192061fdaf165f00be20ddd2891a0eed978f77",
+      "src/aletheia_nexus/content/backends/pdf_images.py": "9721e5b0363ce32712c535194b20e360bf1d3f0c4c269ec1ecb5be266be205dc",
+      "src/aletheia_nexus/content/backends/pdf_rules.py": "331eabcb6f750e015d9ea460b2df76e096a51660cc3d36033d9adcfb9d587a23",
+      "src/aletheia_nexus/content/backends/rapid_images.py": "3d80414bebe0cc49036b9d7a8a2ec014133fa055ad4ae91dd3c578977f842098",
+      "src/aletheia_nexus/content/backends/rapid_vectors.py": "3cca0109ada4aad18887918cebdeca7fe4a1032997996cecff870c80e48c7746",
+      "src/aletheia_nexus/content/backends/readings.py": "7d04909d843b71997f58890f6a2b550be8190973eb00a8d9824b86310cbaddaf",
+      "src/aletheia_nexus/content/backends/superscripts.py": "a3738a6041648923e1846bfd337783c3940f3ce3f6d86ed17904e7f2adef670f",
+      "src/aletheia_nexus/content/backends/tesseract.py": "ed5e222090f1596e96ea89e2c3681d21ad20e11325b97cb773eb4dd6a9c21052",
+      "src/aletheia_nexus/content/backends/vector_text.py": "f17bd0b62b487af37b24f962b2306fee6bc4bff1569d26492dc889f56ae4be40",
+      "src/aletheia_nexus/content/backends/vertical_text.py": "c226ace5d778628f8f37871d6aa988131c91463cd5ec4a536ccbedb65ceaaac9",
+      "src/aletheia_nexus/content/backends/__init__.py": "0e629f0b17f2ac0115972435a4002a806c0574b9f2c5220dce500f7fd6ece019",
+      "src/aletheia_nexus/acquire/access/artifact.py": "bdc1183a3a75e4ef7ed9c95c25f44204b911d1f302fad4b7f515f90ba7db63a1",
+      "src/aletheia_nexus/acquire/access/audit.py": "0605369bdd694da0c505430395dbe40ec284791fb1f6cc57b38ed300703a1d79",
+      "src/aletheia_nexus/acquire/access/base_provider.py": "99fec9ab52a1d38eb98ba19386df8ae5ccd7cb6ebbd708d36f29612aa4383308",
+      "src/aletheia_nexus/acquire/access/batch.py": "deb68f10e1ed3f0f19d922463439c33d270945008c75bf86d9044fbef350e3b9",
+      "src/aletheia_nexus/acquire/access/browser.py": "9274248784805ab1c99ad8abab8ce5f2b0be86c00e7c8b21384d2d6a2973b8f9",
+      "src/aletheia_nexus/acquire/access/browser_route.py": "556bf1a8b0a672a4e2ee6ab2c6f03cdc065155e905ce070e72c23b4e48f360e4",
+      "src/aletheia_nexus/acquire/access/challenge.py": "4f512cc6328cbdbcc816911253c3e1456056bd2ab4d0f741bff7a48c244d65db",
+      "src/aletheia_nexus/acquire/access/cnki.py": "77c16ccc62f35ca4052aef585e2802183ff47f515a92d3367f4b045bc0663621",
+      "src/aletheia_nexus/acquire/access/cnki_journals.py": "71fdf1082a447cfc151778fe1253356d64bc77905ee8aac5a6e9a3abd6293025",
+      "src/aletheia_nexus/acquire/access/cnki_metadata.py": "7f0bae61d7f58943183a1dffc67f2843fb109196852236d4005e412308a48cc8",
+      "src/aletheia_nexus/acquire/access/cnki_provider.py": "57a1c7bf2ae055a95d2e2d159a56f6df7f0a11b4b6645918e3ed64fbb79463e0",
+      "src/aletheia_nexus/acquire/access/cnki_routing.py": "f0415643ae7f67fccabc4209b719168ca559cee893db78e60d0078a3a010faed",
+      "src/aletheia_nexus/acquire/access/cnki_runtime.py": "5fb507da7eb20c46c41ac71ca689af4e1785698b3719f4ffa5450c288f280bbb",
+      "src/aletheia_nexus/acquire/access/elsevier.py": "8d3fe543de8c54da7c56551fe2c6ddc854dac1ec51bc1f33227fe4acae4119aa",
+      "src/aletheia_nexus/acquire/access/manual.py": "b39697b24d90407d352b8977d3c8dc11f064cb23389e9aad220176e75f3d858f",
+      "src/aletheia_nexus/acquire/access/models.py": "ac31cae427cea7c72ec13992b56b65528eaaa311bbc430e324ff3ec74a237095",
+      "src/aletheia_nexus/acquire/access/provider_registry.py": "f6ef23167dec430f6c9049a6779a7a9b4edf6ad279813bbb57c75c1484ad18cd",
+      "src/aletheia_nexus/acquire/access/publisher_routes.py": "844f9bfa6f63b36f31f46137fef39542390fe98ade6d9e7316f50d22a2fffaff",
+      "src/aletheia_nexus/acquire/access/security.py": "3302f6d0c102b1b20ff3c3d1b0de1d58ad6711ee4b333f765053694f45819d3b",
+      "src/aletheia_nexus/acquire/access/service.py": "212477a7ebf4e3b320f959c63894ba05d601944c87f8a9ecd2f154aceb198258",
+      "src/aletheia_nexus/acquire/access/timing.py": "0f82fd2dde5f0abc2a19b00f4dcb89b6e0838c3eabb84e3219ee7298fa4b32ba",
+      "src/aletheia_nexus/acquire/access/__init__.py": "722e66c4b5615484acc744c660c3548f0911b097ab1012f304d1022605fad8d6",
+      "src/aletheia_nexus/acquire/discovery/batch.py": "6f1be8027a16cc3e03695de18e59732e7ca5c75fb821d03678185721cce5d83c",
+      "src/aletheia_nexus/acquire/discovery/crossref.py": "7517d1745b888bac45dea2290363e7a3fd06799cb0509e0b135f287a1764c80b",
+      "src/aletheia_nexus/acquire/discovery/evaluation.py": "4fa5588167a05f2677e07e351293443faecf92b5379c96f8175729e99ff8831e",
+      "src/aletheia_nexus/acquire/discovery/exceptions.py": "dee654b7468928b11e2238ec46b79029646f9c938fbedaad385a74e7cc8c827f",
+      "src/aletheia_nexus/acquire/discovery/hosts.py": "9a9af26b5c9d1af903bb7ba6c26a84259f96610defa526ff9869d7278d5761ec",
+      "src/aletheia_nexus/acquire/discovery/models.py": "5d336ec1ac2d1227172626efdc349634872be9ec4c90631146c4bf27a2d19fc5",
+      "src/aletheia_nexus/acquire/discovery/openalex.py": "a16d984cfdf0a7901f6beecff407734c1f773c2f38c5c548058345d577275d02",
+      "src/aletheia_nexus/acquire/discovery/ranking.py": "8a227915124d3491be6d0c7f7d1d860eeed6b6331d1914ca575bc6e7fc328496",
+      "src/aletheia_nexus/acquire/discovery/retry.py": "1965a63b6918db799b4c15ba30d531a5ad62e0c56d729d5e8f32bc106b39d7fc",
+      "src/aletheia_nexus/acquire/discovery/service.py": "fec13c1924a5ed551514c4b0e7ce8caf8938b1c9a96331dbedd7891d7c540ef0",
+      "src/aletheia_nexus/acquire/discovery/transport.py": "165bd0fc520eaaece81e65a51de961d3b6664dc2523939608d589ee1bb1fb945",
+      "src/aletheia_nexus/acquire/discovery/unpaywall.py": "322cd4dead87bdc15af5a00c876a688de04624dce4d456a5c52ff0b42b7b8991",
+      "src/aletheia_nexus/acquire/discovery/urls.py": "113f9bb24c219fb500d3c5c63380538326cfa4ef060a05ceefcf1f0f6a35c2ea",
+      "src/aletheia_nexus/acquire/discovery/__init__.py": "84eaea06c0578f783eeab30538f2af20b024cfd45b323f6d66cc4f013a565b6c",
+      "src/aletheia_nexus/acquire/fulltext/bibliographic.py": "8d48ae318305add7d0a450e612949ce4c96e5aeb13b8d1c107f3539707f32d1b",
+      "src/aletheia_nexus/acquire/fulltext/exceptions.py": "d632a0c91ec674a67d7d4d3b5d4481450eafefd0b57c149beaf9be4ba7c887e5",
+      "src/aletheia_nexus/acquire/fulltext/http.py": "de4d870821f84ca7ff85bcf3e6afeb6c7c79026353501a3a108972336d159729",
+      "src/aletheia_nexus/acquire/fulltext/identity.py": "a2ca453c588bc9f6c14ba5071e4a63993f82f95777dec8b00bb15224a119be95",
+      "src/aletheia_nexus/acquire/fulltext/models.py": "3519ebde2021e0d6d3d3ca528d2d7f7c97f91b644b9379e92693cdf798142a25",
+      "src/aletheia_nexus/acquire/fulltext/pmc_cloud.py": "ded30763c9f6443649426e4d629820c8972643beb4e68fa3ceda68ced8a8a546",
+      "src/aletheia_nexus/acquire/fulltext/publication.py": "baf02ef89bff548c201534bff1f574401058588bd24a7aeea83902c4481f5140",
+      "src/aletheia_nexus/acquire/fulltext/retry.py": "c937acfe44bb8d11219de202fab28a0a691a70f05d17dcce2886e6a992149a02",
+      "src/aletheia_nexus/acquire/fulltext/safety.py": "697e1afb0ec28b9f54d5d5f5f754bb43281f8fc7a5dbf2af1c18488462c4db7f",
+      "src/aletheia_nexus/acquire/fulltext/service.py": "1e88e48e45ede59e8b814879a0fe76521e1ab89f84ed3485494925fd6a4e272b",
+      "src/aletheia_nexus/acquire/fulltext/storage.py": "4581ac8693d2092fa8bc50215c5bfb2715d144030bcfb1e451f104a2e2af30e3",
+      "src/aletheia_nexus/acquire/fulltext/transport.py": "3472973929cf711d31df9ca210ee5461a92a30e9e967042767a3f32e0087fe01",
+      "src/aletheia_nexus/acquire/fulltext/urls.py": "ebe4fd872e16c00876fa7262bbd35145514c671cb49281d5a558a38b227fb182",
+      "src/aletheia_nexus/acquire/fulltext/validation.py": "a03e829826ff48680aa2cd362aade02e19537e7239a96a19a6825fa2f22be3d0",
+      "src/aletheia_nexus/acquire/fulltext/__init__.py": "02f7f1e4fd7d5a61df895269b4163ae7fa4e6c22b979d30697e40204acda543b",
+      "src/aletheia_nexus/acquire/metadata/batch.py": "9adb19321ecf79a9f063d89533717d1035e9b296153adbb52ff970cc4a83ad40",
+      "src/aletheia_nexus/acquire/metadata/crossref.py": "8ef4c7dcf890297d17bfaa60530f713d32d6b62eda234722523b5c2bf39c07e1",
+      "src/aletheia_nexus/acquire/metadata/datacite.py": "7422124a27aca3e1233555ce0459cbb4c1fd395fce4e087099d6bd378910039c",
+      "src/aletheia_nexus/acquire/metadata/exceptions.py": "9598f930b12f4165d74009bc55854d16f235ad341188f229139aec068bbe4e45",
+      "src/aletheia_nexus/acquire/metadata/resolver.py": "676b685a86b2e013b0d0a24f929d0c2bd06a5a7cef3cd1d851d9ca61b5315e27",
+      "src/aletheia_nexus/acquire/metadata/retry.py": "c414ba4154014b773d6ede60bb652af9b4d015254363dc3eee9ef4e15ee3e6ab",
+      "src/aletheia_nexus/acquire/metadata/titles.py": "b003503e4e6a8b84d55ee14e872d52cfa010082d07f06ff1224531b333ac56b9",
+      "src/aletheia_nexus/acquire/metadata/transport.py": "346cbe3f0f32c89e0f5b08315f8a46556cbed290463626b864cc4fb7cbfe7784",
+      "src/aletheia_nexus/acquire/metadata/__init__.py": "822ab3f4983f10a3e201648c72cd0e7acd94822121bc3c5ab0360b9558050437",
+      "src/aletheia_nexus/acquire/fulltext/orchestration/models.py": "f949ae3a5af09053edb4e8114b961080867a49a983d1a4fd1422c2870b2f134e",
+      "src/aletheia_nexus/acquire/fulltext/orchestration/route_expansion.py": "08c9a86c173e8e37d2458c04384df8fb118b0b69d0f5afc98f8ce84015e61375",
+      "src/aletheia_nexus/acquire/fulltext/orchestration/service.py": "c7935ec418235e31661ad0c6ec3ae40610a2dbd7f442b1a7ba2a69dc50cf4e69",
+      "src/aletheia_nexus/acquire/fulltext/orchestration/__init__.py": "e30e0cfcee9a33c409d224045a2ae184cd29a8deb61c17dd564935d28347c22d",
+      "src/aletheia_nexus/acquire/fulltext/resolution/derivation.py": "5fd7ab8df165a8262bd6061cc768cca9f15ecf3c135faceab337474f5d805560",
+      "src/aletheia_nexus/acquire/fulltext/resolution/identity.py": "1ab3090e5dd1d92bc4ec360cf31e1b9965089a222ed3b1c1f293e3309262fe81",
+      "src/aletheia_nexus/acquire/fulltext/resolution/models.py": "c18075b2a2893be7f879bc27814c9b6688b871c1e6a6d1bba003f290ea9eb740",
+      "src/aletheia_nexus/acquire/fulltext/resolution/parser.py": "0fc1f5129104b687358c2ddcfab07983d5b6aef530f0c51936507b8c31609a2d",
+      "src/aletheia_nexus/acquire/fulltext/resolution/service.py": "826f17cf456f5d54d7a4c0c73d70e5a4464bec0bdae460b83191bc14f414446e",
+      "src/aletheia_nexus/acquire/fulltext/resolution/transport.py": "3960e122a7b8b616e85f9739e1254898ca7a1d26396f60bc7f8f47d735bc442e",
+      "src/aletheia_nexus/acquire/fulltext/resolution/__init__.py": "a9dcebe4eaec0a8d07677d8c16138278ad4d3200b2a4bbff182cf0aed05d82cd",
+      "src/aletheia_nexus/acquire/access/browser_engine/connection.py": "1a6605d335224612f57fac59e7143bfbd0cc8b1a8e419fafe249bcdac6e50e3a",
+      "src/aletheia_nexus/acquire/access/browser_engine/downloads.py": "87ce6becd793dc8bbc9539aa7a5257e2e0988d2c3007117a941aeb7703b81364",
+      "src/aletheia_nexus/acquire/access/browser_engine/installer.py": "c940a660635b9a78fb2e5631497dc6873e4dc066fa0a02bc33102fc246e57477",
+      "src/aletheia_nexus/acquire/access/browser_engine/launcher.py": "ce125fc7add0e172b1eaa29a03cc265d9c6ea0557105516cfd7c7670c08ccf24",
+      "src/aletheia_nexus/acquire/access/browser_engine/observation.py": "d5e614ee9a7db62f502f2fad7d1cd2d7e96e474165921e1c1363a6cb8273ce3c",
+      "src/aletheia_nexus/acquire/access/browser_engine/runtime.py": "38b280e4ddcd80d09f8cbcff7c22e8b082e4b3a26352c63602d20e26c586d27a",
+      "src/aletheia_nexus/acquire/access/browser_engine/viewer.py": "347ca7830231734349c4e900cd5aba8a8f623c141f5c1e670e5171f795368a4c",
+      "src/aletheia_nexus/acquire/access/browser_engine/__init__.py": "15f27640ca94230498a2e543ce9d35a91402cd6a86d62e2c4b9a9d27a4338504",
+      "src/aletheia_nexus/acquire/access/publisher_adapters/base.py": "2ba03ab2c88edc99d8b46ff041195336503a755faeae306596641b0d9d282cb1",
+      "src/aletheia_nexus/acquire/access/publisher_adapters/elsevier.py": "ee0ba9f34efb6a53a87f9cd6d48dae3828a43d4599a303250dfe687fdbc2e381",
+      "src/aletheia_nexus/acquire/access/publisher_adapters/ieee.py": "bedb7161945b58eb39f80b46679791facb42520434607218f0d733d8cc713bf6",
+      "src/aletheia_nexus/acquire/access/publisher_adapters/routes.py": "131c673e2b441e52eb19e42da24a661200d13b348b34eb968c91e1964b899ba8",
+      "src/aletheia_nexus/acquire/access/publisher_adapters/taylor_francis.py": "b798d0613441ad8ef09213120716fa9413efe09383d9857125950f7e55bfe53e",
+      "src/aletheia_nexus/acquire/access/publisher_adapters/thieme.py": "0fd7f4acbe0a6853b8ababd00972d5ba3f1fa242cdb331c3bf5bbc70a7a5363f",
+      "src/aletheia_nexus/acquire/access/publisher_adapters/wiley.py": "2c8e90b2bbe7724679cd856fa5ce661726941804c05be2434d141026195edd79",
+      "src/aletheia_nexus/acquire/access/publisher_adapters/__init__.py": "8384a39a24d5dbe50d52582a8c8dae56416e1e971a8629f010cb82c757842388"
+    },
+    "manifest_sha256": "af1aef5ec9fe0abc3569e7e22b6a3720c05f250c5c3fc1572a90f54d09e35d1b",
+    "profile": "si-bulk-edge-20261129",
+    "channel": "msedge",
+    "direct_connection": true,
+    "inputs": "20 DOIs only; no main PDFs, SI URLs, supplied titles or local files",
+    "limits": {
+      "max_files": 20,
+      "max_bytes": 104857600,
+      "timeout": 25
+    },
+    "model_calls": 0
+  },
+  "live_batch": {
+    "schema": "aletheia-nexus/si-edge-live-batch/v1",
+    "cases": 20,
+    "statuses": {
+      "INTERACTION_REQUIRED": 7,
+      "COMPLETED": 10,
+      "FAILED": 1,
+      "NOT_FOUND": 1,
+      "PARTIAL": 1
+    },
+    "papers_with_si": 11,
+    "files": 14,
+    "roles": {
+      "SUPPLEMENT": 14
+    },
+    "formats": {
+      ".docx": 3,
+      ".png": 1,
+      ".pdf": 6,
+      ".mp4": 2,
+      ".csv": 1,
+      ".zip": 1
+    },
+    "total_bytes": 16269479,
+    "official_md5_files": 13,
+    "browser": "Edge / AN BrowserSession / si-bulk-edge-20261129 / direct_connection=True",
+    "model_calls": 0,
+    "source_unchanged": true,
+    "verified_files": [
+      {
+        "id": "si_d2d81ff2f48a97f2979e991b",
+        "doi": "10.1080/21505594.2024.2440554",
+        "title": "Human macrophage response to the emerging enteric pathogen Aeromonas veronii : Inflammation, apoptosis, and downregulation of histones",
+        "role": "SUPPLEMENT",
+        "path": "F:\\AI4S\\outputs\\AN_SI_BULK_REAL_20261129\\batch-final\\library\\SI\\independent\\140fa4b7b2739593\\Human macrophage response to the emerging enteric patho__SUPPLEMENT-979e991b.docx",
+        "filename": "Human macrophage response to the emerging enteric patho__SUPPLEMENT-979e991b.docx",
+        "sha256": "793e3053f85771aa345456f2ba30cf7343fa56b5fb25a84ddebc28927776604b",
+        "source_record": "F:\\AI4S\\outputs\\AN_SI_BULK_REAL_20261129\\batch-final\\library\\SI\\independent\\140fa4b7b2739593\\si_d2d81ff2f48a97f2979e991b.standalone.json",
+        "source_record_sha256": "71882b0cee7b58f45cfb2b3a781cc7282d7609529ed21b187b186bd365bc1a93",
+        "association_status": "DOI_ONLY",
+        "parseable": false,
+        "size_bytes": 17332,
+        "bound_paper_ids": [],
+        "transport": "browser_session",
+        "association_basis": "official_publisher_Figshare_parent_DOI_title_and_file_manifest",
+        "official_md5_checked": true,
+        "source_page": "https://tandf.figshare.com/articles/dataset/Human_macrophage_response_to_the_emerging_enteric_pathogen_i_aeromonas_veronii_i_Inflammation_apoptosis_and_downregulation_of_histones/28013821",
+        "validation": {
+          "type": "docx",
+          "parseable": false,
+          "archive_extracted": false
+        },
+        "inspection": {}
+      },
+      {
+        "id": "si_fb1a0e7c3fb9fc9e9016a78c",
+        "doi": "10.1080/21505594.2024.2440554",
+        "title": "Human macrophage response to the emerging enteric pathogen Aeromonas veronii : Inflammation, apoptosis, and downregulation of histones",
+        "role": "SUPPLEMENT",
+        "path": "F:\\AI4S\\outputs\\AN_SI_BULK_REAL_20261129\\batch-final\\library\\SI\\independent\\140fa4b7b2739593\\Human macrophage response to the emerging enteric patho__SUPPLEMENT-9016a78c.png",
+        "filename": "Human macrophage response to the emerging enteric patho__SUPPLEMENT-9016a78c.png",
+        "sha256": "7039a500e947e440965453980d7ce6c5daf5ac9ab595b23c165c0c34f4fa3e3a",
+        "source_record": "F:\\AI4S\\outputs\\AN_SI_BULK_REAL_20261129\\batch-final\\library\\SI\\independent\\140fa4b7b2739593\\si_fb1a0e7c3fb9fc9e9016a78c.standalone.json",
+        "source_record_sha256": "df47e452de117637ab5cb529e8ac0d2c1b27b6214e4f930983194cbac5771b0c",
+        "association_status": "DOI_ONLY",
+        "parseable": false,
+        "size_bytes": 2807393,
+        "bound_paper_ids": [],
+        "transport": "browser_session",
+        "association_basis": "official_publisher_Figshare_parent_DOI_title_and_file_manifest",
+        "official_md5_checked": true,
+        "source_page": "https://tandf.figshare.com/articles/dataset/Human_macrophage_response_to_the_emerging_enteric_pathogen_i_aeromonas_veronii_i_Inflammation_apoptosis_and_downregulation_of_histones/28013821",
+        "validation": {
+          "type": "png",
+          "parseable": false,
+          "opened": false
+        },
+        "inspection": {}
+      },
+      {
+        "id": "si_8ce6bc7428d74422742a62d1",
+        "doi": "10.1021/acsomega.4c08274",
+        "title": "ITZO-Based Self-Aligned\nTop Gate Thin-Film Transistor\nwith Minimum Parasitic Capacitance for Long-Retention 2T0C DRAM",
+        "role": "SUPPLEMENT",
+        "path": "F:\\AI4S\\outputs\\AN_SI_BULK_REAL_20261129\\batch-final\\library\\SI\\independent\\1b9df84eff7aba08\\ITZO-Based Self-Aligned_Top Gate Thin-Film Transistor_w__SUPPLEMENT-742a62d1.pdf",
+        "filename": "ITZO-Based Self-Aligned_Top Gate Thin-Film Transistor_w__SUPPLEMENT-742a62d1.pdf",
+        "sha256": "1f7e4f306bbb2c233bda6ecfd144483694b74508323f1b56889188d3e2809004",
+        "source_record": "F:\\AI4S\\outputs\\AN_SI_BULK_REAL_20261129\\batch-final\\library\\SI\\independent\\1b9df84eff7aba08\\si_8ce6bc7428d74422742a62d1.standalone.json",
+        "source_record_sha256": "e95c2051b6710385ed28ff0bd7d26a70f90697d16ce1a525ad401f0256bf5129",
+        "association_status": "DOI_ONLY",
+        "parseable": false,
+        "size_bytes": 113880,
+        "bound_paper_ids": [],
+        "transport": "browser_session",
+        "association_basis": "official_ACS_Figshare_parent_DOI_title_and_file_manifest",
+        "official_md5_checked": true,
+        "source_page": "https://acs.figshare.com/articles/journal_contribution/ITZO-Based_Self-Aligned_Top_Gate_Thin-Film_Transistor_with_Minimum_Parasitic_Capacitance_for_Long-Retention_2T0C_DRAM/28119743",
+        "validation": {
+          "type": "pdf",
+          "page_count": 2,
+          "parseable": true
+        },
+        "inspection": {
+          "pages": 2,
+          "supplement_heading_observed": false
+        }
+      },
+      {
+        "id": "si_92a925b0ca3c27fdd1c8dfe5",
+        "doi": "10.1098/rsos.220178",
+        "title": "No evidence of repeated song divergence across multiple urban and non-urban populations of dark-eyed juncos ( Junco hyemalis ) in Southern California",
+        "role": "SUPPLEMENT",
+        "path": "F:\\AI4S\\outputs\\AN_SI_BULK_REAL_20261129\\batch-final\\library\\SI\\independent\\40c82d922c4ed1a7\\No evidence of repeated song divergence across multiple__SUPPLEMENT-d1c8dfe5.docx",
+        "filename": "No evidence of repeated song divergence across multiple__SUPPLEMENT-d1c8dfe5.docx",
+        "sha256": "c926ea65583c06861107fed184db20a6e1d93a3ab42de990cfd8fcd402e27280",
+        "source_record": "F:\\AI4S\\outputs\\AN_SI_BULK_REAL_20261129\\batch-final\\library\\SI\\independent\\40c82d922c4ed1a7\\si_92a925b0ca3c27fdd1c8dfe5.standalone.json",
+        "source_record_sha256": "adb23dbcff1fb867acbc53a36313ad20e5211a85a6faa5c794d952cf2440d694",
+        "association_status": "DOI_ONLY",
+        "parseable": false,
+        "size_bytes": 38009,
+        "bound_paper_ids": [],
+        "transport": "browser_session",
+        "association_basis": "official_publisher_Figshare_parent_DOI_title_and_file_manifest",
+        "official_md5_checked": true,
+        "source_page": "https://rs.figshare.com/articles/journal_contribution/Manuscript_Supplementary_Materials_-_Alternate_Analyses_from_No_evidence_of_repeated_song_divergence_across_multiple_urban_and_non-urban_populations_of_dark-eyed_juncos_i_Junco_hyemalis_i_in_Southern_California/20407695",
+        "validation": {
+          "type": "docx",
+          "parseable": false,
+          "archive_extracted": false
+        },
+        "inspection": {}
+      },
+      {
+        "id": "si_b6559ac42afcb59690c80729",
+        "doi": "10.1021/acs.jpclett.6c01699",
+        "title": "Mechanisms of\nWhite-Light Emission and Pressure-Modulated\nDual Emission in Weak Donor–Acceptor Systems: A Theoretical\nPerspective",
+        "role": "SUPPLEMENT",
+        "path": "F:\\AI4S\\outputs\\AN_SI_BULK_REAL_20261129\\batch-final\\library\\SI\\independent\\46e2d964c47f1a3f\\Mechanisms of_White-Light Emission and Pressure-Modulat__SUPPLEMENT-90c80729.pdf",
+        "filename": "Mechanisms of_White-Light Emission and Pressure-Modulat__SUPPLEMENT-90c80729.pdf",
+        "sha256": "669a1ad6de1f9ab44089507ab5fedaaab75803cfe27519f19d728a883dcbb655",
+        "source_record": "F:\\AI4S\\outputs\\AN_SI_BULK_REAL_20261129\\batch-final\\library\\SI\\independent\\46e2d964c47f1a3f\\si_b6559ac42afcb59690c80729.standalone.json",
+        "source_record_sha256": "e48a48d9c1d927e2cc230dd326d78ffa3a9aa57137cc759ed8392d1cfebd7ca0",
+        "association_status": "DOI_ONLY",
+        "parseable": false,
+        "size_bytes": 3567613,
+        "bound_paper_ids": [],
+        "transport": "browser_session",
+        "association_basis": "official_ACS_Figshare_parent_DOI_title_and_file_manifest",
+        "official_md5_checked": true,
+        "source_page": "https://acs.figshare.com/articles/journal_contribution/Mechanisms_of_White-Light_Emission_and_Pressure-Modulated_Dual_Emission_in_Weak_Donor_Acceptor_Systems_A_Theoretical_Perspective/32835341",
+        "validation": {
+          "type": "pdf",
+          "page_count": 17,
+          "parseable": true
+        },
+        "inspection": {
+          "pages": 17,
+          "supplement_heading_observed": true
+        }
+      },
+      {
+        "id": "si_8dc2c6c3d55afbfdf7e49583",
+        "doi": "10.1021/acsami.6c06732",
+        "title": "Adsorption-Induced\nFerroelectric Symmetry Breaking\nin Two-Dimensional CuInP 2 S 6",
+        "role": "SUPPLEMENT",
+        "path": "F:\\AI4S\\outputs\\AN_SI_BULK_REAL_20261129\\batch-final\\library\\SI\\independent\\5dba8cf6e2c8e24c\\Adsorption-Induced_Ferroelectric Symmetry Breaking_in T__SUPPLEMENT-f7e49583.pdf",
+        "filename": "Adsorption-Induced_Ferroelectric Symmetry Breaking_in T__SUPPLEMENT-f7e49583.pdf",
+        "sha256": "a31291db3776c06716682990debe20045e7e39509b1324794e88c872a6f14165",
+        "source_record": "F:\\AI4S\\outputs\\AN_SI_BULK_REAL_20261129\\batch-final\\library\\SI\\independent\\5dba8cf6e2c8e24c\\si_8dc2c6c3d55afbfdf7e49583.standalone.json",
+        "source_record_sha256": "f589fb3fe0f82ed69fbcb98d916f8e3d1b989f49bd2064f4043df20a5a650738",
+        "association_status": "DOI_ONLY",
+        "parseable": false,
+        "size_bytes": 2329969,
+        "bound_paper_ids": [],
+        "transport": "browser_session",
+        "association_basis": "official_ACS_Figshare_parent_DOI_title_and_file_manifest",
+        "official_md5_checked": true,
+        "source_page": "https://acs.figshare.com/articles/journal_contribution/Adsorption-Induced_Ferroelectric_Symmetry_Breaking_in_Two-Dimensional_CuInP_sub_2_sub_S_sub_6_sub_/32836359",
+        "validation": {
+          "type": "pdf",
+          "page_count": 16,
+          "parseable": true
+        },
+        "inspection": {
+          "pages": 16,
+          "supplement_heading_observed": true
+        }
+      },
+      {
+        "id": "si_e2a97dac93c6b712c991ce6a",
+        "doi": "10.1063/5.0326264",
+        "title": "Polarization-sensitive metasurfaces for tunable structural colors with HSB control",
+        "role": "SUPPLEMENT",
+        "path": "F:\\AI4S\\outputs\\AN_SI_BULK_REAL_20261129\\batch-final\\library\\SI\\independent\\620d8f9ee8e283ae\\Polarization-sensitive metasurfaces for tunable structu__SUPPLEMENT-c991ce6a.docx",
+        "filename": "Polarization-sensitive metasurfaces for tunable structu__SUPPLEMENT-c991ce6a.docx",
+        "sha256": "f33f836701ba7adb7fa49f8c1870dfe200dd7f4c8d0d6064bf851a550c6c8a21",
+        "source_record": "F:\\AI4S\\outputs\\AN_SI_BULK_REAL_20261129\\batch-final\\library\\SI\\independent\\620d8f9ee8e283ae\\si_e2a97dac93c6b712c991ce6a.standalone.json",
+        "source_record_sha256": "26f38a4df7ec4cb2a14af42b91bdee785e851a135e81371f8c98b9ddb4569ffe",
+        "association_status": "DOI_ONLY",
+        "parseable": false,
+        "size_bytes": 3012524,
+        "bound_paper_ids": [],
+        "transport": "browser_session",
+        "association_basis": "official_publisher_Figshare_parent_DOI_title_and_file_manifest",
+        "official_md5_checked": true,
+        "source_page": "https://aip.figshare.com/articles/figure/Supplement_Number_1/32456814",
+        "validation": {
+          "type": "docx",
+          "parseable": false,
+          "archive_extracted": false
+        },
+        "inspection": {}
+      },
+      {
+        "id": "si_48a8517a95c47f6b127cab4f",
+        "doi": "10.1098/rspa.2024.0224",
+        "title": "Spectral approaches to stress relaxation in epithelial monolayers",
+        "role": "SUPPLEMENT",
+        "path": "F:\\AI4S\\outputs\\AN_SI_BULK_REAL_20261129\\batch-final\\library\\SI\\independent\\af434b308405c7ce\\Spectral approaches to stress relaxation in epithelial __SUPPLEMENT-127cab4f.mp4",
+        "filename": "Spectral approaches to stress relaxation in epithelial __SUPPLEMENT-127cab4f.mp4",
+        "sha256": "2e3a4e1709dd1045b7446a9f825bc4fdfa739490e16646a31407419702615678",
+        "source_record": "F:\\AI4S\\outputs\\AN_SI_BULK_REAL_20261129\\batch-final\\library\\SI\\independent\\af434b308405c7ce\\si_48a8517a95c47f6b127cab4f.standalone.json",
+        "source_record_sha256": "0955832732f27f40a9f238c07b81bb8bb5f9e9c0eed1135d8fa546f48193b942",
+        "association_status": "DOI_ONLY",
+        "parseable": false,
+        "size_bytes": 705605,
+        "bound_paper_ids": [],
+        "transport": "browser_session",
+        "association_basis": "official_publisher_Figshare_parent_DOI_title_and_file_manifest",
+        "official_md5_checked": true,
+        "source_page": "https://rs.figshare.com/articles/media/Supplementary_Movie_1_from_Spectral_approaches_to_stress_relaxation_in_epithelial_monolayers/26531597",
+        "validation": {
+          "type": "mp4",
+          "parseable": false,
+          "opened": false
+        },
+        "inspection": {}
+      },
+      {
+        "id": "si_c0926ab4a2cc5ef0da9fa6df",
+        "doi": "10.1098/rspa.2024.0224",
+        "title": "Spectral approaches to stress relaxation in epithelial monolayers",
+        "role": "SUPPLEMENT",
+        "path": "F:\\AI4S\\outputs\\AN_SI_BULK_REAL_20261129\\batch-final\\library\\SI\\independent\\af434b308405c7ce\\Spectral approaches to stress relaxation in epithelial __SUPPLEMENT-da9fa6df.mp4",
+        "filename": "Spectral approaches to stress relaxation in epithelial __SUPPLEMENT-da9fa6df.mp4",
+        "sha256": "cdb01ec98199cf2e5d090cc0e8288300f59be3d5df7b8a49d8e18b87b757b0aa",
+        "source_record": "F:\\AI4S\\outputs\\AN_SI_BULK_REAL_20261129\\batch-final\\library\\SI\\independent\\af434b308405c7ce\\si_c0926ab4a2cc5ef0da9fa6df.standalone.json",
+        "source_record_sha256": "e59b29011ede2faeac0ba8fabe9fdd77cb4596ef95d64519d6190384128b9fa4",
+        "association_status": "DOI_ONLY",
+        "parseable": false,
+        "size_bytes": 777501,
+        "bound_paper_ids": [],
+        "transport": "browser_session",
+        "association_basis": "official_publisher_Figshare_parent_DOI_title_and_file_manifest",
+        "official_md5_checked": true,
+        "source_page": "https://rs.figshare.com/articles/media/Supplementary_Movie_2_from_Spectral_approaches_to_stress_relaxation_in_epithelial_monolayers/26531600",
+        "validation": {
+          "type": "mp4",
+          "parseable": false,
+          "opened": false
+        },
+        "inspection": {}
+      },
+      {
+        "id": "si_4111254b50119669ff10e0a7",
+        "doi": "10.1098/rspb.2022.1062",
+        "title": "What is a mammalian omnivore? Insights into terrestrial mammalian diet diversity, body mass and evolution",
+        "role": "SUPPLEMENT",
+        "path": "F:\\AI4S\\outputs\\AN_SI_BULK_REAL_20261129\\batch-final\\library\\SI\\independent\\bfc5f55664a76325\\What is a mammalian omnivore_ Insights into terrestrial__SUPPLEMENT-ff10e0a7.pdf",
+        "filename": "What is a mammalian omnivore_ Insights into terrestrial__SUPPLEMENT-ff10e0a7.pdf",
+        "sha256": "2579c9fe4c894efc010a927f63c2a370ee7e3dbc420505f2fbafebb43b168c52",
+        "source_record": "F:\\AI4S\\outputs\\AN_SI_BULK_REAL_20261129\\batch-final\\library\\SI\\independent\\bfc5f55664a76325\\si_4111254b50119669ff10e0a7.standalone.json",
+        "source_record_sha256": "3b099d7a80c61489b4b0cc1e86a274b80d1beb203282dfec7a5ba5f3d966f6dc",
+        "association_status": "DOI_ONLY",
+        "parseable": false,
+        "size_bytes": 1051964,
+        "bound_paper_ids": [],
+        "transport": "browser_session",
+        "association_basis": "official_publisher_Figshare_parent_DOI_title_and_file_manifest",
+        "official_md5_checked": true,
+        "source_page": "https://rs.figshare.com/articles/journal_contribution/Supplementary_Information_from_What_is_a_mammalian_omnivore_Insights_into_terrestrial_mammalian_diet_diversity_body_mass_and_evolution/21975232",
+        "validation": {
+          "type": "pdf",
+          "page_count": 11,
+          "parseable": true
+        },
+        "inspection": {
+          "pages": 11,
+          "supplement_heading_observed": true
+        }
+      },
+      {
+        "id": "si_714089258d999e24bd3b6dfa",
+        "doi": "10.1098/rsbl.2023.0328",
+        "title": "Small increases in ambient temperature reduce offspring body mass in an equatorial mammal",
+        "role": "SUPPLEMENT",
+        "path": "F:\\AI4S\\outputs\\AN_SI_BULK_REAL_20261129\\batch-final\\library\\SI\\independent\\cb7eaccb8f42530c\\Small increases in ambient temperature reduce offspring__SUPPLEMENT-bd3b6dfa.csv",
+        "filename": "Small increases in ambient temperature reduce offspring__SUPPLEMENT-bd3b6dfa.csv",
+        "sha256": "725670f3ae30c52fb82aa851d1dd155120776c45bbb3e86c8cb83dda2ea845b0",
+        "source_record": "F:\\AI4S\\outputs\\AN_SI_BULK_REAL_20261129\\batch-final\\library\\SI\\independent\\cb7eaccb8f42530c\\si_714089258d999e24bd3b6dfa.standalone.json",
+        "source_record_sha256": "1ee3579146b6fd6c76c144ae091434f0e7b62b7b3d79b0c42924182d4bf12524",
+        "association_status": "DOI_ONLY",
+        "parseable": false,
+        "size_bytes": 12022,
+        "bound_paper_ids": [],
+        "transport": "browser_session",
+        "association_basis": "official_publisher_Figshare_parent_DOI_title_and_file_manifest",
+        "official_md5_checked": true,
+        "source_page": "https://rs.figshare.com/articles/dataset/All_data_used_in_the_manuscript_from_Small_increases_in_ambient_temperature_reduce_offspring_body_mass_in_an_equatorial_mammal/24552340",
+        "validation": {
+          "type": "csv",
+          "parseable": false,
+          "opened": false
+        },
+        "inspection": {}
+      },
+      {
+        "id": "si_9b5ef446ffa253a3430ac6f0",
+        "doi": "10.1063/5.0334034",
+        "title": "A tunable coincidence counter based on superconducting nanowire cryotrons",
+        "role": "SUPPLEMENT",
+        "path": "F:\\AI4S\\outputs\\AN_SI_BULK_REAL_20261129\\batch-final\\library\\SI\\independent\\d46f2983a37d1658\\A tunable coincidence counter based on superconducting __SUPPLEMENT-430ac6f0.pdf",
+        "filename": "A tunable coincidence counter based on superconducting __SUPPLEMENT-430ac6f0.pdf",
+        "sha256": "8619b488035ba74238c183eedc0c98e732ed1c1b19e4d4e9a90e2b1bf826c4a8",
+        "source_record": "F:\\AI4S\\outputs\\AN_SI_BULK_REAL_20261129\\batch-final\\library\\SI\\independent\\d46f2983a37d1658\\si_9b5ef446ffa253a3430ac6f0.standalone.json",
+        "source_record_sha256": "0739edc6e6018d16b9e5c8af0dd433af85a88b0e5255d2b62d72695f94ed1d5a",
+        "association_status": "DOI_ONLY",
+        "parseable": false,
+        "size_bytes": 495673,
+        "bound_paper_ids": [],
+        "transport": "browser_session",
+        "association_basis": "official_publisher_Figshare_parent_DOI_title_and_file_manifest",
+        "official_md5_checked": true,
+        "source_page": "https://aip.figshare.com/articles/journal_contribution/Supplement_Number_1/32316288",
+        "validation": {
+          "type": "pdf",
+          "page_count": 8,
+          "parseable": true
+        },
+        "inspection": {
+          "pages": 8,
+          "supplement_heading_observed": true
+        }
+      },
+      {
+        "id": "si_b1bf1ecea1d3d8d9596888f0",
+        "doi": "10.1063/5.0334034",
+        "title": "A tunable coincidence counter based on superconducting nanowire cryotrons",
+        "role": "SUPPLEMENT",
+        "path": "F:\\AI4S\\outputs\\AN_SI_BULK_REAL_20261129\\batch-final\\library\\SI\\independent\\d46f2983a37d1658\\A tunable coincidence counter based on superconducting __SUPPLEMENT-596888f0.zip",
+        "filename": "A tunable coincidence counter based on superconducting __SUPPLEMENT-596888f0.zip",
+        "sha256": "54b914469367a96b109496a06593e71710008a739625446b35f32b733813dbd2",
+        "source_record": "F:\\AI4S\\outputs\\AN_SI_BULK_REAL_20261129\\batch-final\\library\\SI\\independent\\d46f2983a37d1658\\si_b1bf1ecea1d3d8d9596888f0.standalone.json",
+        "source_record_sha256": "1f8e5c58cbf05c701c99bf4cdb53abb14f0c057d5401aba97c763f790c35bb8f",
+        "association_status": "DOI_ONLY",
+        "parseable": false,
+        "size_bytes": 103861,
+        "bound_paper_ids": [],
+        "transport": "browser_session",
+        "association_basis": "official_publisher_Figshare_parent_DOI_title_and_file_manifest",
+        "official_md5_checked": true,
+        "source_page": "https://aip.figshare.com/articles/software/Supplement_Number_2/32316291",
+        "validation": {
+          "type": "zip",
+          "parseable": false,
+          "archive_extracted": false
+        },
+        "inspection": {
+          "members": 7,
+          "crc_errors": null,
+          "extracted": false
+        }
+      },
+      {
+        "id": "si_fcc6ab98c6bd261df6474eeb",
+        "doi": "10.1002/cctc.202201687",
+        "title": "Selective Electroreduction of Oxalic Acid to Glycolic Acid by Mesoporous TiO 2 Spheres",
+        "role": "SUPPLEMENT",
+        "path": "F:\\AI4S\\outputs\\AN_SI_BULK_REAL_20261129\\batch-final\\library\\SI\\independent\\f8563c5331fcb0c4\\Selective Electroreduction of Oxalic Acid to Glycolic A__SUPPLEMENT-f6474eeb.pdf",
+        "filename": "Selective Electroreduction of Oxalic Acid to Glycolic A__SUPPLEMENT-f6474eeb.pdf",
+        "sha256": "de6b3406f3b57b4b9868d28c127748d3ddf497366fd1aafc8fa90d59236e5b74",
+        "source_record": "F:\\AI4S\\outputs\\AN_SI_BULK_REAL_20261129\\batch-final\\library\\SI\\independent\\f8563c5331fcb0c4\\si_fcc6ab98c6bd261df6474eeb.standalone.json",
+        "source_record_sha256": "6447c38aa84e2d14eba0da361927dd0c468b75d30b70d932358b80c6d6eb97ed",
+        "association_status": "DOI_ONLY",
+        "parseable": false,
+        "size_bytes": 1236133,
+        "bound_paper_ids": [],
+        "transport": "browser_session",
+        "association_basis": "sole_scholarly_DOI_on_official_page_and_explicit_attachment_link",
+        "official_md5_checked": false,
+        "source_page": "https://chemistry-europe.onlinelibrary.wiley.com/doi/10.1002/cctc.202201687",
+        "validation": {
+          "type": "pdf",
+          "page_count": 12,
+          "parseable": true
+        },
+        "inspection": {
+          "pages": 12,
+          "supplement_heading_observed": true
+        }
+      }
+    ],
+    "case_results": [
+      {
+        "doi": "10.1021/acs.biomac.6c00423",
+        "status": "INTERACTION_REQUIRED",
+        "si_count": 0,
+        "discovered": 0,
+        "errors": [
+          {
+            "status": "PAGE_FAILED",
+            "error": "AcquisitionUnsafeUrlError",
+            "page": "https://doi.org/10.1021/acs.biomac.6c00423"
+          },
+          {
+            "status": "INTERACTION_REQUIRED",
+            "error": "attachment_interaction_required"
+          }
+        ]
+      },
+      {
+        "doi": "10.1021/acsami.6c06732",
+        "status": "COMPLETED",
+        "si_count": 1,
+        "discovered": 1,
+        "errors": []
+      },
+      {
+        "doi": "10.1021/acs.jpclett.6c01699",
+        "status": "COMPLETED",
+        "si_count": 1,
+        "discovered": 1,
+        "errors": []
+      },
+      {
+        "doi": "10.1080/03461238.2026.2694073",
+        "status": "INTERACTION_REQUIRED",
+        "si_count": 0,
+        "discovered": 0,
+        "errors": [
+          {
+            "status": "INTERACTION_REQUIRED",
+            "transport": "browser_existing_DOM"
+          }
+        ]
+      },
+      {
+        "doi": "10.1080/13611267.2026.2690259",
+        "status": "INTERACTION_REQUIRED",
+        "si_count": 0,
+        "discovered": 0,
+        "errors": [
+          {
+            "status": "INTERACTION_REQUIRED",
+            "transport": "browser_existing_DOM"
+          }
+        ]
+      },
+      {
+        "doi": "10.1080/08964289.2026.2658525",
+        "status": "INTERACTION_REQUIRED",
+        "si_count": 0,
+        "discovered": 0,
+        "errors": [
+          {
+            "status": "INTERACTION_REQUIRED",
+            "transport": "browser_existing_DOM"
+          }
+        ]
+      },
+      {
+        "doi": "10.1063/5.0336439",
+        "status": "INTERACTION_REQUIRED",
+        "si_count": 0,
+        "discovered": 0,
+        "errors": [
+          {
+            "status": "PAGE_FAILED",
+            "error": "AcquisitionUnsafeUrlError",
+            "page": "https://doi.org/10.1063/5.0336439"
+          },
+          {
+            "status": "INTERACTION_REQUIRED",
+            "error": "attachment_interaction_required"
+          }
+        ]
+      },
+      {
+        "doi": "10.1063/5.0326264",
+        "status": "COMPLETED",
+        "si_count": 1,
+        "discovered": 1,
+        "errors": []
+      },
+      {
+        "doi": "10.1063/5.0334034",
+        "status": "COMPLETED",
+        "si_count": 2,
+        "discovered": 2,
+        "errors": []
+      },
+      {
+        "doi": "10.1021/acsomega.4c08274",
+        "status": "COMPLETED",
+        "si_count": 1,
+        "discovered": 1,
+        "errors": []
+      },
+      {
+        "doi": "10.1080/21505594.2024.2440554",
+        "status": "COMPLETED",
+        "si_count": 2,
+        "discovered": 2,
+        "errors": []
+      },
+      {
+        "doi": "10.1002/cctc.202201687",
+        "status": "COMPLETED",
+        "si_count": 1,
+        "discovered": 1,
+        "errors": []
+      },
+      {
+        "doi": "10.1039/d4cc01176g",
+        "status": "INTERACTION_REQUIRED",
+        "si_count": 0,
+        "discovered": 0,
+        "errors": [
+          {
+            "status": "PAGE_FAILED",
+            "error": "AcquisitionUnsafeUrlError",
+            "page": "https://doi.org/10.1039/d4cc01176g"
+          },
+          {
+            "status": "INTERACTION_REQUIRED",
+            "error": "attachment_interaction_required"
+          }
+        ]
+      },
+      {
+        "doi": "10.1007/s11814-019-0365-0",
+        "status": "FAILED",
+        "si_count": 0,
+        "discovered": 0,
+        "errors": [
+          {
+            "status": "PAGE_FAILED",
+            "error": "AcquisitionUnsafeUrlError",
+            "page": "https://doi.org/10.1007/s11814-019-0365-0"
+          },
+          {
+            "status": "BROWSER_PAGE_UNAVAILABLE",
+            "error": "browser_parent_page_not_available"
+          }
+        ]
+      },
+      {
+        "doi": "10.3390/nano13050931",
+        "status": "NOT_FOUND",
+        "si_count": 0,
+        "discovered": 0,
+        "errors": []
+      },
+      {
+        "doi": "10.1016/j.elecom.2022.107204",
+        "status": "INTERACTION_REQUIRED",
+        "si_count": 0,
+        "discovered": 0,
+        "errors": [
+          {
+            "status": "PAGE_FAILED",
+            "error": "AcquisitionUnsafeUrlError",
+            "page": "https://doi.org/10.1016/j.elecom.2022.107204"
+          },
+          {
+            "status": "INTERACTION_REQUIRED",
+            "error": "attachment_interaction_required"
+          }
+        ]
+      },
+      {
+        "doi": "10.1098/rspb.2022.1062",
+        "status": "PARTIAL",
+        "si_count": 1,
+        "discovered": 1,
+        "errors": [
+          {
+            "status": "PARTIAL",
+            "error": "figshare_file_exceeds_byte_limit"
+          }
+        ]
+      },
+      {
+        "doi": "10.1098/rsos.220178",
+        "status": "COMPLETED",
+        "si_count": 1,
+        "discovered": 1,
+        "errors": []
+      },
+      {
+        "doi": "10.1098/rsbl.2023.0328",
+        "status": "COMPLETED",
+        "si_count": 1,
+        "discovered": 1,
+        "errors": []
+      },
+      {
+        "doi": "10.1098/rspa.2024.0224",
+        "status": "COMPLETED",
+        "si_count": 2,
+        "discovered": 2,
+        "errors": []
+      }
+    ]
+  },
+  "live_reuse": {
+    "papers": 11,
+    "files": 14,
+    "reused": 14,
+    "newly_saved": 0,
+    "original_hashes_unchanged": true,
+    "papers_with_si": 11,
+    "browser": "msedge",
+    "profile": "si-bulk-edge-reuse-20261129"
+  },
+  "reuse_initial_failure": {
+    "codes": [
+      "browser_cdp_attach_timeout"
+    ],
+    "all_originals_preserved": true,
+    "details": "batch-final/reuse-result.json"
+  },
+  "tests": {
+    "pytest-full.txt": "4289 passed, 154 skipped in 440.40s (0:07:20)",
+    "installed-pytest.txt": "161 passed in 9.24s",
+    "edge-browser-final-pytest.txt": "1 failed, 17 passed in 87.59s (0:01:27)",
+    "edge-browser-acceptance-pytest.txt": "18 passed in 78.93s (0:01:18)",
+    "edge-native-save-final-pytest.txt": "2 passed in 12.30s"
+  },
+  "wheel": {
+    "file": "F:\\AI4S\\outputs\\AN_SI_BULK_REAL_20261129\\dist\\aletheia_nexus-0.8.2-py3-none-any.whl",
+    "bytes": 932436,
+    "sha256": "3c78676be9437842fd4418aa2043fd57dd6fa46d37d24a5a2e68d7ff451879a9",
+    "python_modules_matching_source": 232,
+    "released": false
+  },
+  "delivery_zip": "F:\\AI4S\\outputs\\AN_SI_BULK_REAL_20261129\\AN_Edge_真实批量SI_11篇14文件.zip",
+  "evidence_root": "F:\\AI4S\\outputs\\AN_SI_BULK_REAL_20261129",
+  "limits": [
+    "Regression batch, not an SI-existence/recall gold standard",
+    "7 papers still require manual interaction; 1 navigation failure and 1 unsupported-link NOT_FOUND",
+    "1 Royal Society case delivered PDF but omitted an over-cap ZIP; remains PARTIAL",
+    "13 official MD5 checks; Wiley explicit article-page SI has SHA-256 and DOI-bound source but no asserted official MD5",
+    "Initial native-save Edge assertion and audit-script failures preserved",
+    "Repository-wide format check has an existing unchanged ui.py issue; changed Python files checked separately"
+  ]
+}

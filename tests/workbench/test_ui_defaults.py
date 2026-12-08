@@ -48,8 +48,10 @@ def test_new_ui_uses_public_first_visible_institution_fallback_without_api_conse
 
 
 def test_new_workflow_parses_natively_without_enabling_ocr_or_paid_titles():
+    from aletheia_nexus.workbench.acquisition_workflow import (
+        acquisition_workflow_preferences,
+    )
     from aletheia_nexus.workbench.research import WorkbenchResearch
-    from aletheia_nexus.workbench.ui_acquisition import acquisition_workflow_preferences
 
     workflow = acquisition_workflow_preferences(defaults.ui_workflow_defaults())
     assert workflow["auto_parse"] is True

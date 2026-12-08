@@ -1,0 +1,575 @@
+{
+  "schema": "aletheia-nexus/fixed-window-si-review/v1",
+  "date": "2026-11-30",
+  "profile": "human-handoff",
+  "new_browser_windows_launched": 0,
+  "papers": 13,
+  "files": 17,
+  "total_bytes": 19272732,
+  "formats": {
+    ".docx": 4,
+    ".png": 1,
+    ".pdf": 8,
+    ".mp4": 2,
+    ".csv": 1,
+    ".zip": 1
+  },
+  "verified_files": [
+    {
+      "id": "si_d2d81ff2f48a97f2979e991b",
+      "doi": "10.1080/21505594.2024.2440554",
+      "title": "Human macrophage response to the emerging enteric pathogen Aeromonas veronii : Inflammation, apoptosis, and downregulation of histones",
+      "role": "SUPPLEMENT",
+      "path": "F:\\AI4S\\outputs\\AN_SI_FIXED_WINDOW_20261130\\auth-resume\\library\\SI\\independent\\140fa4b7b2739593\\Human macrophage response to the emerging enteric patho__SUPPLEMENT-979e991b.docx",
+      "filename": "Human macrophage response to the emerging enteric patho__SUPPLEMENT-979e991b.docx",
+      "sha256": "793e3053f85771aa345456f2ba30cf7343fa56b5fb25a84ddebc28927776604b",
+      "source_record": "F:\\AI4S\\outputs\\AN_SI_FIXED_WINDOW_20261130\\auth-resume\\library\\SI\\independent\\140fa4b7b2739593\\si_d2d81ff2f48a97f2979e991b.standalone.json",
+      "source_record_sha256": "71882b0cee7b58f45cfb2b3a781cc7282d7609529ed21b187b186bd365bc1a93",
+      "association_status": "DOI_ONLY",
+      "parseable": false,
+      "size_bytes": 17332,
+      "bound_paper_ids": [],
+      "validation": {
+        "type": "docx",
+        "parseable": false,
+        "archive_extracted": false
+      }
+    },
+    {
+      "id": "si_fb1a0e7c3fb9fc9e9016a78c",
+      "doi": "10.1080/21505594.2024.2440554",
+      "title": "Human macrophage response to the emerging enteric pathogen Aeromonas veronii : Inflammation, apoptosis, and downregulation of histones",
+      "role": "SUPPLEMENT",
+      "path": "F:\\AI4S\\outputs\\AN_SI_FIXED_WINDOW_20261130\\auth-resume\\library\\SI\\independent\\140fa4b7b2739593\\Human macrophage response to the emerging enteric patho__SUPPLEMENT-9016a78c.png",
+      "filename": "Human macrophage response to the emerging enteric patho__SUPPLEMENT-9016a78c.png",
+      "sha256": "7039a500e947e440965453980d7ce6c5daf5ac9ab595b23c165c0c34f4fa3e3a",
+      "source_record": "F:\\AI4S\\outputs\\AN_SI_FIXED_WINDOW_20261130\\auth-resume\\library\\SI\\independent\\140fa4b7b2739593\\si_fb1a0e7c3fb9fc9e9016a78c.standalone.json",
+      "source_record_sha256": "df47e452de117637ab5cb529e8ac0d2c1b27b6214e4f930983194cbac5771b0c",
+      "association_status": "DOI_ONLY",
+      "parseable": false,
+      "size_bytes": 2807393,
+      "bound_paper_ids": [],
+      "validation": {
+        "type": "png",
+        "parseable": false,
+        "opened": false
+      }
+    },
+    {
+      "id": "si_8ce6bc7428d74422742a62d1",
+      "doi": "10.1021/acsomega.4c08274",
+      "title": "ITZO-Based Self-Aligned\nTop Gate Thin-Film Transistor\nwith Minimum Parasitic Capacitance for Long-Retention 2T0C DRAM",
+      "role": "SUPPLEMENT",
+      "path": "F:\\AI4S\\outputs\\AN_SI_FIXED_WINDOW_20261130\\auth-resume\\library\\SI\\independent\\1b9df84eff7aba08\\ITZO-Based Self-Aligned_Top Gate Thin-Film Transistor_w__SUPPLEMENT-742a62d1.pdf",
+      "filename": "ITZO-Based Self-Aligned_Top Gate Thin-Film Transistor_w__SUPPLEMENT-742a62d1.pdf",
+      "sha256": "1f7e4f306bbb2c233bda6ecfd144483694b74508323f1b56889188d3e2809004",
+      "source_record": "F:\\AI4S\\outputs\\AN_SI_FIXED_WINDOW_20261130\\auth-resume\\library\\SI\\independent\\1b9df84eff7aba08\\si_8ce6bc7428d74422742a62d1.standalone.json",
+      "source_record_sha256": "e95c2051b6710385ed28ff0bd7d26a70f90697d16ce1a525ad401f0256bf5129",
+      "association_status": "DOI_ONLY",
+      "parseable": false,
+      "size_bytes": 113880,
+      "bound_paper_ids": [],
+      "validation": {
+        "type": "pdf",
+        "page_count": 2,
+        "parseable": true
+      }
+    },
+    {
+      "id": "si_92a925b0ca3c27fdd1c8dfe5",
+      "doi": "10.1098/rsos.220178",
+      "title": "No evidence of repeated song divergence across multiple urban and non-urban populations of dark-eyed juncos ( Junco hyemalis ) in Southern California",
+      "role": "SUPPLEMENT",
+      "path": "F:\\AI4S\\outputs\\AN_SI_FIXED_WINDOW_20261130\\auth-resume\\library\\SI\\independent\\40c82d922c4ed1a7\\No evidence of repeated song divergence across multiple__SUPPLEMENT-d1c8dfe5.docx",
+      "filename": "No evidence of repeated song divergence across multiple__SUPPLEMENT-d1c8dfe5.docx",
+      "sha256": "c926ea65583c06861107fed184db20a6e1d93a3ab42de990cfd8fcd402e27280",
+      "source_record": "F:\\AI4S\\outputs\\AN_SI_FIXED_WINDOW_20261130\\auth-resume\\library\\SI\\independent\\40c82d922c4ed1a7\\si_92a925b0ca3c27fdd1c8dfe5.standalone.json",
+      "source_record_sha256": "adb23dbcff1fb867acbc53a36313ad20e5211a85a6faa5c794d952cf2440d694",
+      "association_status": "DOI_ONLY",
+      "parseable": false,
+      "size_bytes": 38009,
+      "bound_paper_ids": [],
+      "validation": {
+        "type": "docx",
+        "parseable": false,
+        "archive_extracted": false
+      }
+    },
+    {
+      "id": "si_b6559ac42afcb59690c80729",
+      "doi": "10.1021/acs.jpclett.6c01699",
+      "title": "Mechanisms of\nWhite-Light Emission and Pressure-Modulated\nDual Emission in Weak Donor–Acceptor Systems: A Theoretical\nPerspective",
+      "role": "SUPPLEMENT",
+      "path": "F:\\AI4S\\outputs\\AN_SI_FIXED_WINDOW_20261130\\auth-resume\\library\\SI\\independent\\46e2d964c47f1a3f\\Mechanisms of_White-Light Emission and Pressure-Modulat__SUPPLEMENT-90c80729.pdf",
+      "filename": "Mechanisms of_White-Light Emission and Pressure-Modulat__SUPPLEMENT-90c80729.pdf",
+      "sha256": "669a1ad6de1f9ab44089507ab5fedaaab75803cfe27519f19d728a883dcbb655",
+      "source_record": "F:\\AI4S\\outputs\\AN_SI_FIXED_WINDOW_20261130\\auth-resume\\library\\SI\\independent\\46e2d964c47f1a3f\\si_b6559ac42afcb59690c80729.standalone.json",
+      "source_record_sha256": "e48a48d9c1d927e2cc230dd326d78ffa3a9aa57137cc759ed8392d1cfebd7ca0",
+      "association_status": "DOI_ONLY",
+      "parseable": false,
+      "size_bytes": 3567613,
+      "bound_paper_ids": [],
+      "validation": {
+        "type": "pdf",
+        "page_count": 17,
+        "parseable": true
+      }
+    },
+    {
+      "id": "si_8dc2c6c3d55afbfdf7e49583",
+      "doi": "10.1021/acsami.6c06732",
+      "title": "Adsorption-Induced\nFerroelectric Symmetry Breaking\nin Two-Dimensional CuInP 2 S 6",
+      "role": "SUPPLEMENT",
+      "path": "F:\\AI4S\\outputs\\AN_SI_FIXED_WINDOW_20261130\\auth-resume\\library\\SI\\independent\\5dba8cf6e2c8e24c\\Adsorption-Induced_Ferroelectric Symmetry Breaking_in T__SUPPLEMENT-f7e49583.pdf",
+      "filename": "Adsorption-Induced_Ferroelectric Symmetry Breaking_in T__SUPPLEMENT-f7e49583.pdf",
+      "sha256": "a31291db3776c06716682990debe20045e7e39509b1324794e88c872a6f14165",
+      "source_record": "F:\\AI4S\\outputs\\AN_SI_FIXED_WINDOW_20261130\\auth-resume\\library\\SI\\independent\\5dba8cf6e2c8e24c\\si_8dc2c6c3d55afbfdf7e49583.standalone.json",
+      "source_record_sha256": "f589fb3fe0f82ed69fbcb98d916f8e3d1b989f49bd2064f4043df20a5a650738",
+      "association_status": "DOI_ONLY",
+      "parseable": false,
+      "size_bytes": 2329969,
+      "bound_paper_ids": [],
+      "validation": {
+        "type": "pdf",
+        "page_count": 16,
+        "parseable": true
+      }
+    },
+    {
+      "id": "si_e2a97dac93c6b712c991ce6a",
+      "doi": "10.1063/5.0326264",
+      "title": "Polarization-sensitive metasurfaces for tunable structural colors with HSB control",
+      "role": "SUPPLEMENT",
+      "path": "F:\\AI4S\\outputs\\AN_SI_FIXED_WINDOW_20261130\\auth-resume\\library\\SI\\independent\\620d8f9ee8e283ae\\Polarization-sensitive metasurfaces for tunable structu__SUPPLEMENT-c991ce6a.docx",
+      "filename": "Polarization-sensitive metasurfaces for tunable structu__SUPPLEMENT-c991ce6a.docx",
+      "sha256": "f33f836701ba7adb7fa49f8c1870dfe200dd7f4c8d0d6064bf851a550c6c8a21",
+      "source_record": "F:\\AI4S\\outputs\\AN_SI_FIXED_WINDOW_20261130\\auth-resume\\library\\SI\\independent\\620d8f9ee8e283ae\\si_e2a97dac93c6b712c991ce6a.standalone.json",
+      "source_record_sha256": "26f38a4df7ec4cb2a14af42b91bdee785e851a135e81371f8c98b9ddb4569ffe",
+      "association_status": "DOI_ONLY",
+      "parseable": false,
+      "size_bytes": 3012524,
+      "bound_paper_ids": [],
+      "validation": {
+        "type": "docx",
+        "parseable": false,
+        "archive_extracted": false
+      }
+    },
+    {
+      "id": "si_4954f6f7ca98eb80bcdc43e2",
+      "doi": "10.1016/j.elecom.2022.107204",
+      "title": "Facilitated series electrochemical hydrogenation of oxalic acid to glycolic acid using TiO2 nanotubes",
+      "role": "SUPPLEMENT",
+      "path": "F:\\AI4S\\outputs\\AN_SI_FIXED_WINDOW_20261130\\auth-resume\\library\\SI\\independent\\a5b172e28f127b52\\Facilitated series electrochemical hydrogenation of oxa__SUPPLEMENT-bcdc43e2.docx",
+      "filename": "Facilitated series electrochemical hydrogenation of oxa__SUPPLEMENT-bcdc43e2.docx",
+      "sha256": "ff3761d81d6215bbfee45f9f1582894d016575f64c639e7b41cf0ce1e96e45de",
+      "source_record": "F:\\AI4S\\outputs\\AN_SI_FIXED_WINDOW_20261130\\auth-resume\\library\\SI\\independent\\a5b172e28f127b52\\si_4954f6f7ca98eb80bcdc43e2.standalone.json",
+      "source_record_sha256": "35f5eff60b79ebb9d9a8be0a336cf20424097487e37e442ef22082341fda9a68",
+      "association_status": "DOI_ONLY",
+      "parseable": false,
+      "size_bytes": 1562255,
+      "bound_paper_ids": [],
+      "validation": {
+        "type": "docx",
+        "parseable": false,
+        "archive_extracted": false
+      }
+    },
+    {
+      "id": "si_077d515a474ac7c47314c263",
+      "doi": "10.1098/rspa.2024.0224",
+      "title": "Spectral approaches to stress relaxation in epithelial monolayers",
+      "role": "SUPPLEMENT",
+      "path": "F:\\AI4S\\outputs\\AN_SI_FIXED_WINDOW_20261130\\auth-resume\\library\\SI\\independent\\af434b308405c7ce\\Spectral approaches to stress relaxation in epithelial __SUPPLEMENT-7314c263.pdf",
+      "filename": "Spectral approaches to stress relaxation in epithelial __SUPPLEMENT-7314c263.pdf",
+      "sha256": "ed22b030c29aefa7e9716e26312294220d493207551f1f91187a95d2c1c1b265",
+      "source_record": "F:\\AI4S\\outputs\\AN_SI_FIXED_WINDOW_20261130\\auth-resume\\library\\SI\\independent\\af434b308405c7ce\\si_077d515a474ac7c47314c263.standalone.json",
+      "source_record_sha256": "ba67509df4e49e91b4e48362a4f4068bfe42898d52b6b098193169bbdf6bae88",
+      "association_status": "DOI_ONLY",
+      "parseable": false,
+      "size_bytes": 334595,
+      "bound_paper_ids": [],
+      "validation": {
+        "type": "pdf",
+        "page_count": 7,
+        "parseable": true
+      }
+    },
+    {
+      "id": "si_48a8517a95c47f6b127cab4f",
+      "doi": "10.1098/rspa.2024.0224",
+      "title": "Spectral approaches to stress relaxation in epithelial monolayers",
+      "role": "SUPPLEMENT",
+      "path": "F:\\AI4S\\outputs\\AN_SI_FIXED_WINDOW_20261130\\auth-resume\\library\\SI\\independent\\af434b308405c7ce\\Spectral approaches to stress relaxation in epithelial __SUPPLEMENT-127cab4f.mp4",
+      "filename": "Spectral approaches to stress relaxation in epithelial __SUPPLEMENT-127cab4f.mp4",
+      "sha256": "2e3a4e1709dd1045b7446a9f825bc4fdfa739490e16646a31407419702615678",
+      "source_record": "F:\\AI4S\\outputs\\AN_SI_FIXED_WINDOW_20261130\\auth-resume\\library\\SI\\independent\\af434b308405c7ce\\si_48a8517a95c47f6b127cab4f.standalone.json",
+      "source_record_sha256": "0955832732f27f40a9f238c07b81bb8bb5f9e9c0eed1135d8fa546f48193b942",
+      "association_status": "DOI_ONLY",
+      "parseable": false,
+      "size_bytes": 705605,
+      "bound_paper_ids": [],
+      "validation": {
+        "type": "mp4",
+        "parseable": false,
+        "opened": false
+      }
+    },
+    {
+      "id": "si_c0926ab4a2cc5ef0da9fa6df",
+      "doi": "10.1098/rspa.2024.0224",
+      "title": "Spectral approaches to stress relaxation in epithelial monolayers",
+      "role": "SUPPLEMENT",
+      "path": "F:\\AI4S\\outputs\\AN_SI_FIXED_WINDOW_20261130\\auth-resume\\library\\SI\\independent\\af434b308405c7ce\\Spectral approaches to stress relaxation in epithelial __SUPPLEMENT-da9fa6df.mp4",
+      "filename": "Spectral approaches to stress relaxation in epithelial __SUPPLEMENT-da9fa6df.mp4",
+      "sha256": "cdb01ec98199cf2e5d090cc0e8288300f59be3d5df7b8a49d8e18b87b757b0aa",
+      "source_record": "F:\\AI4S\\outputs\\AN_SI_FIXED_WINDOW_20261130\\auth-resume\\library\\SI\\independent\\af434b308405c7ce\\si_c0926ab4a2cc5ef0da9fa6df.standalone.json",
+      "source_record_sha256": "e59b29011ede2faeac0ba8fabe9fdd77cb4596ef95d64519d6190384128b9fa4",
+      "association_status": "DOI_ONLY",
+      "parseable": false,
+      "size_bytes": 777501,
+      "bound_paper_ids": [],
+      "validation": {
+        "type": "mp4",
+        "parseable": false,
+        "opened": false
+      }
+    },
+    {
+      "id": "si_4111254b50119669ff10e0a7",
+      "doi": "10.1098/rspb.2022.1062",
+      "title": "What is a mammalian omnivore? Insights into terrestrial mammalian diet diversity, body mass and evolution",
+      "role": "SUPPLEMENT",
+      "path": "F:\\AI4S\\outputs\\AN_SI_FIXED_WINDOW_20261130\\auth-resume\\library\\SI\\independent\\bfc5f55664a76325\\What is a mammalian omnivore_ Insights into terrestrial__SUPPLEMENT-ff10e0a7.pdf",
+      "filename": "What is a mammalian omnivore_ Insights into terrestrial__SUPPLEMENT-ff10e0a7.pdf",
+      "sha256": "2579c9fe4c894efc010a927f63c2a370ee7e3dbc420505f2fbafebb43b168c52",
+      "source_record": "F:\\AI4S\\outputs\\AN_SI_FIXED_WINDOW_20261130\\auth-resume\\library\\SI\\independent\\bfc5f55664a76325\\si_4111254b50119669ff10e0a7.standalone.json",
+      "source_record_sha256": "3b099d7a80c61489b4b0cc1e86a274b80d1beb203282dfec7a5ba5f3d966f6dc",
+      "association_status": "DOI_ONLY",
+      "parseable": false,
+      "size_bytes": 1051964,
+      "bound_paper_ids": [],
+      "validation": {
+        "type": "pdf",
+        "page_count": 11,
+        "parseable": true
+      }
+    },
+    {
+      "id": "si_714089258d999e24bd3b6dfa",
+      "doi": "10.1098/rsbl.2023.0328",
+      "title": "Small increases in ambient temperature reduce offspring body mass in an equatorial mammal",
+      "role": "SUPPLEMENT",
+      "path": "F:\\AI4S\\outputs\\AN_SI_FIXED_WINDOW_20261130\\auth-resume\\library\\SI\\independent\\cb7eaccb8f42530c\\Small increases in ambient temperature reduce offspring__SUPPLEMENT-bd3b6dfa.csv",
+      "filename": "Small increases in ambient temperature reduce offspring__SUPPLEMENT-bd3b6dfa.csv",
+      "sha256": "725670f3ae30c52fb82aa851d1dd155120776c45bbb3e86c8cb83dda2ea845b0",
+      "source_record": "F:\\AI4S\\outputs\\AN_SI_FIXED_WINDOW_20261130\\auth-resume\\library\\SI\\independent\\cb7eaccb8f42530c\\si_714089258d999e24bd3b6dfa.standalone.json",
+      "source_record_sha256": "1ee3579146b6fd6c76c144ae091434f0e7b62b7b3d79b0c42924182d4bf12524",
+      "association_status": "DOI_ONLY",
+      "parseable": false,
+      "size_bytes": 12022,
+      "bound_paper_ids": [],
+      "validation": {
+        "type": "csv",
+        "parseable": false,
+        "opened": false
+      }
+    },
+    {
+      "id": "si_9b5ef446ffa253a3430ac6f0",
+      "doi": "10.1063/5.0334034",
+      "title": "A tunable coincidence counter based on superconducting nanowire cryotrons",
+      "role": "SUPPLEMENT",
+      "path": "F:\\AI4S\\outputs\\AN_SI_FIXED_WINDOW_20261130\\auth-resume\\library\\SI\\independent\\d46f2983a37d1658\\A tunable coincidence counter based on superconducting __SUPPLEMENT-430ac6f0.pdf",
+      "filename": "A tunable coincidence counter based on superconducting __SUPPLEMENT-430ac6f0.pdf",
+      "sha256": "8619b488035ba74238c183eedc0c98e732ed1c1b19e4d4e9a90e2b1bf826c4a8",
+      "source_record": "F:\\AI4S\\outputs\\AN_SI_FIXED_WINDOW_20261130\\auth-resume\\library\\SI\\independent\\d46f2983a37d1658\\si_9b5ef446ffa253a3430ac6f0.standalone.json",
+      "source_record_sha256": "0739edc6e6018d16b9e5c8af0dd433af85a88b0e5255d2b62d72695f94ed1d5a",
+      "association_status": "DOI_ONLY",
+      "parseable": false,
+      "size_bytes": 495673,
+      "bound_paper_ids": [],
+      "validation": {
+        "type": "pdf",
+        "page_count": 8,
+        "parseable": true
+      }
+    },
+    {
+      "id": "si_b1bf1ecea1d3d8d9596888f0",
+      "doi": "10.1063/5.0334034",
+      "title": "A tunable coincidence counter based on superconducting nanowire cryotrons",
+      "role": "SUPPLEMENT",
+      "path": "F:\\AI4S\\outputs\\AN_SI_FIXED_WINDOW_20261130\\auth-resume\\library\\SI\\independent\\d46f2983a37d1658\\A tunable coincidence counter based on superconducting __SUPPLEMENT-596888f0.zip",
+      "filename": "A tunable coincidence counter based on superconducting __SUPPLEMENT-596888f0.zip",
+      "sha256": "54b914469367a96b109496a06593e71710008a739625446b35f32b733813dbd2",
+      "source_record": "F:\\AI4S\\outputs\\AN_SI_FIXED_WINDOW_20261130\\auth-resume\\library\\SI\\independent\\d46f2983a37d1658\\si_b1bf1ecea1d3d8d9596888f0.standalone.json",
+      "source_record_sha256": "1f8e5c58cbf05c701c99bf4cdb53abb14f0c057d5401aba97c763f790c35bb8f",
+      "association_status": "DOI_ONLY",
+      "parseable": false,
+      "size_bytes": 103861,
+      "bound_paper_ids": [],
+      "validation": {
+        "type": "zip",
+        "parseable": false,
+        "archive_extracted": false
+      }
+    },
+    {
+      "id": "si_4a7f01540eced1707500438e",
+      "doi": "10.1039/d4cc01176g",
+      "title": "Evaluating the native oxide of titanium as an electrocatalyst for oxalic acid reduction",
+      "role": "SUPPLEMENT",
+      "path": "F:\\AI4S\\outputs\\AN_SI_FIXED_WINDOW_20261130\\auth-resume\\library\\SI\\independent\\d6e58950a8aef0de\\Evaluating the native oxide of titanium as an electroca__SUPPLEMENT-7500438e.pdf",
+      "filename": "Evaluating the native oxide of titanium as an electroca__SUPPLEMENT-7500438e.pdf",
+      "sha256": "d8c066cb186f9eec8eb2eea9a16a0dc79f39a17537f6ad300953502930c509fe",
+      "source_record": "F:\\AI4S\\outputs\\AN_SI_FIXED_WINDOW_20261130\\auth-resume\\library\\SI\\independent\\d6e58950a8aef0de\\si_4a7f01540eced1707500438e.standalone.json",
+      "source_record_sha256": "14a729d148a5cb4e3f5c95c8b976ee111d650cfa151567614a4409cb482efa12",
+      "association_status": "DOI_ONLY",
+      "parseable": false,
+      "size_bytes": 1106403,
+      "bound_paper_ids": [],
+      "validation": {
+        "type": "pdf",
+        "page_count": 17,
+        "parseable": true
+      }
+    },
+    {
+      "id": "si_fcc6ab98c6bd261df6474eeb",
+      "doi": "10.1002/cctc.202201687",
+      "title": "Selective Electroreduction of Oxalic Acid to Glycolic Acid by Mesoporous TiO 2 Spheres",
+      "role": "SUPPLEMENT",
+      "path": "F:\\AI4S\\outputs\\AN_SI_FIXED_WINDOW_20261130\\auth-resume\\library\\SI\\independent\\f8563c5331fcb0c4\\Selective Electroreduction of Oxalic Acid to Glycolic A__SUPPLEMENT-f6474eeb.pdf",
+      "filename": "Selective Electroreduction of Oxalic Acid to Glycolic A__SUPPLEMENT-f6474eeb.pdf",
+      "sha256": "de6b3406f3b57b4b9868d28c127748d3ddf497366fd1aafc8fa90d59236e5b74",
+      "source_record": "F:\\AI4S\\outputs\\AN_SI_FIXED_WINDOW_20261130\\auth-resume\\library\\SI\\independent\\f8563c5331fcb0c4\\si_fcc6ab98c6bd261df6474eeb.standalone.json",
+      "source_record_sha256": "6447c38aa84e2d14eba0da361927dd0c468b75d30b70d932358b80c6d6eb97ed",
+      "association_status": "DOI_ONLY",
+      "parseable": false,
+      "size_bytes": 1236133,
+      "bound_paper_ids": [],
+      "validation": {
+        "type": "pdf",
+        "page_count": 12,
+        "parseable": true
+      }
+    }
+  ],
+  "old_15_files_and_receipts_unchanged": true,
+  "new_files": [
+    {
+      "id": "si_4954f6f7ca98eb80bcdc43e2",
+      "doi": "10.1016/j.elecom.2022.107204",
+      "title": "Facilitated series electrochemical hydrogenation of oxalic acid to glycolic acid using TiO2 nanotubes",
+      "role": "SUPPLEMENT",
+      "path": "F:\\AI4S\\outputs\\AN_SI_FIXED_WINDOW_20261130\\auth-resume\\library\\SI\\independent\\a5b172e28f127b52\\Facilitated series electrochemical hydrogenation of oxa__SUPPLEMENT-bcdc43e2.docx",
+      "filename": "Facilitated series electrochemical hydrogenation of oxa__SUPPLEMENT-bcdc43e2.docx",
+      "sha256": "ff3761d81d6215bbfee45f9f1582894d016575f64c639e7b41cf0ce1e96e45de",
+      "source_record": "F:\\AI4S\\outputs\\AN_SI_FIXED_WINDOW_20261130\\auth-resume\\library\\SI\\independent\\a5b172e28f127b52\\si_4954f6f7ca98eb80bcdc43e2.standalone.json",
+      "source_record_sha256": "35f5eff60b79ebb9d9a8be0a336cf20424097487e37e442ef22082341fda9a68",
+      "association_status": "DOI_ONLY",
+      "parseable": false,
+      "size_bytes": 1562255,
+      "bound_paper_ids": [],
+      "validation": {
+        "type": "docx",
+        "parseable": false,
+        "archive_extracted": false
+      }
+    },
+    {
+      "id": "si_4a7f01540eced1707500438e",
+      "doi": "10.1039/d4cc01176g",
+      "title": "Evaluating the native oxide of titanium as an electrocatalyst for oxalic acid reduction",
+      "role": "SUPPLEMENT",
+      "path": "F:\\AI4S\\outputs\\AN_SI_FIXED_WINDOW_20261130\\auth-resume\\library\\SI\\independent\\d6e58950a8aef0de\\Evaluating the native oxide of titanium as an electroca__SUPPLEMENT-7500438e.pdf",
+      "filename": "Evaluating the native oxide of titanium as an electroca__SUPPLEMENT-7500438e.pdf",
+      "sha256": "d8c066cb186f9eec8eb2eea9a16a0dc79f39a17537f6ad300953502930c509fe",
+      "source_record": "F:\\AI4S\\outputs\\AN_SI_FIXED_WINDOW_20261130\\auth-resume\\library\\SI\\independent\\d6e58950a8aef0de\\si_4a7f01540eced1707500438e.standalone.json",
+      "source_record_sha256": "14a729d148a5cb4e3f5c95c8b976ee111d650cfa151567614a4409cb482efa12",
+      "association_status": "DOI_ONLY",
+      "parseable": false,
+      "size_bytes": 1106403,
+      "bound_paper_ids": [],
+      "validation": {
+        "type": "pdf",
+        "page_count": 17,
+        "parseable": true
+      }
+    }
+  ],
+  "latest_per_doi": [
+    {
+      "doi": "10.1021/acs.biomac.6c00423",
+      "status": "NOT_FOUND",
+      "si_count": 0,
+      "errors": []
+    },
+    {
+      "doi": "10.1021/acsami.6c06732",
+      "status": "COMPLETED",
+      "si_count": 1,
+      "errors": []
+    },
+    {
+      "doi": "10.1021/acs.jpclett.6c01699",
+      "status": "COMPLETED",
+      "si_count": 1,
+      "errors": []
+    },
+    {
+      "doi": "10.1080/03461238.2026.2694073",
+      "status": "NOT_FOUND",
+      "si_count": 0,
+      "errors": []
+    },
+    {
+      "doi": "10.1080/13611267.2026.2690259",
+      "status": "NOT_FOUND",
+      "si_count": 0,
+      "errors": []
+    },
+    {
+      "doi": "10.1080/08964289.2026.2658525",
+      "status": "NOT_FOUND",
+      "si_count": 0,
+      "errors": []
+    },
+    {
+      "doi": "10.1063/5.0336439",
+      "status": "FAILED",
+      "si_count": 0,
+      "errors": [
+        {
+          "status": "PAGE_FAILED",
+          "error": "AcquisitionUnsafeUrlError",
+          "page": "https://doi.org/10.1063/5.0336439"
+        },
+        {
+          "status": "BROWSER_PAGE_UNAVAILABLE",
+          "error": "browser_parent_page_not_available"
+        }
+      ]
+    },
+    {
+      "doi": "10.1063/5.0326264",
+      "status": "COMPLETED",
+      "si_count": 1,
+      "errors": []
+    },
+    {
+      "doi": "10.1063/5.0334034",
+      "status": "COMPLETED",
+      "si_count": 2,
+      "errors": []
+    },
+    {
+      "doi": "10.1021/acsomega.4c08274",
+      "status": "COMPLETED",
+      "si_count": 1,
+      "errors": []
+    },
+    {
+      "doi": "10.1080/21505594.2024.2440554",
+      "status": "COMPLETED",
+      "si_count": 2,
+      "errors": []
+    },
+    {
+      "doi": "10.1002/cctc.202201687",
+      "status": "COMPLETED",
+      "si_count": 1,
+      "errors": []
+    },
+    {
+      "doi": "10.1039/d4cc01176g",
+      "status": "COMPLETED",
+      "si_count": 1,
+      "errors": []
+    },
+    {
+      "doi": "10.1007/s11814-019-0365-0",
+      "status": "FAILED",
+      "si_count": 0,
+      "errors": [
+        {
+          "status": "PAGE_FAILED",
+          "error": "AcquisitionUnsafeUrlError",
+          "page": "https://doi.org/10.1007/s11814-019-0365-0"
+        },
+        {
+          "status": "BROWSER_PAGE_UNAVAILABLE",
+          "error": "browser_parent_page_not_available"
+        }
+      ]
+    },
+    {
+      "doi": "10.3390/nano13050931",
+      "status": "NOT_FOUND",
+      "si_count": 0,
+      "errors": []
+    },
+    {
+      "doi": "10.1016/j.elecom.2022.107204",
+      "status": "COMPLETED",
+      "si_count": 1,
+      "errors": []
+    },
+    {
+      "doi": "10.1098/rspb.2022.1062",
+      "status": "PARTIAL",
+      "si_count": 1,
+      "errors": []
+    },
+    {
+      "doi": "10.1098/rsos.220178",
+      "status": "COMPLETED",
+      "si_count": 1,
+      "errors": []
+    },
+    {
+      "doi": "10.1098/rsbl.2023.0328",
+      "status": "COMPLETED",
+      "si_count": 1,
+      "errors": []
+    },
+    {
+      "doi": "10.1098/rspa.2024.0224",
+      "status": "COMPLETED",
+      "si_count": 2,
+      "errors": []
+    }
+  ],
+  "default_size_policy": {
+    "limit_bytes": 104857600,
+    "status": "SKIPPED_TOO_LARGE",
+    "explicit_override": "UI per-file MiB cap or CLI --max-bytes",
+    "real_skipped": [
+      {
+        "status": "SKIPPED_TOO_LARGE",
+        "role": "SUPPLEMENT",
+        "label": "rspb20221062_si_002.zip",
+        "size_bytes": 193367083,
+        "limit_bytes": 104857600,
+        "source_url": "https://ndownloader.figshare.com/files/38988886",
+        "source_page": "https://rs.figshare.com/articles/dataset/What_is_a_mammalian_omnivore_Supplemental_files_zip_from_What_is_a_mammalian_omnivore_Insights_into_terrestrial_mammalian_diet_diversity_body_mass_and_evolution/21975235",
+        "error": "attachment_exceeds_byte_limit",
+        "downloaded": false
+      }
+    ]
+  },
+  "tests": {
+    "pytest-full-current.txt": "4311 passed, 156 skipped in 377.37s (0:06:17)",
+    "targeted-pytest.txt": "190 passed in 7.39s",
+    "core-wait-fixed-pytest.txt": "69 passed in 1.32s",
+    "size-policy-pytest.txt": "125 passed in 7.99s"
+  },
+  "wheel": {
+    "path": "F:\\AI4S\\outputs\\AN_SI_FIXED_WINDOW_20261130\\dist\\aletheia_nexus-0.8.2-py3-none-any.whl",
+    "sha256": "d7da0b5d911403ea14089d38e6d02bf6349255ba7b7f902ee0ba7c30b10c1e50",
+    "source_matching_modules": 233
+  },
+  "browser_limits": "A later AIP identity probe hit existing-window CDP initialization timeout; browser and authentication state preserved. Discarded legacy AN tabs are a clue, not a proven cause. No replacement browser was launched.",
+  "coverage_limits": "Supported discovered routes only; no exhaustive SI gold standard. The large ZIP is not delivered. Earlier failure and user-wait records remain separate."
+}

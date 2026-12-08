@@ -312,10 +312,16 @@ def test_default_viewer_protocol_exception_has_only_safe_error_type(
 
 
 @pytest.mark.parametrize(
-    "edge,timeout,activated", [(True, 8, True), (False, 8, False), (True, 1, False)]
+    "edge,timeout,allowed,activated",
+    [
+        (True, 8, False, False),
+        (True, 8, True, True),
+        (False, 8, True, False),
+        (True, 1, True, False),
+    ],
 )
 def test_only_scoped_edge_focuses_once_after_ready_timeout_within_original_budget(
-    tmp_path, monkeypatch, edge, timeout, activated
+    tmp_path, monkeypatch, edge, timeout, allowed, activated
 ):
     from test_owned_viewer_save import fixture, target
 
@@ -364,6 +370,7 @@ def test_only_scoped_edge_focuses_once_after_ready_timeout_within_original_budge
         owned_frame_ids=set(),
         download_wait=wait,
         diagnostics=diagnostics,
+        **({"allow_page_activation": True} if allowed else {}),
     )
     assert bool(result) == activated
     if activated:

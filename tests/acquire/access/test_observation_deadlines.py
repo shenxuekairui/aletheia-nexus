@@ -5,8 +5,68 @@ import time
 import pytest
 
 from aletheia_nexus.acquire.access import browser_route
-from aletheia_nexus.acquire.access.browser_engine.observation import _with_deadline
+from aletheia_nexus.acquire.access.browser_engine.observation import (
+    _with_deadline,
+    bounded_read,
+)
 from aletheia_nexus.acquire.access.models import ChallengeKind, ChallengeReport
+
+
+@pytest.mark.parametrize("include_shadow", [None, True, False])
+def test_bounded_read_supplies_public_api_defaults(include_shadow):
+    class Impl:
+        async def content(self, include_shadow):
+            return ("document", include_shadow)
+
+    class Page:
+        _impl_obj = Impl()
+
+        def _sync(self, operation):
+            return asyncio.run(operation)
+
+        def content(self, *, include_shadow=None):
+            raise AssertionError("the public sync API would bypass our deadline")
+
+    kwargs = {} if include_shadow is None else {"include_shadow": include_shadow}
+    assert bounded_read(Page(), "content", **kwargs) == ("document", include_shadow)
+
+
+def test_bounded_read_preserves_older_api_without_shadow_option():
+    class Impl:
+        async def content(self):
+            return "document"
+
+    class Page:
+        _impl_obj = Impl()
+
+        def _sync(self, operation):
+            return asyncio.run(operation)
+
+        def content(self):
+            raise AssertionError("the public sync API would bypass our deadline")
+
+    assert bounded_read(Page(), "content") == "document"
+
+
+def test_bounded_read_enforces_deadline_with_public_defaults():
+    class Impl:
+        async def evaluate(self, expression, arg):
+            assert expression == "stalled" and arg is None
+            await asyncio.Future()
+
+    class Page:
+        _impl_obj = Impl()
+
+        def _sync(self, operation):
+            return asyncio.run(operation)
+
+        def evaluate(self, expression, arg=None):
+            raise AssertionError("the public sync API would bypass our deadline")
+
+    started = time.monotonic()
+    with pytest.raises(TimeoutError, match="read deadline"):
+        bounded_read(Page(), "evaluate", "stalled", timeout=0.02)
+    assert time.monotonic() - started < 1
 
 
 def test_unreadable_page_never_requests_human_login(monkeypatch):

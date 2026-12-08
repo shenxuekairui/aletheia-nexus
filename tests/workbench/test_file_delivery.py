@@ -1,0 +1,100 @@
+"""Unit tests for extracted FileRegistry, split_tags, and folder safety scanners."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pytest
+
+from aletheia_nexus.workbench.file_delivery import (
+    FileRegistry,
+    create_library_subfolder,
+    import_folder_locations,
+    initial_import_folder,
+    list_import_folders,
+    resolve_import_folder,
+    resolve_library_folder,
+    scan_library_folders,
+    split_tags,
+)
+from aletheia_nexus.workbench.library import LibraryService
+
+
+def test_file_registry_capabilities_and_guards(tmp_path):
+    lib_root = tmp_path / "library"
+    ws_root = tmp_path / "workspace"
+    outside = tmp_path / "outside.txt"
+    outside.write_text("outside", encoding="utf-8")
+    lib_root.mkdir()
+    ws_root.mkdir()
+    secret = ws_root / ".env"
+    secret.write_text("KEY=123", encoding="utf-8")
+    auth = ws_root / ".authorizations" / "grant.json"
+    auth.parent.mkdir()
+    auth.write_text("{}", encoding="utf-8")
+    valid = lib_root / "paper.pdf"
+    valid.write_bytes(b"%PDF-1.4\n")
+
+    reg = FileRegistry([lib_root, ws_root])
+    with pytest.raises(ValueError, match="outside"):
+        reg.register(outside)
+    with pytest.raises(ValueError, match="Private credentials"):
+        reg.register(secret)
+    with pytest.raises(ValueError, match="Private credentials"):
+        reg.register(auth)
+
+    url = reg.register(valid)
+    token = url.rsplit("/", 1)[-1]
+    assert reg.resolve(token) == valid.resolve()
+
+    valid.write_bytes(b"%PDF-1.4\nchanged")
+    with pytest.raises(ValueError, match="bytes changed"):
+        reg.resolve(token)
+
+
+def test_split_tags_deduplicates_and_rejects_bad_types():
+    assert split_tags(None) == []
+    assert split_tags("催化, 光催化，催化") == ["催化", "光催化"]
+    assert split_tags(["a", "b, a"]) == ["a", "b"]
+    with pytest.raises(ValueError, match="标签"):
+        split_tags(123)
+
+
+def test_library_folder_safety_and_creation(tmp_path):
+    library = LibraryService(tmp_path / "library")
+    for reserved in ("SI", "json", ".hidden", "cat/SI"):
+        with pytest.raises(ValueError):
+            resolve_library_folder(library, reserved, must_exist=False)
+
+    created = create_library_subfolder(library, "", "光催化")
+    assert created["created"] is True
+    assert (library.root / "光催化").is_dir()
+
+    scanned = scan_library_folders(library)
+    assert any(item["relative"] == "光催化" for item in scanned["items"])
+
+
+def test_import_folder_listing_and_validation(tmp_path):
+    (tmp_path / "sub_a").mkdir()
+    (tmp_path / "sub_b").mkdir()
+    (tmp_path / "file.txt").write_text("x", encoding="utf-8")
+
+    with pytest.raises(ValueError):
+        resolve_import_folder("")
+    with pytest.raises(ValueError):
+        resolve_import_folder('""')
+    with pytest.raises(ValueError):
+        resolve_import_folder("relative/path")
+
+    resolved = resolve_import_folder(tmp_path)
+    assert resolved == tmp_path.resolve()
+    listed = list_import_folders(tmp_path)
+    assert [i["name"] for i in listed["items"]] == ["sub_a", "sub_b"]
+
+    locations = import_folder_locations()
+    assert any(loc["path"] == str(Path.home()) for loc in locations)
+    init = initial_import_folder(str(tmp_path / "nonexistent"))
+    assert init["warning"]
+    if os.name == "nt":
+        assert len(locations) >= 4

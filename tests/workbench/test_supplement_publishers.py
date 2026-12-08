@@ -253,12 +253,13 @@ def test_official_pmc_manifest_checksum_is_checked_before_attachment_registratio
             final_url=url,
         )
 
+    def unavailable_article(*_a, **_k):
+        raise OSError("article unavailable; manifest checksum is still required")
+
     result = supplements.acquire_supplements(
         main,
         file_fetch=fetch,
-        page_fetch=lambda *a, **k: pytest.fail(
-            "manifest already supplied a DOI-bound file"
-        ),
+        page_fetch=unavailable_article,
     )
     assert result["status"] == "FAILED"
     assert result["items"][0]["error"] == "official_attachment_checksum_mismatch"

@@ -1,0 +1,317 @@
+"""Accounting contracts, independent of publisher names and transport success."""
+
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from aletheia_nexus.workbench.supplement_inventory import (
+    candidate_id,
+    reconcile_delivery,
+    reconcile_inventory,
+    record_delivery,
+    record_source,
+)
+
+DOI = "10.1000/inventory"
+
+
+def file(name="s1.pdf", role="SUPPLEMENT", **extra):
+    return {"url": "https://journal.example/" + name, "role": role, **extra}
+
+
+def source(items, *, status="DISCOVERED", expected=None, **extra):
+    sources = []
+    result = {"items": items, "status": status, **extra}
+    if expected is not None:
+        result["manifests"] = [
+            {
+                "id": "official:v1",
+                "scope": "OFFICIAL_RECORD_VERSION",
+                "expected_count": expected,
+                "listing_complete": True,
+                "candidate_ids": [candidate_id(i) for i in items],
+            }
+        ]
+    record_source(sources, "manifest", "official_manifest", result)
+    return sources
+
+
+def test_same_link_merges_provenance_but_roles_remain_distinct():
+    si, review = file(), file(role="PEER_REVIEW")
+    sources = source([si])
+    record_source(
+        sources,
+        "article",
+        "official_article",
+        {"status": "DISCOVERED", "items": [si, review]},
+    )
+    inventory = reconcile_inventory(DOI, sources, [si, si, review])
+    assert inventory["counts"]["discovered_candidates"] == 2
+    assert inventory["entries"][0]["sources"] == ["manifest", "article"]
+    assert inventory["entries"][1]["sources"] == ["article"]
+
+
+def test_manifest_match_does_not_claim_whole_article_completeness_or_mutate_input():
+    si = file()
+    inventory = reconcile_inventory(DOI, source([si], expected=1), [si])
+    deliveries = []
+    record_delivery(deliveries, si, {"status": "SAVED", "sha256": "a" * 64})
+    result = reconcile_delivery(inventory, deliveries)
+    assert result["manifests"][0]["status"] == "MATCHED"
+    assert result["delivery"]["all_selected_candidates_delivered"]
+    assert result["article_completeness"] == "UNCONFIRMED"
+    assert inventory["manifests"][0]["status"] == "INCOMPLETE"
+
+
+@pytest.mark.parametrize(
+    "status", ["FAILED", "INTERACTION_REQUIRED", "SKIPPED_TOO_LARGE", "SKIPPED"]
+)
+def test_each_undelivered_manifest_entry_retains_its_reason(status):
+    si = file()
+    inventory = reconcile_inventory(DOI, source([si], expected=1), [si])
+    deliveries = []
+    record_delivery(
+        deliveries,
+        si,
+        {"status": status, "error": "fixture_reason", "limit_bytes": 104857600},
+    )
+    result = reconcile_delivery(inventory, deliveries)
+    assert result["manifests"][0]["status"] == "INCOMPLETE"
+    assert result["manifests"][0]["missing_candidate_ids"] == [candidate_id(si)]
+    assert result["entries"][0]["delivery"]["error"] == "fixture_reason"
+    assert result["counts"]["delivered_candidates"] == 0
+
+
+def test_file_limit_and_excluded_role_are_distinct_from_failure_and_missing_discovery():
+    items = [file(), file("s2.csv"), file("review.pdf", role="PEER_REVIEW")]
+    inventory = reconcile_inventory(DOI, source(items, expected=3), items)
+    result = reconcile_delivery(inventory, excluded_roles=("PEER_REVIEW",), max_files=1)
+    assert [i["delivery"].get("reason") for i in result["entries"]] == [
+        "NOT_ATTEMPTED",
+        "FILE_LIMIT",
+        "ROLE_EXCLUDED",
+    ]
+    assert result["counts"]["selected_candidates"] == 2
+    assert result["manifests"][0]["status"] == "INCOMPLETE"
+
+
+def test_same_content_from_two_urls_accounts_for_two_entries_and_one_file():
+    items = [file(), file("alternate.pdf")]
+    deliveries = []
+    for item in items:
+        record_delivery(deliveries, item, {"status": "REUSED", "sha256": "a" * 64})
+    result = reconcile_delivery(
+        reconcile_inventory(DOI, source(items, expected=2), items), deliveries
+    )
+    assert result["counts"]["delivered_candidates"] == 2
+    assert result["counts"]["unique_delivered_files"] == 1
+    assert result["manifests"][0]["status"] == "MATCHED"
+
+
+def test_unhandled_official_file_produces_manifest_count_mismatch():
+    si = file()
+    sources = source(
+        [si], expected=2, errors=[{"status": "PARTIAL", "error": "unsupported_file"}]
+    )
+    inventory = reconcile_inventory(DOI, sources, [si])
+    assert inventory["manifests"][0]["status"] == "MISMATCH"
+    assert inventory["discovery"]["status"] == "INCOMPLETE"
+
+
+def test_recovered_attempt_supersedes_only_the_same_source_and_keeps_history():
+    sources = []
+    record_source(sources, "article", "official_article", {"status": "PAGE_FAILED"})
+    record_source(sources, "repository", "official_repository", {"status": "FAILED"})
+    record_source(
+        sources,
+        "article",
+        "official_article",
+        {"status": "NOT_FOUND"},
+        transport="browser",
+    )
+    inventory = reconcile_inventory(DOI, sources, [])
+    assert inventory["sources"][0]["status"] == "NOT_FOUND"
+    assert len(inventory["sources"][0]["attempts"]) == 2
+    assert inventory["discovery"]["issues"] == [
+        {"source": "repository", "reason": "FAILED"}
+    ]
+
+
+def test_truncated_unknown_or_unchecked_listing_never_becomes_confirmed():
+    sources = source([], status="NOT_FOUND", truncated=True)
+    record_source(sources, "article", "official_article", {"status": "NOT_CHECKED"})
+    result = reconcile_inventory(DOI, sources, [])
+    assert result["article_completeness"] == "UNCONFIRMED"
+    assert result["discovery"]["status"] == "INCOMPLETE"
+    assert result["counts"]["discovered_candidates"] == 0
+    assert reconcile_inventory(DOI, [], [])["discovery"]["status"] == "INCOMPLETE"
+
+
+def test_signed_url_values_are_redacted_without_collapsing_distinct_requests():
+    items = [file("s1.pdf?token=secret-one"), file("s1.pdf?token=secret-two")]
+    sources = source(items)
+    sources[0]["attempts"][0]["page"] = (
+        "https://user:secret-pass@journal.example/article?session=secret-three"
+    )
+    # Boundary input from callers is also redacted, not only record_source output.
+    result = reconcile_inventory(DOI, sources, items)
+    serialized = json.dumps(result)
+    assert all(
+        secret not in serialized
+        for secret in ["secret-one", "secret-two", "secret-pass", "secret-three"]
+    )
+    assert len({e["id"] for e in result["entries"]}) == 2
+
+
+def test_conflicting_checksums_are_exposed_instead_of_silently_overwritten():
+    one, two = file(expected_md5="a" * 32), file(expected_md5="b" * 32)
+    result = reconcile_inventory(DOI, source([one, two]), [one, two])
+    assert result["entries"][0]["conflicts"] == ["expected_md5"]
+    assert result["discovery"]["status"] == "INCOMPLETE"
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "https://www.nature.com",
+        "https://onlinelibrary.wiley.com",
+        "https://pubs.rsc.org",
+        "https://www.sciencedirect.com",
+        "https://pubs.acs.org",
+        "https://independent-journal.example",
+    ],
+)
+@pytest.mark.parametrize("structure", ["anchors", "structured", "directory"])
+def test_cross_origin_structures_have_an_exact_fixture_inventory(origin, structure):
+    """Controlled expected lists, not public-site recall or human gold labels."""
+    from aletheia_nexus.workbench.supplements import discover_supplement_candidates
+
+    page, directory = origin + "/article", origin + "/supplements/extra"
+    head = f'<meta name="citation_doi" content="{DOI}">'
+    files = '<a href="/s1.pdf">Supplementary Information</a><button data-url="/s2.csv">Supplementary Table</button>'
+    if structure == "structured":
+        body = (
+            '<script type="application/ld+json">'
+            + json.dumps(
+                {
+                    "@type": "ScholarlyArticle",
+                    "identifier": DOI,
+                    "associatedMedia": [
+                        {"name": "Supplementary Information", "contentUrl": "/s1.pdf"},
+                        {
+                            "name": "Supplementary Table",
+                            "encoding": {
+                                "@type": "DataDownload",
+                                "contentUrl": "/s2.csv",
+                            },
+                        },
+                    ],
+                }
+            )
+            + "</script>"
+        )
+    elif structure == "directory":
+        body = '<a href="/supplements/extra">Supplementary Material</a>'
+    else:
+        body = files
+    calls = []
+
+    def fetch(url, **_):
+        calls.append(url)
+        return SimpleNamespace(
+            text=head
+            + (files if url == directory else body)
+            + '<a href="/help.pdf">Help</a>',
+            final_url=url,
+            body_truncated=False,
+            redirects=(),
+        )
+
+    result = discover_supplement_candidates(
+        doi=DOI,
+        page_urls=[page],
+        page_fetch=fetch,
+        source_record={"candidate": {"host_type": "publisher", "url": page}},
+    )
+    assert {(i["url"], i["role"]) for i in result["items"]} == {
+        (origin + "/s1.pdf", "SUPPLEMENT"),
+        (origin + "/s2.csv", "SUPPLEMENT"),
+    }
+    inventory = result["inventory"]
+    assert inventory["counts"]["discovered_candidates"] == 2
+    assert len(calls) == (2 if structure == "directory" else 1)
+    assert all("article" in e["sources"] for e in inventory["entries"])
+    if structure == "directory":
+        assert all(len(e["sources"]) == 2 for e in inventory["entries"])
+
+
+def test_no_executed_discovery_does_not_report_si_not_found():
+    from aletheia_nexus.workbench.supplements import discover_supplement_candidates
+
+    result = discover_supplement_candidates(doi=DOI, page_urls=[])
+    assert result["errors"] == [
+        {"status": "DISCOVERY_INCOMPLETE", "reason": "NO_SUCCESSFUL_CHECK"}
+    ]
+
+
+def test_manifest_success_still_checks_article_through_authorized_browser(monkeypatch):
+    from aletheia_nexus.workbench import (
+        supplement_figshare,
+        supplement_repositories,
+        supplements,
+    )
+
+    one = {**file(), "page": "https://www.nature.com/article", "extension": ".pdf"}
+    monkeypatch.setattr(
+        supplement_repositories,
+        "discover_pmc_attachments",
+        lambda *_a, **_k: {"status": "NOT_SUPPORTED", "items": []},
+    )
+    monkeypatch.setattr(
+        supplement_figshare,
+        "discover_publisher_attachments",
+        lambda **_: {"status": "DISCOVERED", "items": [one]},
+    )
+    calls = []
+
+    def browser_page(url, **_):
+        calls.append(url)
+        return SimpleNamespace(
+            final_url="https://www.nature.com/article",
+            text=f'<meta name="citation_doi" content="{DOI}"><a href="/extra.csv">Supplementary Table</a>',
+            body_truncated=False,
+        )
+
+    def unavailable(*_a, **_k):
+        raise OSError("HTTP unavailable")
+
+    result = supplements.discover_supplement_candidates(
+        doi=DOI,
+        title="Article",
+        page_fetch=unavailable,
+        browser=SimpleNamespace(page_fetch=browser_page),
+    )
+    assert len(calls) == 1 and len(result["items"]) == 2
+    article = next(s for s in result["inventory"]["sources"] if s["id"] == "article")
+    assert article["status"] == "DISCOVERED"
+    assert article["attempts"][-1]["transport"] == "browser"
+
+
+@pytest.mark.parametrize(
+    "url", ["https://uncovered.example/s1.pdf", "https://www.nature.com/s1.exe"]
+)
+def test_explicit_unhandled_si_link_cannot_become_clean_absence(url):
+    from aletheia_nexus.workbench.supplements import discover_supplement_candidates
+
+    result = discover_supplement_candidates(
+        doi=DOI,
+        page_urls=["https://www.nature.com/article"],
+        page_fetch=lambda *_a, **_k: SimpleNamespace(
+            text=f'<meta name="citation_doi" content="{DOI}"><a href="{url}">Supplementary Information</a>',
+            final_url="https://www.nature.com/article",
+            body_truncated=False,
+        ),
+    )
+    assert not result["items"] and result["errors"]
+    assert result["inventory"]["discovery"]["status"] == "INCOMPLETE"

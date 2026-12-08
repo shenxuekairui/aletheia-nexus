@@ -26,6 +26,50 @@ RESOLVER = "https://doi.org/" + DOI
 HTML = f'<title>Local parent</title><meta name="citation_doi" content="{DOI}"><a href="{FILE}">suppl-mat1</a>'
 
 
+def test_browser_rendered_article_does_not_treat_hidden_challenge_widget_as_gate():
+    html = HTML + '<div style="display:none">Cloudflare CAPTCHA security check</div>'
+    assert (
+        supplements.discover_attachments(html, PAGE, doi=DOI)["status"]
+        == "INTERACTION_REQUIRED"
+    )
+    result = supplements.discover_attachments(
+        html,
+        PAGE,
+        doi=DOI,
+        visible_text="Local parent Supporting information",
+        browser_access_clear=True,
+    )
+    assert result["status"] == "DISCOVERED" and len(result["items"]) == 1
+
+
+def test_real_clear_abstract_with_main_purchase_banner_can_expose_public_si():
+    html = HTML + "<p>Access through your institution</p>"
+    assert (
+        supplements.discover_attachments(html, PAGE, doi=DOI)["status"]
+        == "INTERACTION_REQUIRED"
+    )
+    assert (
+        supplements.discover_attachments(
+            html,
+            PAGE,
+            doi=DOI,
+            visible_text="Access through your institution",
+            browser_access_clear=True,
+        )["status"]
+        == "DISCOVERED"
+    )
+    assert (
+        supplements.discover_attachments(
+            html,
+            PAGE,
+            doi="10.1021/other",
+            visible_text="Access through your institution",
+            browser_access_clear=True,
+        )["status"]
+        != "DISCOVERED"
+    )
+
+
 class Page:
     def __init__(self, context, *, url="about:blank", html="", closed=False):
         self.context, self.url, self.html = context, url, html
@@ -109,13 +153,132 @@ def observations(monkeypatch):
             return page.html
         pytest.fail("unexpected operation: " + operation)
 
-    def resolve(page, *, config):
+    def resolve(page, *, config, **_):
         assert not config.interactive and not config.wait_for_interaction
         assert config.interaction_callback is config.interaction_poll_callback is None
         return ChallengeReport(page.challenge), (), False
 
     monkeypatch.setattr(supplements_browser, "bounded_read", read)
     monkeypatch.setattr(supplements_browser, "_resolve_page_challenge", resolve)
+
+
+def test_post_sso_empty_article_is_retained_until_manual_recheck(monkeypatch):
+    empty = f'<title>Article loading</title><meta name="citation_doi" content="{DOI}">'
+    current = session({PAGE: {"html": empty}})
+    adapter = supplements_browser.SupplementBrowserTransport(current, doi=DOI)
+    monkeypatch.setattr(
+        supplements_browser,
+        "_resolve_page_challenge",
+        lambda *_a, **_k: (
+            ChallengeReport(ChallengeKind.NONE),
+            (ChallengeReport(ChallengeKind.SSO), ChallengeReport(ChallengeKind.NONE)),
+            True,
+        ),
+    )
+    with pytest.raises(
+        supplements_browser.SupplementBrowserError,
+        match="attachment_interaction_required",
+    ):
+        adapter.page_fetch(PAGE)
+    owned = current._context.created[0]
+    adapter.close()
+    assert not owned.closed
+    assert adapter.diagnostics[-1]["reason"] == "POST_AUTH_INVENTORY_UNCONFIRMED"
+    # A later user-driven recheck still verifies the article and its SI links.
+    owned.html = HTML
+    assert adapter.page_fetch(PAGE).text == HTML
+    adapter.close()
+    # The previous close relinquished ownership of the retained manual page.
+    assert not owned.closed
+
+
+def test_late_attachment_controls_are_observed_before_empty_result(monkeypatch):
+    current = session({})
+    adapter = supplements_browser.SupplementBrowserTransport(current, doi=DOI)
+    clock = [0.0]
+    page = SimpleNamespace(
+        _impl_obj=object(),
+        url=PAGE,
+        wait_for_timeout=lambda ms: clock.__setitem__(0, clock[0] + ms / 1000),
+    )
+    monkeypatch.setattr(supplements_browser.time, "monotonic", lambda: clock[0])
+    htmls = iter(["loading", HTML])
+    monkeypatch.setattr(adapter, "_confirmed_html", lambda *_a, **_k: next(htmls))
+    monkeypatch.setattr(
+        adapter,
+        "_rendered_discovery",
+        lambda _p, html: {"status": "DISCOVERED" if html == HTML else "NOT_FOUND"},
+    )
+    assert (
+        adapter._settled_article_html(page, "loading", deadline=20, max_bytes=10000)
+        == HTML
+    )
+    assert clock[0] == 0.5
+
+
+def test_auth_page_is_retained_before_callback_control_signal(monkeypatch):
+    from aletheia_nexus.workbench.supplement_interaction import SIWaitStopped
+
+    current = session({PAGE: {}})
+    page = current._context.new_page()
+
+    def callback(*_):
+        raise SIWaitStopped()
+
+    interaction = SimpleNamespace(
+        config=lambda config, *_: replace(config, interaction_callback=callback)
+    )
+    adapter = supplements_browser.SupplementBrowserTransport(
+        current, doi=DOI, interaction=interaction
+    )
+    adapter._owned_pages.append(page)
+    config = adapter._challenge_config(100, "si_article_page", page)
+    with pytest.raises(SIWaitStopped):
+        config.interaction_callback(ChallengeReport(ChallengeKind.SSO), PAGE)
+    adapter.close()
+    assert not page.closed
+
+
+@pytest.mark.parametrize("valid", [True, False])
+def test_auth_return_in_another_tab_requires_exact_doi_and_four_clear_observations(
+    monkeypatch, valid
+):
+    current = session({})
+    original = Page(current._context, url="https://pubs.acs.org/institutional-login")
+    other = Page(
+        current._context,
+        url=PAGE,
+        html=HTML if valid else HTML.replace(DOI, "10.1021/other"),
+    )
+    current._context.pages.extend([original, other])
+    adapter = supplements_browser.SupplementBrowserTransport(current, doi=DOI)
+    checked = []
+
+    def resolve(page, *, completion_check, **_):
+        assert page is original
+        checked.extend(completion_check() for _ in range(4))
+        return (
+            ChallengeReport(ChallengeKind.NONE if valid else ChallengeKind.SSO),
+            (),
+            True,
+        )
+
+    monkeypatch.setattr(supplements_browser, "_resolve_page_challenge", resolve)
+    monkeypatch.setattr(
+        supplements_browser,
+        "_report_for_page",
+        lambda _: ChallengeReport(ChallengeKind.NONE),
+    )
+    result = adapter._resolve_article_challenge(
+        original,
+        deadline=supplements_browser.time.monotonic() + 30,
+        return_host="pubs.acs.org",
+        max_bytes=10000,
+    )
+    assert checked == ([False, False, False, True] if valid else [False] * 4)
+    assert result[3] is (other if valid else None)
+    assert not original.closed and not other.closed
+    assert not current._context.navigations
 
 
 @pytest.mark.parametrize("old_main_closed", [False, True])
@@ -165,6 +328,52 @@ def test_existing_unique_doi_page_needs_no_navigation_and_is_never_closed():
     assert adapter.page_fetch(RESOLVER).transport == "browser_existing_DOM"
     adapter.close()
     assert not current._context.created and not existing.closed and not existing.gotos
+
+
+@pytest.mark.parametrize("changed_doi", [False, True])
+def test_existing_doi_page_waits_and_rechecks_identity(monkeypatch, changed_doi):
+    current = session({})
+    existing = Page(current._context, url=PAGE, html=HTML)
+    current._context.pages.append(existing)
+    waited = []
+
+    def cleared(page, *, config, **_):
+        waited.append(page)
+        if changed_doi:
+            page.html = HTML.replace(DOI, "10.1021/other")
+        return ChallengeReport(ChallengeKind.NONE), (), True
+
+    monkeypatch.setattr(supplements_browser, "_resolve_page_challenge", cleared)
+    adapter = supplements_browser.SupplementBrowserTransport(
+        current, doi=DOI, interaction=SimpleNamespace(config=lambda c, *_: c)
+    )
+    if changed_doi:
+        # No source route is planned: the old tab cannot be accepted merely
+        # because it matched before human verification changed its document.
+        with pytest.raises(supplements_browser.SupplementBrowserError):
+            adapter.page_fetch(PAGE)
+        assert not adapter.pages
+    else:
+        assert adapter.page_fetch(PAGE).transport == "browser_existing_DOM"
+        assert not current._context.created
+    assert waited == [existing] and not existing.gotos and not existing.closed
+
+
+def test_interactive_entitlement_page_is_retained_without_alternate_routes():
+    current = session({PAGE: {"challenge": ChallengeKind.ENTITLEMENT}})
+    adapter = supplements_browser.SupplementBrowserTransport(
+        current,
+        doi=DOI,
+        interaction=SimpleNamespace(config=lambda c, *_: replace(c, interactive=False)),
+    )
+    with pytest.raises(
+        supplements_browser.SupplementBrowserError, match="entitlement_required"
+    ):
+        adapter.page_fetch(PAGE)
+    adapter.close()
+    assert not current._context.created[0].closed
+    assert current._context.navigations == [PAGE]
+    assert any(d.get("needs_manual_check") for d in adapter.diagnostics)
 
 
 @pytest.mark.parametrize(
@@ -326,7 +535,7 @@ def test_service_exposes_parent_gate_as_si_interaction_without_changing_main(tmp
     ) == before
 
 
-def test_source_page_candidates_exclude_extensionless_main_pdf_routes():
+def test_source_page_candidates_recover_article_instead_of_extensionless_main_pdf():
     assert supplements._source_page_candidates(
         {
             "access": {
@@ -339,7 +548,7 @@ def test_source_page_candidates_exclude_extensionless_main_pdf_routes():
             },
         },
         DOI,
-    ) == [RESOLVER]
+    ) == ["https://www.sciencedirect.com/science/article/pii/FILE", RESOLVER]
 
 
 def test_official_resolver_refresh_reuses_core_routes_and_final_doi_gate():

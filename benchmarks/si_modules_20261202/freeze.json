@@ -1,0 +1,20 @@
+{
+  "frozen_at_utc": "2026-12-02T12:30:56.678429+00:00",
+  "head": "1f15c6c8936aea14737749c80e650b0dadebe0e0",
+  "manifest_sha256": "c9a6db29988d114cceddc4954d3d3754d18729daae6e21f4276b960b4d167ac6",
+  "cases": 20,
+  "publishers": 10,
+  "totals": {
+    "si_files": 29,
+    "source_data_files": 2,
+    "reporting_summary_files": 0,
+    "peer_review_files_excluded": 2,
+    "downloadable_files": 31
+  },
+  "inputs_sha256": {
+    "F:\\AI4S\\worktrees\\an-v082-storage\\benchmarks\\si_modules_20261202\\selection.json": "1cfb7894b1bebe33d344a8ab8517d14206e1b5ced2df0d5294df65cd95cf7904",
+    "F:\\AI4S\\outputs\\AN_SI_BENCHMARK_REFERENCE_NETWORK_20261202\\manifest.json": "5ae5351d6ac3d29344a32ae301421def904724d48c7d689dda7f0ce11f571f97",
+    "F:\\AI4S\\outputs\\AN_SI_BENCHMARK_REFERENCE_EDGE_R3_20261202\\manifest.json": "5046186f1d16590ccc249c387b5e98bb3a71b54842c1f0ba6ac99bf93a74ea40",
+    "F:\\AI4S\\worktrees\\an-v082-storage\\benchmarks\\si_modules_20261202\\reference_annotations.json": "703e079743ab820c91d303607870976516cb738b948311e7d2c51659deca0e2f"
+  }
+}

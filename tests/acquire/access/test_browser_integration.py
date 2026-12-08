@@ -45,7 +45,8 @@ def control_browser():
     from playwright.sync_api import sync_playwright
 
     with sync_playwright() as playwright:
-        instance = playwright.chromium.launch(headless=True)
+        # Use full Chromium, including its native inline-PDF viewer.
+        instance = playwright.chromium.launch(headless=True, channel="chromium")
         yield instance
         instance.close()
 
@@ -1229,6 +1230,9 @@ def test_maximized_batch_uses_observed_pdf_before_inferred_publisher_challenge(
         )
     )
     context = control_browser.new_context()
+    # Give the background-target ownership check an existing page from which
+    # to identify this isolated context, as in an ordinary managed session.
+    existing_page = context.new_page()
     session._context = context
     context.add_cookies(
         [{"name": "an_session", "value": "ok", "url": local_article_server}]
@@ -1255,6 +1259,7 @@ def test_maximized_batch_uses_observed_pdf_before_inferred_publisher_challenge(
         assert item.result.browser_attempts[0].source_candidate == observed
         assert item.verified_path.read_bytes() == _Handler.pdf_body
         assert _Handler.pdf_cookie_seen
+        assert not existing_page.is_closed() and existing_page.url == "about:blank"
     finally:
         session.close()
 
@@ -1567,7 +1572,7 @@ def test_wiley_remembered_entry_activates_and_reuses_session(
                 session_pdf_responses=[],
                 session_downloads=[],
             )
-            assert outcome.status == BrowserAttemptStatus.VERIFIED
+            assert outcome.status == BrowserAttemptStatus.VERIFIED, outcome
             assert any(
                 f.method
                 in {
@@ -1746,6 +1751,7 @@ def test_real_session_recovers_retained_page_after_user_completion(
     control_browser, tmp_path, monkeypatch, local_article_server
 ):
     context = control_browser.new_context()
+    existing_page = context.new_page()
     title = "Authenticated Browser Integration Article"
 
     def challenge_route(route):
@@ -1816,6 +1822,7 @@ def test_real_session_recovers_retained_page_after_user_completion(
         ]
         assert recovered.verified_result.status == AcquisitionStatus.VERIFIED
         assert not page.is_closed()
+        assert not existing_page.is_closed() and existing_page.url == "about:blank"
     finally:
         session.close()
 

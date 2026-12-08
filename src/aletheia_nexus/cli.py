@@ -915,15 +915,20 @@ def library_main(argv: list[str] | None = None) -> int:
         prog="aletheia-nexus library",
         epilog="Edit labels: aletheia-nexus library tag PAPER.pdf --add LABEL --remove LABEL",
     )
-    parser.add_argument("root", type=Path, nargs="?", default=Path("downloads"))
+    parser.add_argument("root", type=Path, nargs="?")
     parser.add_argument("--folder", help="Filter a folder and its subfolders.")
     parser.add_argument("--tag", help="Filter by exact tag.")
     parser.add_argument("--query", help="Search titles, DOI, filenames and tags.")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     try:
+        from .storage_paths import PathPreferences
+
         catalog = scan_library(
-            args.root, folder=args.folder, tag=args.tag, query=args.query
+            args.root or PathPreferences().resolve().library,
+            folder=args.folder,
+            tag=args.tag,
+            query=args.query,
         )
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
@@ -957,6 +962,8 @@ def entrypoint(argv: list[str] | None = None) -> int:
             "  aletheia-nexus acquire DOI [options]\n"
             "  aletheia-nexus acquire INPUT.txt [options]\n"
             "  aletheia-nexus acquire --title TITLE [options]\n"
+            "  aletheia-nexus si acquire DOI... [--library DIRECTORY]\n"
+            "  aletheia-nexus si list|attach [options]\n"
             "  aletheia-nexus import PAPER.pdf --title TITLE --output-dir CORPUS [options]\n"
             "  aletheia-nexus parse PAPER.pdf [--doi DOI] [options]\n"
             "  aletheia-nexus parse-batch CORPUS [options]\n"
@@ -966,6 +973,7 @@ def entrypoint(argv: list[str] | None = None) -> int:
             "  aletheia-nexus research run TASK.json --output-dir RESULTS [--allow-remote]\n"
             "  aletheia-nexus doctor\n"
             "  aletheia-nexus browser-install\n"
+            "  aletheia-nexus browser-awake --profile NAME [--stop-file PATH]\n"
             "  aletheia-nexus library [DIRECTORY] [--folder NAME] [--tag TAG]\n"
             "  aletheia-nexus ui [--library DIRECTORY] [--workspace DIRECTORY]\n"
             "  aletheia-nexus --version\n\n"
@@ -1057,6 +1065,14 @@ def entrypoint(argv: list[str] | None = None) -> int:
         from aletheia_nexus.ui_cli import main as ui_main
 
         return ui_main(args[1:])
+    if args[0] == "si":
+        from aletheia_nexus.si_cli import main as si_main
+
+        return si_main(args[1:])
+    if args[0] == "browser-awake":
+        from aletheia_nexus.browser_awake_cli import main as awake_main
+
+        return awake_main(args[1:])
     if args[0] == "acquire":
         return main(args[1:])
     if args[0] == "research":

@@ -23,6 +23,58 @@ def _add(keys, message):
 
 _add(
     (
+        "standalone file or role does not match its receipt",
+        "standalone receipt is outside its storage directory",
+        "invalid standalone receipt",
+        "standalone receipt DOI directory mismatch",
+        "invalid standalone filename",
+        "standalone file hash or role mismatch",
+        "standalone receipt identity mismatch",
+        "invalid standalone attachment ID",
+        "standalone attachment is missing or ambiguous",
+        "attachment transport hash mismatch",
+    ),
+    "独立附件的文件、位置或来源记录未通过完整性核对，已停止使用；请保留原件并核对保存位置。",
+)
+_add(
+    ("ambiguous PMC identity for independent SI",),
+    "同一 DOI 的 PMC 线索存在歧义，未自动选择；可以继续核对明确的官方附件入口。",
+)
+_add(
+    ("SI byte limit and timeout must be positive",),
+    "SI 单文件大小上限和网络超时必须为正数。",
+)
+_add(
+    ("SI interaction timeout must be non-negative or None",),
+    "SI 人工等待时间必须是非负秒数；设为 0 可持续等待人工决定。",
+)
+_add(
+    ("select either browser_config or browser_session",),
+    "请只选择一种浏览器入口：会话配置或已打开的 AN 会话。",
+)
+_add(
+    (
+        "select a registered main article with DOI",
+        "main article is not in the selected library",
+    ),
+    "请从当前文库选择已有 DOI 和来源记录的正文；独立 SI 仍会保留。",
+)
+_add(
+    (
+        "standalone attachment DOI/title does not match the selected main article",
+        "DOI metadata identity mismatch",
+        "requested SI title conflicts with DOI metadata",
+    ),
+    "独立 SI 的 DOI 或题名与请求、所选正文不一致，未下载或关联；请核对论文身份。",
+)
+_add(
+    ("standalone SI path exceeds 240 characters",),
+    "独立 SI 保存路径超过 240 个字符，请选择较短的文库路径后重试。",
+)
+
+
+_add(
+    (
         "attachment_host_not_covered",
         "attachment_redirect_host_not_covered",
         "unsafe_attachment_redirect",
@@ -34,8 +86,48 @@ _add(
     "附件超过本次大小上限，已停止传输。请在高级获取设置中核对附件大小限制后再试；已保存文件不会被覆盖。",
 )
 _add(
-    ("official_attachment_checksum_mismatch",),
+    ("official_attachment_checksum_mismatch", "official_attachment_size_mismatch"),
     "附件内容与官方文件清单的校验值不符，未保存或关联。请保留诊断并在来源恢复后重试。",
+)
+_add(
+    ("figshare_file_exceeds_byte_limit",),
+    "官方 SI 清单中的文件超过本次大小上限，未开始下载；可调整附件大小限制后重试。",
+)
+_add(
+    (
+        "figshare_parent_doi_mismatch",
+        "figshare_parent_title_mismatch",
+        "figshare_record_not_official_ACS",
+        "figshare_record_not_official_publisher",
+        "figshare_record_identity_mismatch",
+        "figshare_browser_metadata_scope_mismatch",
+    ),
+    "官方附件清单与当前父文的 DOI、题名或来源不一致，未自动关联；正文及原有附件保留。",
+)
+_add(
+    ("figshare_record_not_public", "figshare_file_not_supported"),
+    "官方附件尚未公开、仅提供外部链接或格式暂不支持，未自动下载；请检查原始附件入口。",
+)
+_add(
+    (
+        "figshare_record_limit_reached",
+        "figshare_file_limit_reached",
+        "figshare_file_manifest_exceeds_limit",
+        "figshare_metadata_exceeds_limit",
+    ),
+    "官方附件清单达到本次安全处理上限，仍有材料未核对；请查看逐项结果，不能视为全部 SI 已获取。",
+)
+_add(
+    (
+        "figshare_metadata_unexpected_response",
+        "figshare_invalid_search_response",
+        "figshare_invalid_or_duplicate_record",
+        "figshare_invalid_file",
+        "figshare_invalid_file_identity",
+        "figshare_file_checksum_missing",
+        "figshare_file_host_not_covered",
+    ),
+    "官方 SI 接口返回的记录、文件地址或校验信息不完整，未按该清单下载关联；请查看原始诊断或改用已核验的文章页入口。",
 )
 _add(
     ("browser_parent_page_not_available",),
@@ -256,6 +348,7 @@ _add(
         "the main article cannot be imported as its own attachment",
         "an article cannot be its own attachment",
         "attachment_duplicates_main_article",
+        "standalone_attachment_duplicates_main_article",
     ),
     "所选附件与正文是同一份文件。请改选真正的 SI 或其它附件，避免重复登记正文。",
 )
@@ -287,6 +380,18 @@ _add(
 )
 _add(("empty_attachment",), "附件为空文件。请重新下载或选择完整文件后重试。")
 _add(
+    ("attachment_archive_contains_only_external_references",),
+    "压缩包仅包含外部材料链接说明，未取得实际 SI 文件。",
+)
+_add(
+    ("standalone receipt belongs to another DOI",),
+    "附件来源记录属于另一个 DOI。请核对所属论文后重新获取或关联，系统未改写原始记录。",
+)
+_add(
+    ("archive_member_crc_mismatch",),
+    "压缩包内部文件校验失败，附件可能未下载完整或已损坏。请从官方来源重新下载。",
+)
+_add(
     ("attachment_is_html_or_login_page",),
     "下载内容是网页或登录页面，并非真正的附件。请完成必要登录，或从官方页面手动取得附件后关联。",
 )
@@ -299,16 +404,40 @@ _add(
     "压缩包已加密，当前不能验证其内容。请取得可读取的官方附件或保留在外部；系统未尝试破解密码。",
 )
 _add(
-    ("invalid_office_attachment", "invalid_legacy_excel_attachment"),
+    (
+        "invalid_office_attachment",
+        "invalid_legacy_excel_attachment",
+        "invalid_legacy_office_attachment",
+    ),
     "附件内容与所声明的办公文档格式不符。请确认下载完整、扩展名正确，并检查是否误存了登录页面。",
+)
+_add(
+    ("attachment_type_not_confirmed",),
+    "附件已响应，但无法确认文件格式。请从官方页面核对并手动保存；系统未将它登记为有效附件。",
+)
+_add(
+    ("attachment_extension_not_supported",),
+    "官方附件入口响应了暂不支持的文件类型，未下载或登记；请核对原始附件清单。",
+)
+_add(
+    ("invalid_supplement_landing_page",),
+    "补充材料目录页没有返回完整网页。请稍后重试或从官方文章页打开附件。",
 )
 _add(
     ("binary_content_in_text_attachment",),
     "附件声明为文本，却包含二进制内容。请核对文件类型和真实扩展名后重新导入。",
 )
 _add(
-    ("invalid_png_attachment", "invalid_jpeg_attachment"),
+    ("invalid_png_attachment", "invalid_jpeg_attachment", "invalid_image_attachment"),
     "图片内容与扩展名不符或文件不完整。请检查原始图片后重新选择。",
+)
+_add(
+    (
+        "invalid_rtf_attachment",
+        "invalid_compressed_attachment",
+        "invalid_media_attachment",
+    ),
+    "附件内容与声明的文件格式不符。请核对官方原文件和下载完整性；系统未打开或解压它。",
 )
 _add(
     (
@@ -348,6 +477,10 @@ _add(
 _add(
     ("Selected file changed location", "Selected file bytes changed"),
     "此前选中的文件位置或内容已变化。请关闭旧预览，从当前文库重新打开经过核验的文件。",
+)
+_add(
+    ("Unknown file",),
+    "所选文件访问令牌已失效或不存在。请关闭旧预览后从当前文库重新打开。",
 )
 _add(
     (

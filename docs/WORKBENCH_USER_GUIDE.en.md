@@ -2,7 +2,7 @@
 
 [中文主文档](WORKBENCH_USER_GUIDE.md) · English translation
 
-This guide covers v0.8.1 (updated 2026-10-30). Python 3.11 or later is supported; Windows is the primary acceptance platform.
+This guide covers the v0.8.2 source (updated 2026-11-02). Python 3.11 or later is supported; Windows is the primary acceptance platform.
 GitHub Releases and the PyPI project page establish release identity; use the actual checked-out commit or installed package version. Engineering acceptance is documented in the [release acceptance record](V08_RELEASE_ACCEPTANCE.en.md).
 Scientific extraction still has limitations in chart relationships, omissions, and condition assignment. Passing UI engineering checks does not establish scientific accuracy.
 The latest ten-paper workflow comparison, historical reuse, source review, and statistical boundaries are documented in the [scientific comparison report](V08_TEN_PAPER_COMPARISON.en.md).
@@ -16,7 +16,7 @@ Run once from the project source directory:
 
 ```powershell
 python -m pip install -e ".[ui]"
-aletheia-nexus ui --library "D:\文献库"
+aletheia-nexus ui --library "$env:USERPROFILE\AN-Library" --workspace "$env:USERPROFILE\AN-Workspace"
 ```
 
 The local browser opens automatically at `http://127.0.0.1:8080` by default. Later, reuse the command or a launch shortcut you create yourself.
@@ -24,17 +24,43 @@ The local browser opens automatically at `http://127.0.0.1:8080` by default. Lat
 AN first tries local Chrome/Edge or an existing AN runtime. Follow the UI instructions if the runtime is missing, its security version is incompatible, or configuration is invalid.
 Institutional access still requires a valid, lawful session. Users perform login and verification; AN does not automatically bypass them.
 Attachment download URLs may require separate login or verification: being able to open the main article does not mean SI access is cleared.
+This source branch strengthens native HTTP SI retrieval. Public ACS supplements can use official Figshare manifests after parent DOI/title and file-checksum checks, without opening a browser. The existing native PMC route retains priority. Explicit supplementary metadata and links on official pages are also recognized. Missing manifests, identity conflicts or institutional-access requirements retain diagnostics and the existing page/authorized-browser fallback; automatic delivery is not guaranteed. See [native SI capability and observations](SI_NATIVE_ACQUISITION.en.md).
 Keep the article and attachment verification pages open in AN's visible browser, then follow “Retrieve SI only” below.
 Local OCR requires `.[ui,ocr]`, Poppler, Tesseract, and the relevant language data. Configure RapidOCR separately using the existing image-ocr instructions.
 Original-page images also use the existing Poppler installation. Opening a complete browser PDF and downloading the original file are separate actions.
 
 Use `--port 8098` to avoid an existing service, and `--no-open` to prevent automatic browser opening.
 `--workspace` sets the directory for settings, tasks, caches, parse snapshots, and results. Its default is
-`.aletheia-nexus/workbench/` beneath the launch directory. Only one task-manager process may use a workspace at a time.
+the saved location or `.aletheia-nexus/workbench/` beneath your home directory. Only one task-manager process may use a workspace at a time. Restart the service after closing it; reinstalling is unnecessary.
 The workbench binds only to `127.0.0.1`; there is no public-network or multi-user mode.
 
-An existing AN library can be used directly as the root, without migration or downloading again. Change roots in Settings after active tasks finish.
-Refresh other open pages after switching, so operations do not accidentally target the new library.
+An existing AN library can be used directly as the root, without downloading again. Manage locations as described below.
+
+## Data storage management
+
+Open Settings → 数据存储管理 (Data storage management). Each entry shows its purpose, complete path, Change location, and Open folder.
+
+| Data | Default without saved preferences | Purpose |
+| --- | --- | --- |
+| Library | `~/.aletheia-nexus/library` | PDFs, SI, other literature files and per-paper tags |
+| Library index | `<library>/.an-workbench` | `library.json`, collections, classifications, tags, views and operation records; still JSON |
+| Workspace | `~/.aletheia-nexus/workbench` | Settings, tasks, parse snapshots, research results and runtime data |
+| Path preferences | `~/.aletheia-nexus/storage-paths.json` | Independent location pointers and relocation mappings |
+
+Home (`~`) examples: Windows `C:\Users\carey`, Linux `/home/carey`, macOS `/Users/carey`. Paths do not depend on the launch directory. Priority: explicit CLI argument, saved location, default. `--library-state-dir` selects a separate index directory.
+
+Choose a folder or enter an absolute path, including a new folder, then select:
+
+- **迁移现有数据并切换** (Copy existing data and switch): copy and verify every file, then save the new location; keep originals. An index nested in the library travels with it; an independent index stays independent.
+- **使用新的空目录** (Use a new empty directory): switch without copying or merging. Old data stays in place; an empty index or workspace does not display old records.
+
+Targets must be empty and must not overlap current data folders. Files are never overwritten. Wait for queued, running, paused or interaction-waiting tasks to finish. Failure keeps the previous location active; partial copies may remain in the target, so retry with another empty folder. Other processes must not modify the data during copying.
+
+After switching, this session stops writing. Stop the service and run `aletheia-nexus ui` again. Remove old explicit path arguments or update them: they still override saved choices. For example, move the library to `D:\AN-Library`, the index to `D:\AN-Index`, and the workspace to `D:\AN-Workspace`, restarting after each change. Historical scientific files retain their original bytes; saved relocation mappings resolve their locators to the new copies.
+
+For v0.8.1 upgrades, the first launch from the old directory recognizes `.aletheia-nexus/workbench/settings.json` and its saved library location. Alternatively specify the original `--workspace`. Existing `.an-workbench` indexes remain usable. A successful launch saves independent pointers, allowing later launches from any directory. Other old locations cannot be guessed: select them explicitly before migrating.
+
+On Linux/macOS use `aletheia-nexus ui --library "$HOME/AN-Library" --workspace "$HOME/AN-Workspace"`.
 
 When a model is first needed, open “DeepSeek API 配置” (DeepSeek API configuration) at the top of Settings, enter a new key and the official base URL,
 and click “保存 API 配置” (Save API configuration). By default the key is used only in the current process. Leaving it blank retains the current key, whose value is never displayed.
@@ -74,6 +100,49 @@ and “恢复” (recovery). Ordinary operations, parameter names, units, states
 For first use, import one paper, open its original, add a tag, parse, and search before creating a research plan.
 Local plan creation does not call a model. Title translation, model planning, and research execution separately confirm actual outgoing content and cost.
 
+## Independent SI without the main text
+
+This section describes v0.8.2 source functionality; older released packages may not expose these commands or controls.
+
+Under “获取论文” click “单独获取 SI（无需正文）”; the library also has “独立 SI 获取与正文关联”. Enter one DOI per line, adjust the file count and per-file MiB cap, and start acquisition. It runs in the task center. Click “刷新已保存附件” after completion, then select and open a saved file.
+
+This entry defaults to public native routes: applicable PMC metadata/XML, official ACS/AIP/Royal Society/Taylor & Francis Figshare manifests, and explicit links on official article pages. It does not download the main text or call AI. Access failures and identity conflicts remain explicit; they do not prove absence of SI. Peer-review files are excluded by default and retain their own role when explicitly included. Source data and reporting summaries also remain distinct.
+
+Independent SI enables browser fallback and automatic continuation by default. Select a session; DOI, official source, format and size checks still apply. Login/verification pages are retained in the same task. After the user completes the required action, the same stable-clearance loop used by main acquisition rechecks and continues automatically. Zero seconds (the default) waits until resolution or a user decision. A finite wait or manual-Continue mode is optional. Task controls support recheck, pause, skip and cancellation; Continue is never proof of clearance. Saved files retain their DOI-only association.
+
+Files live under `<library>/SI/independent/`, with DOI-linked provenance, known title, declared/detected format and hashes. They initially show “尚未关联正文” (not linked to a main paper). A standalone SI PDF is not registered as an ARTICLE or sent to article parsing. Records survive restarts and library-folder migration.
+
+After importing a real main paper, select an attachment and “关联已有正文” to link it to the same-DOI paper. Successful normal main-text acquisition also attempts to link cached independent attachments. DOI, available title constraints and hashes are checked again; independent originals/receipts remain intact and a normal linked copy is created. Only linked PDF SI enters existing SI parsing; archives are not extracted or executed. Association evidence is not human verification of scientific content.
+
+The CLI shares this service and saved path preferences:
+
+```powershell
+aletheia-nexus si acquire 10.1063/5.0334034 --library "$env:USERPROFILE\AN-Library"
+aletheia-nexus si acquire 10.1039/d4cc01176g --browser --browser-profile human-handoff --library "$env:USERPROFILE\AN-Library"
+aletheia-nexus si list --pending-only --library "$env:USERPROFILE\AN-Library"
+aletheia-nexus si attach --main-pdf "C:\Users\your-name\AN-Library\real-main-paper.pdf" --library "$env:USERPROFILE\AN-Library"
+```
+
+`acquire` accepts multiple DOIs. `--title` constrains a single DOI only. Defaults are 20 files per paper and 100 MiB per file; use `--max-files`, `--max-bytes`, `--timeout` and optionally `--include-peer-review`. Repeat `--attachment-id` on `attach` to select files, or omit it to link all matching DOI entries. All three commands accept `--library-state-dir` and do not rewrite saved path preferences. Repeat acquisition checks current manifests and local hashes before reuse. Partial failures or caps preserve successfully saved files.
+
+**Individual SI files larger than 100 MiB are skipped by default.** When an official manifest provides the size, the file is skipped before requesting its body. Unknown sizes remain subject to response-header and streamed-byte limits. Each skipped file records `SKIPPED_TOO_LARGE`, its name, known byte size, configured limit, and source; this is distinct from a network failure or complete delivery. The task center exposes these reasons in attachment details, while other delivered files remain intact. To request a large file, explicitly raise the UI per-file MiB cap or use `--max-bytes 268435456` (256 MiB) and acquire again. DOI, format, origin, and checksum checks remain in force.
+
+CLI `--browser` explicitly enables an AN session, selected with `--browser-profile` and optionally `--browser-channel`. Its default `--interaction-policy wait --interaction-timeout 0` retains the page, waits and automatically continues after verified clearance; Ctrl+C cancels. Unattended measurements can explicitly select `--interaction-policy skip` to record manual gates and continue the batch. That measurement does not establish failure after human clearance. MCP independent-SI approval remains limited to public HTTP.
+
+The SI CLI defaults to Edge (`msedge`). If the local system proxy is unavailable, `--direct-connection` selects a direct connection for this browser invocation without changing Windows proxy settings. An already open session with different network settings is not silently changed; select another named session. For example:
+
+```powershell
+aletheia-nexus si acquire 10.1021/acsomega.4c08274 10.1063/5.0334034 --browser --browser-channel msedge --browser-profile si-edge-direct --direct-connection --library "F:\AN-SI"
+```
+
+The browser reads official public Figshare and PMC identity evidence. PMC/JATS and publisher manifests are reconciled so a video-only route does not hide an appendix PDF; identical same-role bytes become one library entry. Parent DOI/title/version, official origin, file ID/name/bucket, size and MD5 gates remain intact. No main PDF is required, and CAPTCHA answers are never supplied automatically. COMPLETED means the files found within this acquisition scope were processed, not that every possible attachment was exhaustively proven. See the [latest completeness correction](SI_COMPLETENESS_20261130.en.md).
+
+Existing main-text/SI acquisition still requires a real verified main text. A failed normal main-text job does not automatically become an independent SI job. See [independent SI observations](SI_INDEPENDENT_20261104.en.md).
+
+Main-text coupling and independent SI share discovery, delivery, validation and outcome rules. Recognition includes explicit official article links, download buttons, associated structured attachments, bounded directory expansion and official repositories. Files undergo size, format, checksum and provenance checks. Bound attachments retain parent PDF and source-record hashes. Successful, untruncated empty discovery displays `SI_NOT_FOUND`; a valid main text can complete normally. Failed checks, truncation, manual gates and oversized files remain distinct. See [general SI pipeline and real coupling](SI_GENERAL_PIPELINE_20261130.en.md).
+
+To keep an existing dedicated AN window active, run `aletheia-nexus browser-awake --profile human-handoff --stop-file "F:\AN-awake.stop"`. That file must not already exist; create it to stop the helper while leaving the browser open. The helper maintains AN page debugging lifecycle, without navigation, Edge sleep-preference changes or launching a missing browser. It works while both helper and browser remain running.
+
 ## Acquiring papers
 
 1. Paste DOIs or Chinese/English titles on “获取论文” (Acquire papers), or select a TXT/CSV/JSON list. A whole classified/grouped list can be pasted at once, then processed using “手动整理并预览” (Organize manually and preview).
@@ -107,6 +176,8 @@ use “Retry selected failed papers / Retrieve SI only” later for that paper. 
 Pause and cancellation take effect at safe boundaries; transfers and authorized model requests already started may still finish.
 
 Main-text progress counts paper requests; attachments and parsing count actual files, so a paper may have several SI files.
+With SI enabled, successful main-text verification continues into multi-file attachment collection. Supported formats include PDF, DOC/DOCX, XLS/XLSX, PPT/PPTX, RTF, OpenDocument, CSV/TSV, text, ZIP/GZIP/RAR, Python source and applicable image/audio/video formats including MPG/MPEG. Saving a file does not imply content parsing: only PDFs with the SUPPLEMENT role enter existing PDF SI parsing. Source data, peer-review files and reporting summaries retain separate roles. When a strong content signature contradicts the filename, save with the actual format while retaining the declared format and source record; file bytes are not rewritten.
+The advanced SI file limit defaults to 20 and allows up to 100; the per-file byte cap is separate. More discovered files or explicitly unsupported attachments keep coverage incomplete. Adjust limits and use SI-only recovery; successful files are reused after source/hash checks. Archives are not extracted and files are not executed. See [SI rules, publisher adapters and observations](SI_PUBLISHER_COVERAGE.en.md).
 “All main texts verified” does not mean the task is finished: check translation, naming, or parsing and wait for its terminal state.
 After each paper's main-text and SI attempts, the selected workflow translates missing titles, synchronizes main/attachment naming, and parses before starting the next paper.
 These postprocessing failures retain their reasons without turning an already verified main text into an acquisition failure.
@@ -490,7 +561,7 @@ API configuration shows only whether a key exists and its source, not the key. D
 | Local NiceGUI installation/startup, home/help, five business pages, global tools | Implemented | Single user, `127.0.0.1` |
 | DOI/English-title/CNKI/institutional parameters | Existing capabilities adapted | Real institutional login requires lawful accounts; no fabricated acceptance claim |
 | Official SI, multiple attachments, shared-category layout | Generic pipeline implemented; publisher coverage partial | DOI/version and explicit official-link gates. If needed, the allowed session may open its own missing article page; existing user pages are observed only. Not-found, challenges, and nondelivery are not success |
-| Automatic main-text waiting recheck and human pause | Implemented; common-setting toggle | Main-text waiting only. Explicit pauses require resume; SI challenges retain pages and require reviewed SI-only retrieval |
+| Automatic main-text/SI waiting recheck and human pause | Implemented and configurable | Original task retains gate pages and waits. Explicit pauses require resume; ended tasks need reviewed retry or SI-only retrieval |
 | Retry one/several failures or retrieve SI only | Implemented | Confirm actual scope and revalidate. Valid main texts are reused, SI retrieval keeps main filenames, and paid translation is not silently repeated |
 | Explicit local SI/attachment linkage | Implemented | Human-selected parent; type/size limits; non-PDF attachments not automatically parsed |
 | Free tags, groups, library-wide rename/delete | Implemented | Tag deletion may broaden saved filters; historical tasks remain unchanged |

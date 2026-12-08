@@ -6,6 +6,7 @@ Keep the private sync/async bridge here, rather than using a worker thread
 """
 
 import asyncio
+import inspect
 
 
 def _consume_result(task):
@@ -37,7 +38,14 @@ def bounded_read(target, method, *args, timeout=2.0, **kwargs):
     if impl is None or not callable(sync):
         # Lightweight non-Playwright adapters used by the unit tests.
         return getattr(target, method)(*args, **kwargs)
-    return sync(_with_deadline(getattr(impl, method)(*args, **kwargs), timeout))
+    # Generated public wrappers supply defaults that the private coroutine may
+    # require (for example content(include_shadow=None) in newer Playwright).
+    # Bind against the installed public API so older versions remain supported.
+    bound = inspect.signature(getattr(target, method)).bind(*args, **kwargs)
+    bound.apply_defaults()
+    return sync(
+        _with_deadline(getattr(impl, method)(*bound.args, **bound.kwargs), timeout)
+    )
 
 
 def frame_visible(frame, *, timeout=2.0):
@@ -68,9 +76,16 @@ def native_pdf_url(page, *, frame=None, timeout=2.0):
         return ""
 
     async def observe():
+        from playwright.sync_api import CDPSession
+
         session = await impl.context.new_cdp_session(impl)
         try:
-            tree = await session.send("Page.getFrameTree")
+            # The generated CDP wrapper also supplies optional params/timeout
+            # defaults required by newer private transports.
+            call = inspect.signature(CDPSession.send).bind(None, "Page.getFrameTree")
+            call.apply_defaults()
+            call.arguments.pop("self")
+            tree = await session.send(**call.arguments)
             target = (
                 getattr(frame, "_impl_obj", None)
                 if frame is not None

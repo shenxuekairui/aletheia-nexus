@@ -8,9 +8,9 @@ import pytest
 from pypdf import PdfWriter
 
 from aletheia_nexus.core.organization import filename_stem
+from aletheia_nexus.workbench.acquisition_workflow import AcquisitionPostprocessor
 from aletheia_nexus.workbench.library import LibraryService
 from aletheia_nexus.workbench.scientific_text import scientific_filename_text
-from aletheia_nexus.workbench.ui_acquisition import AcquisitionPage
 
 
 @pytest.mark.parametrize(
@@ -140,7 +140,9 @@ def test_acquisition_per_item_automatic_naming_uses_same_rendering_without_trans
     source_bytes = Path(paper["sidecar_path"]).read_bytes()
 
     class Acquisition:
-        def run(self, requests, options, *, context, checkpoint_path, on_item):
+        def run(
+            self, requests, options, *, context, checkpoint_path, on_item, refresh=False
+        ):
             row = {
                 "id": "engineering-fixture",
                 "status": "VERIFIED",
@@ -152,19 +154,20 @@ def test_acquisition_per_item_automatic_naming_uses_same_rendering_without_trans
     def unexpected(*_, **__):
         pytest.fail("Naming must not trigger a model or parser request")
 
-    page = AcquisitionPage()
-    page.ctx = SimpleNamespace(
-        library=library,
-        acquisition=Acquisition(),
-        translation=SimpleNamespace(translate=unexpected),
-        research=SimpleNamespace(parse=unexpected),
+    processor = AcquisitionPostprocessor(
+        SimpleNamespace(
+            library=library,
+            acquisition=Acquisition(),
+            translation=SimpleNamespace(translate=unexpected),
+            research=SimpleNamespace(parse=unexpected),
+        )
     )
     context = SimpleNamespace(
         checkpoint=lambda: None,
         progress=lambda *_, **__: None,
         record=lambda *_, **__: None,
     )
-    report = page.acquisition_worker(
+    report = processor.worker(
         [], {"include_si": True}, {"template": "{year}-{journal}-{title_zh}"}
     )(context)
     assert report["status"] == "COMPLETED"

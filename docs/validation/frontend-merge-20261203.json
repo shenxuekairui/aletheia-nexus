@@ -1,0 +1,38 @@
+{
+  "destination_branch": "feat/si-independent-acquisition",
+  "frontend_branch": "feat/v0.8-frontend-rewrite",
+  "frontend_commit": "996dce175035e62c4dbf1a74a2e09fd485f25e9f",
+  "backend_checkpoint": "c1777db479bd2858f1d5e88394720e0464a80ed8",
+  "merge_base": "1f15c6c8936aea14737749c80e650b0dadebe0e0",
+  "source_branch_changed_paths_including_both_rename_sides": 171,
+  "source_branch_paths_mismatched": [],
+  "frontend_files_exact_match": 57,
+  "backend_modules_preserved": 214,
+  "shared_messages_preserve_both_branches": true,
+  "project_version": "0.8.3.dev0",
+  "nicegui_minimum": "3.19",
+  "frozen_data_files_preserved": 20,
+  "tests": {
+    "passed": 4249,
+    "skipped": 154,
+    "seconds": 285.54,
+    "command": "python -m pytest -q --ignore=tests/workbench/web/smoke",
+    "log": "F:\\AI4S\\outputs\\AN_FRONTEND_MERGE_20261203\\pytest-merged-nicegui319.txt"
+  },
+  "browser_smoke": {
+    "scope": "Existing AN Edge with AN bounded CDP relay; owned background tab only; frontend smoke assertions unchanged; no new browser/context",
+    "frontend_source": "996dce175035e62c4dbf1a74a2e09fd485f25e9f",
+    "status": "PASS",
+    "elapsed_seconds": 35.136627099942416,
+    "owned_tabs": 1,
+    "ignored_internal_targets": 1
+  },
+  "ruff": "src tests passed",
+  "production_modules": 274,
+  "evidence": "F:\\AI4S\\outputs\\AN_FRONTEND_MERGE_20261203",
+  "preserved_initial_failures": [
+    "NiceGUI 3.18 collection cannot import builder_annotations; validation environment aligned to frontend NiceGUI 3.19 and dependency floor raised",
+    "Raw CDP attachment timed out before creating any tab; original AN bounded relay recovered connection and smoke passed"
+  ],
+  "scope": "Local branch merge, no push or release; publisher download benchmarks not rerun"
+}

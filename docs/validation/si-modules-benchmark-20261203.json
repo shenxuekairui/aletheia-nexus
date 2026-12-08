@@ -1,0 +1,2402 @@
+{
+  "manifest_sha256": "3e9b082c59768918a72133e85dfa088750a6a95de74a5a48add7555b2e0ad4e7",
+  "reference_totals": {
+    "si_files": 33,
+    "source_data_files": 2,
+    "reporting_summary_files": 0,
+    "peer_review_files_excluded": 2,
+    "downloadable_files": 35
+  },
+  "independent_known_link_checksums": 35,
+  "baseline": {
+    "cases": [
+      {
+        "id": "nature-01",
+        "doi": "10.1038/s41467-025-56189-y",
+        "publisher": "Springer_Nature",
+        "si_files": 1,
+        "source_data_files": 1,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 1,
+        "downloadable_files": 2,
+        "discovery_recorded": true,
+        "discovery_score": {
+          "matched_reference_ids": [],
+          "missing_reference_ids": [
+            "ref_534ef43a592a6c7171c3",
+            "ref_8b80fef70f9e17741918"
+          ],
+          "extra_candidate_indices": [],
+          "known_reference_files": 2,
+          "matched_known_references": 0,
+          "known_reference_recall": 0.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OFFICIAL_RENDERED_SUPPLEMENTARY_AND_SOURCE_DATA_LIST",
+          "not_article_completeness": true
+        },
+        "workflow_status": "PARTIAL",
+        "delivery_score": {
+          "matched_reference_ids": [
+            "ref_534ef43a592a6c7171c3"
+          ],
+          "missing_reference_ids": [
+            "ref_8b80fef70f9e17741918"
+          ],
+          "extra_candidate_indices": [],
+          "known_reference_files": 2,
+          "matched_known_references": 1,
+          "known_reference_recall": 0.5,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OFFICIAL_RENDERED_SUPPLEMENTARY_AND_SOURCE_DATA_LIST",
+          "not_article_completeness": true
+        },
+        "unique_files": 1,
+        "unique_si_files": 1,
+        "unique_bytes": 3521689,
+        "warm_status": "PARTIAL",
+        "warm_new_saved": 0,
+        "warm_reused_candidates": 1,
+        "workflow_active_seconds": 66.29718760005198,
+        "discovery_active_seconds": 11.101561499992386
+      },
+      {
+        "id": "nature-02",
+        "doi": "10.1038/s41467-025-61356-2",
+        "publisher": "Springer_Nature",
+        "si_files": 3,
+        "source_data_files": 1,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 1,
+        "downloadable_files": 4,
+        "discovery_recorded": true,
+        "discovery_score": {
+          "matched_reference_ids": [
+            "ref_0d6921528696101e78ee",
+            "ref_0bffcd5f939fa1fce44e",
+            "ref_7a186cd27fe34aa95f3a",
+            "ref_2a874d23a9e851aaa29e"
+          ],
+          "missing_reference_ids": [],
+          "extra_candidate_indices": [
+            0,
+            1,
+            5
+          ],
+          "known_reference_files": 4,
+          "matched_known_references": 4,
+          "known_reference_recall": 1.0,
+          "precision": null,
+          "extra_unadjudicated": 3,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OBSERVED_OFFICIAL_PAGE_LINKS",
+          "not_article_completeness": true
+        },
+        "workflow_status": "PARTIAL",
+        "delivery_score": {
+          "matched_reference_ids": [
+            "ref_0d6921528696101e78ee",
+            "ref_0bffcd5f939fa1fce44e",
+            "ref_7a186cd27fe34aa95f3a"
+          ],
+          "missing_reference_ids": [
+            "ref_2a874d23a9e851aaa29e"
+          ],
+          "extra_candidate_indices": [],
+          "known_reference_files": 4,
+          "matched_known_references": 3,
+          "known_reference_recall": 0.75,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OBSERVED_OFFICIAL_PAGE_LINKS",
+          "not_article_completeness": true
+        },
+        "unique_files": 3,
+        "unique_si_files": 3,
+        "unique_bytes": 3804911,
+        "warm_status": "NOT_RUN",
+        "warm_new_saved": null,
+        "warm_reused_candidates": null,
+        "workflow_active_seconds": 194.2387452000985,
+        "discovery_active_seconds": 7.1169845999684185
+      },
+      {
+        "id": "rsc-01",
+        "doi": "10.1039/d5se00541h",
+        "publisher": "RSC",
+        "si_files": 1,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 1,
+        "discovery_recorded": true,
+        "discovery_score": {
+          "matched_reference_ids": [],
+          "missing_reference_ids": [
+            "ref_a9386361dd9b8ea80812"
+          ],
+          "extra_candidate_indices": [],
+          "known_reference_files": 1,
+          "matched_known_references": 0,
+          "known_reference_recall": 0.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OFFICIAL_SUPPLEMENTARY_FILES_SECTION",
+          "not_article_completeness": true
+        },
+        "workflow_status": "INTERACTION_REQUIRED",
+        "delivery_score": {
+          "matched_reference_ids": [],
+          "missing_reference_ids": [
+            "ref_a9386361dd9b8ea80812"
+          ],
+          "extra_candidate_indices": [],
+          "known_reference_files": 1,
+          "matched_known_references": 0,
+          "known_reference_recall": 0.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OFFICIAL_SUPPLEMENTARY_FILES_SECTION",
+          "not_article_completeness": true
+        },
+        "unique_files": 0,
+        "unique_si_files": 0,
+        "unique_bytes": 0,
+        "warm_status": "NOT_RUN",
+        "warm_new_saved": null,
+        "warm_reused_candidates": null,
+        "workflow_active_seconds": 25.768184899934568,
+        "discovery_active_seconds": 11.876521600061096
+      },
+      {
+        "id": "rsc-02",
+        "doi": "10.1039/d4ta08326a",
+        "publisher": "RSC",
+        "si_files": 1,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 1,
+        "discovery_recorded": true,
+        "discovery_score": {
+          "matched_reference_ids": [
+            "ref_c4bd023f0341fd85d574"
+          ],
+          "missing_reference_ids": [],
+          "extra_candidate_indices": [],
+          "known_reference_files": 1,
+          "matched_known_references": 1,
+          "known_reference_recall": 1.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OBSERVED_OFFICIAL_PAGE_LINKS",
+          "not_article_completeness": true
+        },
+        "workflow_status": "INTERACTION_REQUIRED",
+        "delivery_score": {
+          "matched_reference_ids": [],
+          "missing_reference_ids": [
+            "ref_c4bd023f0341fd85d574"
+          ],
+          "extra_candidate_indices": [],
+          "known_reference_files": 1,
+          "matched_known_references": 0,
+          "known_reference_recall": 0.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OBSERVED_OFFICIAL_PAGE_LINKS",
+          "not_article_completeness": true
+        },
+        "unique_files": 0,
+        "unique_si_files": 0,
+        "unique_bytes": 0,
+        "warm_status": "NOT_RUN",
+        "warm_new_saved": null,
+        "warm_reused_candidates": null,
+        "workflow_active_seconds": 19.658037699991837,
+        "discovery_active_seconds": 1.5023271000245586
+      },
+      {
+        "id": "acs-01",
+        "doi": "10.1021/acs.nanolett.5c01235",
+        "publisher": "ACS",
+        "si_files": 1,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 1,
+        "discovery_recorded": true,
+        "discovery_score": {
+          "matched_reference_ids": [
+            "ref_bd7d4247f852e019802f"
+          ],
+          "missing_reference_ids": [],
+          "extra_candidate_indices": [],
+          "known_reference_files": 1,
+          "matched_known_references": 1,
+          "known_reference_recall": 1.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OFFICIAL_RECORD_VERSIONS",
+          "not_article_completeness": true
+        },
+        "workflow_status": "COMPLETED",
+        "delivery_score": {
+          "matched_reference_ids": [
+            "ref_bd7d4247f852e019802f"
+          ],
+          "missing_reference_ids": [],
+          "extra_candidate_indices": [],
+          "known_reference_files": 1,
+          "matched_known_references": 1,
+          "known_reference_recall": 1.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OFFICIAL_RECORD_VERSIONS",
+          "not_article_completeness": true
+        },
+        "unique_files": 1,
+        "unique_si_files": 1,
+        "unique_bytes": 1037887,
+        "warm_status": "NOT_RUN",
+        "warm_new_saved": null,
+        "warm_reused_candidates": null,
+        "workflow_active_seconds": 24.1604715998983,
+        "discovery_active_seconds": 11.770451899967156
+      },
+      {
+        "id": "acs-02",
+        "doi": "10.1021/acssuschemeng.5c04687",
+        "publisher": "ACS",
+        "si_files": 1,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 1,
+        "discovery_recorded": true,
+        "discovery_score": {
+          "matched_reference_ids": [
+            "ref_7b964a3c578d9de08a09"
+          ],
+          "missing_reference_ids": [],
+          "extra_candidate_indices": [],
+          "known_reference_files": 1,
+          "matched_known_references": 1,
+          "known_reference_recall": 1.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OFFICIAL_RECORD_VERSIONS",
+          "not_article_completeness": true
+        },
+        "workflow_status": "COMPLETED",
+        "delivery_score": {
+          "matched_reference_ids": [
+            "ref_7b964a3c578d9de08a09"
+          ],
+          "missing_reference_ids": [],
+          "extra_candidate_indices": [],
+          "known_reference_files": 1,
+          "matched_known_references": 1,
+          "known_reference_recall": 1.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OFFICIAL_RECORD_VERSIONS",
+          "not_article_completeness": true
+        },
+        "unique_files": 1,
+        "unique_si_files": 1,
+        "unique_bytes": 1806190,
+        "warm_status": "NOT_RUN",
+        "warm_new_saved": null,
+        "warm_reused_candidates": null,
+        "workflow_active_seconds": 21.808181099942885,
+        "discovery_active_seconds": 13.321958499960601
+      },
+      {
+        "id": "aip-01",
+        "doi": "10.1063/5.0310051",
+        "publisher": "AIP",
+        "si_files": 1,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 1,
+        "discovery_recorded": true,
+        "discovery_score": {
+          "matched_reference_ids": [
+            "ref_2deceeb651f6b3fbf515"
+          ],
+          "missing_reference_ids": [],
+          "extra_candidate_indices": [],
+          "known_reference_files": 1,
+          "matched_known_references": 1,
+          "known_reference_recall": 1.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OFFICIAL_RECORD_VERSIONS",
+          "not_article_completeness": true
+        },
+        "workflow_status": "FAILED",
+        "delivery_score": {
+          "matched_reference_ids": [],
+          "missing_reference_ids": [
+            "ref_2deceeb651f6b3fbf515"
+          ],
+          "extra_candidate_indices": [],
+          "known_reference_files": 1,
+          "matched_known_references": 0,
+          "known_reference_recall": 0.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OFFICIAL_RECORD_VERSIONS",
+          "not_article_completeness": true
+        },
+        "unique_files": 0,
+        "unique_si_files": 0,
+        "unique_bytes": 0,
+        "warm_status": "NOT_RUN",
+        "warm_new_saved": null,
+        "warm_reused_candidates": null,
+        "workflow_active_seconds": 43.57782430003863,
+        "discovery_active_seconds": 13.640644100029022
+      },
+      {
+        "id": "aip-02",
+        "doi": "10.1063/5.0359709",
+        "publisher": "AIP",
+        "si_files": 2,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 2,
+        "discovery_recorded": true,
+        "discovery_score": {
+          "matched_reference_ids": [
+            "ref_32df19bf22a96b0f059e",
+            "ref_77b887816100ad7b34f6"
+          ],
+          "missing_reference_ids": [],
+          "extra_candidate_indices": [],
+          "known_reference_files": 2,
+          "matched_known_references": 2,
+          "known_reference_recall": 1.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OFFICIAL_RECORD_VERSIONS",
+          "not_article_completeness": true
+        },
+        "workflow_status": "PARTIAL",
+        "delivery_score": {
+          "matched_reference_ids": [
+            "ref_32df19bf22a96b0f059e"
+          ],
+          "missing_reference_ids": [
+            "ref_77b887816100ad7b34f6"
+          ],
+          "extra_candidate_indices": [],
+          "known_reference_files": 2,
+          "matched_known_references": 1,
+          "known_reference_recall": 0.5,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OFFICIAL_RECORD_VERSIONS",
+          "not_article_completeness": true
+        },
+        "unique_files": 1,
+        "unique_si_files": 1,
+        "unique_bytes": 48373,
+        "warm_status": "NOT_RUN",
+        "warm_new_saved": null,
+        "warm_reused_candidates": null,
+        "workflow_active_seconds": 76.81478020001668,
+        "discovery_active_seconds": 29.180340900085866
+      },
+      {
+        "id": "wiley-01",
+        "doi": "10.1002/anie.202522380",
+        "publisher": "Wiley",
+        "si_files": 1,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 1,
+        "discovery_recorded": true,
+        "discovery_score": {
+          "matched_reference_ids": [
+            "ref_c4060f00100c0bc5aff9"
+          ],
+          "missing_reference_ids": [],
+          "extra_candidate_indices": [],
+          "known_reference_files": 1,
+          "matched_known_references": 1,
+          "known_reference_recall": 1.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OFFICIAL_SUPPORTING_INFORMATION_TABLE",
+          "not_article_completeness": true
+        },
+        "workflow_status": "FAILED",
+        "delivery_score": {
+          "matched_reference_ids": [],
+          "missing_reference_ids": [
+            "ref_c4060f00100c0bc5aff9"
+          ],
+          "extra_candidate_indices": [],
+          "known_reference_files": 1,
+          "matched_known_references": 0,
+          "known_reference_recall": 0.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OFFICIAL_SUPPORTING_INFORMATION_TABLE",
+          "not_article_completeness": true
+        },
+        "unique_files": 0,
+        "unique_si_files": 0,
+        "unique_bytes": 0,
+        "warm_status": "NOT_RUN",
+        "warm_new_saved": null,
+        "warm_reused_candidates": null,
+        "workflow_active_seconds": 47.604764000047,
+        "discovery_active_seconds": 10.784257899969816
+      },
+      {
+        "id": "wiley-02",
+        "doi": "10.1002/anie.202425402",
+        "publisher": "Wiley",
+        "si_files": 1,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 1,
+        "discovery_recorded": true,
+        "discovery_score": {
+          "matched_reference_ids": [
+            "ref_4b593d8ef035d72809b6"
+          ],
+          "missing_reference_ids": [],
+          "extra_candidate_indices": [],
+          "known_reference_files": 1,
+          "matched_known_references": 1,
+          "known_reference_recall": 1.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OFFICIAL_SUPPORTING_INFORMATION_TABLE",
+          "not_article_completeness": true
+        },
+        "workflow_status": "COMPLETED",
+        "delivery_score": {
+          "matched_reference_ids": [
+            "ref_4b593d8ef035d72809b6"
+          ],
+          "missing_reference_ids": [],
+          "extra_candidate_indices": [],
+          "known_reference_files": 1,
+          "matched_known_references": 1,
+          "known_reference_recall": 1.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OFFICIAL_SUPPORTING_INFORMATION_TABLE",
+          "not_article_completeness": true
+        },
+        "unique_files": 1,
+        "unique_si_files": 1,
+        "unique_bytes": 6084256,
+        "warm_status": "NOT_RUN",
+        "warm_new_saved": null,
+        "warm_reused_candidates": null,
+        "workflow_active_seconds": 58.46513879997656,
+        "discovery_active_seconds": 12.177042199997231
+      },
+      {
+        "id": "elsevier-01",
+        "doi": "10.1016/j.jpowsour.2026.241587",
+        "publisher": "Elsevier",
+        "si_files": 1,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 1,
+        "discovery_recorded": true,
+        "discovery_score": {
+          "matched_reference_ids": [
+            "ref_15ce92d77aec7f1fbc50"
+          ],
+          "missing_reference_ids": [],
+          "extra_candidate_indices": [],
+          "known_reference_files": 1,
+          "matched_known_references": 1,
+          "known_reference_recall": 1.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OBSERVED_OFFICIAL_PAGE_LINKS",
+          "not_article_completeness": true
+        },
+        "workflow_status": "SI_NOT_FOUND",
+        "delivery_score": {
+          "matched_reference_ids": [],
+          "missing_reference_ids": [
+            "ref_15ce92d77aec7f1fbc50"
+          ],
+          "extra_candidate_indices": [],
+          "known_reference_files": 1,
+          "matched_known_references": 0,
+          "known_reference_recall": 0.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OBSERVED_OFFICIAL_PAGE_LINKS",
+          "not_article_completeness": true
+        },
+        "unique_files": 0,
+        "unique_si_files": 0,
+        "unique_bytes": 0,
+        "warm_status": "NOT_RUN",
+        "warm_new_saved": null,
+        "warm_reused_candidates": null,
+        "workflow_active_seconds": 25.61819900001865,
+        "discovery_active_seconds": 18.234200600069016
+      },
+      {
+        "id": "elsevier-02",
+        "doi": "10.1016/j.nxener.2026.101057",
+        "publisher": "Elsevier",
+        "si_files": 1,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 1,
+        "discovery_recorded": true,
+        "discovery_score": {
+          "matched_reference_ids": [],
+          "missing_reference_ids": [
+            "ref_1eee68e3a33b2f4cf4ae"
+          ],
+          "extra_candidate_indices": [],
+          "known_reference_files": 1,
+          "matched_known_references": 0,
+          "known_reference_recall": 0.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OBSERVED_OFFICIAL_PAGE_LINKS",
+          "not_article_completeness": true
+        },
+        "workflow_status": "SI_NOT_FOUND",
+        "delivery_score": {
+          "matched_reference_ids": [],
+          "missing_reference_ids": [
+            "ref_1eee68e3a33b2f4cf4ae"
+          ],
+          "extra_candidate_indices": [],
+          "known_reference_files": 1,
+          "matched_known_references": 0,
+          "known_reference_recall": 0.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OBSERVED_OFFICIAL_PAGE_LINKS",
+          "not_article_completeness": true
+        },
+        "unique_files": 0,
+        "unique_si_files": 0,
+        "unique_bytes": 0,
+        "warm_status": "NOT_RUN",
+        "warm_new_saved": null,
+        "warm_reused_candidates": null,
+        "workflow_active_seconds": 23.84727649996057,
+        "discovery_active_seconds": 9.609168800059706
+      },
+      {
+        "id": "royal-01",
+        "doi": "10.1098/rsos.242151",
+        "publisher": "Royal_Society",
+        "si_files": 6,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 6,
+        "discovery_recorded": true,
+        "discovery_score": {
+          "matched_reference_ids": [
+            "ref_5d1402b17bba3d5c7c30",
+            "ref_c272a075a81d413b8dbc",
+            "ref_571df666ad239741d69b",
+            "ref_1dfe80768463129d9a47",
+            "ref_6f8937a5c3cb1a2fba8b",
+            "ref_b4b4cafae79b6e5edec7"
+          ],
+          "missing_reference_ids": [],
+          "extra_candidate_indices": [],
+          "known_reference_files": 6,
+          "matched_known_references": 6,
+          "known_reference_recall": 1.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OFFICIAL_RECORD_VERSIONS",
+          "not_article_completeness": true
+        },
+        "workflow_status": "FAILED",
+        "delivery_score": {
+          "matched_reference_ids": [],
+          "missing_reference_ids": [
+            "ref_5d1402b17bba3d5c7c30",
+            "ref_c272a075a81d413b8dbc",
+            "ref_571df666ad239741d69b",
+            "ref_1dfe80768463129d9a47",
+            "ref_6f8937a5c3cb1a2fba8b",
+            "ref_b4b4cafae79b6e5edec7"
+          ],
+          "extra_candidate_indices": [],
+          "known_reference_files": 6,
+          "matched_known_references": 0,
+          "known_reference_recall": 0.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OFFICIAL_RECORD_VERSIONS",
+          "not_article_completeness": true
+        },
+        "unique_files": 0,
+        "unique_si_files": 0,
+        "unique_bytes": 0,
+        "warm_status": "NOT_RUN",
+        "warm_new_saved": null,
+        "warm_reused_candidates": null,
+        "workflow_active_seconds": 20.423426799941808,
+        "discovery_active_seconds": 20.65575309994165
+      },
+      {
+        "id": "royal-02",
+        "doi": "10.1098/rsbl.2025.0319",
+        "publisher": "Royal_Society",
+        "si_files": 2,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 2,
+        "discovery_recorded": true,
+        "discovery_score": {
+          "matched_reference_ids": [
+            "ref_4f7eca7b0f0e902ff760",
+            "ref_81a434c6421d2f82a79d"
+          ],
+          "missing_reference_ids": [],
+          "extra_candidate_indices": [],
+          "known_reference_files": 2,
+          "matched_known_references": 2,
+          "known_reference_recall": 1.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OFFICIAL_RECORD_VERSIONS",
+          "not_article_completeness": true
+        },
+        "workflow_status": "COMPLETED",
+        "delivery_score": {
+          "matched_reference_ids": [
+            "ref_4f7eca7b0f0e902ff760",
+            "ref_81a434c6421d2f82a79d"
+          ],
+          "missing_reference_ids": [],
+          "extra_candidate_indices": [],
+          "known_reference_files": 2,
+          "matched_known_references": 2,
+          "known_reference_recall": 1.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OFFICIAL_RECORD_VERSIONS",
+          "not_article_completeness": true
+        },
+        "unique_files": 2,
+        "unique_si_files": 2,
+        "unique_bytes": 622950,
+        "warm_status": "NOT_RUN",
+        "warm_new_saved": null,
+        "warm_reused_candidates": null,
+        "workflow_active_seconds": 54.035439700004645,
+        "discovery_active_seconds": 21.10921609995421
+      },
+      {
+        "id": "tandf-01",
+        "doi": "10.1080/14686996.2025.2502324",
+        "publisher": "Taylor_Francis",
+        "si_files": 1,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 1,
+        "discovery_recorded": true,
+        "discovery_score": {
+          "matched_reference_ids": [
+            "ref_40b3044d4b27fbfc92c6"
+          ],
+          "missing_reference_ids": [],
+          "extra_candidate_indices": [],
+          "known_reference_files": 1,
+          "matched_known_references": 1,
+          "known_reference_recall": 1.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OFFICIAL_RECORD_VERSIONS",
+          "not_article_completeness": true
+        },
+        "workflow_status": "FAILED",
+        "delivery_score": {
+          "matched_reference_ids": [],
+          "missing_reference_ids": [
+            "ref_40b3044d4b27fbfc92c6"
+          ],
+          "extra_candidate_indices": [],
+          "known_reference_files": 1,
+          "matched_known_references": 0,
+          "known_reference_recall": 0.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OFFICIAL_RECORD_VERSIONS",
+          "not_article_completeness": true
+        },
+        "unique_files": 0,
+        "unique_si_files": 0,
+        "unique_bytes": 0,
+        "warm_status": "NOT_RUN",
+        "warm_new_saved": null,
+        "warm_reused_candidates": null,
+        "workflow_active_seconds": 109.73488350003026,
+        "discovery_active_seconds": 14.070677599869668
+      },
+      {
+        "id": "tandf-02",
+        "doi": "10.1080/00032719.2026.2733498",
+        "publisher": "Taylor_Francis",
+        "si_files": 1,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 1,
+        "discovery_recorded": true,
+        "discovery_score": {
+          "matched_reference_ids": [
+            "ref_7bba9db10a8f4b79ae05"
+          ],
+          "missing_reference_ids": [],
+          "extra_candidate_indices": [
+            1
+          ],
+          "known_reference_files": 1,
+          "matched_known_references": 1,
+          "known_reference_recall": 1.0,
+          "precision": null,
+          "extra_unadjudicated": 1,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OFFICIAL_RECORD_VERSIONS",
+          "not_article_completeness": true
+        },
+        "workflow_status": "COMPLETED",
+        "delivery_score": {
+          "matched_reference_ids": [
+            "ref_7bba9db10a8f4b79ae05"
+          ],
+          "missing_reference_ids": [],
+          "extra_candidate_indices": [],
+          "known_reference_files": 1,
+          "matched_known_references": 1,
+          "known_reference_recall": 1.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OFFICIAL_RECORD_VERSIONS",
+          "not_article_completeness": true
+        },
+        "unique_files": 1,
+        "unique_si_files": 1,
+        "unique_bytes": 686507,
+        "warm_status": "NOT_RUN",
+        "warm_new_saved": null,
+        "warm_reused_candidates": null,
+        "workflow_active_seconds": 38.42038779996801,
+        "discovery_active_seconds": 10.299757200060412
+      },
+      {
+        "id": "plos-01",
+        "doi": "10.1371/journal.pone.0315974",
+        "publisher": "PLOS",
+        "si_files": 5,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 5,
+        "discovery_recorded": true,
+        "discovery_score": {
+          "matched_reference_ids": [
+            "ref_393a4578769eed722928",
+            "ref_4b473c308c7070f5b1a8",
+            "ref_e6aa23edeccdcdcf9d80",
+            "ref_548922fd2c98fab5c342",
+            "ref_49a10c50d502de31a9a5"
+          ],
+          "missing_reference_ids": [],
+          "extra_candidate_indices": [],
+          "known_reference_files": 5,
+          "matched_known_references": 5,
+          "known_reference_recall": 1.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OBSERVED_OFFICIAL_PAGE_LINKS",
+          "not_article_completeness": true
+        },
+        "workflow_status": "PARTIAL",
+        "delivery_score": {
+          "matched_reference_ids": [
+            "ref_393a4578769eed722928",
+            "ref_4b473c308c7070f5b1a8",
+            "ref_e6aa23edeccdcdcf9d80",
+            "ref_49a10c50d502de31a9a5"
+          ],
+          "missing_reference_ids": [
+            "ref_548922fd2c98fab5c342"
+          ],
+          "extra_candidate_indices": [],
+          "known_reference_files": 5,
+          "matched_known_references": 4,
+          "known_reference_recall": 0.8,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OBSERVED_OFFICIAL_PAGE_LINKS",
+          "not_article_completeness": true
+        },
+        "unique_files": 4,
+        "unique_si_files": 4,
+        "unique_bytes": 1572952,
+        "warm_status": "NOT_RUN",
+        "warm_new_saved": null,
+        "warm_reused_candidates": null,
+        "workflow_active_seconds": 226.24993769999128,
+        "discovery_active_seconds": 15.772689900011756
+      },
+      {
+        "id": "plos-02",
+        "doi": "10.1371/journal.pone.0320227",
+        "publisher": "PLOS",
+        "si_files": 1,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 1,
+        "discovery_recorded": true,
+        "discovery_score": {
+          "matched_reference_ids": [
+            "ref_03b3f033a9127374af0d"
+          ],
+          "missing_reference_ids": [],
+          "extra_candidate_indices": [],
+          "known_reference_files": 1,
+          "matched_known_references": 1,
+          "known_reference_recall": 1.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OBSERVED_OFFICIAL_PAGE_LINKS",
+          "not_article_completeness": true
+        },
+        "workflow_status": "PARTIAL",
+        "delivery_score": {
+          "matched_reference_ids": [
+            "ref_03b3f033a9127374af0d"
+          ],
+          "missing_reference_ids": [],
+          "extra_candidate_indices": [],
+          "known_reference_files": 1,
+          "matched_known_references": 1,
+          "known_reference_recall": 1.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OBSERVED_OFFICIAL_PAGE_LINKS",
+          "not_article_completeness": true
+        },
+        "unique_files": 1,
+        "unique_si_files": 1,
+        "unique_bytes": 61565,
+        "warm_status": "NOT_RUN",
+        "warm_new_saved": null,
+        "warm_reused_candidates": null,
+        "workflow_active_seconds": 63.17933300009463,
+        "discovery_active_seconds": 21.179633100051433
+      },
+      {
+        "id": "mdpi-01",
+        "doi": "10.3390/s26144528",
+        "publisher": "MDPI",
+        "si_files": 1,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 1,
+        "discovery_recorded": true,
+        "discovery_score": {
+          "matched_reference_ids": [],
+          "missing_reference_ids": [
+            "ref_4e340b83b89990293a39"
+          ],
+          "extra_candidate_indices": [],
+          "known_reference_files": 1,
+          "matched_known_references": 0,
+          "known_reference_recall": 0.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OBSERVED_OFFICIAL_PAGE_LINKS",
+          "not_article_completeness": true
+        },
+        "workflow_status": "PARTIAL",
+        "delivery_score": {
+          "matched_reference_ids": [
+            "ref_4e340b83b89990293a39"
+          ],
+          "missing_reference_ids": [],
+          "extra_candidate_indices": [],
+          "known_reference_files": 1,
+          "matched_known_references": 1,
+          "known_reference_recall": 1.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OBSERVED_OFFICIAL_PAGE_LINKS",
+          "not_article_completeness": true
+        },
+        "unique_files": 1,
+        "unique_si_files": 1,
+        "unique_bytes": 394354,
+        "warm_status": "NOT_RUN",
+        "warm_new_saved": null,
+        "warm_reused_candidates": null,
+        "workflow_active_seconds": 22.793680799892172,
+        "discovery_active_seconds": 9.603773699956946
+      },
+      {
+        "id": "mdpi-02",
+        "doi": "10.3390/batteries11060205",
+        "publisher": "MDPI",
+        "si_files": 1,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 1,
+        "discovery_recorded": true,
+        "discovery_score": {
+          "matched_reference_ids": [],
+          "missing_reference_ids": [
+            "ref_3fd9a6c9f97dfd90158e"
+          ],
+          "extra_candidate_indices": [],
+          "known_reference_files": 1,
+          "matched_known_references": 0,
+          "known_reference_recall": 0.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OBSERVED_OFFICIAL_PAGE_LINKS",
+          "not_article_completeness": true
+        },
+        "workflow_status": "PARTIAL",
+        "delivery_score": {
+          "matched_reference_ids": [],
+          "missing_reference_ids": [
+            "ref_3fd9a6c9f97dfd90158e"
+          ],
+          "extra_candidate_indices": [],
+          "known_reference_files": 1,
+          "matched_known_references": 0,
+          "known_reference_recall": 0.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OBSERVED_OFFICIAL_PAGE_LINKS",
+          "not_article_completeness": true
+        },
+        "unique_files": 0,
+        "unique_si_files": 0,
+        "unique_bytes": 0,
+        "warm_status": "NOT_RUN",
+        "warm_new_saved": null,
+        "warm_reused_candidates": null,
+        "workflow_active_seconds": 12.316006099921651,
+        "discovery_active_seconds": 7.593387800035998
+      }
+    ],
+    "known_references": 35,
+    "matched_discovery": 29,
+    "discovery_recall": 0.8285714285714286,
+    "matched_delivery": 17,
+    "delivery_recall": 0.4857142857142857,
+    "workflow_completed": 5,
+    "initial_workflow_completed": 5,
+    "workflow_recovery_attempts": 0,
+    "workflow_all_known_references_delivered": 7,
+    "unique_files_per_doi_summed": 17,
+    "unique_bytes_per_doi_summed": 19641634,
+    "raw_phase_summary": {
+      "by_mode": {
+        "discovery": {
+          "rows": 21,
+          "latest_rows": 20,
+          "wall_seconds": 294.21850850002375,
+          "human_wait_seconds": 8.309890000033192,
+          "active_seconds": 285.9086574000539,
+          "active_p50": 12.177042199997231,
+          "active_p95": 21.179633100051433
+        },
+        "workflow": {
+          "rows": 20,
+          "latest_rows": 20,
+          "wall_seconds": 1179.539659800008,
+          "human_wait_seconds": 4.5278941000578925,
+          "active_seconds": 1175.0118862998206,
+          "active_p50": 38.42038779996801,
+          "active_p95": 194.2387452000985
+        },
+        "warm": {
+          "rows": 1,
+          "latest_rows": 1,
+          "wall_seconds": 44.13161989999935,
+          "human_wait_seconds": 0.0,
+          "active_seconds": 44.13162320002448,
+          "active_p50": 44.13162320002448,
+          "active_p95": 44.13162320002448
+        },
+        "download": {
+          "rows": 0,
+          "latest_rows": 0,
+          "wall_seconds": 0,
+          "human_wait_seconds": 0,
+          "active_seconds": 0,
+          "active_p50": null,
+          "active_p95": null
+        }
+      },
+      "planned_cases": 20,
+      "discovery_cases_recorded": 20,
+      "workflow_cases_recorded": 20,
+      "reference_covered_cases": 20,
+      "known_reference_files": 31,
+      "matched_known_references": 25,
+      "known_reference_recall_micro": 0.8064516129032258,
+      "eligible_known_link_files": 0,
+      "verified_eligible_downloads": 0,
+      "eligible_download_success": null,
+      "all_known_link_attempts": 0,
+      "all_known_link_verified": 0,
+      "unknown_size_downloads": 0,
+      "oversized_reference_files": 0,
+      "workflow_completed": 5,
+      "workflow_all_known_references_delivered": 5,
+      "workflow_completion_over_planned": 0.25,
+      "active_seconds_p50": 21.10921609995421,
+      "active_seconds_p95": 109.73488350003026,
+      "timing_scope": "Mixed stage samples; use per-mode rows for comparisons. Human waits excluded from active time; browser/network caches are not cleared.",
+      "unrecorded_workflows": 0,
+      "precision_live": null,
+      "notes": "Extra live candidates need adjudication. Unknown references, pending and failed cases remain visible; no overall article recall or precision is inferred."
+    }
+  },
+  "final": {
+    "cases": [
+      {
+        "id": "nature-01",
+        "doi": "10.1038/s41467-025-56189-y",
+        "publisher": "Springer_Nature",
+        "si_files": 1,
+        "source_data_files": 1,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 1,
+        "downloadable_files": 2,
+        "discovery_recorded": true,
+        "discovery_score": {
+          "matched_reference_ids": [
+            "ref_534ef43a592a6c7171c3",
+            "ref_8b80fef70f9e17741918"
+          ],
+          "missing_reference_ids": [],
+          "extra_candidate_indices": [
+            1
+          ],
+          "known_reference_files": 2,
+          "matched_known_references": 2,
+          "known_reference_recall": 1.0,
+          "precision": null,
+          "extra_unadjudicated": 1,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OFFICIAL_RENDERED_SUPPLEMENTARY_AND_SOURCE_DATA_LIST",
+          "not_article_completeness": true
+        },
+        "workflow_status": "COMPLETED",
+        "delivery_score": {
+          "matched_reference_ids": [
+            "ref_534ef43a592a6c7171c3",
+            "ref_8b80fef70f9e17741918"
+          ],
+          "missing_reference_ids": [],
+          "extra_candidate_indices": [],
+          "known_reference_files": 2,
+          "matched_known_references": 2,
+          "known_reference_recall": 1.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OFFICIAL_RENDERED_SUPPLEMENTARY_AND_SOURCE_DATA_LIST",
+          "not_article_completeness": true
+        },
+        "unique_files": 2,
+        "unique_si_files": 1,
+        "unique_bytes": 18674961,
+        "warm_status": "COMPLETED",
+        "warm_new_saved": 0,
+        "warm_reused_candidates": 2,
+        "workflow_active_seconds": 133.5209628000157,
+        "discovery_active_seconds": 2.3791049000574276
+      },
+      {
+        "id": "nature-02",
+        "doi": "10.1038/s41467-025-61356-2",
+        "publisher": "Springer_Nature",
+        "si_files": 3,
+        "source_data_files": 1,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 1,
+        "downloadable_files": 4,
+        "discovery_recorded": true,
+        "discovery_score": {
+          "matched_reference_ids": [
+            "ref_0d6921528696101e78ee",
+            "ref_0bffcd5f939fa1fce44e",
+            "ref_7a186cd27fe34aa95f3a",
+            "ref_2a874d23a9e851aaa29e"
+          ],
+          "missing_reference_ids": [],
+          "extra_candidate_indices": [
+            3
+          ],
+          "known_reference_files": 4,
+          "matched_known_references": 4,
+          "known_reference_recall": 1.0,
+          "precision": null,
+          "extra_unadjudicated": 1,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OBSERVED_OFFICIAL_PAGE_LINKS",
+          "not_article_completeness": true
+        },
+        "workflow_status": "COMPLETED",
+        "delivery_score": {
+          "matched_reference_ids": [
+            "ref_0d6921528696101e78ee",
+            "ref_0bffcd5f939fa1fce44e",
+            "ref_7a186cd27fe34aa95f3a",
+            "ref_2a874d23a9e851aaa29e"
+          ],
+          "missing_reference_ids": [],
+          "extra_candidate_indices": [],
+          "known_reference_files": 4,
+          "matched_known_references": 4,
+          "known_reference_recall": 1.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OBSERVED_OFFICIAL_PAGE_LINKS",
+          "not_article_completeness": true
+        },
+        "unique_files": 4,
+        "unique_si_files": 3,
+        "unique_bytes": 10716030,
+        "warm_status": "COMPLETED",
+        "warm_new_saved": 0,
+        "warm_reused_candidates": 4,
+        "workflow_active_seconds": 90.16310360003263,
+        "discovery_active_seconds": 5.848058799980208
+      },
+      {
+        "id": "rsc-01",
+        "doi": "10.1039/d5se00541h",
+        "publisher": "RSC",
+        "si_files": 1,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 1,
+        "discovery_recorded": true,
+        "discovery_score": {
+          "matched_reference_ids": [
+            "ref_a9386361dd9b8ea80812"
+          ],
+          "missing_reference_ids": [],
+          "extra_candidate_indices": [],
+          "known_reference_files": 1,
+          "matched_known_references": 1,
+          "known_reference_recall": 1.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OFFICIAL_SUPPLEMENTARY_FILES_SECTION",
+          "not_article_completeness": true
+        },
+        "workflow_status": "COMPLETED",
+        "delivery_score": {
+          "matched_reference_ids": [
+            "ref_a9386361dd9b8ea80812"
+          ],
+          "missing_reference_ids": [],
+          "extra_candidate_indices": [],
+          "known_reference_files": 1,
+          "matched_known_references": 1,
+          "known_reference_recall": 1.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OFFICIAL_SUPPLEMENTARY_FILES_SECTION",
+          "not_article_completeness": true
+        },
+        "unique_files": 1,
+        "unique_si_files": 1,
+        "unique_bytes": 2971562,
+        "warm_status": "COMPLETED",
+        "warm_new_saved": 0,
+        "warm_reused_candidates": 1,
+        "workflow_active_seconds": 17.55425569997169,
+        "discovery_active_seconds": 1.1123084999853745
+      },
+      {
+        "id": "rsc-02",
+        "doi": "10.1039/d4ta08326a",
+        "publisher": "RSC",
+        "si_files": 1,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 1,
+        "discovery_recorded": true,
+        "discovery_score": {
+          "matched_reference_ids": [
+            "ref_c4bd023f0341fd85d574"
+          ],
+          "missing_reference_ids": [],
+          "extra_candidate_indices": [],
+          "known_reference_files": 1,
+          "matched_known_references": 1,
+          "known_reference_recall": 1.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OBSERVED_OFFICIAL_PAGE_LINKS",
+          "not_article_completeness": true
+        },
+        "workflow_status": "COMPLETED",
+        "delivery_score": {
+          "matched_reference_ids": [
+            "ref_c4bd023f0341fd85d574"
+          ],
+          "missing_reference_ids": [],
+          "extra_candidate_indices": [],
+          "known_reference_files": 1,
+          "matched_known_references": 1,
+          "known_reference_recall": 1.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OBSERVED_OFFICIAL_PAGE_LINKS",
+          "not_article_completeness": true
+        },
+        "unique_files": 1,
+        "unique_si_files": 1,
+        "unique_bytes": 4892615,
+        "warm_status": "COMPLETED",
+        "warm_new_saved": 0,
+        "warm_reused_candidates": 1,
+        "workflow_active_seconds": 16.06134699995164,
+        "discovery_active_seconds": 1.9042089000577107
+      },
+      {
+        "id": "acs-01",
+        "doi": "10.1021/acs.nanolett.5c01235",
+        "publisher": "ACS",
+        "si_files": 1,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 1,
+        "discovery_recorded": true,
+        "discovery_score": {
+          "matched_reference_ids": [
+            "ref_bd7d4247f852e019802f"
+          ],
+          "missing_reference_ids": [],
+          "extra_candidate_indices": [],
+          "known_reference_files": 1,
+          "matched_known_references": 1,
+          "known_reference_recall": 1.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OFFICIAL_RECORD_VERSIONS",
+          "not_article_completeness": true
+        },
+        "workflow_status": "COMPLETED",
+        "delivery_score": {
+          "matched_reference_ids": [
+            "ref_bd7d4247f852e019802f"
+          ],
+          "missing_reference_ids": [],
+          "extra_candidate_indices": [],
+          "known_reference_files": 1,
+          "matched_known_references": 1,
+          "known_reference_recall": 1.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OFFICIAL_RECORD_VERSIONS",
+          "not_article_completeness": true
+        },
+        "unique_files": 1,
+        "unique_si_files": 1,
+        "unique_bytes": 1037887,
+        "warm_status": "COMPLETED",
+        "warm_new_saved": 0,
+        "warm_reused_candidates": 1,
+        "workflow_active_seconds": 20.399299999931827,
+        "discovery_active_seconds": 12.393338300054893
+      },
+      {
+        "id": "acs-02",
+        "doi": "10.1021/acssuschemeng.5c04687",
+        "publisher": "ACS",
+        "si_files": 1,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 1,
+        "discovery_recorded": true,
+        "discovery_score": {
+          "matched_reference_ids": [
+            "ref_7b964a3c578d9de08a09"
+          ],
+          "missing_reference_ids": [],
+          "extra_candidate_indices": [],
+          "known_reference_files": 1,
+          "matched_known_references": 1,
+          "known_reference_recall": 1.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OFFICIAL_RECORD_VERSIONS",
+          "not_article_completeness": true
+        },
+        "workflow_status": "COMPLETED",
+        "delivery_score": {
+          "matched_reference_ids": [
+            "ref_7b964a3c578d9de08a09"
+          ],
+          "missing_reference_ids": [],
+          "extra_candidate_indices": [],
+          "known_reference_files": 1,
+          "matched_known_references": 1,
+          "known_reference_recall": 1.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OFFICIAL_RECORD_VERSIONS",
+          "not_article_completeness": true
+        },
+        "unique_files": 1,
+        "unique_si_files": 1,
+        "unique_bytes": 1806190,
+        "warm_status": "COMPLETED",
+        "warm_new_saved": 0,
+        "warm_reused_candidates": 1,
+        "workflow_active_seconds": 18.912673700018786,
+        "discovery_active_seconds": 11.792401399929076
+      },
+      {
+        "id": "aip-01",
+        "doi": "10.1063/5.0310051",
+        "publisher": "AIP",
+        "si_files": 1,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 1,
+        "discovery_recorded": true,
+        "discovery_score": {
+          "matched_reference_ids": [
+            "ref_2deceeb651f6b3fbf515"
+          ],
+          "missing_reference_ids": [],
+          "extra_candidate_indices": [],
+          "known_reference_files": 1,
+          "matched_known_references": 1,
+          "known_reference_recall": 1.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OFFICIAL_RECORD_VERSIONS",
+          "not_article_completeness": true
+        },
+        "workflow_status": "COMPLETED",
+        "delivery_score": {
+          "matched_reference_ids": [
+            "ref_2deceeb651f6b3fbf515"
+          ],
+          "missing_reference_ids": [],
+          "extra_candidate_indices": [],
+          "known_reference_files": 1,
+          "matched_known_references": 1,
+          "known_reference_recall": 1.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OFFICIAL_RECORD_VERSIONS",
+          "not_article_completeness": true
+        },
+        "unique_files": 1,
+        "unique_si_files": 1,
+        "unique_bytes": 1317493,
+        "warm_status": "COMPLETED",
+        "warm_new_saved": 0,
+        "warm_reused_candidates": 1,
+        "workflow_active_seconds": 19.051150899962522,
+        "discovery_active_seconds": 8.39236689999234
+      },
+      {
+        "id": "aip-02",
+        "doi": "10.1063/5.0359709",
+        "publisher": "AIP",
+        "si_files": 2,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 2,
+        "discovery_recorded": true,
+        "discovery_score": {
+          "matched_reference_ids": [
+            "ref_32df19bf22a96b0f059e",
+            "ref_77b887816100ad7b34f6"
+          ],
+          "missing_reference_ids": [],
+          "extra_candidate_indices": [],
+          "known_reference_files": 2,
+          "matched_known_references": 2,
+          "known_reference_recall": 1.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OFFICIAL_RECORD_VERSIONS",
+          "not_article_completeness": true
+        },
+        "workflow_status": "COMPLETED",
+        "delivery_score": {
+          "matched_reference_ids": [
+            "ref_32df19bf22a96b0f059e",
+            "ref_77b887816100ad7b34f6"
+          ],
+          "missing_reference_ids": [],
+          "extra_candidate_indices": [],
+          "known_reference_files": 2,
+          "matched_known_references": 2,
+          "known_reference_recall": 1.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OFFICIAL_RECORD_VERSIONS",
+          "not_article_completeness": true
+        },
+        "unique_files": 2,
+        "unique_si_files": 2,
+        "unique_bytes": 1471603,
+        "warm_status": "COMPLETED",
+        "warm_new_saved": 0,
+        "warm_reused_candidates": 2,
+        "workflow_active_seconds": 23.66108059999533,
+        "discovery_active_seconds": 10.205556100001559
+      },
+      {
+        "id": "wiley-01",
+        "doi": "10.1002/anie.202522380",
+        "publisher": "Wiley",
+        "si_files": 1,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 1,
+        "discovery_recorded": true,
+        "discovery_score": {
+          "matched_reference_ids": [
+            "ref_c4060f00100c0bc5aff9"
+          ],
+          "missing_reference_ids": [],
+          "extra_candidate_indices": [],
+          "known_reference_files": 1,
+          "matched_known_references": 1,
+          "known_reference_recall": 1.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OFFICIAL_SUPPORTING_INFORMATION_TABLE",
+          "not_article_completeness": true
+        },
+        "workflow_status": "COMPLETED",
+        "delivery_score": {
+          "matched_reference_ids": [
+            "ref_c4060f00100c0bc5aff9"
+          ],
+          "missing_reference_ids": [],
+          "extra_candidate_indices": [],
+          "known_reference_files": 1,
+          "matched_known_references": 1,
+          "known_reference_recall": 1.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OFFICIAL_SUPPORTING_INFORMATION_TABLE",
+          "not_article_completeness": true
+        },
+        "unique_files": 1,
+        "unique_si_files": 1,
+        "unique_bytes": 30572386,
+        "warm_status": "COMPLETED",
+        "warm_new_saved": 0,
+        "warm_reused_candidates": 1,
+        "workflow_active_seconds": 97.4052987000905,
+        "discovery_active_seconds": 11.26698449999094
+      },
+      {
+        "id": "wiley-02",
+        "doi": "10.1002/anie.202425402",
+        "publisher": "Wiley",
+        "si_files": 1,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 1,
+        "discovery_recorded": true,
+        "discovery_score": {
+          "matched_reference_ids": [
+            "ref_4b593d8ef035d72809b6"
+          ],
+          "missing_reference_ids": [],
+          "extra_candidate_indices": [],
+          "known_reference_files": 1,
+          "matched_known_references": 1,
+          "known_reference_recall": 1.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OFFICIAL_SUPPORTING_INFORMATION_TABLE",
+          "not_article_completeness": true
+        },
+        "workflow_status": "COMPLETED",
+        "delivery_score": {
+          "matched_reference_ids": [
+            "ref_4b593d8ef035d72809b6"
+          ],
+          "missing_reference_ids": [],
+          "extra_candidate_indices": [],
+          "known_reference_files": 1,
+          "matched_known_references": 1,
+          "known_reference_recall": 1.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OFFICIAL_SUPPORTING_INFORMATION_TABLE",
+          "not_article_completeness": true
+        },
+        "unique_files": 1,
+        "unique_si_files": 1,
+        "unique_bytes": 6084256,
+        "warm_status": "COMPLETED",
+        "warm_new_saved": 0,
+        "warm_reused_candidates": 1,
+        "workflow_active_seconds": 46.325336599955335,
+        "discovery_active_seconds": 9.680597999948077
+      },
+      {
+        "id": "elsevier-01",
+        "doi": "10.1016/j.jpowsour.2026.241587",
+        "publisher": "Elsevier",
+        "si_files": 1,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 1,
+        "discovery_recorded": true,
+        "discovery_score": {
+          "matched_reference_ids": [
+            "ref_15ce92d77aec7f1fbc50"
+          ],
+          "missing_reference_ids": [],
+          "extra_candidate_indices": [],
+          "known_reference_files": 1,
+          "matched_known_references": 1,
+          "known_reference_recall": 1.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OBSERVED_OFFICIAL_PAGE_LINKS",
+          "not_article_completeness": true
+        },
+        "workflow_status": "COMPLETED",
+        "delivery_score": {
+          "matched_reference_ids": [
+            "ref_15ce92d77aec7f1fbc50"
+          ],
+          "missing_reference_ids": [],
+          "extra_candidate_indices": [],
+          "known_reference_files": 1,
+          "matched_known_references": 1,
+          "known_reference_recall": 1.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OBSERVED_OFFICIAL_PAGE_LINKS",
+          "not_article_completeness": true
+        },
+        "unique_files": 1,
+        "unique_si_files": 1,
+        "unique_bytes": 6998532,
+        "warm_status": "COMPLETED",
+        "warm_new_saved": 0,
+        "warm_reused_candidates": 1,
+        "workflow_active_seconds": 39.3604037000332,
+        "discovery_active_seconds": 9.634679100010544
+      },
+      {
+        "id": "elsevier-02",
+        "doi": "10.1016/j.nxener.2026.101057",
+        "publisher": "Elsevier",
+        "si_files": 1,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 1,
+        "discovery_recorded": true,
+        "discovery_score": {
+          "matched_reference_ids": [
+            "ref_1eee68e3a33b2f4cf4ae"
+          ],
+          "missing_reference_ids": [],
+          "extra_candidate_indices": [],
+          "known_reference_files": 1,
+          "matched_known_references": 1,
+          "known_reference_recall": 1.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OBSERVED_OFFICIAL_PAGE_LINKS",
+          "not_article_completeness": true
+        },
+        "workflow_status": "COMPLETED",
+        "delivery_score": {
+          "matched_reference_ids": [
+            "ref_1eee68e3a33b2f4cf4ae"
+          ],
+          "missing_reference_ids": [],
+          "extra_candidate_indices": [],
+          "known_reference_files": 1,
+          "matched_known_references": 1,
+          "known_reference_recall": 1.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OBSERVED_OFFICIAL_PAGE_LINKS",
+          "not_article_completeness": true
+        },
+        "unique_files": 1,
+        "unique_si_files": 1,
+        "unique_bytes": 10160686,
+        "warm_status": "COMPLETED",
+        "warm_new_saved": 0,
+        "warm_reused_candidates": 1,
+        "workflow_active_seconds": 37.15021250001155,
+        "discovery_active_seconds": 8.313874199986458
+      },
+      {
+        "id": "royal-01",
+        "doi": "10.1098/rsos.242151",
+        "publisher": "Royal_Society",
+        "si_files": 6,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 6,
+        "discovery_recorded": true,
+        "discovery_score": {
+          "matched_reference_ids": [
+            "ref_5d1402b17bba3d5c7c30",
+            "ref_c272a075a81d413b8dbc",
+            "ref_571df666ad239741d69b",
+            "ref_1dfe80768463129d9a47",
+            "ref_6f8937a5c3cb1a2fba8b",
+            "ref_b4b4cafae79b6e5edec7"
+          ],
+          "missing_reference_ids": [],
+          "extra_candidate_indices": [],
+          "known_reference_files": 6,
+          "matched_known_references": 6,
+          "known_reference_recall": 1.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OFFICIAL_RECORD_VERSIONS",
+          "not_article_completeness": true
+        },
+        "workflow_status": "PARTIAL",
+        "delivery_score": {
+          "matched_reference_ids": [
+            "ref_5d1402b17bba3d5c7c30",
+            "ref_c272a075a81d413b8dbc",
+            "ref_571df666ad239741d69b",
+            "ref_1dfe80768463129d9a47",
+            "ref_6f8937a5c3cb1a2fba8b",
+            "ref_b4b4cafae79b6e5edec7"
+          ],
+          "missing_reference_ids": [],
+          "extra_candidate_indices": [],
+          "known_reference_files": 6,
+          "matched_known_references": 6,
+          "known_reference_recall": 1.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OFFICIAL_RECORD_VERSIONS",
+          "not_article_completeness": true
+        },
+        "unique_files": 6,
+        "unique_si_files": 6,
+        "unique_bytes": 1281812,
+        "warm_status": "PARTIAL",
+        "warm_new_saved": 0,
+        "warm_reused_candidates": 6,
+        "workflow_active_seconds": 27.691249900031835,
+        "discovery_active_seconds": 12.625315499957651
+      },
+      {
+        "id": "royal-02",
+        "doi": "10.1098/rsbl.2025.0319",
+        "publisher": "Royal_Society",
+        "si_files": 2,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 2,
+        "discovery_recorded": true,
+        "discovery_score": {
+          "matched_reference_ids": [
+            "ref_4f7eca7b0f0e902ff760",
+            "ref_81a434c6421d2f82a79d"
+          ],
+          "missing_reference_ids": [],
+          "extra_candidate_indices": [],
+          "known_reference_files": 2,
+          "matched_known_references": 2,
+          "known_reference_recall": 1.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OFFICIAL_RECORD_VERSIONS",
+          "not_article_completeness": true
+        },
+        "workflow_status": "PARTIAL",
+        "delivery_score": {
+          "matched_reference_ids": [
+            "ref_4f7eca7b0f0e902ff760",
+            "ref_81a434c6421d2f82a79d"
+          ],
+          "missing_reference_ids": [],
+          "extra_candidate_indices": [],
+          "known_reference_files": 2,
+          "matched_known_references": 2,
+          "known_reference_recall": 1.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OFFICIAL_RECORD_VERSIONS",
+          "not_article_completeness": true
+        },
+        "unique_files": 2,
+        "unique_si_files": 2,
+        "unique_bytes": 622950,
+        "warm_status": "PARTIAL",
+        "warm_new_saved": 0,
+        "warm_reused_candidates": 2,
+        "workflow_active_seconds": 16.099101300002076,
+        "discovery_active_seconds": 8.869565800065175
+      },
+      {
+        "id": "tandf-01",
+        "doi": "10.1080/14686996.2025.2502324",
+        "publisher": "Taylor_Francis",
+        "si_files": 1,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 1,
+        "discovery_recorded": true,
+        "discovery_score": {
+          "matched_reference_ids": [
+            "ref_40b3044d4b27fbfc92c6"
+          ],
+          "missing_reference_ids": [],
+          "extra_candidate_indices": [
+            1
+          ],
+          "known_reference_files": 1,
+          "matched_known_references": 1,
+          "known_reference_recall": 1.0,
+          "precision": null,
+          "extra_unadjudicated": 1,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OFFICIAL_RECORD_VERSIONS",
+          "not_article_completeness": true
+        },
+        "workflow_status": "COMPLETED",
+        "delivery_score": {
+          "matched_reference_ids": [
+            "ref_40b3044d4b27fbfc92c6"
+          ],
+          "missing_reference_ids": [],
+          "extra_candidate_indices": [],
+          "known_reference_files": 1,
+          "matched_known_references": 1,
+          "known_reference_recall": 1.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OFFICIAL_RECORD_VERSIONS",
+          "not_article_completeness": true
+        },
+        "unique_files": 1,
+        "unique_si_files": 1,
+        "unique_bytes": 10577381,
+        "warm_status": "COMPLETED",
+        "warm_new_saved": 0,
+        "warm_reused_candidates": 1,
+        "workflow_active_seconds": 70.42664959991816,
+        "discovery_active_seconds": 2.709046100033447
+      },
+      {
+        "id": "tandf-02",
+        "doi": "10.1080/00032719.2026.2733498",
+        "publisher": "Taylor_Francis",
+        "si_files": 1,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 1,
+        "discovery_recorded": true,
+        "discovery_score": {
+          "matched_reference_ids": [
+            "ref_7bba9db10a8f4b79ae05"
+          ],
+          "missing_reference_ids": [],
+          "extra_candidate_indices": [
+            1
+          ],
+          "known_reference_files": 1,
+          "matched_known_references": 1,
+          "known_reference_recall": 1.0,
+          "precision": null,
+          "extra_unadjudicated": 1,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OFFICIAL_RECORD_VERSIONS",
+          "not_article_completeness": true
+        },
+        "workflow_status": "COMPLETED",
+        "delivery_score": {
+          "matched_reference_ids": [
+            "ref_7bba9db10a8f4b79ae05"
+          ],
+          "missing_reference_ids": [],
+          "extra_candidate_indices": [],
+          "known_reference_files": 1,
+          "matched_known_references": 1,
+          "known_reference_recall": 1.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OFFICIAL_RECORD_VERSIONS",
+          "not_article_completeness": true
+        },
+        "unique_files": 1,
+        "unique_si_files": 1,
+        "unique_bytes": 686507,
+        "warm_status": "COMPLETED",
+        "warm_new_saved": 0,
+        "warm_reused_candidates": 1,
+        "workflow_active_seconds": 21.918883600039408,
+        "discovery_active_seconds": 7.495522999903187
+      },
+      {
+        "id": "plos-01",
+        "doi": "10.1371/journal.pone.0315974",
+        "publisher": "PLOS",
+        "si_files": 5,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 5,
+        "discovery_recorded": true,
+        "discovery_score": {
+          "matched_reference_ids": [
+            "ref_393a4578769eed722928",
+            "ref_4b473c308c7070f5b1a8",
+            "ref_e6aa23edeccdcdcf9d80",
+            "ref_548922fd2c98fab5c342",
+            "ref_49a10c50d502de31a9a5"
+          ],
+          "missing_reference_ids": [],
+          "extra_candidate_indices": [],
+          "known_reference_files": 5,
+          "matched_known_references": 5,
+          "known_reference_recall": 1.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OBSERVED_OFFICIAL_PAGE_LINKS",
+          "not_article_completeness": true
+        },
+        "workflow_status": "COMPLETED",
+        "delivery_score": {
+          "matched_reference_ids": [
+            "ref_393a4578769eed722928",
+            "ref_4b473c308c7070f5b1a8",
+            "ref_e6aa23edeccdcdcf9d80",
+            "ref_548922fd2c98fab5c342",
+            "ref_49a10c50d502de31a9a5"
+          ],
+          "missing_reference_ids": [],
+          "extra_candidate_indices": [],
+          "known_reference_files": 5,
+          "matched_known_references": 5,
+          "known_reference_recall": 1.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OBSERVED_OFFICIAL_PAGE_LINKS",
+          "not_article_completeness": true
+        },
+        "unique_files": 5,
+        "unique_si_files": 5,
+        "unique_bytes": 10811726,
+        "warm_status": "COMPLETED",
+        "warm_new_saved": 0,
+        "warm_reused_candidates": 5,
+        "workflow_active_seconds": 49.85490929998923,
+        "discovery_active_seconds": 11.859325699973851
+      },
+      {
+        "id": "plos-02",
+        "doi": "10.1371/journal.pone.0320227",
+        "publisher": "PLOS",
+        "si_files": 1,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 1,
+        "discovery_recorded": true,
+        "discovery_score": {
+          "matched_reference_ids": [
+            "ref_03b3f033a9127374af0d"
+          ],
+          "missing_reference_ids": [],
+          "extra_candidate_indices": [],
+          "known_reference_files": 1,
+          "matched_known_references": 1,
+          "known_reference_recall": 1.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OBSERVED_OFFICIAL_PAGE_LINKS",
+          "not_article_completeness": true
+        },
+        "workflow_status": "COMPLETED",
+        "delivery_score": {
+          "matched_reference_ids": [
+            "ref_03b3f033a9127374af0d"
+          ],
+          "missing_reference_ids": [],
+          "extra_candidate_indices": [],
+          "known_reference_files": 1,
+          "matched_known_references": 1,
+          "known_reference_recall": 1.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OBSERVED_OFFICIAL_PAGE_LINKS",
+          "not_article_completeness": true
+        },
+        "unique_files": 1,
+        "unique_si_files": 1,
+        "unique_bytes": 61565,
+        "warm_status": "COMPLETED",
+        "warm_new_saved": 0,
+        "warm_reused_candidates": 1,
+        "workflow_active_seconds": 21.703962700092234,
+        "discovery_active_seconds": 12.264757400029339
+      },
+      {
+        "id": "mdpi-01",
+        "doi": "10.3390/s26144528",
+        "publisher": "MDPI",
+        "si_files": 1,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 1,
+        "discovery_recorded": true,
+        "discovery_score": {
+          "matched_reference_ids": [
+            "ref_4e340b83b89990293a39"
+          ],
+          "missing_reference_ids": [],
+          "extra_candidate_indices": [],
+          "known_reference_files": 1,
+          "matched_known_references": 1,
+          "known_reference_recall": 1.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OBSERVED_OFFICIAL_PAGE_LINKS",
+          "not_article_completeness": true
+        },
+        "workflow_status": "COMPLETED",
+        "delivery_score": {
+          "matched_reference_ids": [
+            "ref_4e340b83b89990293a39"
+          ],
+          "missing_reference_ids": [],
+          "extra_candidate_indices": [],
+          "known_reference_files": 1,
+          "matched_known_references": 1,
+          "known_reference_recall": 1.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OBSERVED_OFFICIAL_PAGE_LINKS",
+          "not_article_completeness": true
+        },
+        "unique_files": 1,
+        "unique_si_files": 1,
+        "unique_bytes": 394354,
+        "warm_status": "COMPLETED",
+        "warm_new_saved": 0,
+        "warm_reused_candidates": 1,
+        "workflow_active_seconds": 17.240751800010912,
+        "discovery_active_seconds": 5.395587100065313
+      },
+      {
+        "id": "mdpi-02",
+        "doi": "10.3390/batteries11060205",
+        "publisher": "MDPI",
+        "si_files": 1,
+        "source_data_files": 0,
+        "reporting_summary_files": 0,
+        "peer_review_files_excluded": 0,
+        "downloadable_files": 1,
+        "discovery_recorded": true,
+        "discovery_score": {
+          "matched_reference_ids": [
+            "ref_3fd9a6c9f97dfd90158e"
+          ],
+          "missing_reference_ids": [],
+          "extra_candidate_indices": [],
+          "known_reference_files": 1,
+          "matched_known_references": 1,
+          "known_reference_recall": 1.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OBSERVED_OFFICIAL_PAGE_LINKS",
+          "not_article_completeness": true
+        },
+        "workflow_status": "COMPLETED",
+        "delivery_score": {
+          "matched_reference_ids": [
+            "ref_3fd9a6c9f97dfd90158e"
+          ],
+          "missing_reference_ids": [],
+          "extra_candidate_indices": [],
+          "known_reference_files": 1,
+          "matched_known_references": 1,
+          "known_reference_recall": 1.0,
+          "precision": null,
+          "extra_unadjudicated": 0,
+          "false_positives": null,
+          "reference_status": "KNOWN_POSITIVE",
+          "reference_scope": "OBSERVED_OFFICIAL_PAGE_LINKS",
+          "not_article_completeness": true
+        },
+        "unique_files": 1,
+        "unique_si_files": 1,
+        "unique_bytes": 384063,
+        "warm_status": "COMPLETED",
+        "warm_new_saved": 0,
+        "warm_reused_candidates": 1,
+        "workflow_active_seconds": 15.055248699965887,
+        "discovery_active_seconds": 5.589451699983329
+      }
+    ],
+    "known_references": 35,
+    "matched_discovery": 35,
+    "discovery_recall": 1.0,
+    "matched_delivery": 35,
+    "delivery_recall": 1.0,
+    "workflow_completed": 18,
+    "initial_workflow_completed": 15,
+    "workflow_recovery_attempts": 10,
+    "workflow_all_known_references_delivered": 20,
+    "unique_files_per_doi_summed": 35,
+    "unique_bytes_per_doi_summed": 121524559,
+    "raw_phase_summary": {
+      "by_mode": {
+        "discovery": {
+          "rows": 20,
+          "latest_rows": 20,
+          "wall_seconds": 159.73202639992815,
+          "human_wait_seconds": 0.0,
+          "active_seconds": 159.7320519000059,
+          "active_p50": 8.39236689999234,
+          "active_p95": 12.393338300054893
+        },
+        "workflow": {
+          "rows": 30,
+          "latest_rows": 20,
+          "wall_seconds": 1488.9297286996152,
+          "human_wait_seconds": 185.36426180007402,
+          "active_seconds": 1303.565539299976,
+          "active_p50": 24.108077200013213,
+          "active_p95": 133.5209628000157
+        },
+        "warm": {
+          "rows": 22,
+          "latest_rows": 20,
+          "wall_seconds": 332.4136985997902,
+          "human_wait_seconds": 0.0,
+          "active_seconds": 332.41373169980943,
+          "active_p50": 11.954086299985647,
+          "active_p95": 29.793666300014593
+        },
+        "download": {
+          "rows": 42,
+          "latest_rows": 37,
+          "wall_seconds": 647.2954780000728,
+          "human_wait_seconds": 135.86814070004039,
+          "active_seconds": 511.4274217998609,
+          "active_p50": 8.129228599951603,
+          "active_p95": 39.072380899917334
+        }
+      },
+      "planned_cases": 20,
+      "discovery_cases_recorded": 20,
+      "workflow_cases_recorded": 20,
+      "reference_covered_cases": 20,
+      "known_reference_files": 35,
+      "matched_known_references": 34,
+      "known_reference_recall_micro": 0.9714285714285714,
+      "eligible_known_link_files": 15,
+      "verified_eligible_downloads": 15,
+      "eligible_download_success": 1.0,
+      "all_known_link_attempts": 35,
+      "all_known_link_verified": 34,
+      "unknown_size_downloads": 20,
+      "oversized_reference_files": 0,
+      "workflow_completed": 18,
+      "workflow_all_known_references_delivered": 14,
+      "workflow_completion_over_planned": 0.9,
+      "active_seconds_p50": 11.150550800026394,
+      "active_seconds_p95": 49.85490929998923,
+      "timing_scope": "Mixed stage samples; use per-mode rows for comparisons. Human waits excluded from active time; browser/network caches are not cleared.",
+      "unrecorded_workflows": 0,
+      "precision_live": null,
+      "notes": "Extra live candidates need adjudication. Unknown references, pending and failed cases remain visible; no overall article recall or precision is inferred."
+    }
+  },
+  "reference_review": {
+    "schema": "aletheia-nexus/si-reference-review/v1",
+    "date": "2026-12-03",
+    "authority": "assistant_checked_official_listing_not_expert_gold",
+    "replacements": [
+      {
+        "case": "rsc-01",
+        "doi": "10.1039/d5se00541h",
+        "reference_id": "ref_a9386361dd9b8ea80812",
+        "old_url": "https://www.rsc.org/suppdata/d5/se/d5se00541h/d5se00541h1.pdf",
+        "current_url": "https://pubs.rsc.org/se/article-supplement/912143/pdf/d5se00541h1_suppl/",
+        "evidence": {
+          "page": "https://pubs.rsc.org/se/article-abstract/9/16/4300/912143/Enhanced-activity-and-chlorine-protection-in?redirectedFrom=fulltext",
+          "html_sha256": "7f2a7ef2b688e07dc96deafa1d4e9b49b754c12275346f3add53a6b8182c1069",
+          "parent_doi": "10.1039/d5se00541h",
+          "enumerated_links": 145
+        },
+        "independent_check": "F:\\AI4S\\outputs\\SI20_RSC_REFERENCE_20261203\\reference.json",
+        "reason": "Frozen URL returns HTTP 404; independent exact-DOI official listing now supplies one SI PDF at the current endpoint. Original manifests and failed URL test retained.",
+        "not_byte_equivalence_proof": true
+      }
+    ]
+  },
+  "frozen_url_only_final_discovery": 34,
+  "comparison_limits": [
+    "Same 20 DOI; metadata and PLOS reference errata disclosed; original manifests/results retained.",
+    "Baseline discovery royal-01 repeated with corrected title; baseline DOI-only workflow was not seeded with titles.",
+    "Browser/network caches were not cleared; observed timing is not a general network speed multiplier.",
+    "Peer review excluded; live extras unadjudicated; whole-article completeness unconfirmed.",
+    "Unique files are deduplicated by role/hash within DOI; candidate reuse is not proof of zero network traffic."
+  ],
+  "download_statuses": {
+    "VERIFIED": 34,
+    "ROLE_EXCLUDED": 2,
+    "FAILED": 1
+  },
+  "validation": {
+    "passed": 1640,
+    "skipped": 26,
+    "test_log": "F:\\AI4S\\outputs\\SI20_ROYAL_VERIFY_20261203\\pytest-final-source.txt",
+    "test_log_sha256": "06f936a60533e4a394c4a50168403554259a80a57b26c87603068af79e29b455",
+    "final_engine_revision": "b3f7c6d7461384cfe302697605546d6c2d10f8d91de7307f40f85489625bd9a6",
+    "final_source_files_verified": 237,
+    "main_run": "F:\\AI4S\\outputs\\SI20_R4_20261203",
+    "correction_run": "F:\\AI4S\\outputs\\SI20_ROYAL_VERIFY_20261203",
+    "delivery": "F:\\AI4S\\outputs\\SI20_DELIVERY_20261203\\AN_SI_20papers_35files.zip",
+    "delivery_sha256": "f42b2f3df5f083d63bd3707bdda13b41c609247420e4169525c0182b7a7457bb"
+  },
+  "coupled_acceptance": {
+    "main_status": "VERIFIED",
+    "main_pdf": "F:\\AI4S\\outputs\\SICPL_R1_20261203\\library\\2025-Nature Communications-Atomically thin high-entropy oxides via naked metal ion self-assembly for proton exchange membrane electrolysis--0f3d41b4ff-08d78e7a0a01.pdf",
+    "main_sha256": "08d78e7a0a01046cf15629c54287c3b27ed6bb2115cc7f26ba222a1280921918",
+    "si_status": "COMPLETED",
+    "files": [
+      {
+        "role": "SUPPLEMENT",
+        "path": "F:\\AI4S\\outputs\\SICPL_R1_20261203\\library\\SI\\2025-Nature Communications-Atomically thin high-entropy oxides via naked metal ion self-assembly for proton exchange membrane electrolysis--0f3d41b4ff-08d78e7a0a01__SI-01.pdf",
+        "sha256": "b5c003a1345792734009ed922b4befe882ee347f335979dfe74fd8ce5c7cd0f9",
+        "source_record": "F:\\AI4S\\outputs\\SICPL_R1_20261203\\library\\SI\\json\\2025-Nature Communications-Atomically thin high-entropy oxides via naked metal ion self-assembly for proton exchange membrane electrolysis--0f3d41b4ff-08d78e7a0a01__SI-01.pdf.attachment.json",
+        "source_record_sha256": "74dfcc4aa33689c424b5f2c700b4669a486571d4f54a08ba87e7b9c72efad276"
+      },
+      {
+        "role": "PEER_REVIEW",
+        "path": "F:\\AI4S\\outputs\\SICPL_R1_20261203\\library\\SI\\2025-Nature Communications-Atomically thin high-entropy oxides via naked metal ion self-assembly for proton exchange membrane electrolysis--0f3d41b4ff-08d78e7a0a01__PeerReview-01.pdf",
+        "sha256": "a40f21dd515b9d793e971969c9b1aefa5596fe2ba7d30252939a28c6597923e0",
+        "source_record": "F:\\AI4S\\outputs\\SICPL_R1_20261203\\library\\SI\\json\\2025-Nature Communications-Atomically thin high-entropy oxides via naked metal ion self-assembly for proton exchange membrane electrolysis--0f3d41b4ff-08d78e7a0a01__PeerReview-01.pdf.attachment.json",
+        "source_record_sha256": "28fb23314b694b1b2dca1382c9003b9726b70e096639f40ba0c6db73348d027a"
+      },
+      {
+        "role": "SOURCE_DATA",
+        "path": "F:\\AI4S\\outputs\\SICPL_R1_20261203\\library\\SI\\2025-Nature Communications-Atomically thin high-entropy oxides via naked metal ion self-assembly for proton exchange membrane electrolysis--0f3d41b4ff-08d78e7a0a01__SourceData-01.zip",
+        "sha256": "63e49fe6adc7f58885c4faaffdda245d02a5474c17ddd81c00ecfc00336b4e85",
+        "source_record": "F:\\AI4S\\outputs\\SICPL_R1_20261203\\library\\SI\\json\\2025-Nature Communications-Atomically thin high-entropy oxides via naked metal ion self-assembly for proton exchange membrane electrolysis--0f3d41b4ff-08d78e7a0a01__SourceData-01.zip.attachment.json",
+        "source_record_sha256": "24702c9a26e289b696ff28e5856831426d3aaf75db5ea3cebfcd3078035b4b66"
+      }
+    ]
+  }
+}

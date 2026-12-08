@@ -1,8 +1,8 @@
-# 溯光（Aletheia Nexus）v0.8.1：中文科研入口与本地 MCP
+# 溯光（Aletheia Nexus）v0.8.2：中文科研入口与本地 MCP
 
 [English](V08_ENTRYPOINTS.en.md) · 中文主文档
 
-本指南对应 v0.8.1；发行身份以 GitHub Releases 与 PyPI 项目页为准，源码或发布包以实际检出的提交、安装版本为准。两个入口共用
+本指南对应 v0.8.2 源码；发行身份以 GitHub Releases 与 PyPI 项目页为准，源码或发布包以实际检出的提交、安装版本为准。两个入口共用
 `ResearchApplication → research-task/v1 → run_task → export_results`。
 规划只决定要整理什么，科研提取才读取论文；计划不是已核实的科学结论。
 本页保留代码 `8e3e82b` 开发快照的实际 CLI、官方 SDK 协议与工程记录，不能作为最终整合源码的测试结果。
@@ -104,6 +104,24 @@ aletheia-nexus research ask --papers "F:\papers" --output-dir "F:\results\an08" 
 保留原值。省略该参数不会自动增加输入限额；新自然语言任务也可显式使用同一参数。
 
 ## MCP：本地 stdio
+
+UI、`library` 默认文库与 MCP 共用用户主目录下 `.aletheia-nexus/storage-paths.json`。
+优先级为显式命令行参数 > 已保存位置 > 用户级默认值。UI 推荐启动命令：
+
+```powershell
+aletheia-nexus ui --library "$env:USERPROFILE\AN-Library" --workspace "$env:USERPROFILE\AN-Workspace"
+```
+
+省略 `--workspace` 时使用已保存位置或 `~/.aletheia-nexus/workbench`；省略文库时使用已保存位置或 `~/.aletheia-nexus/library`。
+索引默认 `<文库>/.an-workbench`，可通过 `--library-state-dir` 单独指定 JSON 索引目录。
+位置可在“设置 → 数据存储管理”中迁移；完成后重启。启动后访问 `http://127.0.0.1:8080`，关闭服务后重新运行命令，无需重新安装。
+
+MCP 可直接运行 `aletheia-nexus mcp serve` 使用相同的保存位置，也支持 `--library`、
+`--library-state-dir` 和 `--workspace` 显式覆盖；MCP 的临时覆盖不会修改 UI 已保存的路径。
+省略 `--allow-dir` 时只授权配置的文库；提供它时保持显式目录边界，不会自动额外授权文库。
+新增 `get_library_catalog` 读取配置文库及其 JSON 索引、标签和集合，沿用同一 LibraryService。
+UI 的科研快照和成果位于工作区内 `research-workspace` 子目录；MCP 可用 `list_research_runs(directory=该子目录)` 发现并读取它们。
+修改 UI 存储位置后，也应重启使用这些目录的 MCP 服务；复制期间不要使用其他进程写入这些目录。
 
 ```powershell
 aletheia-nexus mcp serve --allow-dir "F:\papers" --workspace "F:\results\an08"
@@ -211,6 +229,20 @@ Windows 可以用附带脚本读取用户变量，避免把 Key 写进 JSON：
 选区可以漏掉图例、共享表头、轴或脚注；合法坐标不保证上下文充分，也不确认科学含义。
 必要时回到整页或扩大选区。此接口只提供可追溯的源区域读取，AN当前科研请求契约仍只
 自动补页，尚未默认启用模型自主选区、图像纠错或新的多轮提取策略。
+
+### 独立获取公开 SI（无需正文）
+
+CLI 可直接运行 `aletheia-nexus si acquire DOI --library "你的文库目录"`，多篇 DOI 以空格分隔；`si list --pending-only` 查看未关联附件，`si attach --main-pdf "真实正文.pdf"` 关联同 DOI 的已入库正文。路径优先级仍是显式参数、用户保存位置、用户级默认值。完整参数和关联步骤见[工作台手册](WORKBENCH_USER_GUIDE.md#无需正文独立获取-si)。
+
+MCP 使用现有 `acquire_documents` 的新参数：
+
+```json
+{"papers":[{"doi":"10.1063/5.0334034"}],"si_only":true}
+```
+
+仍须启动 `--enable-acquisition`，先取得获取计划并按下节的本地授权命令批准，再携带一次性 `authorization` 调用；不需要 `--enable-remote` 或模型密钥。批准绑定 `si_only` 和其固定限制，不能复用正文获取的批准。每批最多 10 篇、每篇 20 份、每文件 100 MiB、网络超时 30 秒，审稿材料默认排除；不下载正文、不打开浏览器、不使用机构凭据、不调用模型。
+
+结果通过原有 `job_id`、`get_run_status` 读取，文件仅写入当前工作区 `jobs/<job_id>/downloads`，不会扩大到全局文库的写权限。附件为 `DOI_ONLY`，`main_status=NOT_REQUESTED`，不生成虚构正文或可解析 ARTICLE 身份。此模式不接受正文 `resume_job_id` 检查点；需要再次尝试时新建明确范围的计划及批准。以后可用 CLI/UI 将这些独立附件所在目录作为文库，并关联真实正文；独立原件和来源记录继续保留。
 
 ### 经批准获取公共全文
 

@@ -1,0 +1,25 @@
+{
+  "schema": "aletheia-nexus/si-reference-annotations/v1",
+  "date": "2026-12-02",
+  "label_author": "assistant_checked_official_page; not human/expert gold",
+  "cases": {
+    "rsc-01": {
+      "source": "https://pubs.rsc.org/en/content/articlelanding/2025/se/d5se00541h",
+      "scope": "OFFICIAL_SUPPLEMENTARY_FILES_SECTION",
+      "si_count": 1,
+      "files": [{"url":"https://www.rsc.org/suppdata/d5/se/d5se00541h/d5se00541h1.pdf","label":"Supplementary information PDF","role":"SUPPLEMENT","reported_size":"2973K"}]
+    },
+    "wiley-01": {
+      "source": "https://onlinelibrary.wiley.com/doi/10.1002/anie.202522380",
+      "scope": "OFFICIAL_SUPPORTING_INFORMATION_TABLE",
+      "si_count": 1,
+      "files": [{"url":"https://onlinelibrary.wiley.com/action/downloadSupplement?doi=10.1002%2Fanie.202522380&file=anie71157-sup-0001-SuppMat.docx","label":"anie71157-sup-0001-SuppMat.docx","role":"SUPPLEMENT","reported_size":"29.2 MB"}]
+    },
+    "wiley-02": {
+      "source": "https://onlinelibrary.wiley.com/doi/10.1002/anie.202425402",
+      "scope": "OFFICIAL_SUPPORTING_INFORMATION_TABLE",
+      "si_count": 1,
+      "files": [{"url":"https://onlinelibrary.wiley.com/action/downloadSupplement?doi=10.1002%2Fanie.202425402&file=anie202425402-sup-0001-SuppMat.docx","label":"anie202425402-sup-0001-SuppMat.docx","role":"SUPPLEMENT","reported_size":"5.8 MB"}]
+    }
+  }
+}
