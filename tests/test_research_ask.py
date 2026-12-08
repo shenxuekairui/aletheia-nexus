@@ -5,8 +5,8 @@ from copy import deepcopy
 from pathlib import Path
 
 import pytest
-from test_research_app import app as application_fixture
-from test_research_app import task_for
+from an_testkit.research import app as application_fixture
+from an_testkit.research import task_for
 
 from aletheia_nexus.processing.engine import write_json
 from aletheia_nexus.processing_cli import main

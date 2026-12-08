@@ -1,9 +1,9 @@
 """Source geometry must keep a rotated exponent with its own unit label."""
 
 import pytest
+from an_testkit.pdf_objects import dictionary, regular_font, stream
 from pypdf import PdfWriter
 from pypdf.generic import NameObject
-from test_display_and_tables import dictionary, regular_font, stream
 
 from aletheia_nexus.content.backends import LayoutPdfBackend
 

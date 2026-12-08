@@ -4,59 +4,11 @@ import runpy
 from pathlib import Path
 
 import pytest
+from an_testkit.workbench import research as research
 
 from aletheia_nexus.content.local import register_local_pdf
 from aletheia_nexus.core.artifact_paths import acquisition_sidecar_path
 from aletheia_nexus.processing.provider import ProcessingError
-from aletheia_nexus.workbench.research import WorkbenchResearch
-
-
-class Library:
-    def __init__(self, root, rows):
-        self.root, self.rows = root, rows
-
-    def get(self, key):
-        return next(r for r in self.rows if r["id"] == key)
-
-    def scan(self):
-        return {"items": self.rows}
-
-    def update_metadata(self, key, **fields):
-        self.get(key).setdefault("metadata", {}).update(fields)
-
-
-@pytest.fixture
-def research(tmp_path):
-    root = tmp_path / "library"
-    root.mkdir()
-    write_pdf = runpy.run_path(
-        str(Path(__file__).resolve().parents[2] / "scripts/generate_v07_fixtures.py")
-    )["_write_pdf"]
-    rows = []
-    for key, title in (("p1", "Alpha catalysis"), ("p2", "Beta measurement")):
-        incoming = tmp_path / (key + ".pdf")
-        write_pdf(
-            incoming,
-            [
-                [
-                    (50, 730, 15, title),
-                    (50, 650, 12, "A sample was measured at 25 C for 2 h."),
-                ]
-            ],
-            title=title,
-        )
-        pdf = register_local_pdf(incoming, output_dir=root, title=title)
-        rows.append(
-            {
-                "id": key,
-                "pdf_path": str(pdf),
-                "sidecar_path": str(acquisition_sidecar_path(pdf)),
-                "attachments": [],
-            }
-        )
-    service = WorkbenchResearch(Library(root, rows), tmp_path / "workspace")
-    yield service
-    service.close()
 
 
 def test_parse_search_paginate_and_snapshot(research):

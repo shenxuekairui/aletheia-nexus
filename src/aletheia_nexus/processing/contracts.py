@@ -134,7 +134,9 @@ def validate(value: object, schema: dict, path: str = "data") -> None:
         "string": isinstance(value, str),
         "boolean": type(value) is bool,
         "integer": type(value) is int,
-        "number": type(value) in (int, float) and math.isfinite(value),
+        "number": isinstance(value, (int, float))
+        and type(value) in (int, float)
+        and math.isfinite(value),
         "array": isinstance(value, list),
         "object": isinstance(value, dict),
     }

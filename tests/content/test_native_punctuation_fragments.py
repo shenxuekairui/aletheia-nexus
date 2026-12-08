@@ -3,8 +3,7 @@
 from dataclasses import replace
 
 import pytest
-from test_table_generalization import cells_from
-from test_table_relations import glyph_line, line
+from an_testkit.layout import cells_from, glyph_line, line
 
 from aletheia_nexus.content.backends import AdaptiveOcrBackend
 from aletheia_nexus.content.models import LayoutLine, PageLayout

@@ -5,10 +5,9 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from pypdf import PdfWriter
+from an_testkit.pdf import write_pdf
+from an_testkit.workbench import workbench_app_context
 
-from aletheia_nexus.ui_cli import create_context
-from aletheia_nexus.workbench.file_delivery import FileRegistry
 from aletheia_nexus.workbench.web.components.catalog_source_picker import (
     group_rows_by_source,
 )
@@ -140,23 +139,15 @@ def test_group_rows_by_source_groups_duplicate_sha256():
 
 
 def test_source_reader_verifies_real_pdf_attachment(tmp_path):
-    lib = tmp_path / "lib"
-    ws = tmp_path / "ws"
-    lib.mkdir()
     pdf = tmp_path / "doc.pdf"
-    writer = PdfWriter()
-    writer.add_blank_page(width=200, height=200)
-    with pdf.open("wb") as handle:
-        writer.write(handle)
+    write_pdf(pdf)
 
-    ctx = create_context(lib, ws)
-    try:
-        item = ctx.library.import_pdf(pdf, title="Reader Test", doi="10.1000/r1")
-        doc = ctx.research.pdf_document(item["id"])
+    with workbench_app_context(tmp_path) as app_ctx:
+        item = app_ctx.lease.library.import_pdf(
+            pdf, title="Reader Test", doi="10.1000/r1"
+        )
+        doc = app_ctx.lease.research.pdf_document(item["id"])
         assert doc["id"] == item["id"]
-        files = FileRegistry([ctx.library.root, ws])
-        url = files.register(doc["pdf"])
+        url = app_ctx.files.register(doc["pdf"])
         token = url.rsplit("/", 1)[-1]
-        assert files.resolve(token) == Path(doc["pdf"]).resolve()
-    finally:
-        ctx.jobs.close(wait=True)
+        assert app_ctx.files.resolve(token) == Path(doc["pdf"]).resolve()

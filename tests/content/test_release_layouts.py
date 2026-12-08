@@ -3,8 +3,7 @@
 from dataclasses import replace
 
 import pytest
-from test_table_generalization import cells_from
-from test_table_relations import line
+from an_testkit.layout import cells_from, line
 
 from aletheia_nexus.content.backends.image_annotations import LENGTH_LABEL, footer_band
 from aletheia_nexus.content.parser import (

@@ -3,8 +3,8 @@ from pathlib import Path
 from threading import Event
 
 import pytest
-from test_research_app import write_pdf
-from test_research_revision_app import save_fixture_result
+from an_testkit.pdf import write_pdf
+from an_testkit.research import save_fixture_result
 
 from aletheia_nexus.storage_paths import PathPreferences, StoragePaths, relocate_path
 from aletheia_nexus.ui_cli import create_context
@@ -245,7 +245,7 @@ def test_native_research_or_mcp_owner_blocks_migration(configured, tmp_path, nes
 
 
 def test_workspace_migration_preserves_windows_credential_scope(configured, tmp_path):
-    from test_api_settings import FakeStore
+    from an_testkit.workbench import FakeStore
 
     from aletheia_nexus.workbench.api_settings import credential_target
 

@@ -10,12 +10,18 @@ from pathlib import Path
 
 import httpx
 import pytest
+from an_testkit.processing import (
+    MockProvider,
+    response_for,
+    review_for,
+    task_for,
+)
+from an_testkit.processing import papers as papers
 
 from aletheia_nexus.content import parse_document
 from aletheia_nexus.content.gate import sha256_file
 from aletheia_nexus.content.local import register_local_pdf
 from aletheia_nexus.processing.contracts import (
-    TASK_SCHEMA,
     digest,
     response_schema,
     validate_task,
@@ -138,160 +144,6 @@ def test_missing_supplement_renderer_keeps_partial_result_without_another_model_
 
 
 ROOT = Path(__file__).resolve().parents[2]
-write_pdf = runpy.run_path(str(ROOT / "scripts/generate_v07_fixtures.py"))["_write_pdf"]
-
-
-@pytest.fixture
-def papers(tmp_path):
-    paths = []
-    for number in range(2):
-        original = tmp_path / f"original{number}.pdf"
-        write_pdf(
-            original,
-            [
-                [
-                    (50, 730, 15, f"Self-authored experiment {number}"),
-                    (50, 680, 12, "Methods"),
-                    (
-                        50,
-                        650,
-                        12,
-                        "The precursor ratio was 1:2. Synthesis lasted 6 h at 180 C.",
-                    ),
-                    (
-                        50,
-                        610,
-                        12,
-                        "The proposed mechanism is uncertain. A control experiment is needed.",
-                    ),
-                ],
-                [
-                    (50, 730, 15, "Testing and limitations"),
-                    (
-                        50,
-                        670,
-                        12,
-                        "Testing was performed at 25 C under nitrogen for 2 h.",
-                    ),
-                    (
-                        50,
-                        630,
-                        12,
-                        "Yield was not measured. No heating rate was reported.",
-                    ),
-                ],
-            ],
-            title=f"Self-authored experiment {number}",
-        )
-        pdf = register_local_pdf(
-            original, output_dir=tmp_path / "library", title=f"Example {number}"
-        )
-        parse_document(pdf)
-        paths.append(pdf)
-    return paths
-
-
-def task_for(papers, kind="extract", mode="parsed"):
-    return {
-        "schema": TASK_SCHEMA,
-        "id": "test",
-        "type": kind,
-        "objective": "Use only supplied material; organize method, evidence and conditions.",
-        "documents": [
-            {"id": f"paper{i}", "artifact": str(p.with_suffix(".parsed.json"))}
-            for i, p in enumerate(papers)
-        ],
-        "fields": [
-            {
-                "id": "method",
-                "type": "string",
-                "description": "Exact method and conditions",
-            }
-        ],
-        "mode": mode,
-        "allow_remote": True,
-        "synthesize": kind == "compare",
-        "budget": {"max_supplement_rounds": 1, "max_calls": 10},
-    }
-
-
-def response_for(request):
-    document = request["material"]["documents"][0]
-    block = next(b for b in document["blocks"] if "Synthesis lasted" in b["text"])
-    citation = {
-        "source_id": document["id"],
-        "block_id": block["id"],
-        "page": block["page"],
-        "quote": block["text"],
-    }
-    fields = {
-        f["id"]: {
-            "value": block["text"],
-            "raw_value": block["text"],
-            "unit": None,
-            "status": "reported",
-            "nature": "reported",
-            "context": "Synthesis",
-            "step_ids": ["s1"],
-            "citations": [citation],
-        }
-        for f in request["fields"]
-    }
-    return {
-        "records": [
-            {
-                "id": "r1",
-                "subject": "sample",
-                "stage": "synthesis",
-                "fields": fields,
-                "steps": [
-                    {
-                        "id": "s1",
-                        "order": 1,
-                        "description": block["text"],
-                        "nature": "reported",
-                        "citations": [citation],
-                    }
-                ],
-            }
-        ],
-        "claims": [],
-        "issues": [],
-        "requests": [],
-    }
-
-
-class MockProvider:
-    def __init__(self, function=response_for, version="1"):
-        self.function = function
-        self.requests = []
-        self.version = version
-
-    @property
-    def identity(self):
-        return {"provider": "mock", "version": self.version}
-
-    def generate(self, request, schema, images, budget, max_output_tokens):
-        self.requests.append(deepcopy(request))
-        row = budget.reserve(None)
-        row.update(status="completed", usage={"input_tokens": 10, "output_tokens": 10})
-        return self.function(request)
-
-
-def review_for(request):
-    return {
-        "checks": [
-            {
-                "target_id": target["target_id"],
-                "verdict": "supported",
-                "detail": "Checked supplied evidence; this is model advice only.",
-                "citations": [],
-            }
-            for target in request["targets"]
-        ],
-        "issues": [],
-        "requests": [],
-    }
 
 
 def test_model_review_preserves_lineage_and_reuses_without_new_calls(papers, tmp_path):

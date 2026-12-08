@@ -4,19 +4,17 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from nicegui import PageArguments, ui
-from nicegui.elements.sub_pages import builder_annotations
+import pytest
+from an_testkit.workbench import workbench_app_context
 
-from aletheia_nexus.ui_cli import create_context
-from aletheia_nexus.workbench.file_delivery import FileRegistry
-from aletheia_nexus.workbench.web.drafts import DraftStore
-from aletheia_nexus.workbench.web.live import ClientSnapshotHub
 from aletheia_nexus.workbench.web.router import SPA_PAGE_PATHS, build_route_table
-from aletheia_nexus.workbench.web.selection import SelectionBasket
-from aletheia_nexus.workbench.web.shell import AppContext
 
 
 def test_all_11_routes_registered_without_placeholders_or_catchall():
+    pytest.importorskip("nicegui")
+    from nicegui import PageArguments
+    from nicegui.elements.sub_pages import builder_annotations
+
     assert len(SPA_PAGE_PATHS) == 11
     assert "/{_:path}" not in SPA_PAGE_PATHS
     placeholders = Path("src/aletheia_nexus/workbench/web/pages/placeholders.py")
@@ -39,21 +37,11 @@ def test_all_11_routes_registered_without_placeholders_or_catchall():
 
 
 def test_all_nine_page_builders_render_without_exceptions(tmp_path):
-    lib = tmp_path / "lib"
-    ws = tmp_path / "ws"
-    lib.mkdir()
-    ctx = create_context(lib, ws)
-    try:
-        leased = ctx.lease()
-        drafts = DraftStore(ws, leased.library.root)
-        app_ctx = AppContext(
-            raw_context=ctx,
-            lease=leased,
-            files=FileRegistry([leased.library.root, ws]),
-            drafts=drafts,
-            basket=SelectionBasket(leased, drafts),
-            hub=ClientSnapshotHub(leased, client=None),
-        )
+    pytest.importorskip("nicegui")
+    from nicegui import PageArguments, ui
+    from nicegui.elements.sub_pages import builder_annotations
+
+    with workbench_app_context(tmp_path) as app_ctx:
         routes = build_route_table(app_ctx)
         for path, fn in routes.items():
             args = PageArguments(
@@ -68,5 +56,3 @@ def test_all_nine_page_builders_render_without_exceptions(tmp_path):
                     fn(args)
                 else:
                     fn()
-    finally:
-        ctx.jobs.close(wait=True)

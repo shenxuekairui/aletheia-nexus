@@ -7,11 +7,10 @@ import socket
 import subprocess
 import sys
 import time
-from pathlib import Path
 
 import httpx
-from playwright.sync_api import sync_playwright
-from pypdf import PdfWriter
+import pytest
+from an_testkit.pdf import write_pdf
 
 
 def _free_port() -> int:
@@ -30,22 +29,22 @@ def _launch_browser(pw):
             return pw.chromium.launch(**kwargs)
         except Exception:
             continue
-    raise RuntimeError("No headless Chromium/Edge/Chrome available for Playwright smoke test.")
+    raise RuntimeError(
+        "No headless Chromium/Edge/Chrome available for Playwright smoke test."
+    )
 
 
-def _write_pdf(path: Path, seed: int) -> None:
-    writer = PdfWriter()
-    writer.add_blank_page(width=595 + seed, height=842 + seed)
-    with path.open("wb") as handle:
-        writer.write(handle)
-
-
+@pytest.mark.browser_live
+@pytest.mark.slow
 def test_real_browser_spa_routes_basket_and_live_task_console(tmp_path):
+    pytest.importorskip("nicegui")
+    sync_playwright = pytest.importorskip("playwright.sync_api").sync_playwright
+
     lib = tmp_path / "lib"
     ws = tmp_path / "ws"
     lib.mkdir()
     pdf = tmp_path / "paper.pdf"
-    _write_pdf(pdf, 1)
+    write_pdf(pdf, width=596, height=843)
 
     port = _free_port()
     runner = tmp_path / "smoke_server.py"
@@ -131,9 +130,11 @@ ui.run(host="127.0.0.1", port={port}, reload=False, show=False, storage_secret="
                     page.on("pageerror", lambda exc: errors.append(f"pageerror: {exc}"))
                     page.on(
                         "console",
-                        lambda msg: errors.append(f"console.{msg.type}: {msg.text}")
-                        if msg.type == "error"
-                        else None,
+                        lambda msg: (
+                            errors.append(f"console.{msg.type}: {msg.text}")
+                            if msg.type == "error"
+                            else None
+                        ),
                     )
 
                     page.goto(base + "/", wait_until="networkidle")
@@ -150,7 +151,9 @@ ui.run(host="127.0.0.1", port={port}, reload=False, show=False, storage_secret="
                         ("设置", "text=工作台设置与环境诊断"),
                         ("操作指南", "text=1. 本地零费用与安全边界"),
                     ):
-                        page.locator("aside.an-sidebar button.an-nav-item", has_text=nav_label).click()
+                        page.locator(
+                            "aside.an-sidebar button.an-nav-item", has_text=nav_label
+                        ).click()
                         page.wait_for_selector(marker, timeout=15000)
                         assert page.evaluate("window.__anSmokeSpa") == "alive", (
                             f"Navigation to {nav_label} caused a full page reload"

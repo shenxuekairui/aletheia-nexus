@@ -17,7 +17,7 @@ from aletheia_nexus.workbench.standalone_supplements import StandaloneSupplement
 
 @pytest.fixture(params=["AIP", "Royal_Society", "Taylor_Francis"])
 def portal(request, monkeypatch):
-    from tests.workbench.test_supplement_figshare import pdf_bytes
+    from an_testkit.pdf import pdf_bytes
 
     publisher = request.param
     prefix, host, _ = module.PUBLISHERS[publisher]

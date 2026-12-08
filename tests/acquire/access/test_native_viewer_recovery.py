@@ -22,7 +22,7 @@ def test_viewer_save_survives_unreadable_title_and_delayed_download(
     import json
     from pathlib import Path
 
-    from test_browser_response import _CdpContext, _pdf_bytes
+    from an_testkit.browser_fakes import _CdpContext, _pdf_bytes
 
     from aletheia_nexus.acquire.access.browser_engine.viewer import (
         NativeViewerDownloadError,
@@ -114,7 +114,7 @@ def test_viewer_save_survives_unreadable_title_and_delayed_download(
 def test_canceled_save_uses_observed_endpoint_once_and_keeps_its_gate(
     monkeypatch, tmp_path, native_only
 ):
-    from test_browser_challenge_flow import _RouteContext, _RoutePage
+    from an_testkit.browser_fakes import _RouteContext, _RoutePage
 
     from aletheia_nexus.acquire.access.browser_engine.viewer import (
         NativeViewerDownloadError,
@@ -184,7 +184,7 @@ def test_canceled_save_uses_observed_endpoint_once_and_keeps_its_gate(
 def test_unreadable_widget_does_not_discard_verified_native_pdf(
     monkeypatch, tmp_path, post_click, matching_pdf
 ):
-    from test_browser_challenge_flow import _RouteContext, _RoutePage
+    from an_testkit.browser_fakes import _RouteContext, _RoutePage
 
     title = "Electrochemical reduction of carboxylic acids"
     page = _RoutePage("https://publisher.example/article")
@@ -293,7 +293,7 @@ def test_unreadable_widget_does_not_discard_verified_native_pdf(
 def test_native_save_recovery_does_not_override_confirmed_access_boundary(
     monkeypatch, tmp_path, kind
 ):
-    from test_browser_challenge_flow import _RouteContext, _RoutePage
+    from an_testkit.browser_fakes import _RouteContext, _RoutePage
 
     page = _RoutePage("https://publisher.example/article")
     report = ChallengeReport(kind)

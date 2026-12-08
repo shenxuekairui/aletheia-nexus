@@ -14,10 +14,13 @@ from aletheia_nexus.workbench import standalone_supplements, supplement_figshare
 from aletheia_nexus.workbench.library import LibraryService
 from aletheia_nexus.workbench.standalone_supplements import StandaloneSupplementService
 
-pytestmark = pytest.mark.skipif(
-    os.environ.get("AN_RUN_BROWSER_SMOKE") != "1",
-    reason="requires isolated Edge; all public responses are locally fulfilled",
-)
+pytestmark = [
+    pytest.mark.browser_live,
+    pytest.mark.skipif(
+        os.name != "nt",
+        reason="requires isolated Windows Edge; all public responses are locally fulfilled",
+    ),
+]
 
 
 @pytest.mark.parametrize("wrong_file", [False, True])

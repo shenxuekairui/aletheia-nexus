@@ -110,7 +110,11 @@ def test_linkinghub_uses_observed_official_pii():
 def test_loaded_viewer_failure_falls_back_without_closing_user_tab(
     monkeypatch, tmp_path
 ):
-    from test_browser_session import _AttachedContext, _AttachedManager, _AttachedPage
+    from an_testkit.browser_fakes import (
+        _AttachedContext,
+        _AttachedManager,
+        _AttachedPage,
+    )
 
     page = _AttachedPage(
         "https://publisher.example/doi/pdf/10.1000/test", title="article.pdf"
@@ -258,7 +262,7 @@ def test_path_session_values_are_redacted():
 def test_post_click_endpoint_challenge_stops_replays(
     monkeypatch, tmp_path, native_only
 ):
-    from test_browser_challenge_flow import _RouteContext, _RoutePage
+    from an_testkit.browser_fakes import _RouteContext, _RoutePage
 
     from aletheia_nexus.acquire.access.models import BrowserFileAttempt
 

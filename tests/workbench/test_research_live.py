@@ -4,7 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 
 import pytest
-from test_research import research as research_fixture
+from an_testkit.workbench import research as research_fixture
 
 from aletheia_nexus.content.local import register_local_pdf
 from aletheia_nexus.core.artifact_paths import acquisition_sidecar_path

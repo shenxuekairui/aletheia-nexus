@@ -1,6 +1,7 @@
 from copy import deepcopy
 
 import pytest
+from an_testkit.processing import revision_example
 
 from aletheia_nexus.processing.contracts import validate_task
 from aletheia_nexus.processing.review import (
@@ -65,72 +66,6 @@ def test_default_model_thinks_with_room_for_reasoning_and_review_remains_opt_in(
     assert task["budget"]["max_output_tokens"] == 65536
     assert task["budget"]["max_review_rounds"] == 0
     assert task["mode"] == "local" and not task["allow_remote"]
-
-
-def revision_example():
-    task = {
-        "fields": [
-            {"id": "method", "type": "string"},
-            {"id": "duration", "type": "number"},
-        ]
-    }
-    field = {
-        "value": "Keep the full method, control and limitations.",
-        "raw_value": None,
-        "unit": None,
-        "status": "reported",
-        "nature": "reported",
-        "context": "Preserve original sample/condition association.",
-        "citations": [],
-        "step_ids": ["s1"],
-    }
-    candidate = {
-        "records": [
-            {
-                "id": "r1",
-                "subject": "sample",
-                "stage": "synthesis",
-                "fields": {
-                    "method": field,
-                    "duration": {
-                        **deepcopy(field),
-                        "value": 6,
-                        "raw_value": "6 h",
-                        "unit": "h",
-                    },
-                },
-                "steps": [
-                    {
-                        "id": "s1",
-                        "order": 1,
-                        "description": "Synthesize",
-                        "nature": "reported",
-                        "citations": [],
-                    }
-                ],
-            }
-        ],
-        "claims": [
-            {"text": text, "nature": "reported", "citations": []}
-            for text in ("wrong", "keep", "correct last")
-        ],
-        "issues": [],
-        "requests": [],
-    }
-    review = {
-        "checks": [
-            {
-                "target_id": t["target_id"],
-                "verdict": "supported",
-                "detail": "Source checked",
-                "citations": [],
-            }
-            for t in review_targets(candidate)
-        ],
-        "issues": [],
-        "requests": [],
-    }
-    return task, candidate, review
 
 
 def test_target_replacements_preserve_other_content_and_claim_indices():

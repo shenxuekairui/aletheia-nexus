@@ -3,12 +3,12 @@
 import io
 
 import pytest
+from an_testkit.layout import cells_from
+from an_testkit.pdf_objects import array, dictionary, stream
 from fontTools.fontBuilder import FontBuilder
 from fontTools.pens.ttGlyphPen import TTGlyphPen
 from pypdf import PdfWriter
 from pypdf.generic import ArrayObject, NameObject, NumberObject
-from test_display_and_tables import array, dictionary, stream
-from test_table_generalization import cells_from
 
 from aletheia_nexus.content.backends import AdaptiveOcrBackend, LayoutPdfBackend
 from aletheia_nexus.content.backends.font_symbols import displaced_glyph_bounds

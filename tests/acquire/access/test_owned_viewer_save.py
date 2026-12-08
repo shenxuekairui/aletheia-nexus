@@ -1,23 +1,9 @@
 """Optional SI save scope cannot select or collect another tab's PDF webview."""
 
-import json
-from types import SimpleNamespace
-
 import pytest
+from an_testkit.browser_fakes import EXTENSION, fixture, target
 
 from aletheia_nexus.acquire.access.browser_engine import viewer
-
-EXTENSION = "chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/index.html"
-
-
-def target(identity, parent, *, kind="iframe", url=EXTENSION):
-    return {
-        "targetId": identity,
-        "type": kind,
-        "parentId": parent,
-        "url": url,
-        "title": "same.pdf",
-    }
 
 
 def test_owned_selection_follows_exact_parent_target_not_matching_title_or_url():
@@ -57,70 +43,6 @@ def test_legacy_webview_needs_explicit_owner_frame_when_parent_target_is_absent(
     assert not viewer._owned_pdf_viewer_targets(
         [owned], owner_target_id="owned-page", owner_frame_ids={"other-frame"}
     )
-
-
-def fixture(tmp_path, targets):
-    commands = []
-
-    class Session:
-        callback = None
-
-        def on(self, _event, callback):
-            self.callback = callback
-
-        def remove_listener(self, _event, callback):
-            assert self.callback == callback
-            self.callback = None
-
-        def send(self, method, params=None):
-            commands.append((method, params))
-            if method == "Target.getTargets":
-                return {"targetInfos": targets}
-            if method == "Target.attachToTarget":
-                return {"sessionId": params["targetId"]}
-            if method == "Target.sendMessageToTarget":
-                command = json.loads(params["message"])
-                result = (
-                    {
-                        "frameTree": {
-                            "frame": {"id": "owned-viewer-frame"},
-                            "childFrames": [{"frame": {"id": "owned-pdf-frame"}}],
-                        }
-                    }
-                    if command["method"] == "Page.getFrameTree"
-                    else {"result": {"value": {"clicked": True, "ready": True}}}
-                )
-                self.callback(
-                    {
-                        "sessionId": params["sessionId"],
-                        "message": json.dumps({"id": command["id"], "result": result}),
-                    }
-                )
-            return {}
-
-    class Capture:
-        session = Session()
-        staging_dir = tmp_path
-
-        def close(self, **kwargs):
-            pytest.fail("Injected native capture belongs to the SI caller")
-
-    class Owner:
-        def send(self, method):
-            return (
-                {"targetInfo": {"targetId": "owned-page"}}
-                if method == "Target.getTargetInfo"
-                else {"frameTree": {"frame": {"id": "owned-frame"}}}
-            )
-
-        def detach(self):
-            pass
-
-    page = SimpleNamespace(
-        url="https://pubs.acs.org/same.pdf", wait_for_timeout=lambda *_: None
-    )
-    context = SimpleNamespace(new_cdp_session=lambda p: Owner())
-    return context, page, Capture(), commands
 
 
 def test_owned_save_reuses_capture_and_passes_only_its_frame_scope_to_waiter(tmp_path):

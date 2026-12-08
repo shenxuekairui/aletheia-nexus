@@ -1,5 +1,4 @@
 import json
-import os
 from types import SimpleNamespace
 
 import pytest
@@ -117,10 +116,7 @@ def test_interleaved_greenlets_do_not_corrupt_acquisition_stack(tmp_path):
         timer.close()
 
 
-@pytest.mark.skipif(
-    os.environ.get("AN_RUN_BROWSER_SMOKE") != "1",
-    reason="real Chromium smoke is enabled only in the browser-extra CI job",
-)
+@pytest.mark.browser_live
 def test_real_browser_calls_are_nested_and_do_not_record_page_content(tmp_path):
     from playwright.sync_api import sync_playwright
 

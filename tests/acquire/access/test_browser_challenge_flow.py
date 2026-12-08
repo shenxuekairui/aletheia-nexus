@@ -3,6 +3,7 @@ import time
 from types import SimpleNamespace
 
 import pytest
+from an_testkit.browser_fakes import _RouteContext, _RoutePage
 
 from aletheia_nexus.acquire.access import browser_route
 from aletheia_nexus.acquire.access.browser_route import (
@@ -327,35 +328,6 @@ def test_sso_handoff_calls_user_callback_and_resumes(tmp_path):
     assert report.kind == ChallengeKind.NONE
     assert history[0].kind == ChallengeKind.SSO
     assert interaction_used is True
-
-
-class _RoutePage:
-    def __init__(self, url):
-        self.url = url
-        self.goto_calls = []
-        self.handlers = {}
-
-    def goto(self, url, **kwargs):
-        self.url = url
-        self.goto_calls.append(url)
-        return None
-
-    def on(self, event, callback):
-        self.handlers[event] = callback
-
-    def content(self):
-        return "<html><body>Target article</body></html>"
-
-    def is_closed(self):
-        return False
-
-    def wait_for_timeout(self, milliseconds):
-        return None
-
-
-class _RouteContext:
-    def __init__(self, page):
-        self.pages = [page]
 
 
 def test_rsc_direct_pdf_navigates_before_any_extra_request(monkeypatch, tmp_path):

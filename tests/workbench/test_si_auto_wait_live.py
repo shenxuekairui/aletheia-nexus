@@ -13,9 +13,13 @@ from aletheia_nexus.workbench import standalone_supplements
 from aletheia_nexus.workbench.library import LibraryService
 from aletheia_nexus.workbench.standalone_supplements import StandaloneSupplementService
 
-pytestmark = pytest.mark.skipif(
-    os.environ.get("AN_RUN_BROWSER_SMOKE") != "1", reason="isolated Edge fixture"
-)
+pytestmark = [
+    pytest.mark.browser_live,
+    pytest.mark.skipif(
+        os.name != "nt",
+        reason="isolated Edge fixture requires Windows",
+    ),
+]
 
 
 @pytest.mark.parametrize("stage", ["article", "file"])

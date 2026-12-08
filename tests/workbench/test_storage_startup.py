@@ -64,6 +64,7 @@ def launch(cwd, home, extra, log_path):
                 process.wait(timeout=5)
 
 
+@pytest.mark.slow
 def test_real_default_startup_and_explicit_overrides(tmp_path):
     home = tmp_path / "isolated-home"
     home.mkdir()
@@ -111,8 +112,8 @@ def test_actual_c_to_d_and_restart(tmp_path):
         prefs = PathPreferences(source / "config")
         paths = StoragePaths(source / "library", source / "index", source / "workspace")
         prefs.save(paths)
-        from test_research_app import write_pdf
-        from test_research_revision_app import save_fixture_result
+        from an_testkit.pdf import write_pdf
+        from an_testkit.research import save_fixture_result
 
         seeded = create_context(
             paths.library, paths.workspace, paths.library_state_dir, preferences=prefs

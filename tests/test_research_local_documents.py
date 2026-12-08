@@ -3,8 +3,8 @@
 from pathlib import Path
 
 import pytest
-from test_research_app import app as app
-from test_research_app import write_pdf
+from an_testkit.pdf import write_pdf
+from an_testkit.research import app as app
 
 from aletheia_nexus.content.corpus import load_corpus
 from aletheia_nexus.content.gate import sha256_file, validate_parser_input

@@ -13,6 +13,7 @@ import pytest
 pytest.importorskip("nicegui")
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("stdio_encoding", [None, "cp1252"])
 def test_local_server_renders_and_rejects_external_origin(tmp_path, stdio_encoding):
     with socket.socket() as probe:
@@ -85,6 +86,7 @@ def test_local_server_renders_and_rejects_external_origin(tmp_path, stdio_encodi
     assert Path(tmp_path / "工作区" / "settings.json").exists()
 
 
+@pytest.mark.slow
 def test_old_page_lease_cannot_target_a_different_library(tmp_path):
     from aletheia_nexus.ui_cli import create_context
 

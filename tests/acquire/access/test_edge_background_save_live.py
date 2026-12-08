@@ -19,10 +19,13 @@ from aletheia_nexus.acquire.access.browser_engine import viewer
 from aletheia_nexus.acquire.access.models import BrowserAttemptStatus
 from aletheia_nexus.acquire.discovery.models import FullTextCandidate
 
-pytestmark = pytest.mark.skipif(
-    os.environ.get("AN_RUN_BROWSER_SMOKE") != "1" or os.name != "nt",
-    reason="owned background-PDF native-save smoke requires isolated Windows Edge",
-)
+pytestmark = [
+    pytest.mark.browser_live,
+    pytest.mark.skipif(
+        os.name != "nt",
+        reason="owned background-PDF native-save smoke requires isolated Windows Edge",
+    ),
+]
 
 
 def test_edge_background_pdf_finishes_native_save_without_touching_other_pages(

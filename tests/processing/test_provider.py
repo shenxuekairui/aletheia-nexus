@@ -3,6 +3,7 @@ from copy import deepcopy
 
 import httpx
 import pytest
+from an_testkit.processing import metadata_example
 
 from aletheia_nexus.processing.contracts import TEXT, obj, validate_task
 from aletheia_nexus.processing.provider import (
@@ -571,50 +572,6 @@ def test_nullable_container_schema_is_accepted_on_wire_and_validated_locally(
     assert json.dumps(schema) == original
 
 
-def metadata_example(kind):
-    from test_review import revision_example
-
-    from aletheia_nexus.processing.contracts import response_schema
-    from aletheia_nexus.processing.review import (
-        review_schema,
-        review_targets,
-        revision_schema,
-    )
-
-    task, candidate, review = revision_example()
-    if kind == "review":
-        targets = review_targets(candidate)
-        noisy = deepcopy(review)
-        for check, target in zip(noisy["checks"], targets):
-            check.update(target)
-        return {"targets": targets}, review_schema(), noisy, review
-    if kind == "steps":
-        for check in review["checks"]:
-            if check["target_id"] == "record:0/steps":
-                check["verdict"] = "revise"
-        expected = {
-            "replacements": {
-                "record:0/steps": {
-                    "steps": candidate["records"][0]["steps"],
-                    "field_step_ids": {
-                        fid: field["step_ids"]
-                        for fid, field in candidate["records"][0]["fields"].items()
-                    },
-                }
-            },
-            "issues": [],
-            "requests": [],
-        }
-        noisy = deepcopy(expected)
-        noisy["replacements"]["record:0/steps"]["steps"][0]["citations_note"] = (
-            "not_a_field"
-        )
-        return {}, revision_schema(task, candidate, review), noisy, expected
-    noisy = deepcopy(candidate)
-    noisy["claims"][0]["step_ids"] = []
-    return {}, response_schema(task), noisy, candidate
-
-
 @pytest.mark.parametrize("kind", ["steps", "review", "claims"])
 def test_known_metadata_is_projected_once_with_complete_replayable_raw(
     monkeypatch, kind
@@ -722,7 +679,7 @@ def test_empty_extension_projection_preserves_required_scientific_validation(fau
 
 
 def disabled_steps_example():
-    from test_review import revision_example
+    from an_testkit.processing import revision_example
 
     task, candidate, review = revision_example()
     task["include_steps"] = False

@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import pytest
+from an_testkit.pdf import write_pdf
+from an_testkit.workbench import workbench_app_context
 
-from aletheia_nexus.ui_cli import create_context
 from aletheia_nexus.workbench.web.presenters.library_presenter import (
     LibraryPresenter,
     marked_library_ids,
@@ -54,19 +55,11 @@ def test_marked_library_ids_rejects_client_spoofed_ids():
 
 
 def test_library_presenter_query_and_six_dim_badges(tmp_path):
-    from pypdf import PdfWriter
-
-    lib = tmp_path / "lib"
-    ws = tmp_path / "ws"
-    lib.mkdir()
     p1 = tmp_path / "a.pdf"
-    writer = PdfWriter()
-    writer.add_blank_page(width=200, height=200)
-    with p1.open("wb") as handle:
-        writer.write(handle)
+    write_pdf(p1)
 
-    ctx = create_context(lib, ws)
-    try:
+    with workbench_app_context(tmp_path) as app_ctx:
+        ctx = app_ctx.raw_context
         item = ctx.library.import_pdf(
             p1,
             title="High Entropy Catalyst",
@@ -76,7 +69,7 @@ def test_library_presenter_query_and_six_dim_badges(tmp_path):
         ctx.library.update_metadata(item["id"], year=2025, journal="Nat. Catal.")
         ctx.library.save_collection("催化", [item["id"]])
 
-        presenter = LibraryPresenter(ctx.lease())
+        presenter = LibraryPresenter(app_ctx.lease)
         res = presenter.query({"query": "", "folder": None, "tags": []})
         assert res["counts"]["matched_papers"] == 1
         row = res["grid_rows"][0]
@@ -113,8 +106,6 @@ def test_library_presenter_query_and_six_dim_badges(tmp_path):
             )
             == 3
         )
-    finally:
-        ctx.jobs.close(wait=True)
 
 
 def test_selection_column_locked_and_view_title_modes():

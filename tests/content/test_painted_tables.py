@@ -1,8 +1,8 @@
 """Physical table boundaries and text order, independent of paper samples."""
 
+from an_testkit.pdf_objects import dictionary, regular_font, stream
 from pypdf import PdfWriter
 from pypdf.generic import NameObject, NumberObject
-from test_display_and_tables import dictionary, regular_font, stream
 
 from aletheia_nexus.content.backends import LayoutPdfBackend
 from aletheia_nexus.content.local import register_local_pdf

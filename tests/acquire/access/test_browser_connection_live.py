@@ -18,10 +18,7 @@ from aletheia_nexus.acquire.access.browser_engine.launcher import _active_endpoi
 from aletheia_nexus.acquire.access.browser_engine.runtime import fixed_portable_browser
 from aletheia_nexus.workbench.supplements_browser import SupplementBrowserTransport
 
-pytestmark = pytest.mark.skipif(
-    os.environ.get("AN_RUN_BROWSER_SMOKE") != "1",
-    reason="CDP preservation smoke launches only a fresh isolated headless browser",
-)
+pytestmark = pytest.mark.browser_live
 
 
 def _target_states(context):

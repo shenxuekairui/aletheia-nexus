@@ -17,10 +17,7 @@ from aletheia_nexus.acquire.access.browser_engine.runtime import fixed_portable_
 from aletheia_nexus.workbench import supplements_browser as module
 from aletheia_nexus.workbench.supplements import _validate_attachment
 
-pytestmark = pytest.mark.skipif(
-    os.environ.get("AN_RUN_BROWSER_SMOKE") != "1",
-    reason="native PDF Save requires isolated Chromium and a test-owned loopback HTTP server",
-)
+pytestmark = pytest.mark.browser_live
 
 
 def test_real_native_save_owns_one_of_two_identical_url_pdf_viewers(

@@ -4,14 +4,13 @@ import io
 import math
 
 import pytest
+from an_testkit.pdf_objects import array, dictionary, regular_font, stream
 from fontTools.fontBuilder import FontBuilder
 from fontTools.pens.t2CharStringPen import T2CharStringPen
 from fontTools.pens.ttGlyphPen import TTGlyphPen
 from pypdf import PdfReader, PdfWriter
 from pypdf.generic import (
     ArrayObject,
-    DecodedStreamObject,
-    DictionaryObject,
     NameObject,
     NumberObject,
 )
@@ -24,31 +23,6 @@ from aletheia_nexus.content.parser import (
     _prepare_table_lines,
     _table_cells,
 )
-
-
-def dictionary(**values):
-    return DictionaryObject(
-        {NameObject("/" + key): value for key, value in values.items()}
-    )
-
-
-def array(*values):
-    return ArrayObject([NumberObject(value) for value in values])
-
-
-def stream(writer, data, **values):
-    obj = DecodedStreamObject()
-    obj.update(dictionary(**values))
-    obj.set_data(data)
-    return writer._add_object(obj)
-
-
-def regular_font():
-    return dictionary(
-        Type=NameObject("/Font"),
-        Subtype=NameObject("/Type1"),
-        BaseFont=NameObject("/Helvetica"),
-    )
 
 
 @pytest.mark.parametrize("nested", [False, True])

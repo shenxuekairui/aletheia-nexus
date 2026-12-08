@@ -1,5 +1,4 @@
 import asyncio
-import os
 import time
 
 import pytest
@@ -45,6 +44,7 @@ def test_unreadable_page_never_requests_human_login(monkeypatch):
     )
 
 
+@pytest.mark.browser_live
 @pytest.mark.parametrize("pdf", [True, False])
 def test_browser_mime_distinguishes_native_pdf_from_html_gate(
     browser_page, monkeypatch, pdf
@@ -93,6 +93,7 @@ def test_browser_mime_distinguishes_native_pdf_from_html_gate(
     assert browser_route._NATIVE_PDF in report.evidence
 
 
+@pytest.mark.browser_live
 def test_native_pdf_is_not_blocked_by_stale_child_frame(browser_page, monkeypatch):
     from io import BytesIO
 
@@ -266,6 +267,7 @@ def test_persistent_read_failure_ends_an_existing_human_wait(monkeypatch, extern
     assert page.polls == 3
 
 
+@pytest.mark.browser_live
 def test_embedded_native_pdf_with_unreadable_js_does_not_block_article(
     browser_page, monkeypatch
 ):
@@ -312,8 +314,6 @@ def test_embedded_native_pdf_with_unreadable_js_does_not_block_article(
 
 @pytest.fixture
 def browser_page():
-    if os.environ.get("AN_RUN_BROWSER_SMOKE") != "1":
-        pytest.skip("requires real Chromium")
     from playwright.sync_api import sync_playwright
 
     with sync_playwright() as pw:
@@ -323,6 +323,7 @@ def browser_page():
         browser.close()
 
 
+@pytest.mark.browser_live
 def test_real_browser_never_resolving_read_times_out_and_connection_recovers(
     browser_page, monkeypatch
 ):
@@ -338,6 +339,7 @@ def test_real_browser_never_resolving_read_times_out_and_connection_recovers(
     assert page.title() == "Article"
 
 
+@pytest.mark.browser_live
 @pytest.mark.parametrize("stalled_step", ["evaluate", "frame_element"])
 def test_real_visible_frame_read_failure_is_bounded_and_does_not_clear_login(
     browser_page, monkeypatch, stalled_step
@@ -363,6 +365,7 @@ def test_real_visible_frame_read_failure_is_bounded_and_does_not_clear_login(
     assert not page.is_closed()
 
 
+@pytest.mark.browser_live
 def test_multiple_stalled_frames_share_one_scan_budget(browser_page, monkeypatch):
     page = browser_page
     page.set_content(

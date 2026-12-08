@@ -1,4 +1,12 @@
 import pytest
+from an_testkit.browser_fakes import (
+    _AttachedContext,
+    _AttachedManager,
+    _AttachedPage,
+    _Context,
+    _Manager,
+    _Page,
+)
 
 from aletheia_nexus.acquire.access import browser
 from aletheia_nexus.acquire.access.models import (
@@ -27,56 +35,6 @@ def isolated_background_tab_factory(monkeypatch):
 # Default ordinary launch is covered separately in test_normal_browser.py.
 def _managed_config(**kwargs):
     return BrowserAccessConfig(launch_mode="managed", **kwargs)
-
-
-class _Page:
-    def __init__(self):
-        self.closed = False
-
-    def is_closed(self):
-        return self.closed
-
-    def close(self):
-        self.closed = True
-
-
-class _Context:
-    def __init__(self):
-        self.closed = False
-
-    def set_default_timeout(self, value):
-        self.timeout = value
-
-    def new_page(self):
-        return _Page()
-
-    def close(self):
-        self.closed = True
-
-
-class _Chromium:
-    def __init__(self, context):
-        self.context = context
-
-    def launch_persistent_context(self, **kwargs):
-        self.kwargs = kwargs
-        return self.context
-
-
-class _Playwright:
-    def __init__(self, context):
-        self.chromium = _Chromium(context)
-
-
-class _Manager:
-    def __init__(self, context):
-        self.playwright = _Playwright(context)
-
-    def __enter__(self):
-        return self.playwright
-
-    def __exit__(self, exc_type, exc, tb):
-        return False
 
 
 def _candidate(index, *, doi="10.1000/session-limit", url=None):
@@ -542,49 +500,6 @@ def test_browser_launch_reports_profile_lock_hint(monkeypatch, tmp_path, lock_ma
     assert "profile appears to be in use" in message
     assert "--cdp-endpoint" in message
     assert "private command line" not in message
-
-
-class _AttachedPage(_Page):
-    def __init__(self, url, *, title=""):
-        super().__init__()
-        self.url = url
-        self._title = title
-
-    def title(self):
-        return self._title
-
-
-class _AttachedContext(_Context):
-    def __init__(self, page, *additional_pages):
-        super().__init__()
-        self.pages = [page, *additional_pages]
-
-
-class _AttachedBrowser:
-    def __init__(self, context):
-        self.contexts = [context]
-
-
-class _AttachedChromium(_Chromium):
-    def __init__(self, context):
-        super().__init__(context)
-        self.endpoint = None
-        self.browser = _AttachedBrowser(context)
-
-    def connect_over_cdp(self, endpoint, **kwargs):
-        self.endpoint = endpoint
-        self.connect_kwargs = kwargs
-        return self.browser
-
-
-class _AttachedPlaywright(_Playwright):
-    def __init__(self, context):
-        self.chromium = _AttachedChromium(context)
-
-
-class _AttachedManager(_Manager):
-    def __init__(self, context):
-        self.playwright = _AttachedPlaywright(context)
 
 
 def test_cdp_attach_reuses_existing_page_without_navigating_or_closing(

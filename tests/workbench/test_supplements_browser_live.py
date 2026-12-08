@@ -14,10 +14,7 @@ from aletheia_nexus.acquire.fulltext.exceptions import AcquisitionTooLargeError
 from aletheia_nexus.workbench.supplements import _validate_attachment
 from aletheia_nexus.workbench.supplements_browser import SupplementBrowserTransport
 
-pytestmark = pytest.mark.skipif(
-    os.environ.get("AN_RUN_BROWSER_SMOKE") != "1",
-    reason="SI browser transport smoke uses isolated headless profiles and locally fulfilled responses",
-)
+pytestmark = pytest.mark.browser_live
 
 
 def config(tmp_path):

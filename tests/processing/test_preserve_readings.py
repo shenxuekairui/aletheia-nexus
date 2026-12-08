@@ -6,8 +6,8 @@ from pathlib import Path
 
 import httpx
 import pytest
-from test_workflow import MockProvider, response_for, task_for
-from test_workflow import papers as papers
+from an_testkit.processing import MockProvider, response_for, task_for
+from an_testkit.processing import papers as papers
 
 from aletheia_nexus.processing import readings
 from aletheia_nexus.processing.contracts import validate_task

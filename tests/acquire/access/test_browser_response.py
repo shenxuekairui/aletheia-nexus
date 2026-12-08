@@ -1,8 +1,12 @@
-from io import BytesIO
 from types import SimpleNamespace
 
 import pytest
-from pypdf import PdfWriter
+from an_testkit.browser_fakes import (
+    _CdpContext,
+    _pdf_bytes,
+    _Response,
+    _WaitPage,
+)
 
 from aletheia_nexus.acquire.access.browser_route import (
     _browser_response_to_file_attempt,
@@ -17,62 +21,6 @@ from aletheia_nexus.acquire.discovery.models import (
     FullTextCandidate,
 )
 from aletheia_nexus.acquire.fulltext.models import AcquisitionStatus
-
-
-class _Response:
-    def __init__(self, body: bytes):
-        self.url = "https://cdn.example/article.pdf?signature=secret"
-        self.status = 200
-        self.headers = {"content-type": "application/pdf"}
-        self._body = body
-
-    def body(self) -> bytes:
-        return self._body
-
-
-def _pdf_bytes() -> bytes:
-    output = BytesIO()
-    writer = PdfWriter()
-    writer.add_blank_page(width=612, height=792)
-    writer.add_metadata({"/Title": "Captured Browser Response"})
-    writer.write(output)
-    return output.getvalue()
-
-
-class _CdpSession:
-    def __init__(self):
-        self.handlers = {}
-        self.commands = []
-        self.detached = False
-
-    def on(self, event, callback):
-        self.handlers[event] = callback
-
-    def send(self, method, params=None):
-        self.commands.append((method, params or {}))
-
-    def detach(self):
-        self.detached = True
-
-
-class _CdpBrowser:
-    def __init__(self):
-        self.session = _CdpSession()
-
-    def new_browser_cdp_session(self):
-        return self.session
-
-
-class _CdpContext:
-    def __init__(self):
-        self.browser = _CdpBrowser()
-
-
-class _WaitPage:
-    url = "https://publisher.example/article.pdf"
-
-    def wait_for_timeout(self, value):
-        return None
 
 
 def test_cdp_download_capture_uses_completed_browser_domain_file(tmp_path):

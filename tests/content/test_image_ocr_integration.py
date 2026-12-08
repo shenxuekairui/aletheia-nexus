@@ -1,15 +1,11 @@
 """Exercise the optional bundled image models without publisher content/network."""
 
-import os
 import socket
 
 import pytest
 
 
-@pytest.mark.skipif(
-    os.environ.get("AN_RUN_IMAGE_OCR_SMOKE") != "1",
-    reason="Set AN_RUN_IMAGE_OCR_SMOKE=1 with the image-ocr extra installed",
-)
+@pytest.mark.image_ocr
 def test_bundled_image_models_read_a_local_measurement_without_network(monkeypatch):
     from PIL import Image, ImageDraw, ImageFont
 

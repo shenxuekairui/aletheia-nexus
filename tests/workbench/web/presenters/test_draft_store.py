@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from aletheia_nexus.ui_cli import create_context
+from an_testkit.pdf import write_pdf
+from an_testkit.workbench import workbench_app_context
+
 from aletheia_nexus.workbench.web.drafts import DraftStore, strip_sensitive_draft_fields
 from aletheia_nexus.workbench.web.selection import SelectionBasket
 
@@ -50,45 +52,28 @@ def test_draft_store_strips_consents_recursively_and_tracks_revision(tmp_path):
 
 
 def test_selection_basket_persists_across_restarts(tmp_path):
-    from pypdf import PdfWriter
-
     lib = tmp_path / "lib"
     ws = tmp_path / "ws"
     lib.mkdir()
     pdf = tmp_path / "sample.pdf"
-    writer = PdfWriter()
-    writer.add_blank_page(width=200, height=200)
-    with pdf.open("wb") as handle:
-        writer.write(handle)
+    write_pdf(pdf)
 
-    ctx1 = create_context(lib, ws)
-    try:
-        item = ctx1.library.import_pdf(
+    with workbench_app_context(tmp_path, library_dir=lib, workspace_dir=ws) as app1:
+        item = app1.lease.library.import_pdf(
             pdf,
             title="Sample Alloy Paper",
             doi="10.1000/sample.1",
         )
-        basket1 = SelectionBasket(ctx1.lease(), DraftStore(ws, ctx1.library.root))
-        basket1.set_ids([item["id"]], mode="replace")
-        assert basket1.ids() == [item["id"]]
-    finally:
-        ctx1.jobs.close(wait=True)
+        app1.basket.set_ids([item["id"]], mode="replace")
+        assert app1.basket.ids() == [item["id"]]
 
     # Simulate clearing in-memory/library selection state or restarting via a fresh DraftStore + context
-    ctx2 = create_context(lib, ws)
-    try:
-        ctx2.library.set_selection([], mode="replace")
-        basket2 = SelectionBasket(ctx2.lease(), DraftStore(ws, ctx2.library.root))
-        assert basket2.ids() == [item["id"]]
-        assert basket2.summary()["paper_count"] == 1
+    with workbench_app_context(tmp_path, library_dir=lib, workspace_dir=ws) as app2:
+        app2.lease.library.set_selection([], mode="replace")
+        restarted_basket = SelectionBasket(app2.lease, app2.drafts)
+        assert restarted_basket.ids() == [item["id"]]
+        assert restarted_basket.summary()["paper_count"] == 1
+        restarted_basket.clear()
 
-        basket2.clear()
-    finally:
-        ctx2.jobs.close(wait=True)
-
-    ctx3 = create_context(lib, ws)
-    try:
-        basket3 = SelectionBasket(ctx3.lease(), DraftStore(ws, ctx3.library.root))
-        assert basket3.ids() == []
-    finally:
-        ctx3.jobs.close(wait=True)
+    with workbench_app_context(tmp_path, library_dir=lib, workspace_dir=ws) as app3:
+        assert app3.basket.ids() == []

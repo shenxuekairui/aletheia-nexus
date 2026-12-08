@@ -4,6 +4,17 @@ import io
 from types import SimpleNamespace
 
 import pytest
+from an_testkit.pdf_objects import (
+    CAPITAL,
+    MU,
+    array,
+    dictionary,
+    polygon,
+    program,
+    regular_font,
+    stream,
+    symbol_page,
+)
 from fontTools.fontBuilder import FontBuilder
 from fontTools.pens.t2CharStringPen import T2CharStringPen
 from pypdf import PdfWriter
@@ -13,74 +24,10 @@ from pypdf.generic import (
     NameObject,
     NumberObject,
 )
-from test_accuracy import symbol_page
-from test_display_and_tables import array, dictionary, regular_font, stream
 
 from aletheia_nexus.content.backends import LayoutPdfBackend
 from aletheia_nexus.content.backends.font_symbols import _mapped_m_outline
 from aletheia_nexus.content.backends.layout import _attach_symbols, suspicious_text
-
-
-def polygon(points):
-    return [
-        ("moveTo", (points[0],)),
-        *[("lineTo", (p,)) for p in points[1:]],
-        ("closePath", ()),
-    ]
-
-
-CAPITAL = polygon(
-    [
-        (0, 0),
-        (0, 600),
-        (100, 600),
-        (300, 100),
-        (500, 600),
-        (600, 600),
-        (600, 0),
-        (520, 0),
-        (520, 450),
-        (330, 0),
-        (270, 0),
-        (80, 450),
-        (80, 0),
-    ]
-)
-MU = [
-    ("moveTo", ((70, -220),)),
-    ("lineTo", ((70, 500),)),
-    ("lineTo", ((150, 500),)),
-    ("lineTo", ((150, 100),)),
-    ("curveTo", ((150, 50), (210, 10), (260, 10))),
-    ("curveTo", ((320, 10), (400, 50), (400, 100))),
-    ("lineTo", ((400, 500),)),
-    ("lineTo", ((480, 500),)),
-    ("lineTo", ((480, 0),)),
-    ("lineTo", ((400, 0),)),
-    ("lineTo", ((400, 20),)),
-    ("curveTo", ((350, -40), (200, -40), (150, 0))),
-    ("lineTo", ((150, -220),)),
-    ("curveTo", ((130, -240), (90, -240), (70, -220))),
-    ("closePath", ()),
-]
-
-
-def program(ops):
-    result = [0, 650, "hsbw"]
-    x = y = 0
-    for op, points in ops:
-        for nx, ny in points:
-            result.extend([nx - x, ny - y])
-            x, y = nx, ny
-        result.append(
-            {
-                "moveTo": "rmoveto",
-                "lineTo": "rlineto",
-                "curveTo": "rrcurveto",
-                "closePath": "closepath",
-            }[op]
-        )
-    return [*result, "endchar"]
 
 
 @pytest.mark.parametrize(("outline", "reading"), [(CAPITAL, "M"), (MU, "μ")])

@@ -1601,6 +1601,7 @@ def test_cnki_direct_api_passes_title_and_authors_to_reusable_session(tmp_path):
         acquire_cnki_pdf(title=" ", output_dir=tmp_path)
 
 
+@pytest.mark.slow
 def test_cnki_closed_target_restarts_once_with_same_session_config(
     monkeypatch, tmp_path
 ):

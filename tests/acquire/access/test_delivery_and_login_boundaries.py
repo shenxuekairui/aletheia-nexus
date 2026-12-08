@@ -22,7 +22,7 @@ SHELL = b"""<!doctype html><html><body><embed name="random-id"
 
 
 def test_native_shell_is_delivery_signal_not_a_corrupt_pdf(tmp_path):
-    from test_browser_response import _pdf_bytes, _Response
+    from an_testkit.browser_fakes import _pdf_bytes, _Response
 
     assert is_native_pdf_placeholder(SHELL)
     assert is_native_pdf_placeholder(SHELL.replace(b"random-id", b"another-length"))
@@ -236,7 +236,7 @@ def test_login_rule_requires_recoverable_boundary_and_visible_safe_action(
 
 
 def test_purchase_login_is_followed_before_waiting(monkeypatch, tmp_path):
-    from test_browser_challenge_flow import _RouteContext, _RoutePage
+    from an_testkit.browser_fakes import _RouteContext, _RoutePage
 
     page = _RoutePage("https://publisher.example/article")
     context = _RouteContext(page)
@@ -270,7 +270,7 @@ def test_purchase_login_is_followed_before_waiting(monkeypatch, tmp_path):
 def test_existing_article_tab_can_complete_login_but_unrelated_tab_cannot(
     monkeypatch, tmp_path, matching_article, pdf_visible, same_query
 ):
-    from test_browser_challenge_flow import _RoutePage
+    from an_testkit.browser_fakes import _RoutePage
 
     auth = _RoutePage("https://idp.example/login")
     article = _RoutePage(
@@ -306,7 +306,7 @@ def test_existing_article_tab_can_complete_login_but_unrelated_tab_cannot(
 
 
 def test_handoff_resumes_observed_article_instead_of_stale_login_tab(monkeypatch):
-    from test_browser_challenge_flow import _RouteContext, _RoutePage
+    from an_testkit.browser_fakes import _RouteContext, _RoutePage
 
     page = _RoutePage("https://publisher.example/article/target/pdf")
     article = _RoutePage("https://publisher.example/article/target")
@@ -345,7 +345,7 @@ def test_handoff_resumes_observed_article_instead_of_stale_login_tab(monkeypatch
 def test_post_click_viewer_is_saved_before_closing_but_access_gate_is_preserved(
     monkeypatch, tmp_path, popup_mode, gate
 ):
-    from test_browser_challenge_flow import _RouteContext, _RoutePage
+    from an_testkit.browser_fakes import _RouteContext, _RoutePage
 
     title = "Electrochemical reduction of carboxylic acids"
     page = _RoutePage("https://publisher.example/article")

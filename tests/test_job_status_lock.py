@@ -105,6 +105,7 @@ def test_status_read_handle_blocks_replace_without_permission_race(
         app.close()
 
 
+@pytest.mark.slow
 def test_status_lock_serializes_independent_process_and_keeps_owner_live(tmp_path):
     papers = tmp_path / "papers"
     papers.mkdir()

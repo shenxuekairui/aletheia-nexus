@@ -5,65 +5,15 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
-from test_research_app import task_for, write_pdf
+from an_testkit.pdf import write_pdf
+from an_testkit.research import save_fixture_result
 
-from aletheia_nexus.processing.contracts import validate_task
 from aletheia_nexus.processing.engine import write_json
-from aletheia_nexus.processing.materials import build_package
 from aletheia_nexus.processing.provider import ProcessingError
 from aletheia_nexus.processing.results import make_result, seal_result, verify_result
 from aletheia_nexus.research_app import ResearchApplication, read_json
 
-
-def save_fixture_result(service, pdf):
-    documents = service.prepare_documents([str(pdf)])["documents"]
-    task = validate_task(task_for(documents))
-    package, _ = build_package(task, [service.check_document(documents[0], "parsed")])
-    document = package["documents"][0]
-    block = next(b for b in document["blocks"] if "25 C" in b["text"])
-    citations = [
-        {
-            "source_id": document["id"],
-            "page": block["page"],
-            "block_id": block["id"],
-            "quote": block["text"],
-        }
-    ]
-    field = {
-        "value": "25 C测量",
-        "raw_value": block["text"],
-        "unit": None,
-        "status": "reported",
-        "nature": "reported",
-        "context": "自编夹具",
-        "step_ids": [],
-        "citations": citations,
-    }
-    response = {
-        "records": [
-            {
-                "id": "r1",
-                "subject": "sample",
-                "stage": "measurement",
-                "fields": {"method": field},
-                "steps": [],
-            }
-        ],
-        "claims": [{"text": "25 C测量", "nature": "reported", "citations": citations}],
-        "issues": [
-            {
-                "kind": "material_insufficient",
-                "detail": "仅提供一页夹具",
-                "source_id": document["id"],
-                "page": 1,
-            }
-        ],
-        "requests": [],
-    }
-    result = make_result(task, package, {"provider": "local-test-fixture"}, response)
-    path = service.workspace / "parent.result.json"
-    write_json(path, result)
-    return path, result
+pytestmark = pytest.mark.mcp
 
 
 @pytest.fixture

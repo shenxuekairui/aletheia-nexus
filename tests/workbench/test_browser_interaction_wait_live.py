@@ -15,10 +15,7 @@ from aletheia_nexus.acquire.access import BrowserAccessConfig, BrowserSession
 from aletheia_nexus.acquire.access.browser_engine.runtime import fixed_portable_browser
 from aletheia_nexus.workbench.jobs import TaskManager
 
-pytestmark = pytest.mark.skipif(
-    os.environ.get("AN_RUN_BROWSER_SMOKE") != "1",
-    reason="real Chromium human-wait regression is opt-in; uses only local fixture HTML",
-)
+pytestmark = pytest.mark.browser_live
 
 
 @pytest.mark.parametrize("pumped", [False, True], ids=["legacy-blocking", "event-pump"])

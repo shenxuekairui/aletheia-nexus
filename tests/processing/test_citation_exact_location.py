@@ -6,8 +6,9 @@ from copy import deepcopy
 from pathlib import Path
 
 import pytest
-from test_workflow import MockProvider, response_for, task_for, write_pdf
-from test_workflow import papers as papers
+from an_testkit.pdf import write_pdf
+from an_testkit.processing import MockProvider, response_for, task_for
+from an_testkit.processing import papers as papers
 
 import aletheia_nexus.processing.results as results
 from aletheia_nexus.content import parse_document

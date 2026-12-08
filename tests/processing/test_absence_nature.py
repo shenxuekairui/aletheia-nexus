@@ -5,8 +5,8 @@ from copy import deepcopy
 from pathlib import Path
 
 import pytest
-from test_workflow import MockProvider, response_for, task_for
-from test_workflow import papers as papers
+from an_testkit.processing import MockProvider, response_for, task_for
+from an_testkit.processing import papers as papers
 
 from aletheia_nexus.processing.contracts import response_schema, validate
 from aletheia_nexus.processing.engine import run_task
