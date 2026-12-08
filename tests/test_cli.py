@@ -382,3 +382,223 @@ def test_cli_rejects_conflicting_network_modes(direct, monkeypatch):
     with pytest.raises(SystemExit) as error:
         cli.main(["10.1000/conflict", direct, "--browser-use-system-proxy"])
     assert error.value.code == 2
+
+
+def test_doctor_json_emits_structured_snapshot(monkeypatch, capsys):
+    monkeypatch.setattr(cli.util, "find_spec", lambda name: None)
+    monkeypatch.setattr(
+        cli.shutil, "which", lambda name: "/usr/bin/pdftoppm" if name == "pdftoppm" else None
+    )
+    monkeypatch.setattr(cli, "fixed_installed_browser", lambda: None)
+    monkeypatch.setattr(cli, "fixed_portable_browser", lambda: None)
+
+    assert cli.entrypoint(["doctor", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["browser_extra_installed"] is False
+    assert payload["playwright_chromium_present"] is False
+    assert payload["fixed_runtime_available"] is False
+    assert payload["poppler_ready"] is True
+    assert payload["tesseract_ready"] is False
+    assert isinstance(payload["recommendations"], list) and payload["recommendations"]
+
+
+def test_doctor_export_diagnostics_zero_secret_or_pdf_leaks(
+    monkeypatch, tmp_path, capsys
+):
+    import zipfile
+
+    from an_testkit.pdf import write_pdf
+
+    from aletheia_nexus.core.diagnostics import DIAGNOSTIC_BUNDLE_SCHEMA
+    from aletheia_nexus.core.logging_utils import WorkspaceEventLogger
+    from aletheia_nexus.storage_paths import PathPreferences, StoragePaths
+
+    ws = tmp_path / "ws"
+    lib = tmp_path / "lib"
+    ws.mkdir()
+    lib.mkdir()
+    write_pdf(ws / "paper.pdf", [[(50, 720, 12, "Confidential PDF")]], title="Secret")
+    (ws / "paper.acquisition.json").write_text('{"secret":"nope"}', encoding="utf-8")
+    (ws / "Cookies").write_text("SID=cookie-file-leak", encoding="utf-8")
+    (ws / "settings.json").write_text(
+        json.dumps(
+            {
+                "schema": "aletheia-nexus/workbench-settings/v1",
+                "defaults": {
+                    "cache_key": "keep-cache-key",
+                    "Authorization": "Bearer settings-auth-leak",
+                    "note": "Cookie: settings-cookie-leak",
+                },
+                "presets": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+    tasks_dir = ws / "tasks"
+    tasks_dir.mkdir()
+    (tasks_dir / "t1.json").write_text(
+        json.dumps(
+            {
+                "id": "t1",
+                "status": "FAILED",
+                "updated_at": "2026-12-01T00:00:00Z",
+                "original_batch_key": "orig-bk-1",
+                "effective_batch_key": "eff-bk-1",
+                "paper_key": "paper-k-1",
+                "request_key": "req-k-1",
+                "batch_key": "batch-k-1",
+                "key_hint": "doi",
+                "Authorization": "Bearer task-auth-leak",
+                "Cookie": "sid=task-cookie-leak",
+                "api_key": "task-api-leak",
+                "X-AN-Preview-Token": "task-preview-leak",
+                "X-Amz-Signature": "task-amz-leak",
+                "token": "task-token-leak",
+                "sig": "task-sig-leak",
+                "key": "task-exact-key-leak",
+                "error": {
+                    "message": "https://user:pw@ex.org/a?X-Amz-Signature=url-sig-leak&token=url-tok-leak %PDF-1.7\nraw"
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    (tasks_dir / "t2.json").write_text(
+        json.dumps({"id": "t2", "status": "COMPLETED", "updated_at": "2026-12-02T00:00:00Z"}),
+        encoding="utf-8",
+    )
+    logger = WorkspaceEventLogger(ws)
+    logger.log_event(
+        "job_failed",
+        details={
+            "url": "https://u:p@ex.org/doc?api_key=log-api-leak&sig=log-sig-leak",
+            "raw": b"%PDF-1.5\nstream",
+        },
+    )
+
+    monkeypatch.setattr(
+        PathPreferences,
+        "resolve",
+        lambda self: StoragePaths(lib, lib / ".an-workbench", ws),
+    )
+    monkeypatch.setattr(cli.util, "find_spec", lambda name: None)
+    monkeypatch.setattr(cli, "fixed_installed_browser", lambda: None)
+    monkeypatch.setattr(cli, "fixed_portable_browser", lambda: None)
+
+    out_zip = tmp_path / "bundle" / "diagnostics.zip"
+    assert (
+        cli.entrypoint(
+            ["doctor", "--json", "--export-diagnostics", str(out_zip)]
+        )
+        == 0
+    )
+    cli_json = json.loads(capsys.readouterr().out)
+    assert Path(cli_json["diagnostic_bundle"]) == out_zip.resolve()
+    assert out_zip.is_file()
+
+    with zipfile.ZipFile(out_zip, "r") as archive:
+        names = set(archive.namelist())
+        assert {
+            "manifest.json",
+            "doctor.json",
+            "settings.json",
+            "failed-tasks.json",
+            "logs/an-events.jsonl",
+        }.issubset(names)
+        assert not any(
+            n.endswith((".pdf", ".acquisition.json", ".parsed.json", "Cookies"))
+            for n in names
+        )
+        manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
+        assert manifest["schema"] == DIAGNOSTIC_BUNDLE_SCHEMA
+        failed_tasks = json.loads(archive.read("failed-tasks.json").decode("utf-8"))
+        assert [t["id"] for t in failed_tasks] == ["t1"]
+        assert failed_tasks[0]["original_batch_key"] == "orig-bk-1"
+        assert failed_tasks[0]["effective_batch_key"] == "eff-bk-1"
+        assert failed_tasks[0]["paper_key"] == "paper-k-1"
+        assert failed_tasks[0]["request_key"] == "req-k-1"
+        assert failed_tasks[0]["batch_key"] == "batch-k-1"
+        assert failed_tasks[0]["key_hint"] == "doi"
+
+        all_text = "\n".join(archive.read(n).decode("utf-8") for n in names)
+        for leak in (
+            "cookie-file-leak",
+            "settings-auth-leak",
+            "settings-cookie-leak",
+            "task-auth-leak",
+            "task-cookie-leak",
+            "task-api-leak",
+            "task-preview-leak",
+            "task-amz-leak",
+            "task-token-leak",
+            "task-sig-leak",
+            "task-exact-key-leak",
+            "url-sig-leak",
+            "url-tok-leak",
+            "log-api-leak",
+            "log-sig-leak",
+            "user:pw",
+            "u:p@",
+            "%PDF-",
+            "Confidential PDF",
+        ):
+            assert leak not in all_text
+
+
+@pytest.mark.parametrize("kind", ["symlink", "junction"])
+def test_export_diagnostic_bundle_missing_workspace_and_link_guards(
+    monkeypatch, tmp_path, kind
+):
+    import zipfile
+
+    from aletheia_nexus.core.diagnostics import export_diagnostic_bundle
+
+    # Tolerates missing optional workspace/files cleanly.
+    empty_out = tmp_path / "empty.zip"
+    export_diagnostic_bundle(empty_out, workspace=tmp_path / "missing_ws")
+    with zipfile.ZipFile(empty_out, "r") as archive:
+        assert json.loads(archive.read("failed-tasks.json").decode("utf-8")) == []
+
+    # Safely skips symlinked/junctioned workspace inputs without leaking contents.
+    ws = tmp_path / "ws"
+    (ws / "tasks").mkdir(parents=True)
+    outside = tmp_path / "outside.json"
+    outside.write_text('{"status":"FAILED","secret":"outside-leak"}', encoding="utf-8")
+    linked_task = ws / "tasks" / "linked.json"
+    linked_task.write_text('{"status":"FAILED","secret":"linked-leak"}', encoding="utf-8")
+    attribute = "is_symlink" if kind == "symlink" else "is_junction"
+    original = getattr(Path, attribute, lambda _p: False)
+    monkeypatch.setattr(
+        Path,
+        attribute,
+        lambda path: path == linked_task or original(path),
+        raising=False,
+    )
+    safe_out = tmp_path / "safe.zip"
+    export_diagnostic_bundle(safe_out, workspace=ws)
+    with zipfile.ZipFile(safe_out, "r") as archive:
+        assert json.loads(archive.read("failed-tasks.json").decode("utf-8")) == []
+
+    # Rejects symlink/junction on output_path.
+    bad_out = tmp_path / "bad_out.zip"
+    monkeypatch.setattr(
+        Path,
+        attribute,
+        lambda path: path == bad_out.resolve() or path == bad_out or original(path),
+        raising=False,
+    )
+    with pytest.raises(ValueError, match="symbolic links or junctions"):
+        export_diagnostic_bundle(bad_out, workspace=ws)
+
+
+def test_workspace_event_logger_10mib_default_rotation(tmp_path):
+    from aletheia_nexus.core.logging_utils import WorkspaceEventLogger
+
+    logger = WorkspaceEventLogger(tmp_path)
+    assert logger.max_bytes == 10 * 1024 * 1024
+    chunks = ["x" * 3500 for _ in range(130)]
+    for idx in range(26):
+        logger.log_event("bulk", details={"i": idx, "chunks": chunks})
+    assert logger.log_path.is_file()
+    assert (tmp_path / "logs" / "an-events.jsonl.1").is_file()
+    assert logger.log_path.stat().st_size <= 10 * 1024 * 1024

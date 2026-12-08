@@ -1,9 +1,18 @@
 import json
 import time
+from pathlib import Path
 from threading import Event
 
+import httpx
 import pytest
+from an_testkit.workbench import wait_job
 
+from aletheia_nexus.core.logging_utils import (
+    EVENT_LOG_SCHEMA,
+    WorkspaceEventLogger,
+    redact_sensitive,
+    summarize_exception,
+)
 from aletheia_nexus.workbench.jobs import TaskManager
 from aletheia_nexus.workbench.settings import SettingsStore, atomic_json
 
@@ -222,3 +231,266 @@ def test_interrupted_ingestion_keeps_translation_billing_uncertainty(
     manager = TaskManager(tmp_path)
     assert manager.get("old")["billing_uncertain"]
     manager.close(wait=True)
+
+
+def test_worker_returning_callable_fails_immediately_and_logs_event(tmp_path):
+    manager = TaskManager(tmp_path)
+    try:
+        job = manager.submit(
+            "acquisition",
+            "double-lambda",
+            ["10.1000/test"],
+            lambda c: (lambda: {"status": "COMPLETED"}),
+        )
+        receipt = wait_job(manager, job["id"])
+        assert receipt["status"] == "FAILED"
+        assert receipt["error"]["code"] == "worker_returned_callable"
+        assert receipt["error"]["type"] == "ValueError"
+        assert receipt["error"]["cause_type"] == "ValueError"
+        assert receipt["error"]["http_status"] is None
+        assert receipt["error"]["errno"] is None
+    finally:
+        manager.close(wait=True)
+
+    log_path = tmp_path / "logs" / "an-events.jsonl"
+    assert log_path.is_file()
+    entries = [
+        json.loads(line)
+        for line in log_path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert len(entries) == 1
+    entry = entries[0]
+    assert entry["schema"] == EVENT_LOG_SCHEMA
+    assert entry["event"] == "job_failed"
+    assert entry["job_id"] == job["id"]
+    assert entry["error_code"] == "worker_returned_callable"
+    assert entry["root_cause"]["code"] == "worker_returned_callable"
+
+
+def test_successful_task_does_not_create_logs_directory_lazily(tmp_path):
+    manager = TaskManager(tmp_path)
+    try:
+        assert not (tmp_path / "logs").exists()
+        job = manager.submit("parse", "ok", ["one"], lambda c: {"status": "COMPLETED"})
+        receipt = wait_job(manager, job["id"])
+        assert receipt["status"] == "COMPLETED"
+        assert not (tmp_path / "logs").exists()
+    finally:
+        manager.close(wait=True)
+
+
+def test_task_manager_preserves_redacted_httpx_and_winerror_root_causes(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("AN_TEST_SECRET_TOKEN", "env-secret-value-12345")
+    manager = TaskManager(tmp_path)
+    try:
+
+        def http_fail(_ctx):
+            req = httpx.Request(
+                "GET",
+                "https://user:pass@publisher.example/pdf?X-Amz-Signature=sigsecret&token=toksecret&api_key=keysecret",
+            )
+            resp = httpx.Response(
+                502,
+                request=httpx.Request(
+                    "GET",
+                    "https://cdn.example/doc?sig=respsig&key=respkey",
+                ),
+            )
+            raise httpx.HTTPStatusError(
+                "Bad Gateway Authorization: Bearer bearersecret %PDF-1.7\nrawpdfbytes",
+                request=req,
+                response=resp,
+            )
+
+        def win_fail(_ctx):
+            err = ConnectionResetError(104, "Connection reset env-secret-value-12345")
+            err.winerror = 10054
+            try:
+                raise err
+            except ConnectionResetError as cause:
+                raise RuntimeError("outer wrapper") from cause
+
+        http_job = manager.submit("acquire", "http-fail", ["10.1000/http"], http_fail)
+        http_receipt = wait_job(manager, http_job["id"])
+        assert http_receipt["status"] == "FAILED"
+        http_err = http_receipt["error"]
+        assert http_err["http_status"] == 502
+        assert http_err["cause_type"] == "HTTPStatusError"
+        assert "sigsecret" not in json.dumps(http_err)
+        assert "toksecret" not in json.dumps(http_err)
+        assert "keysecret" not in json.dumps(http_err)
+        assert "bearersecret" not in json.dumps(http_err)
+        assert "respsig" not in json.dumps(http_err)
+        assert "respkey" not in json.dumps(http_err)
+        assert "user:pass" not in json.dumps(http_err)
+        assert "%PDF-" not in json.dumps(http_err)
+        assert "publisher.example/pdf" in http_err["request_url"]
+        assert "cdn.example/doc" in http_err["response_url"]
+
+        win_job = manager.submit("acquire", "win-fail", ["10.1000/win"], win_fail)
+        win_receipt = wait_job(manager, win_job["id"])
+        assert win_receipt["status"] == "FAILED"
+        win_err = win_receipt["error"]
+        assert win_err["errno"] == 10054
+        assert win_err["winerror"] == 10054
+        assert win_err["cause_type"] == "ConnectionResetError"
+        assert "env-secret-value-12345" not in json.dumps(win_err)
+    finally:
+        manager.close(wait=True)
+
+    log_text = (tmp_path / "logs" / "an-events.jsonl").read_text(encoding="utf-8")
+    for forbidden in (
+        "sigsecret",
+        "toksecret",
+        "keysecret",
+        "bearersecret",
+        "respsig",
+        "respkey",
+        "user:pass",
+        "%PDF-",
+        "env-secret-value-12345",
+    ):
+        assert forbidden not in log_text
+
+
+def test_redact_sensitive_preserves_benign_keys_and_redacts_before_truncation(
+    monkeypatch,
+):
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "super-env-secret-xyz")
+    payload = {
+        "original_batch_key": "batch-orig-1",
+        "effective_batch_key": "batch-eff-1",
+        "paper_key": "paper-1",
+        "cache_key": "cache-1",
+        "request_key": "req-1",
+        "batch_key": "batch-1",
+        "key_hint": "doi_title",
+        "Authorization": "Bearer auth-secret-1",
+        "Cookie": "sid=cookie-secret-1",
+        "Set-Cookie": "sid=set-cookie-secret-1; HttpOnly",
+        "api_key": "api-secret-1",
+        "X-AN-Preview-Token": "preview-secret-1",
+        "X-Amz-Signature": "amz-secret-1",
+        "token": "tok-secret-1",
+        "sig": "sig-secret-1",
+        "key": "exact-key-secret-1",
+        "raw_bytes": b"%PDF-1.7\nsecret-pdf-stream",
+        "nested": [
+            (
+                "https://alice:pw@example.org/file?X-Amz-Signature=urlsig&token=urltok&sig=usig&key=ukey&api_key=uak",
+                {
+                    "text": (
+                        "Header Authorization: Bearer inline-auth\n"
+                        "Cookie: inline-cookie=abc\n"
+                        "X-AN-Preview-Token: inline-preview\n"
+                        "paper_key=keep-me token=inline-tok sig=inline-sig key=inline-key\n"
+                        "env=super-env-secret-xyz\n"
+                        "%PDF-1.4\nbinary"
+                    )
+                },
+            )
+        ],
+        "tail_secret": ("a" * 4085) + " token=tailsecret999",
+    }
+    redacted = redact_sensitive(payload)
+    assert redacted["original_batch_key"] == "batch-orig-1"
+    assert redacted["effective_batch_key"] == "batch-eff-1"
+    assert redacted["paper_key"] == "paper-1"
+    assert redacted["cache_key"] == "cache-1"
+    assert redacted["request_key"] == "req-1"
+    assert redacted["batch_key"] == "batch-1"
+    assert redacted["key_hint"] == "doi_title"
+    for secret_key in (
+        "Authorization",
+        "Cookie",
+        "Set-Cookie",
+        "api_key",
+        "X-AN-Preview-Token",
+        "X-Amz-Signature",
+        "token",
+        "sig",
+        "key",
+    ):
+        assert redacted[secret_key] == "[REDACTED]"
+    assert redacted["raw_bytes"].startswith("<bytes len=")
+    assert len(redacted["tail_secret"]) <= 4096
+    assert "tailsecret999" not in redacted["tail_secret"]
+    serialized = json.dumps(redacted)
+    assert "paper_key=keep-me" in serialized
+    for leaked in (
+        "auth-secret-1",
+        "cookie-secret-1",
+        "set-cookie-secret-1",
+        "api-secret-1",
+        "preview-secret-1",
+        "amz-secret-1",
+        "tok-secret-1",
+        "sig-secret-1",
+        "exact-key-secret-1",
+        "secret-pdf-stream",
+        "%PDF-",
+        "alice:pw",
+        "urlsig",
+        "urltok",
+        "usig",
+        "ukey",
+        "uak",
+        "inline-auth",
+        "inline-cookie",
+        "inline-preview",
+        "inline-tok",
+        "inline-sig",
+        "inline-key",
+        "super-env-secret-xyz",
+    ):
+        assert leaked not in serialized
+
+    exc_summary = summarize_exception(
+        ValueError(("x" * 1190) + " Authorization: Bearer longtailsecret")
+    )
+    assert len(exc_summary["message"]) <= 1200
+    assert "longtailsecret" not in exc_summary["message"]
+
+
+@pytest.mark.parametrize("kind", ["symlink", "junction"])
+def test_workspace_event_logger_rotation_and_link_guards(tmp_path, monkeypatch, kind):
+    default_logger = WorkspaceEventLogger(tmp_path / "default_ws")
+    assert default_logger.max_bytes == 10 * 1024 * 1024
+    assert not (tmp_path / "default_ws" / "logs").exists()
+
+    rot_ws = tmp_path / "rot_ws"
+    logger = WorkspaceEventLogger(rot_ws, max_bytes=450, backup_count=2)
+    for idx in range(6):
+        logger.log_event("step", details={"index": idx, "payload": "z" * 180})
+    assert logger.log_path.is_file()
+    assert (rot_ws / "logs" / "an-events.jsonl.1").is_file()
+    for line in logger.log_path.read_text(encoding="utf-8").splitlines():
+        assert json.loads(line)["schema"] == EVENT_LOG_SCHEMA
+
+    linked_ws = tmp_path / "linked_ws"
+    (linked_ws / "logs").mkdir(parents=True)
+    attribute = "is_symlink" if kind == "symlink" else "is_junction"
+    original = getattr(Path, attribute, lambda _p: False)
+    monkeypatch.setattr(
+        Path,
+        attribute,
+        lambda path: path == (linked_ws / "logs") or original(path),
+        raising=False,
+    )
+    bad_logger = WorkspaceEventLogger(linked_ws)
+    with pytest.raises(ValueError, match="symbolic links or junctions"):
+        bad_logger.log_event("blocked")
+
+
+def test_redact_sensitive_scrubs_uppercase_url_schemes():
+    redacted = redact_sensitive(
+        "HTTPS://user_sec:pass_sec@example.com/dl?foo=SECRET_QUERY_VAL&X-Amz-Signature=SIG_123"
+    )
+    assert "user_sec" not in redacted
+    assert "pass_sec" not in redacted
+    assert "SECRET_QUERY_VAL" not in redacted
+    assert "SIG_123" not in redacted
+    assert "example.com/dl" in redacted

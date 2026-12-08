@@ -988,27 +988,76 @@ def entrypoint(argv: list[str] | None = None) -> int:
         print(f"aletheia-nexus {version}")
         return 0
     if args[0] == "doctor":
-        if args[1:] in (["-h"], ["--help"]):
-            print(
-                "Usage: aletheia-nexus doctor\n"
-                "Check local Python, browser, and OCR executable setup."
-            )
-            return 0
-        if len(args) != 1:
-            print("doctor takes no arguments", file=sys.stderr)
-            return 2
-        print(f"Python: {sys.version.split()[0]}")
-        has_playwright = util.find_spec("playwright") is not None
-        print(f"Browser extra: {'installed' if has_playwright else 'not installed'}")
-        has_chromium = False
-        if has_playwright:
-            try:
-                from playwright.sync_api import sync_playwright
+        from aletheia_nexus.core.diagnostics import (
+            collect_doctor_snapshot,
+            export_diagnostic_bundle,
+        )
+        from aletheia_nexus.storage_paths import PathPreferences
 
-                with sync_playwright() as driver:
-                    has_chromium = Path(driver.chromium.executable_path).is_file()
-            except Exception:
-                pass
+        parser = argparse.ArgumentParser(
+            prog="aletheia-nexus doctor",
+            description="Check local Python, browser, and OCR executable setup.",
+        )
+        parser.add_argument(
+            "--json",
+            action="store_true",
+            help="Emit diagnostic snapshot as JSON.",
+        )
+        parser.add_argument(
+            "--export-diagnostics",
+            type=Path,
+            default=None,
+            metavar="OUTPUT.zip",
+            help="Write a redacted diagnostic bundle ZIP to OUTPUT.zip.",
+        )
+        if any(flag in {"-h", "--help"} for flag in args[1:]):
+            parser.print_help()
+            return 0
+        parsed = parser.parse_args(args[1:])
+        snapshot = collect_doctor_snapshot(
+            find_spec=util.find_spec,
+            which=shutil.which,
+            fixed_installed=fixed_installed_browser,
+            fixed_portable=fixed_portable_browser,
+        )
+        bundle_path: Path | None = None
+        if parsed.export_diagnostics is not None:
+            resolved_paths = None
+            bundle_workspace: Path | None = None
+            bundle_library_state_dir: Path | None = None
+            try:
+                resolved_paths = PathPreferences().resolve()
+                bundle_workspace = resolved_paths.workspace
+                bundle_library_state_dir = resolved_paths.library_state_dir
+            except (OSError, ValueError):
+                resolved_paths = None
+            try:
+                bundle_path = export_diagnostic_bundle(
+                    parsed.export_diagnostics,
+                    workspace=bundle_workspace,
+                    library_state_dir=bundle_library_state_dir,
+                    paths=resolved_paths,
+                    find_spec=util.find_spec,
+                    which=shutil.which,
+                    fixed_installed=fixed_installed_browser,
+                    fixed_portable=fixed_portable_browser,
+                )
+            except (OSError, ValueError) as exc:
+                print(
+                    f"Diagnostic bundle export failed: {type(exc).__name__}",
+                    file=sys.stderr,
+                )
+                return 2
+        if parsed.json:
+            if bundle_path is not None:
+                snapshot["diagnostic_bundle"] = str(bundle_path)
+            print(json.dumps(snapshot, ensure_ascii=False, indent=2))
+            return 0
+        print(f"Python: {snapshot['python_version']}")
+        has_playwright = bool(snapshot["browser_extra_installed"])
+        has_chromium = bool(snapshot["playwright_chromium_present"])
+        print(f"Browser extra: {'installed' if has_playwright else 'not installed'}")
+        if has_playwright:
             print(
                 f"Playwright Chromium binary: {'present' if has_chromium else 'missing'}"
             )
@@ -1019,9 +1068,8 @@ def entrypoint(argv: list[str] | None = None) -> int:
                 '  python -m pip install "aletheia-nexus[browser]"\n'
                 "  python -m playwright install chromium"
             )
-        safe_runtime = fixed_installed_browser() or fixed_portable_browser()
         print(
-            f"Fixed AN/installed runtime: {'available' if safe_runtime else 'not detected'}"
+            f"Fixed AN/installed runtime: {'available' if snapshot['fixed_runtime_available'] else 'not detected'}"
         )
         print(
             "Persistent download safety is checked at launch; Chromium 152-154 "
@@ -1029,8 +1077,8 @@ def entrypoint(argv: list[str] | None = None) -> int:
             "  aletheia-nexus browser-install\n"
             "Or select an updated browser with acquire --executable-path PATH."
         )
-        poppler = shutil.which("pdftoppm")
-        tesseract = shutil.which("tesseract")
+        poppler = bool(snapshot["poppler_ready"])
+        tesseract = bool(snapshot["tesseract_ready"])
         print(f"Poppler OCR renderer: {'ready' if poppler else 'missing'}")
         print(f"Tesseract OCR engine: {'ready' if tesseract else 'missing'}")
         if not poppler or not tesseract:
@@ -1038,6 +1086,8 @@ def entrypoint(argv: list[str] | None = None) -> int:
                 "Selective OCR remains optional; install Poppler and Tesseract "
                 "and ensure pdftoppm/tesseract are on PATH to use parse --ocr."
             )
+        if bundle_path is not None:
+            print(f"Diagnostic bundle written to: {bundle_path}")
         return 0
     if args[0] == "browser-install":
         parser = argparse.ArgumentParser(

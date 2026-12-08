@@ -146,9 +146,19 @@ _REGISTERED_SPECS: tuple[SchemaSpec, ...] = (
         description="Cross-document synthesis material package.",
     ),
     _spec(
+        "aletheia-nexus/diagnostic-bundle/v1",
+        "core/diagnostics.py",
+        description="Redacted diagnostic bundle manifest.",
+    ),
+    _spec(
         "aletheia-nexus/document-preparation/v1",
         "research_app.py",
         description="Prepared document workspace snapshot for research.",
+    ),
+    _spec(
+        "aletheia-nexus/event-log/v1",
+        "core/logging_utils.py",
+        description="Redacted structured workspace event log entry.",
     ),
     _spec(
         "aletheia-nexus/evidence-pack/v1",
