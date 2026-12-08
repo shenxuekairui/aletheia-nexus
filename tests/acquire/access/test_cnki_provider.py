@@ -1101,6 +1101,31 @@ def test_cnki_same_tab_navigation_does_not_click_result_twice(tmp_path):
     assert len(clicks) == 1
 
 
+def test_cnki_correlates_detail_popup_without_reentering_context_dispatch(tmp_path):
+    page = _SearchPage("中文论文标题")
+    detail, unrelated = _DetailPage(), _DetailPage()
+    context = _Context(detail)
+    context.pages = [page, unrelated]
+    clicks = []
+
+    def expect_popup(**kwargs):
+        return _EventInfo(detail)
+
+    def reject_context_predicate(**kwargs):
+        raise AssertionError("Do not call sync page methods in a context predicate")
+
+    page.expect_popup = expect_popup
+    context.expect_page = reject_context_predicate
+    page.link._click = lambda: clicks.append(True)
+    detail.pdf._click = lambda: context.emit("response", _response(detail))
+
+    result = _fetch(page, detail, tmp_path, context=context)
+
+    assert result.status == BrowserAttemptStatus.VERIFIED
+    assert clicks == [True]
+    assert not unrelated.closed
+
+
 @pytest.mark.parametrize("popup_kind", ["late", "pending", "unrelated", "existing"])
 def test_cnki_popup_timeout_never_reissues_detail_navigation(tmp_path, popup_kind):
     page = _SearchPage("中文论文标题")

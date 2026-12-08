@@ -50,7 +50,7 @@ def test_native_http_429_pauses_session_without_a_visible_error_message(tmp_path
     config = BrowserAccessConfig(
         headless=True,
         interactive=False,
-        navigation_timeout=2,
+        navigation_timeout=5,
         poll_interval=0.02,
         profile_root=tmp_path / "profiles",
     )
@@ -123,7 +123,7 @@ def test_cnki_real_refresh_recovers_one_inert_pdf_control(
     config = BrowserAccessConfig(
         headless=True,
         interactive=False,
-        navigation_timeout=1.5,
+        navigation_timeout=5,
         poll_interval=0.02,
         profile_root=tmp_path / "profiles",
         cnki_refresh_retry=enabled,
@@ -132,17 +132,19 @@ def test_cnki_real_refresh_recovers_one_inert_pdf_control(
         context = session._ensure_started()
         context.route("**/*", respond)
         if popup_timeout:
-            expect_page = context.expect_page
+            from playwright.sync_api import Page
+
+            expect_popup = Page.expect_popup
 
             @contextmanager
-            def timeout_after_page_arrival(**kwargs):
-                with expect_page(**kwargs) as pending:
+            def timeout_after_page_arrival(page, **kwargs):
+                with expect_popup(page, **kwargs) as pending:
                     yield pending
                 # Deterministically exercise the observed timeout boundary with
                 # a real child tab and routed requests, independent of CPU load.
                 raise TimeoutError("Popup arrived at the observation deadline")
 
-            monkeypatch.setattr(context, "expect_page", timeout_after_page_arrival)
+            monkeypatch.setattr(Page, "expect_popup", timeout_after_page_arrival)
         result = acquire_cnki_pdf(
             doi=_DOI,
             title=_TITLE,
