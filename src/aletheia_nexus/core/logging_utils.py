@@ -8,6 +8,7 @@ import re
 import stat
 from collections.abc import Mapping
 from datetime import datetime, timezone
+from http.cookiejar import CookieJar
 from pathlib import Path
 from threading import RLock
 from typing import Any
@@ -47,6 +48,16 @@ _INLINE_PARAM_RE = re.compile(
     r")\s*=\s*[^\s&;,\]\)\"']+"
 )
 _PDF_FRAGMENT_RE = re.compile(r"%PDF-[\s\S]*")
+_PEM_PRIVATE_KEY_RE = re.compile(
+    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?"
+    r"(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)",
+    re.I,
+)
+_QUOTED_KV_RE = re.compile(
+    r"""(?P<q>\\?["'])(?P<key>[A-Za-z0-9_.-]{1,64})(?P=q)\s*:\s*"""
+    r"""(?P<vq>\\?["'])(?P<val>(?:\\.|[^"'\\])*)(?P=vq)"""
+)
+_AUTH_SCHEME_RE = re.compile(r"(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}")
 
 
 def is_sensitive_key(key: str) -> bool:
@@ -86,11 +97,23 @@ def _redact_url_match(match: re.Match[str]) -> str:
     return f"{redacted or ''}{trailing}"
 
 
+def _redact_quoted_kv_match(match: re.Match[str]) -> str:
+    key = match.group("key")
+    if not is_sensitive_key(key):
+        return match.group(0)
+    q = match.group("q")
+    vq = match.group("vq")
+    return f"{q}{key}{q}: {vq}[REDACTED]{vq}"
+
+
 def _redact_string(text: str, *, max_str_len: int | None = 4096) -> str:
     scrubbed = _PDF_FRAGMENT_RE.sub("<pdf-bytes-redacted>", text)
+    scrubbed = _PEM_PRIVATE_KEY_RE.sub("[REDACTED_PRIVATE_KEY]", scrubbed)
     scrubbed = _URL_RE.sub(_redact_url_match, scrubbed)
+    scrubbed = _QUOTED_KV_RE.sub(_redact_quoted_kv_match, scrubbed)
     scrubbed = _HEADER_RE.sub(lambda m: f"{m.group(1)}: [REDACTED]", scrubbed)
     scrubbed = _INLINE_PARAM_RE.sub(lambda m: f"{m.group(1)}=[REDACTED]", scrubbed)
+    scrubbed = _AUTH_SCHEME_RE.sub(lambda m: f"{m.group(1)} [REDACTED]", scrubbed)
     env_secrets = sorted(
         {
             secret
@@ -108,6 +131,20 @@ def _redact_string(text: str, *, max_str_len: int | None = 4096) -> str:
     return scrubbed
 
 
+def _safe_getattr(obj: object, name: str, default: Any = None) -> Any:
+    try:
+        return getattr(obj, name, default)
+    except Exception:
+        return default
+
+
+def _safe_str(obj: object) -> str:
+    try:
+        return str(obj)
+    except Exception:
+        return type(obj).__name__
+
+
 def _first_int(values: list[object]) -> int | None:
     for item in values:
         if isinstance(item, int) and not isinstance(item, bool):
@@ -117,10 +154,10 @@ def _first_int(values: list[object]) -> int | None:
 
 def _extract_url_from_exc(chain: list[BaseException], attr: str) -> str | None:
     for err in chain:
-        holder = getattr(err, attr, None)
-        raw_url = getattr(holder, "url", None) if holder is not None else None
+        holder = _safe_getattr(err, attr, None)
+        raw_url = _safe_getattr(holder, "url", None) if holder is not None else None
         if raw_url is not None:
-            redacted = redact_url_for_record(str(raw_url))
+            redacted = redact_url_for_record(_safe_str(raw_url))
             if redacted is not None:
                 return _redact_string(redacted, max_str_len=1200)
     return None
@@ -134,10 +171,12 @@ def summarize_exception(exc: BaseException) -> dict[str, Any]:
     while current is not None and id(current) not in seen:
         seen.add(id(current))
         chain.append(current)
+        next_cause = _safe_getattr(current, "__cause__", None)
+        next_context = _safe_getattr(current, "__context__", None)
         current = (
-            current.__cause__
-            if current.__cause__ is not None
-            else current.__context__
+            next_cause
+            if isinstance(next_cause, BaseException)
+            else (next_context if isinstance(next_context, BaseException) else None)
         )
     root_cause = chain[-1]
 
@@ -146,21 +185,25 @@ def summarize_exception(exc: BaseException) -> dict[str, Any]:
             val
             for err in chain
             for val in (
-                getattr(getattr(err, "response", None), "status_code", None),
-                getattr(err, "http_status", None),
+                _safe_getattr(
+                    _safe_getattr(err, "response", None), "status_code", None
+                ),
+                _safe_getattr(err, "http_status", None),
             )
         ]
     )
-    winerror = _first_int([getattr(err, "winerror", None) for err in chain])
-    raw_errno = _first_int([getattr(err, "errno", None) for err in chain])
+    winerror = _first_int([_safe_getattr(err, "winerror", None) for err in chain])
+    raw_errno = _first_int([_safe_getattr(err, "errno", None) for err in chain])
     effective_errno = winerror if winerror is not None else raw_errno
 
     explicit_code: str | None = None
     for err in chain:
-        candidate = getattr(err, "code", None)
-        if candidate is not None and str(candidate).strip():
-            explicit_code = str(candidate).strip()
-            break
+        candidate = _safe_getattr(err, "code", None)
+        if candidate is not None:
+            candidate_text = _safe_str(candidate).strip()
+            if candidate_text:
+                explicit_code = candidate_text
+                break
 
     if explicit_code:
         code = _redact_string(explicit_code, max_str_len=120)
@@ -173,9 +216,9 @@ def summarize_exception(exc: BaseException) -> dict[str, Any]:
 
     safe_types = (ValueError, FileNotFoundError, OSError, httpx.HTTPError)
     if isinstance(exc, safe_types):
-        message = _redact_string(str(exc), max_str_len=1200)[:1200]
+        message = _redact_string(_safe_str(exc), max_str_len=1200)[:1200]
     elif isinstance(root_cause, safe_types):
-        message = _redact_string(str(root_cause), max_str_len=1200)[:1200]
+        message = _redact_string(_safe_str(root_cause), max_str_len=1200)[:1200]
     else:
         message = _redact_string(code or "See service diagnostics", max_str_len=1200)[
             :1200
@@ -214,6 +257,10 @@ def redact_sensitive(value: Any, *, max_str_len: int | None = 4096) -> Any:
         return redact_sensitive(summarize_exception(value), max_str_len=max_str_len)
     if isinstance(value, str):
         return _redact_string(value, max_str_len=max_str_len)
+    if isinstance(value, (CookieJar, httpx.Cookies)) or (
+        "cookie" in type(value).__name__.lower()
+    ):
+        return "[REDACTED_COOKIES]"
     if isinstance(value, Mapping):
         result: dict[str, Any] = {}
         for raw_key, item in value.items():
@@ -292,6 +339,73 @@ class WorkspaceEventLogger:
             raise ValueError("Backup log file cannot be a symbolic link")
         os.replace(self.log_path, first_backup)
 
+    def _encode_record(self, record: dict[str, Any]) -> bytes:
+        line = json.dumps(record, ensure_ascii=False, allow_nan=False) + "\n"
+        return line.encode("utf-8")
+
+    def _bound_record_to_max_bytes(
+        self, record: dict[str, Any]
+    ) -> tuple[dict[str, Any], bytes]:
+        encoded = self._encode_record(record)
+        if len(encoded) <= self.max_bytes:
+            return record, encoded
+
+        original_bytes = len(encoded)
+        bounded = dict(record)
+        bounded["truncated"] = True
+        bounded["details"] = {
+            "_truncated": True,
+            "original_bytes": original_bytes,
+            "max_bytes": self.max_bytes,
+        }
+        encoded = self._encode_record(bounded)
+        if len(encoded) <= self.max_bytes:
+            return bounded, encoded
+
+        if isinstance(bounded.get("root_cause"), dict):
+            rc = bounded["root_cause"]
+            bounded["root_cause"] = {
+                "type": rc.get("type"),
+                "code": rc.get("code"),
+                "cause_type": rc.get("cause_type"),
+                "http_status": rc.get("http_status"),
+                "errno": rc.get("errno"),
+                "truncated": True,
+            }
+        elif isinstance(bounded.get("root_cause"), str):
+            bounded["root_cause"] = bounded["root_cause"][:256]
+        encoded = self._encode_record(bounded)
+        if len(encoded) <= self.max_bytes:
+            return bounded, encoded
+
+        bounded["details"] = None
+        for key in ("stage", "doi", "job_id", "error_code", "event"):
+            val = bounded.get(key)
+            if isinstance(val, str) and len(val) > 64:
+                bounded[key] = val[:64]
+        encoded = self._encode_record(bounded)
+        if len(encoded) <= self.max_bytes:
+            return bounded, encoded
+
+        minimal: dict[str, Any] = {
+            "schema": EVENT_LOG_SCHEMA,
+            "timestamp": bounded["timestamp"],
+            "level": bounded.get("level"),
+            "event": str(bounded.get("event") or "")[:32],
+            "truncated": True,
+        }
+        encoded = self._encode_record(minimal)
+        if len(encoded) <= self.max_bytes:
+            return minimal, encoded
+
+        tiny: dict[str, Any] = {"truncated": True}
+        encoded = self._encode_record(tiny)
+        if len(encoded) <= self.max_bytes:
+            return tiny, encoded
+        raise ValueError(
+            f"max_bytes ({self.max_bytes}) is too small to store a valid JSONL record"
+        )
+
     def log_event(
         self,
         event: str,
@@ -316,8 +430,7 @@ class WorkspaceEventLogger:
             "root_cause": redact_sensitive(root_cause),
             "details": redact_sensitive(details) if details is not None else None,
         }
-        line = json.dumps(record, ensure_ascii=False, allow_nan=False) + "\n"
-        encoded = line.encode("utf-8")
+        record, encoded = self._bound_record_to_max_bytes(record)
         with self._lock:
             self._validate_paths()
             self.log_dir.mkdir(parents=True, exist_ok=True)

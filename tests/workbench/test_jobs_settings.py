@@ -240,7 +240,7 @@ def test_worker_returning_callable_fails_immediately_and_logs_event(tmp_path):
             "acquisition",
             "double-lambda",
             ["10.1000/test"],
-            lambda c: (lambda: {"status": "COMPLETED"}),
+            lambda c: lambda: {"status": "COMPLETED"},
         )
         receipt = wait_job(manager, job["id"])
         assert receipt["status"] == "FAILED"
@@ -494,3 +494,177 @@ def test_redact_sensitive_scrubs_uppercase_url_schemes():
     assert "SECRET_QUERY_VAL" not in redacted
     assert "SIG_123" not in redacted
     assert "example.com/dl" in redacted
+
+
+def test_redaction_strips_json_strings_pem_keys_and_cookie_containers_end_to_end(
+    tmp_path,
+):
+    import zipfile
+    from http.cookiejar import Cookie, CookieJar
+
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.hazmat.primitives.serialization import (
+        Encoding,
+        NoEncryption,
+        PrivateFormat,
+    )
+
+    from aletheia_nexus.core.diagnostics import export_diagnostic_bundle
+
+    api = "SYNTHETIC_API_KEY_REPRO_99"
+    cookie_val = "SYNTHETIC_COOKIE_REPRO_99"
+    pem = (
+        ec.generate_private_key(ec.SECP256R1())
+        .private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption())
+        .decode("utf-8")
+    )
+    private_line = pem.splitlines()[1]
+
+    cookies = httpx.Cookies()
+    cookies.set("session_token", "COOKIE_JAR_SECRET_123")
+    assert redact_sensitive(cookies) == "[REDACTED_COOKIES]"
+    jar = CookieJar()
+    jar.set_cookie(
+        Cookie(
+            version=0,
+            name="sid",
+            value="JAR_SECRET_456",
+            port=None,
+            port_specified=False,
+            domain="example.com",
+            domain_specified=False,
+            domain_initial_dot=False,
+            path="/",
+            path_specified=True,
+            secure=False,
+            expires=None,
+            discard=True,
+            comment=None,
+            comment_url=None,
+            rest={},
+            rfc2109=False,
+        )
+    )
+    assert redact_sensitive(jar) == "[REDACTED_COOKIES]"
+
+    ws = tmp_path / "ws"
+    jobs = TaskManager(ws)
+    try:
+
+        def leaking_worker(_ctx):
+            raise ValueError(
+                json.dumps({"api_key": api, "Cookie": cookie_val, "step": "parse"})
+                + "\n"
+                + pem
+            )
+
+        job = jobs.submit("parse", "redaction-e2e", [], leaking_worker)
+        receipt = wait_job(jobs, job["id"])
+        assert receipt["status"] == "FAILED"
+        receipt_text = json.dumps(receipt, ensure_ascii=False)
+        for secret in (api, cookie_val, private_line):
+            assert secret not in receipt_text
+        assert "parse" in receipt_text
+
+        archive = export_diagnostic_bundle(
+            tmp_path / "diag.zip",
+            workspace=ws,
+            find_spec=lambda _: None,
+            which=lambda _: None,
+            fixed_installed=lambda: None,
+            fixed_portable=lambda: None,
+        )
+        with zipfile.ZipFile(archive) as zf:
+            bundle_text = "\n".join(
+                zf.read(name).decode("utf-8", errors="replace")
+                for name in zf.namelist()
+            )
+        for secret in (api, cookie_val, private_line):
+            assert secret not in bundle_text
+        assert "[REDACTED]" in bundle_text
+    finally:
+        jobs.close(wait=True)
+
+
+def test_requestless_httpx_error_and_broken_summary_always_fail_job(
+    tmp_path, monkeypatch
+):
+    from aletheia_nexus.workbench import jobs as jobs_mod
+
+    err = httpx.ConnectError("synthetic error without request")
+    summary = summarize_exception(err)
+    assert summary["type"] == "ConnectError"
+    assert summary["cause_type"] == "ConnectError"
+    assert summary["http_status"] is None
+    assert "synthetic error without request" in summary["message"]
+
+    ws = tmp_path / "net_ws"
+    jobs = TaskManager(ws)
+    try:
+        job = jobs.submit(
+            "parse",
+            "requestless-httpx",
+            [],
+            lambda _ctx: (_ for _ in ()).throw(
+                httpx.ConnectError("synthetic error without request")
+            ),
+        )
+        receipt = wait_job(jobs, job["id"])
+        assert receipt["status"] == "FAILED"
+        assert receipt["error"]["type"] == "ConnectError"
+        assert receipt["error"]["cause_type"] == "ConnectError"
+    finally:
+        jobs.close(wait=True)
+
+    ws2 = tmp_path / "fallback_ws"
+    jobs2 = TaskManager(ws2)
+    monkeypatch.setattr(
+        jobs_mod,
+        "summarize_exception",
+        lambda _exc: (_ for _ in ()).throw(RuntimeError("summary failure")),
+    )
+    try:
+        job2 = jobs2.submit(
+            "parse",
+            "summary-crash-fallback",
+            [],
+            lambda _ctx: (_ for _ in ()).throw(ValueError("original boom")),
+        )
+        receipt2 = wait_job(jobs2, job2["id"])
+        assert receipt2["status"] == "FAILED"
+        assert receipt2["error"]["type"] == "ValueError"
+    finally:
+        jobs2.close(wait=True)
+
+
+def test_workspace_event_logger_bounds_single_oversized_event_within_max_bytes(
+    tmp_path,
+):
+    fresh_ws = tmp_path / "fresh_oversized"
+    default_logger = WorkspaceEventLogger(fresh_ws)
+    rec = default_logger.log_event(
+        "oversized",
+        job_id="job-oversized-1",
+        details={"chunks": ["x" * 4096] * 2600},
+    )
+    assert default_logger.log_path.stat().st_size <= default_logger.max_bytes
+    assert rec.get("truncated") is True
+    lines = default_logger.log_path.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 1
+    parsed = json.loads(lines[0])
+    assert parsed["schema"] == EVENT_LOG_SCHEMA
+    assert parsed["event"] == "oversized"
+    assert parsed["job_id"] == "job-oversized-1"
+    assert parsed["truncated"] is True
+
+    existing_ws = tmp_path / "existing_oversized"
+    small_logger = WorkspaceEventLogger(existing_ws, max_bytes=512, backup_count=2)
+    small_logger.log_event("small", details={"ok": True})
+    small_logger.log_event("huge", details={"blob": "y" * 4096})
+    assert small_logger.log_path.stat().st_size <= 512
+    assert (existing_ws / "logs" / "an-events.jsonl.1").is_file()
+    for line in small_logger.log_path.read_text(encoding="utf-8").splitlines():
+        row = json.loads(line)
+        assert row["schema"] == EVENT_LOG_SCHEMA
+        assert row["event"] == "huge"
+        assert row["truncated"] is True
