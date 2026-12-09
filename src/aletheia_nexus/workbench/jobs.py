@@ -527,12 +527,15 @@ class TaskManager:
                 stage="已在安全边界取消；已完成结果保留",
             )
         except Exception as exc:
+            error: dict | None = None
             try:
                 summary = summarize_exception(exc)
-                error = redact_sensitive(summary, max_str_len=1200)
-                if not isinstance(error, dict):
-                    raise TypeError("redacted exception summary must be a dict")
+                redacted = redact_sensitive(summary, max_str_len=1200)
+                if isinstance(redacted, dict):
+                    error = redacted
             except Exception:
+                error = None
+            if error is None:
                 cause = getattr(exc, "__cause__", None) or getattr(
                     exc, "__context__", None
                 )
