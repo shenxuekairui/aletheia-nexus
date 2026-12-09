@@ -1,0 +1,13 @@
+{
+  "manifest_sha256": "2e67cd54ac71452ce4a566b1035d20084233c2843c45e7187079d32a536f5513",
+  "engine_revision": "b3f7c6d7461384cfe302697605546d6c2d10f8d91de7307f40f85489625bd9a6",
+  "case_count": 20,
+  "publishers": 10,
+  "frozen_at": "2026-12-03T07:30:58.167538+00:00",
+  "reference_counts": {
+    "si_files": 34,
+    "source_data_files": 2,
+    "peer_review_files_excluded": 2,
+    "downloadable_files": 36
+  }
+}

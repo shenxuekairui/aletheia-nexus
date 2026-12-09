@@ -274,6 +274,10 @@ def task_rows(job: dict) -> list[dict]:
         items = list(latest.values())
     rows = []
     for index, item in enumerate(items, 1):
+        independent_si = job.get("kind") == "si_acquisition"
+        if independent_si:
+            # In-flight records wrap the same per-paper result saved at finish.
+            item = {**item, **(item.get("result") or {})}
         request = item.get("request") or {}
         source = item.get("source") or {}
         identity = source if isinstance(source, dict) else {}
@@ -292,9 +296,14 @@ def task_rows(job: dict) -> list[dict]:
             or identity.get("title")
             or (Path(path).name if path else "")
             or request.get("doi")
+            or (item.get("doi") if independent_si else None)
             or "文献 " + str(index)
         )
-        state = item.get("main_status") or item.get("status", "UNKNOWN")
+        state = (
+            item.get("status", "UNKNOWN")
+            if independent_si
+            else item.get("main_status") or item.get("status", "UNKNOWN")
+        )
         connection_reason = None
         if _connection_diagnostics(item):
             if state == "BROWSER_UNAVAILABLE":
@@ -312,11 +321,46 @@ def task_rows(job: dict) -> list[dict]:
             or item.get("reason")
             or _reason(item.get("error") or item.get("errors"))
         )
+        if independent_si:
+            saved = sum(
+                entry.get("status") in {"SAVED", "REUSED"}
+                for entry in item.get("items", [])
+            )
+            oversized = sum(
+                entry.get("status") == "SKIPPED_TOO_LARGE"
+                for entry in item.get("items", [])
+            )
+            reference_only = sum(
+                entry.get("status") == "REFERENCE_ONLY"
+                for entry in item.get("items", [])
+            )
+            reason = f"已保存或复用 {saved} 份附件；正文未请求。" + (reason or "")
+            if oversized:
+                reason += f" {oversized} 份文件过大，未下载；可调高单文件上限后重试。"
+            if state == "SI_NOT_FOUND":
+                reason = "已核对可访问来源，未发现 SI；正文未请求。"
+            if reference_only:
+                reason += f" {reference_only} 项为仅外部链接说明（非实际文件）。"
+            item = {
+                **item,
+                "phase": "独立 SI 获取",
+                "folder": item.get("si_directory") or "",
+                "document_role": "SUPPLEMENT",
+                "si_status": state,
+            }
+        reused = bool(item.get("reused"))
         if state == "VERIFIED":
             # Old receipts may retain failed candidate hints even after a later
             # route delivered a verified main. Keep the audit bytes unchanged,
             # while the ordinary row describes its final main/SI states.
-            reason = connection_reason or "正文已取得并通过来源身份核验。"
+            if reused:
+                reason = (
+                    f"{connection_reason} 复用已验证正文（未重复下载）。"
+                    if connection_reason
+                    else "复用已验证正文：正文已取得并通过来源身份核验，未重复下载。"
+                )
+            else:
+                reason = connection_reason or "正文已取得并通过来源身份核验。"
             postprocess = item.get("postprocess")
             if isinstance(postprocess, dict) and postprocess.get("status") in {
                 "PARTIAL",
@@ -340,6 +384,7 @@ def task_rows(job: dict) -> list[dict]:
                 or (str(Path(path).parent) if path else ""),
                 "reason": reason,
                 "resumed": bool(item.get("resumed")),
+                "reused": reused,
             }
         )
     return rows
@@ -348,24 +393,42 @@ def task_rows(job: dict) -> list[dict]:
 def attachment_rows(job: dict) -> list[dict]:
     rows = []
     for paper_index, paper in enumerate((job.get("result") or {}).get("items", []), 1):
-        supplements = paper.get("supplements") or {}
+        independent_si = job.get("kind") == "si_acquisition"
+        supplements = paper if independent_si else paper.get("supplements") or {}
         title = (
             (paper.get("request") or {}).get("title")
             or (paper.get("request") or {}).get("doi")
+            or (paper.get("title") or paper.get("doi") if independent_si else None)
             or f"文献 {paper_index}"
         )
         for index, item in enumerate(supplements.get("items", []), 1):
             path = item.get("path") or urlsplit(item.get("url") or "").path
+            oversized = item.get("status") == "SKIPPED_TOO_LARGE"
+            size, limit = item.get("size_bytes"), item.get("limit_bytes")
+            reason = (
+                f"文件 {size:,} 字节，超过单文件上限 {limit:,} 字节；未下载。可调高上限后重试。"
+                if oversized and isinstance(size, int) and isinstance(limit, int)
+                else "文件超过本次单文件上限，未下载；可调高上限后重试。"
+                if oversized
+                else "附件浏览器连接未完成；请查看本批恢复提示。"
+                if _connection_diagnostics(item)
+                else _reason(item.get("error") or item.get("errors"))
+                or (
+                    "压缩包仅包含外部材料链接说明，未取得实际 SI 文件。"
+                    if item.get("status") == "REFERENCE_ONLY"
+                    else ""
+                )
+            )
             rows.append(
                 {
                     "id": f"{paper_index}:{index}",
                     "title": title,
-                    "filename": Path(path).name,
+                    "filename": item.get("label")
+                    or item.get("filename")
+                    or Path(path).name,
                     "role": item.get("role", "SUPPLEMENT"),
                     "status": item.get("status", "UNKNOWN"),
-                    "reason": "附件浏览器连接未完成；请查看本批恢复提示。"
-                    if _connection_diagnostics(item)
-                    else _reason(item.get("error") or item.get("errors")),
+                    "reason": reason,
                     "path": item.get("path", ""),
                 }
             )
@@ -496,7 +559,8 @@ def task_counts(rows: list[dict]) -> dict:
         "failed": failed,
         "interaction": {"INTERACTION_REQUIRED", "AUTH_REQUIRED"},
         "partial": {"PARTIAL"},
-        "skipped": {"SKIP", "SKIPPED", "CANCELLED"},
+        "skipped": {"SKIP", "SKIPPED", "SKIPPED_TOO_LARGE", "CANCELLED"},
+        "not_found": {"SI_NOT_FOUND"},
     }
     counts = {
         key: sum(r["status"] in states for r in rows) for key, states in groups.items()

@@ -16,6 +16,7 @@ from tempfile import TemporaryDirectory
 from urllib.parse import parse_qs, unquote, urlsplit, urlunsplit
 from xml.etree import ElementTree
 
+from aletheia_nexus.acquire.fulltext.resolution.parser import parse_html
 from aletheia_nexus.acquire.fulltext.transport import retrieve_to_temp
 from aletheia_nexus.core.identifiers.doi import normalize_doi
 from aletheia_nexus.core.urls import redact_url_for_record
@@ -28,9 +29,32 @@ _MAX_DISCOVERY_CANDIDATES = 256
 _MAX_DISCOVERED_FILES = 64
 
 
+def file_url_allowed(url, attachment):
+    evidence = attachment.get("evidence") or {}
+    prefix = evidence.get("version_prefix", "")
+    parts = urlsplit(url)
+    original = urlsplit(attachment.get("url", ""))
+    query = parse_qs(parts.query, keep_blank_values=True)
+    return bool(
+        re.fullmatch(r"PMC[1-9]\d*\.[1-9]\d*", prefix)
+        and evidence.get("doi")
+        and evidence.get("parent_checks")
+        and all(evidence["parent_checks"].values())
+        and parts.scheme == "https"
+        and parts.netloc == _HOST
+        and not parts.fragment
+        and unquote(parts.path)
+        == unquote(original.path)
+        == "/" + prefix + "/" + evidence.get("relative_file", "")
+        and set(query) == {"md5"}
+        and query["md5"] == [attachment.get("expected_md5")]
+    )
+
+
 def _title(value):
     if not isinstance(value, str):
         return ""
+    value = parse_html(value).visible_text
     return "".join(
         c for c in unicodedata.normalize("NFKC", value).casefold() if c.isalnum()
     )
@@ -198,54 +222,92 @@ def discover_pmc_attachments(
     """
     if not isinstance(source_record, dict) or not (prefix := _prefix(source_record)):
         return {"status": "NOT_SUPPORTED", "items": [], "errors": []}
+    return discover_pmc_version_attachments(
+        prefix=prefix,
+        doi=doi,
+        title=title,
+        timeout=timeout,
+        max_metadata_bytes=max_metadata_bytes,
+        max_xml_bytes=max_xml_bytes,
+        source_record=source_record,
+    )
+
+
+def discover_pmc_version_attachments(
+    *,
+    prefix,
+    doi,
+    title=None,
+    timeout=20,
+    max_metadata_bytes=1024 * 1024,
+    max_xml_bytes=5 * 1024 * 1024,
+    source_record=None,
+    evidence_fetch=None,
+):
+    """Official metadata/JATS identity, without claiming a main PDF was fetched."""
+    if not isinstance(prefix, str) or not re.fullmatch(
+        r"PMC[1-9]\d*\.[1-9]\d*", prefix
+    ):
+        return {"status": "NOT_SUPPORTED", "items": [], "errors": []}
     page = f"{_BUCKET}/metadata/{prefix}.json"
-    provenance = {"source": "official_pmc_cloud", "version_prefix": prefix}
+    provenance = {
+        "source": "official_pmc_cloud",
+        "version_prefix": prefix,
+        "main_pdf_verified": source_record is not None,
+    }
+    failed_checks = []
     try:
         doi = normalize_doi(doi)
-        target = source_record.get("target") or {}
-        identity = source_record.get("identity_validation") or {}
-        if not isinstance(target, dict) or not isinstance(identity, dict):
-            raise ValueError("官方 PMC 正文来源记录的身份字段不是有效对象")
-        if (
-            source_record.get("status") != "VERIFIED"
-            or identity.get("status") != "MATCH"
-            or identity.get("document_role") != "ARTICLE"
-            or normalize_doi(target.get("doi")) != doi
-        ):
-            raise ValueError("官方 PMC 附件路线需要已验证且身份一致的正文来源记录")
-        expected_title = title or target.get("expected_title")
-        if (
-            title
-            and target.get("expected_title")
-            and _title(title) != _title(target["expected_title"])
-        ):
-            raise ValueError("官方 PMC 附件的请求题名与已验证正文原题不一致")
+        expected_title = title
+        if source_record is not None:
+            target = source_record.get("target") or {}
+            identity = source_record.get("identity_validation") or {}
+            if not isinstance(target, dict) or not isinstance(identity, dict):
+                raise ValueError("官方 PMC 正文来源记录的身份字段不是有效对象")
+            if (
+                source_record.get("status") != "VERIFIED"
+                or identity.get("status") != "MATCH"
+                or identity.get("document_role") != "ARTICLE"
+                or normalize_doi(target.get("doi")) != doi
+            ):
+                raise ValueError("官方 PMC 附件路线需要已验证且身份一致的正文来源记录")
+            expected_title = title or target.get("expected_title")
+            if (
+                title
+                and target.get("expected_title")
+                and _title(title) != _title(target["expected_title"])
+            ):
+                raise ValueError("官方 PMC 附件的请求题名与已验证正文原题不一致")
         with TemporaryDirectory(prefix="aletheia-pmc-si-") as directory:
-            data, metadata_evidence = _read(
-                page, directory, max_metadata_bytes, timeout
-            )
+            read = evidence_fetch or _read
+            data, metadata_evidence = read(page, directory, max_metadata_bytes, timeout)
             metadata = json.loads(data.decode("utf-8"))
             if not isinstance(metadata, dict):
                 raise ValueError("官方 PMC 官方元数据必须是单个对象")
             # Verify parent metadata before retrieving any linked XML.
-            if (
-                normalize_doi(metadata.get("doi")) != doi
-                or metadata.get("pmcid") != prefix.split(".")[0]
-                or type(metadata.get("version")) is not int
-                or metadata["version"] != int(prefix.split(".")[1])
-                or metadata.get("is_pmc_openaccess") is not True
-                or metadata.get("is_retracted") is not False
-                or not _title(metadata.get("title"))
-                or (
-                    expected_title
-                    and _title(metadata.get("title")) != _title(expected_title)
-                )
-            ):
+            checks = {
+                "doi": normalize_doi(metadata.get("doi")) == doi,
+                "pmcid": metadata.get("pmcid") == prefix.split(".")[0],
+                "version": type(metadata.get("version")) is int
+                and metadata["version"] == int(prefix.split(".")[1]),
+                "open_access": metadata.get("is_pmc_openaccess") is True,
+                "not_retracted": metadata.get("is_retracted") is False,
+                "title": bool(_title(metadata.get("title")))
+                and (
+                    not expected_title
+                    or _title(metadata.get("title")) == _title(expected_title)
+                ),
+            }
+            failed_checks = [key for key, passed in checks.items() if not passed]
+            provenance["parent_checks"] = checks
+            if any(key != "title" for key in failed_checks):
                 raise ValueError("官方 PMC 元数据身份、版本或开放获取状态与正文不一致")
+            if "title" in failed_checks:
+                raise ValueError("官方 PMC 父文题名未能与正文及元数据一致匹配")
             name, xml_url, xml_md5 = _object(metadata.get("xml_url"), prefix)
             if name != prefix + ".xml":
                 raise ValueError("官方 PMC 元数据的文档地址与正文版本不一致")
-            xml, xml_evidence = _read(xml_url, directory, max_xml_bytes, timeout)
+            xml, xml_evidence = read(xml_url, directory, max_xml_bytes, timeout)
             if hashlib.md5(xml).hexdigest() != xml_md5:
                 raise ValueError("官方 PMC 文档内容与官方文件清单的校验值不一致")
             if b"<!ENTITY" in xml.upper():
@@ -277,6 +339,7 @@ def discover_pmc_attachments(
         from .supplements import _SUFFIXES, attachment_role
 
         items, errors, seen = [], [], set()
+        empty_placeholders, resolved_contexts, diagnostics = [], set(), []
         scanned, scanned_nodes, truncated = 0, 0, False
         for node, context in _supplement_nodes(article):
             if scanned_nodes >= _MAX_DISCOVERY_CANDIDATES:
@@ -358,11 +421,37 @@ def discover_pmc_attachments(
                             "evidence": {**provenance, "relative_file": href},
                         }
                     )
+                    if items[-1]["role"] in {"SUPPLEMENT", "SOURCE_DATA"}:
+                        resolved_contexts.add(context)
                 except (OSError, ValueError, RuntimeError) as exc:
                     errors.append({"status": "FAILED", "error": str(exc), "page": page})
             if truncated:
                 break
             if not has_link:
+                if (
+                    node.get("content-type") == "local-data"
+                    and not len(node)
+                    and not "".join(node.itertext()).strip()
+                ):
+                    empty_placeholders.append((context, node.get("id")))
+                else:
+                    errors.append(
+                        {
+                            "status": "FAILED",
+                            "error": "官方 PMC 补充材料节点缺少明确文件链接",
+                            "page": page,
+                        }
+                    )
+        for context, identifier in empty_placeholders:
+            if context in resolved_contexts:
+                diagnostics.append(
+                    {
+                        "status": "EMPTY_SUPPLEMENT_PLACEHOLDER",
+                        "node_id": identifier,
+                        "page": page,
+                    }
+                )
+            else:
                 errors.append(
                     {
                         "status": "FAILED",
@@ -370,6 +459,8 @@ def discover_pmc_attachments(
                         "page": page,
                     }
                 )
+        from .supplement_inventory import candidate_id
+
         return {
             "status": "PARTIAL"
             if truncated
@@ -387,6 +478,18 @@ def discover_pmc_attachments(
             "page_url": page,
             "parent_identity": _BASIS,
             "provenance": provenance,
+            "diagnostics": diagnostics,
+            "manifests": [
+                {
+                    "id": "pmc:" + prefix,
+                    "scope": "OFFICIAL_PMC_ARTICLE_VERSION",
+                    "expected_count": len(items)
+                    if not errors and not truncated
+                    else None,
+                    "listing_complete": not errors and not truncated,
+                    "candidate_ids": [candidate_id(item) for item in items],
+                }
+            ],
         }
     except (
         OSError,
@@ -398,7 +501,14 @@ def discover_pmc_attachments(
         return {
             "status": "FAILED",
             "items": [],
-            "errors": [{"status": "FAILED", "error": str(exc), "page": page}],
+            "errors": [
+                {
+                    "status": "FAILED",
+                    "error": str(exc),
+                    "page": page,
+                    "checks_failed": failed_checks,
+                }
+            ],
             "page_url": page,
             "provenance": provenance,
         }

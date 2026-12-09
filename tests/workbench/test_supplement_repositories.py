@@ -15,6 +15,39 @@ PREFIX = "PMC12922741.1"
 BUCKET = "https://pmc-oa-opendata.s3.amazonaws.com"
 
 
+def test_bound_main_browser_repository_fallback_keeps_verified_source_contract(
+    monkeypatch,
+):
+    from aletheia_nexus.workbench import supplements
+
+    sidecar = {"retrieval": {"final_url": f"{BUCKET}/{PREFIX}/{PREFIX}.pdf"}}
+    calls = []
+    monkeypatch.setattr(
+        module,
+        "discover_pmc_attachments",
+        lambda *a, **k: {"status": "FAILED", "errors": []},
+    )
+    monkeypatch.setattr(
+        module,
+        "discover_pmc_version_attachments",
+        lambda **k: (
+            calls.append(k) or {"status": "COMPLETED", "items": [], "errors": []}
+        ),
+    )
+    browser = SimpleNamespace(
+        page_fetch=lambda *a, **k: (_ for _ in ()).throw(ValueError("unavailable"))
+    )
+    supplements.discover_supplement_candidates(
+        doi=DOI,
+        title=TITLE,
+        source_record=sidecar,
+        browser=browser,
+        page_fetch=lambda *a, **k: (_ for _ in ()).throw(OSError()),
+    )
+    assert calls[0]["source_record"] is sidecar and calls[0]["prefix"] == PREFIX
+    assert callable(calls[0]["evidence_fetch"])
+
+
 def jats(links=None, extra_ids="", title=TITLE, tail="", attributes=""):
     links = ["si.pdf"] if links is None else links
     supplements = "".join(
@@ -72,6 +105,40 @@ def official(monkeypatch):
 
 def discover(source):
     return module.discover_pmc_attachments(source, doi=DOI, title=TITLE)
+
+
+def test_independent_pmc_metadata_does_not_claim_a_main_pdf(official):
+    source, state = official
+    before = deepcopy(source)
+    result = module.discover_pmc_version_attachments(
+        prefix=PREFIX, doi=DOI, title=TITLE
+    )
+    assert result["status"] == "DISCOVERED"
+    assert result["provenance"]["main_pdf_verified"] is False
+    assert len(state["calls"]) == 2
+    assert all(not url.split("?", 1)[0].endswith(".pdf") for url, _ in state["calls"])
+    assert source == before
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("doi", "10.1000/other"),
+        ("version", 2),
+        ("is_retracted", True),
+        ("is_pmc_openaccess", False),
+    ],
+)
+def test_independent_pmc_keeps_metadata_identity_and_access_gates(
+    official, field, value
+):
+    _, state = official
+    state["metadata"][field] = value
+    result = module.discover_pmc_version_attachments(
+        prefix=PREFIX, doi=DOI, title=TITLE
+    )
+    assert result["status"] == "FAILED" and not result["items"]
+    assert len(state["calls"]) == 1
 
 
 def test_explicit_jats_media_mapping_excludes_ordinary_figures_without_downloading_files(
@@ -338,6 +405,79 @@ def test_source_title_cannot_be_overridden_by_the_callers_other_title(official):
     source["target"]["expected_title"] = "Another original source title"
     assert discover(source)["status"] == "FAILED"
     assert not state["calls"]
+
+
+@pytest.mark.parametrize(
+    "marked,plain",
+    [
+        ("Hyperpolarized <sup>13</sup>C cardiac MRI", "Hyperpolarized 13C cardiac MRI"),
+        ("Binding in <i>Corynebacterium</i>", "Binding in Corynebacterium"),
+        ("ABCD<sup>2</sup> score", "ABCD2 score"),
+        ("Modulation by Zn<sup>2+</sup>", "Modulation by Zn2+"),
+        ("<em>Apseudopsis</em> species", "Apseudopsis species"),
+        ("Alpha &amp; beta", "Alpha & beta"),
+        ("H<sub>2</sub>O response", "H₂O response"),
+    ],
+)
+def test_markup_title_is_compared_as_text_without_rewriting_source(
+    official, marked, plain
+):
+    source, state = official
+    source["target"]["expected_title"] = marked
+    state["metadata"]["title"] = plain
+    state["xml"] = jats(title=marked)
+    before = deepcopy(source)
+    result = module.discover_pmc_attachments(source, doi=DOI, title=plain)
+    assert result["status"] == "DISCOVERED" and not result["errors"]
+    assert result["provenance"]["parent_checks"]["title"]
+    assert source == before
+
+
+@pytest.mark.parametrize(
+    "field,value,failed",
+    [
+        ("title", "Different result", "title"),
+        ("doi", "10.1000/other", "doi"),
+        ("pmcid", "PMC999", "pmcid"),
+        ("version", 2, "version"),
+        ("is_pmc_openaccess", False, "open_access"),
+        ("is_retracted", True, "not_retracted"),
+    ],
+)
+def test_metadata_failure_reports_the_actual_failed_condition(
+    official, field, value, failed
+):
+    source, state = official
+    state["metadata"][field] = value
+    result = discover(source)
+    assert result["status"] == "FAILED" and result["errors"][0]["checks_failed"] == [
+        failed
+    ]
+    assert len(state["calls"]) == 1
+
+
+@pytest.mark.parametrize(
+    "kind", ["empty_local", "caption_no_link", "only_placeholder", "other_context"]
+)
+def test_empty_placeholder_requires_an_explicit_resolved_sibling_in_same_context(
+    official, kind
+):
+    source, state = official
+    placeholder = '<supplementary-material content-type="local-data" id="placeholder"/>'
+    if kind == "caption_no_link":
+        placeholder = '<supplementary-material content-type="local-data"><caption>Unknown additional file</caption></supplementary-material>'
+    if kind == "other_context":
+        placeholder = "<sec><title>Another group</title>" + placeholder + "</sec>"
+    state["xml"] = jats([] if kind == "only_placeholder" else ["si.pdf"]).replace(
+        b"<back>", b"<back>" + placeholder.encode()
+    )
+    result = discover(source)
+    assert bool(result["errors"]) == (kind != "empty_local")
+    if kind == "empty_local":
+        assert len(result["items"]) == 1
+        assert result["diagnostics"][0]["status"] == "EMPTY_SUPPLEMENT_PLACEHOLDER"
+    if kind == "only_placeholder":
+        assert result["status"] == "FAILED" and not result["items"]
 
 
 @pytest.mark.parametrize(

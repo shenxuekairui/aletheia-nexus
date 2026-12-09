@@ -330,7 +330,7 @@ def test_human_revision_and_unicode_export_name(research, monkeypatch):
     from aletheia_nexus.processing.engine import write_json
     from aletheia_nexus.processing.materials import build_package
     from aletheia_nexus.processing.results import make_result
-    from aletheia_nexus.workbench.ui_revisions import (
+    from aletheia_nexus.workbench.revisions import (
         revised_field,
         revision_history_rows,
     )

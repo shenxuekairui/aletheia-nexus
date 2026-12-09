@@ -22,6 +22,44 @@ class _Page:
         assert self.index < len(self.states), "Wait did not finish on stable content"
 
 
+@pytest.mark.parametrize("focus_fails", [False, True])
+def test_human_handoff_shows_the_exact_page_and_focus_failure_does_not_cancel_wait(
+    monkeypatch, focus_fails
+):
+    from types import SimpleNamespace
+
+    from aletheia_nexus.acquire.access.models import BrowserAccessConfig
+
+    events = []
+
+    def focus():
+        events.append("focus")
+        if focus_fails:
+            raise RuntimeError("window focus unavailable")
+
+    page = SimpleNamespace(
+        url="https://publisher.example/article", bring_to_front=focus
+    )
+    captcha = ChallengeReport(ChallengeKind.CAPTCHA)
+    monkeypatch.setattr(browser_route, "_report_for_page", lambda _: captcha)
+    monkeypatch.setattr(
+        browser_route,
+        "_wait_until_challenge_changes",
+        lambda _p, **kwargs: (
+            captcha if kwargs["seconds"] == 0 else ChallengeReport(ChallengeKind.NONE)
+        ),
+    )
+    report, _, used = browser_route._resolve_page_challenge(
+        page,
+        config=BrowserAccessConfig(
+            auto_challenge_grace=0,
+            interaction_callback=lambda *_: events.append("notified"),
+        ),
+    )
+    assert used and report.kind == ChallengeKind.NONE
+    assert events == ["focus", "notified"]
+
+
 def _wait(monkeypatch, states, **options):
     page = _Page(states)
     monkeypatch.setattr(
@@ -114,6 +152,31 @@ def test_authentication_paths_recognize_matrix_parameters_not_article_queries():
     assert not browser_route._authentication_navigation(
         "https://publisher.example/doi/10.1000/test?redirect=/login"
     )
+
+
+def test_oauth_authorization_extension_waits_for_return_to_publisher(monkeypatch):
+    auth = "https://id.elsevier.com/as/authorization.oauth2?state=private"
+    assert browser_route._authentication_navigation(auth)
+    assert not browser_route._authentication_navigation(
+        "https://publisher.example/article/authorization.oauth2-results"
+    )
+    states = [(ChallengeKind.NONE, auth)] * 8
+    states += [(ChallengeKind.NONE, "https://www.sciencedirect.com/article")] * 4
+    page, report, _, notices = _wait(
+        monkeypatch, states, return_host="www.sciencedirect.com"
+    )
+    assert page.index == len(states) - 1 and report.kind == ChallengeKind.NONE
+    assert notices[0][0] == ChallengeKind.SSO
+
+
+def test_same_host_institutional_login_does_not_complete_authentication(monkeypatch):
+    auth = "https://pubs.acs.org/institutional-login?returnUrl=private"
+    assert browser_route._authentication_navigation(auth)
+    states = [(ChallengeKind.NONE, auth)] * 8
+    states += [(ChallengeKind.NONE, "https://pubs.acs.org/article/target")] * 4
+    page, report, _, notices = _wait(monkeypatch, states, return_host="pubs.acs.org")
+    assert page.index == len(states) - 1 and report.kind == ChallengeKind.NONE
+    assert notices[0][0] == ChallengeKind.SSO
 
 
 def test_indefinite_wait_history_is_bounded_preserving_first_and_latest():

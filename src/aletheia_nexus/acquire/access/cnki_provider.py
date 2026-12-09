@@ -1212,10 +1212,26 @@ class CNKIProvider(BaseBrowserProvider):
                         else:
                             pages_before_click = tuple(getattr(context, "pages", ()))
                             try:
-                                with context.expect_page(
-                                    predicate=lambda opened: opened.opener() is page,
-                                    timeout=min(config.navigation_timeout, 1.5) * 1000,
-                                ) as popup_info:
+                                # Cold popup targets can exist before Playwright
+                                # exposes their page. Honor the configured
+                                # navigation budget instead of a shorter cap.
+                                popup_timeout = config.navigation_timeout * 1000
+                                if callable(getattr(page, "expect_popup", None)):
+                                    # Correlate on the originating page's event.
+                                    # Avoid sync API calls from context event
+                                    # predicates during Playwright dispatch.
+                                    pending_popup = page.expect_popup(
+                                        timeout=popup_timeout
+                                    )
+                                else:
+                                    # Lightweight adapters without popup events.
+                                    pending_popup = context.expect_page(
+                                        predicate=lambda opened: (
+                                            opened.opener() is page
+                                        ),
+                                        timeout=popup_timeout,
+                                    )
+                                with pending_popup as popup_info:
                                     selected.link.click()
                                 detail_page = popup_info.value
                             except Exception as exc:

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "aletheia-nexus"
-version = "0.8.1"
+version = "0.8.3.dev0"
 description = "溯光 (Aletheia Nexus): local-first literature acquisition, source-linked parsing, and opt-in research extraction."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -40,14 +40,16 @@ aletheia-nexus = "aletheia_nexus.cli:entrypoint"
 
 [project.optional-dependencies]
 ui = [
-    "nicegui>=3.18,<4",
+    "nicegui>=3.19,<4",
     "playwright>=1.63,<2",
+    "websockets>=17,<18",
 ]
 mcp = [
     "mcp>=2.3,<3",
 ]
 browser = [
     "playwright>=1.63,<2",
+    "websockets>=17,<18",
 ]
 ocr = [
     "Pillow>=12.3,<13",
@@ -66,6 +68,9 @@ dev = [
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+"aletheia_nexus.workbench.web" = ["assets/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

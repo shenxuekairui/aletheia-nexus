@@ -15,6 +15,7 @@ from enum import StrEnum
 from pathlib import Path
 
 from aletheia_nexus.acquire.access.browser import BrowserSession
+from aletheia_nexus.acquire.access.cache import VerifiedArticleCache
 from aletheia_nexus.acquire.access.models import (
     BrowserAccessConfig,
     MaximizedAcquisitionResult,
@@ -80,6 +81,7 @@ class BatchAcquisitionItem:
     error: str | None = None
     elapsed_seconds: float = 0.0
     request_key: str | None = None
+    reused: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -245,6 +247,8 @@ def acquire_full_text_batch_maximized(
     browser_session: BrowserSession | None = None,
     checkpoint_path: str | Path | None = None,
     resume: bool = True,
+    refresh: bool = False,
+    verified_cache: VerifiedArticleCache | None = None,
     deduplicate: bool = True,
     stop_on_interaction: bool = False,
     max_item_attempts: int = 1,
@@ -277,6 +281,7 @@ def acquire_full_text_batch_maximized(
         raise ValueError("browser_config and browser_session are mutually exclusive")
     for name, value in (
         ("resume", resume),
+        ("refresh", refresh),
         ("deduplicate", deduplicate),
         ("stop_on_interaction", stop_on_interaction),
     ):
@@ -316,6 +321,12 @@ def acquire_full_text_batch_maximized(
         ): Path(path)
         for doi, path in (local_pdfs or {}).items()
     }
+    if verified_cache is not None and (
+        not isinstance(verified_cache, VerifiedArticleCache)
+        or verified_cache.root != Path(output_dir).resolve()
+    ):
+        raise ValueError("verified cache must belong to the output library")
+    cache = verified_cache or VerifiedArticleCache(output_dir)
     checkpoint = Path(checkpoint_path) if checkpoint_path is not None else None
     checkpoint_records = (
         _load_checkpoint(checkpoint) if checkpoint is not None and resume else {}
@@ -381,7 +392,7 @@ def acquire_full_text_batch_maximized(
             resumed_item = _verified_checkpoint_item(
                 input_value,
                 doi or checkpoint_records.get(key, {}).get("doi"),
-                checkpoint_records.get(key),
+                checkpoint_records.get(key) if not refresh else None,
                 request_key=key,
             )
             organization = _organization(input_value)
@@ -397,6 +408,40 @@ def acquire_full_text_batch_maximized(
                 items.append(resumed_item)
                 if progress_callback is not None:
                     progress_callback(resumed_item, index, len(prepared))
+                continue
+
+            cached = (
+                cache.find(
+                    doi,
+                    request=input_value
+                    if isinstance(input_value, PaperRequest)
+                    else None,
+                )
+                if not refresh and key not in local_files and doi not in local_files
+                else None
+            )
+            if cached is not None:
+                if isinstance(input_value, PaperRequest) and input_value.tags:
+                    from aletheia_nexus.library import update_tags
+
+                    update_tags(cached.pdf_path, add=input_value.tags)
+                item = BatchAcquisitionItem(
+                    input_value=input_value,
+                    doi=doi,
+                    status=BatchItemStatus.VERIFIED,
+                    verified_path=cached.pdf_path,
+                    reused=True,
+                    request_key=key,
+                    elapsed_seconds=time.perf_counter() - item_started_at,
+                )
+                items.append(item)
+                checkpoint_records[key] = _checkpoint_record(
+                    item, checkpoint_records.get(key)
+                )
+                if checkpoint is not None:
+                    _write_checkpoint(checkpoint, checkpoint_records)
+                if progress_callback is not None:
+                    progress_callback(item, index, len(prepared))
                 continue
 
             result: MaximizedAcquisitionResult | None = None
@@ -471,6 +516,11 @@ def acquire_full_text_batch_maximized(
                     elapsed_seconds=time.perf_counter() - item_started_at,
                 )
 
+            if (
+                item.status == BatchItemStatus.VERIFIED
+                and item.verified_path is not None
+            ):
+                cache.remember(item.verified_path)
             items.append(item)
             checkpoint_records[key] = _checkpoint_record(
                 item, checkpoint_records.get(key)

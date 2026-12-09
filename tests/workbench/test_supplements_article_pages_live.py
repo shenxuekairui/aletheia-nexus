@@ -1,9 +1,12 @@
 """Opt-in isolated Chromium: every article/DOI/PDF response is local fixture data."""
 
+import base64
 import io
 import json
 import os
 from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from pypdf import PdfWriter
@@ -15,6 +18,134 @@ from aletheia_nexus.workbench.supplements_browser import (
     SupplementBrowserError,
     SupplementBrowserTransport,
 )
+
+
+@pytest.mark.parametrize("manual_continue", [False, True])
+@pytest.mark.parametrize("image", [False, True])
+def test_independent_service_real_browser_delivery_and_same_task_continue(
+    tmp_path, monkeypatch, manual_continue, image
+):
+    from aletheia_nexus.content.gate import sha256_file
+    from aletheia_nexus.core.models import PaperMetadata
+    from aletheia_nexus.workbench import standalone_supplements
+    from aletheia_nexus.workbench.library import LibraryService
+    from aletheia_nexus.workbench.standalone_supplements import (
+        StandaloneSupplementService,
+    )
+
+    pytest.importorskip("playwright.sync_api")
+    doi = "10.1000/independent-browser"
+    parent = "https://www.nature.com/articles/local-independent-si"
+    file = "https://www.nature.com/si/local-independent-si" + (
+        ".png" if image else ".pdf"
+    )
+    title = "Local independent SI fixture"
+    html = f'<title>{title}</title><h1>{title}</h1><meta name="citation_doi" content="{doi}"><a href="{file}">Supplementary Information</a>'
+    out = io.BytesIO()
+    writer = PdfWriter()
+    writer.add_blank_page(width=137, height=110)
+    writer.write(out)
+    body = out.getvalue()
+    if image:
+        body = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j6V8AAAAASUVORK5CYII="
+        )
+    requests, waits, unexpected = [], [], []
+
+    def blocked(*_a, **_k):
+        raise OSError("local fixture: public HTTP unavailable")
+
+    monkeypatch.setattr(standalone_supplements, "_retrieve_official_file", blocked)
+    with BrowserSession(config(tmp_path)) as session:
+        browser_context = session._ensure_started()
+        browser_context.set_offline(True)
+
+        def fixture(route):
+            url = route.request.url
+            requests.append(url)
+            if url == parent:
+                route.fulfill(
+                    content_type="text/html",
+                    body="<title>Local verification fixture</title><h1>Please verify you are human. CAPTCHA security check.</h1>"
+                    if manual_continue
+                    else html,
+                )
+            elif url == file:
+                if image and route.request.resource_type == "fetch":
+                    route.fulfill(
+                        status=403, content_type="text/html", body="Local fetch denied"
+                    )
+                else:
+                    route.fulfill(
+                        content_type="image/png" if image else "application/pdf",
+                        headers={"content-length": str(len(body))},
+                        body=body,
+                    )
+            elif url == OTHER:
+                route.fulfill(content_type="text/html", body="<h1>User fixture</h1>")
+            else:
+                unexpected.append(url)
+                route.abort()
+
+        browser_context.route("**/*", fixture)
+        user = browser_context.new_page()
+        user.goto(OTHER)
+        user.evaluate("window.localMarker='preserved'")
+
+        def wait(details, *, timeout, pump):
+            assert timeout == 10 and callable(pump)
+            waits.append(details)
+            retained = next(p for p in browser_context.pages if p.url == parent)
+            # Replace only a locally fulfilled test gate, never a real CAPTCHA.
+            retained.set_content(html)
+            return "continue"
+
+        service = StandaloneSupplementService(LibraryService(tmp_path / "library"))
+        result = service.acquire(
+            doi,
+            metadata_lookup=lambda _: PaperMetadata(
+                doi,
+                title,
+                (),
+                None,
+                (),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                parent,
+            ),
+            pmc_lookup=lambda *_: None,
+            page_fetch=blocked,
+            browser_session=session,
+            context=SimpleNamespace(wait_interaction=wait, checkpoint=lambda **_: None),
+            interaction_timeout=10,
+            timeout=10,
+        )
+        assert result["status"] == "COMPLETED" and result["si_count"] == 1
+        item = result["items"][0]
+        assert Path(item["path"]).read_bytes() == body
+        receipt = json.loads(Path(item["source_record"]).read_text("utf-8"))
+        assert receipt["sha256"] == sha256_file(Path(item["path"]))
+        assert receipt["transport"] == "browser_session"
+        if image:
+            assert any(
+                d["status"] == "BROWSER_NATIVE_FILE_RESPONSE"
+                for d in receipt["transport_diagnostics"]
+            )
+        assert (
+            receipt["main_pdf"] is None and receipt["association_status"] == "DOI_ONLY"
+        )
+        assert not service.library.scan()["items"]
+        assert len(waits) == int(manual_continue)
+        assert not user.is_closed() and user.url == OTHER
+        assert user.evaluate("window.localMarker") == "preserved"
+        assert requests.count(parent) == 1 and file in requests and not unexpected
+        assert not list(service.library.root.rglob("*.part"))
+
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("AN_RUN_BROWSER_SMOKE") != "1",
@@ -253,6 +384,10 @@ def test_real_local_inline_pdf_after_article_fetch_denial_is_delivered_from_owne
                     content_type="text/html",
                     body=f'<title>Local parent</title><h1>Local parent</h1><meta name="citation_doi" content="{doi}">',
                 )
+            elif request.url == "https://chemistry-europe.onlinelibrary.wiley.com/":
+                # Deliberately deny the optional origin-bootstrap fallback so
+                # this fixture exercises delivery from the inline PDF viewer.
+                route.abort("blockedbyclient")
             elif request.url == attachment:
                 denied = (
                     request.resource_type == "fetch" and request.frame.url == parent

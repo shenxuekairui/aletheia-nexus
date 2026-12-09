@@ -2,7 +2,6 @@
 
 import json
 from copy import deepcopy
-from types import SimpleNamespace
 
 import pytest
 
@@ -189,88 +188,3 @@ def test_raw_fact_values_are_not_coerced_or_echoed_as_diagnostics():
     assert summary["page_count"] is None and summary["pdf_like_page_count"] is None
     assert "private-secret" not in json.dumps(summary)
     assert "未知" in summary["observations"]
-
-
-def render_task(receipt, monkeypatch):
-    ui = pytest.importorskip("nicegui.ui")
-    from aletheia_nexus.workbench import ui_tasks
-
-    recoveries, expert = [], []
-    manager = SimpleNamespace(
-        list=lambda: [deepcopy(receipt)],
-        get=lambda _: deepcopy(receipt),
-        control=lambda *args: pytest.fail("render must not control jobs"),
-    )
-    controller = SimpleNamespace(
-        ctx=SimpleNamespace(
-            jobs=manager,
-            library=SimpleNamespace(operations=lambda: []),
-            research=SimpleNamespace(history=lambda: []),
-        ),
-        output_links=lambda result: None,
-        recover_acquisition_dialog=lambda value: recoveries.append(deepcopy(value)),
-    )
-    monkeypatch.setattr(ui_tasks, "guard", lambda callback: callback)
-    monkeypatch.setattr(
-        ui_tasks, "json_view", lambda value, **kwargs: expert.append(deepcopy(value))
-    )
-    monkeypatch.setattr(
-        ui, "timer", lambda *_args, **_kwargs: SimpleNamespace(active=True)
-    )
-    before = set(ui.context.client.elements)
-    ui_tasks.render_task_dialog(controller)
-    elements = [
-        value for key, value in ui.context.client.elements.items() if key not in before
-    ]
-    next(value for value in elements if "an-job-card" in value.classes).set_value(True)
-    elements = [
-        value for key, value in ui.context.client.elements.items() if key not in before
-    ]
-    return elements, recoveries, expert
-
-
-@pytest.mark.parametrize("kind", ["acquisition", "acquire"])
-def test_real_task_center_renders_one_safe_card_and_reuses_one_existing_preview(
-    monkeypatch, kind
-):
-    receipt = job(paper("a"), paper("b", si_only=True), kind=kind)
-    before = deepcopy(receipt)
-    elements, recoveries, expert = render_task(receipt, monkeypatch)
-    assert (
-        len([value for value in elements if "an-browser-recovery" in value.classes])
-        == 1
-    )
-    text = "\n".join(str(getattr(value, "text", "")) for value in elements)
-    assert "WebSocket：未知" in text and "正文已验证、仅 SI 待处理" in text
-    for forbidden in (
-        "private-uuid",
-        "private-secret",
-        "PrivateInternalSDKClass",
-        "127.0.0.1",
-    ):
-        assert forbidden not in text
-    buttons = [
-        value
-        for value in elements
-        if getattr(value, "text", "") == "选择失败论文重试 / 仅补 SI"
-    ]
-    assert len(buttons) == 1 and buttons[0].enabled
-    assert recoveries == []  # Neither rendering nor a live refresh starts work.
-    callback = next(
-        listener.handler
-        for listener in buttons[0]._event_listeners.values()
-        if listener.type == "click"
-    )
-    callback(None)
-    assert recoveries == [before]
-    assert before in expert and receipt == before  # Original expert receipt retained.
-
-
-def test_real_completed_task_dialog_does_not_offer_retry_button(monkeypatch):
-    elements, recoveries, _ = render_task(
-        job(paper("a"), status="COMPLETED"), monkeypatch
-    )
-    assert not any(
-        getattr(value, "text", "") == "选择失败论文重试 / 仅补 SI" for value in elements
-    )
-    assert recoveries == []

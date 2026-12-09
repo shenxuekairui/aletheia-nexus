@@ -143,9 +143,14 @@ def test_real_native_save_owns_one_of_two_identical_url_pdf_viewers(
                 for d in adapter.diagnostics
             )
             assert unrelated_pdf.evaluate("window.localOtherPdf") == "preserved"
-            assert set(context.pages) == baseline and all(
-                not page.is_closed() for page in baseline
+            # Edge may open its own downloads-hub UI when the native Save button
+            # is used. It is browser chrome, not a navigated or adopted user tab.
+            assert baseline <= set(context.pages)
+            assert all(
+                page.url == "edge://downloads-hub/"
+                for page in set(context.pages) - baseline
             )
+            assert all(not page.is_closed() for page in baseline)
             assert any(item["status"] == 403 for item in requests)
             adapter.close()
             print(

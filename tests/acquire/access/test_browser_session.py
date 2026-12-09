@@ -12,6 +12,17 @@ from aletheia_nexus.acquire.discovery.models import (
 )
 
 
+@pytest.fixture(autouse=True)
+def isolated_background_tab_factory(monkeypatch):
+    # Session ownership/route tests use in-memory contexts. The CDP background
+    # creation and focus contract are tested separately in test_background_pages.
+    from aletheia_nexus.acquire.access.browser_engine import pages
+
+    monkeypatch.setattr(
+        pages, "new_background_page", lambda context, **_: context.new_page()
+    )
+
+
 # These legacy tests exercise managed launch and explicit CDP attachment.
 # Default ordinary launch is covered separately in test_normal_browser.py.
 def _managed_config(**kwargs):

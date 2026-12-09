@@ -1,0 +1,699 @@
+{
+  "schema": "aletheia-nexus/si-completeness-review/v1",
+  "date": "2026-11-30",
+  "original_batch": [
+    {
+      "doi": "10.1021/acs.biomac.6c00423",
+      "status": "INTERACTION_REQUIRED",
+      "si_count": 0,
+      "discovered": 0,
+      "errors": [
+        {
+          "status": "PAGE_FAILED",
+          "error": "AcquisitionUnsafeUrlError",
+          "page": "https://doi.org/10.1021/acs.biomac.6c00423"
+        },
+        {
+          "status": "INTERACTION_REQUIRED",
+          "error": "attachment_interaction_required"
+        }
+      ]
+    },
+    {
+      "doi": "10.1021/acsami.6c06732",
+      "status": "COMPLETED",
+      "si_count": 1,
+      "discovered": 1,
+      "errors": []
+    },
+    {
+      "doi": "10.1021/acs.jpclett.6c01699",
+      "status": "COMPLETED",
+      "si_count": 1,
+      "discovered": 1,
+      "errors": []
+    },
+    {
+      "doi": "10.1080/03461238.2026.2694073",
+      "status": "INTERACTION_REQUIRED",
+      "si_count": 0,
+      "discovered": 0,
+      "errors": [
+        {
+          "status": "INTERACTION_REQUIRED",
+          "transport": "browser_existing_DOM"
+        }
+      ]
+    },
+    {
+      "doi": "10.1080/13611267.2026.2690259",
+      "status": "INTERACTION_REQUIRED",
+      "si_count": 0,
+      "discovered": 0,
+      "errors": [
+        {
+          "status": "INTERACTION_REQUIRED",
+          "transport": "browser_existing_DOM"
+        }
+      ]
+    },
+    {
+      "doi": "10.1080/08964289.2026.2658525",
+      "status": "INTERACTION_REQUIRED",
+      "si_count": 0,
+      "discovered": 0,
+      "errors": [
+        {
+          "status": "INTERACTION_REQUIRED",
+          "transport": "browser_existing_DOM"
+        }
+      ]
+    },
+    {
+      "doi": "10.1063/5.0336439",
+      "status": "INTERACTION_REQUIRED",
+      "si_count": 0,
+      "discovered": 0,
+      "errors": [
+        {
+          "status": "PAGE_FAILED",
+          "error": "AcquisitionUnsafeUrlError",
+          "page": "https://doi.org/10.1063/5.0336439"
+        },
+        {
+          "status": "INTERACTION_REQUIRED",
+          "error": "attachment_interaction_required"
+        }
+      ]
+    },
+    {
+      "doi": "10.1063/5.0326264",
+      "status": "COMPLETED",
+      "si_count": 1,
+      "discovered": 1,
+      "errors": []
+    },
+    {
+      "doi": "10.1063/5.0334034",
+      "status": "COMPLETED",
+      "si_count": 2,
+      "discovered": 2,
+      "errors": []
+    },
+    {
+      "doi": "10.1021/acsomega.4c08274",
+      "status": "COMPLETED",
+      "si_count": 1,
+      "discovered": 1,
+      "errors": []
+    },
+    {
+      "doi": "10.1080/21505594.2024.2440554",
+      "status": "COMPLETED",
+      "si_count": 2,
+      "discovered": 2,
+      "errors": []
+    },
+    {
+      "doi": "10.1002/cctc.202201687",
+      "status": "COMPLETED",
+      "si_count": 1,
+      "discovered": 1,
+      "errors": []
+    },
+    {
+      "doi": "10.1039/d4cc01176g",
+      "status": "INTERACTION_REQUIRED",
+      "si_count": 0,
+      "discovered": 0,
+      "errors": [
+        {
+          "status": "PAGE_FAILED",
+          "error": "AcquisitionUnsafeUrlError",
+          "page": "https://doi.org/10.1039/d4cc01176g"
+        },
+        {
+          "status": "INTERACTION_REQUIRED",
+          "error": "attachment_interaction_required"
+        }
+      ]
+    },
+    {
+      "doi": "10.1007/s11814-019-0365-0",
+      "status": "FAILED",
+      "si_count": 0,
+      "discovered": 0,
+      "errors": [
+        {
+          "status": "PAGE_FAILED",
+          "error": "AcquisitionUnsafeUrlError",
+          "page": "https://doi.org/10.1007/s11814-019-0365-0"
+        },
+        {
+          "status": "BROWSER_PAGE_UNAVAILABLE",
+          "error": "browser_parent_page_not_available"
+        }
+      ]
+    },
+    {
+      "doi": "10.3390/nano13050931",
+      "status": "NOT_FOUND",
+      "si_count": 0,
+      "discovered": 0,
+      "errors": []
+    },
+    {
+      "doi": "10.1016/j.elecom.2022.107204",
+      "status": "INTERACTION_REQUIRED",
+      "si_count": 0,
+      "discovered": 0,
+      "errors": [
+        {
+          "status": "PAGE_FAILED",
+          "error": "AcquisitionUnsafeUrlError",
+          "page": "https://doi.org/10.1016/j.elecom.2022.107204"
+        },
+        {
+          "status": "INTERACTION_REQUIRED",
+          "error": "attachment_interaction_required"
+        }
+      ]
+    },
+    {
+      "doi": "10.1098/rspb.2022.1062",
+      "status": "PARTIAL",
+      "si_count": 1,
+      "discovered": 1,
+      "errors": [
+        {
+          "status": "PARTIAL",
+          "error": "figshare_file_exceeds_byte_limit"
+        }
+      ]
+    },
+    {
+      "doi": "10.1098/rsos.220178",
+      "status": "COMPLETED",
+      "si_count": 1,
+      "discovered": 1,
+      "errors": []
+    },
+    {
+      "doi": "10.1098/rsbl.2023.0328",
+      "status": "COMPLETED",
+      "si_count": 1,
+      "discovered": 1,
+      "errors": []
+    },
+    {
+      "doi": "10.1098/rspa.2024.0224",
+      "status": "COMPLETED",
+      "si_count": 2,
+      "discovered": 2,
+      "errors": []
+    }
+  ],
+  "initial_7_interaction_breakdown": {
+    "authentication": 2,
+    "captcha": 2,
+    "static_browser_classification_conflict": 3
+  },
+  "tf_retest": [
+    {
+      "doi": "10.1080/03461238.2026.2694073",
+      "status": "INTERACTION_REQUIRED",
+      "errors": [
+        {
+          "status": "PAGE_FAILED",
+          "error": "AcquisitionUnsafeUrlError",
+          "page": "https://doi.org/10.1080/03461238.2026.2694073"
+        },
+        {
+          "status": "INTERACTION_REQUIRED",
+          "error": "attachment_interaction_required"
+        }
+      ]
+    },
+    {
+      "doi": "10.1080/13611267.2026.2690259",
+      "status": "NOT_FOUND",
+      "errors": []
+    },
+    {
+      "doi": "10.1080/08964289.2026.2658525",
+      "status": "NOT_FOUND",
+      "errors": []
+    }
+  ],
+  "completeness": {
+    "papers": 11,
+    "result_statuses": {
+      "COMPLETED": 10,
+      "PARTIAL": 1
+    },
+    "verified_files": [
+      {
+        "id": "si_d2d81ff2f48a97f2979e991b",
+        "doi": "10.1080/21505594.2024.2440554",
+        "title": "Human macrophage response to the emerging enteric pathogen Aeromonas veronii : Inflammation, apoptosis, and downregulation of histones",
+        "role": "SUPPLEMENT",
+        "path": "F:\\AI4S\\outputs\\AN_SI_COMPLETENESS_20261130\\audit\\library\\SI\\independent\\140fa4b7b2739593\\Human macrophage response to the emerging enteric patho__SUPPLEMENT-979e991b.docx",
+        "filename": "Human macrophage response to the emerging enteric patho__SUPPLEMENT-979e991b.docx",
+        "sha256": "793e3053f85771aa345456f2ba30cf7343fa56b5fb25a84ddebc28927776604b",
+        "source_record": "F:\\AI4S\\outputs\\AN_SI_COMPLETENESS_20261130\\audit\\library\\SI\\independent\\140fa4b7b2739593\\si_d2d81ff2f48a97f2979e991b.standalone.json",
+        "source_record_sha256": "71882b0cee7b58f45cfb2b3a781cc7282d7609529ed21b187b186bd365bc1a93",
+        "association_status": "DOI_ONLY",
+        "parseable": false,
+        "size_bytes": 17332,
+        "bound_paper_ids": [],
+        "validation": {
+          "type": "docx",
+          "parseable": false,
+          "archive_extracted": false
+        },
+        "basis": "official_publisher_Figshare_parent_DOI_title_and_file_manifest"
+      },
+      {
+        "id": "si_fb1a0e7c3fb9fc9e9016a78c",
+        "doi": "10.1080/21505594.2024.2440554",
+        "title": "Human macrophage response to the emerging enteric pathogen Aeromonas veronii : Inflammation, apoptosis, and downregulation of histones",
+        "role": "SUPPLEMENT",
+        "path": "F:\\AI4S\\outputs\\AN_SI_COMPLETENESS_20261130\\audit\\library\\SI\\independent\\140fa4b7b2739593\\Human macrophage response to the emerging enteric patho__SUPPLEMENT-9016a78c.png",
+        "filename": "Human macrophage response to the emerging enteric patho__SUPPLEMENT-9016a78c.png",
+        "sha256": "7039a500e947e440965453980d7ce6c5daf5ac9ab595b23c165c0c34f4fa3e3a",
+        "source_record": "F:\\AI4S\\outputs\\AN_SI_COMPLETENESS_20261130\\audit\\library\\SI\\independent\\140fa4b7b2739593\\si_fb1a0e7c3fb9fc9e9016a78c.standalone.json",
+        "source_record_sha256": "df47e452de117637ab5cb529e8ac0d2c1b27b6214e4f930983194cbac5771b0c",
+        "association_status": "DOI_ONLY",
+        "parseable": false,
+        "size_bytes": 2807393,
+        "bound_paper_ids": [],
+        "validation": {
+          "type": "png",
+          "parseable": false,
+          "opened": false
+        },
+        "basis": "official_publisher_Figshare_parent_DOI_title_and_file_manifest"
+      },
+      {
+        "id": "si_8ce6bc7428d74422742a62d1",
+        "doi": "10.1021/acsomega.4c08274",
+        "title": "ITZO-Based Self-Aligned\nTop Gate Thin-Film Transistor\nwith Minimum Parasitic Capacitance for Long-Retention 2T0C DRAM",
+        "role": "SUPPLEMENT",
+        "path": "F:\\AI4S\\outputs\\AN_SI_COMPLETENESS_20261130\\audit\\library\\SI\\independent\\1b9df84eff7aba08\\ITZO-Based Self-Aligned_Top Gate Thin-Film Transistor_w__SUPPLEMENT-742a62d1.pdf",
+        "filename": "ITZO-Based Self-Aligned_Top Gate Thin-Film Transistor_w__SUPPLEMENT-742a62d1.pdf",
+        "sha256": "1f7e4f306bbb2c233bda6ecfd144483694b74508323f1b56889188d3e2809004",
+        "source_record": "F:\\AI4S\\outputs\\AN_SI_COMPLETENESS_20261130\\audit\\library\\SI\\independent\\1b9df84eff7aba08\\si_8ce6bc7428d74422742a62d1.standalone.json",
+        "source_record_sha256": "e95c2051b6710385ed28ff0bd7d26a70f90697d16ce1a525ad401f0256bf5129",
+        "association_status": "DOI_ONLY",
+        "parseable": false,
+        "size_bytes": 113880,
+        "bound_paper_ids": [],
+        "validation": {
+          "type": "pdf",
+          "page_count": 2,
+          "parseable": true
+        },
+        "basis": "official_ACS_Figshare_parent_DOI_title_and_file_manifest"
+      },
+      {
+        "id": "si_92a925b0ca3c27fdd1c8dfe5",
+        "doi": "10.1098/rsos.220178",
+        "title": "No evidence of repeated song divergence across multiple urban and non-urban populations of dark-eyed juncos ( Junco hyemalis ) in Southern California",
+        "role": "SUPPLEMENT",
+        "path": "F:\\AI4S\\outputs\\AN_SI_COMPLETENESS_20261130\\audit\\library\\SI\\independent\\40c82d922c4ed1a7\\No evidence of repeated song divergence across multiple__SUPPLEMENT-d1c8dfe5.docx",
+        "filename": "No evidence of repeated song divergence across multiple__SUPPLEMENT-d1c8dfe5.docx",
+        "sha256": "c926ea65583c06861107fed184db20a6e1d93a3ab42de990cfd8fcd402e27280",
+        "source_record": "F:\\AI4S\\outputs\\AN_SI_COMPLETENESS_20261130\\audit\\library\\SI\\independent\\40c82d922c4ed1a7\\si_92a925b0ca3c27fdd1c8dfe5.standalone.json",
+        "source_record_sha256": "adb23dbcff1fb867acbc53a36313ad20e5211a85a6faa5c794d952cf2440d694",
+        "association_status": "DOI_ONLY",
+        "parseable": false,
+        "size_bytes": 38009,
+        "bound_paper_ids": [],
+        "validation": {
+          "type": "docx",
+          "parseable": false,
+          "archive_extracted": false
+        },
+        "basis": "official_publisher_Figshare_parent_DOI_title_and_file_manifest"
+      },
+      {
+        "id": "si_b6559ac42afcb59690c80729",
+        "doi": "10.1021/acs.jpclett.6c01699",
+        "title": "Mechanisms of\nWhite-Light Emission and Pressure-Modulated\nDual Emission in Weak Donor–Acceptor Systems: A Theoretical\nPerspective",
+        "role": "SUPPLEMENT",
+        "path": "F:\\AI4S\\outputs\\AN_SI_COMPLETENESS_20261130\\audit\\library\\SI\\independent\\46e2d964c47f1a3f\\Mechanisms of_White-Light Emission and Pressure-Modulat__SUPPLEMENT-90c80729.pdf",
+        "filename": "Mechanisms of_White-Light Emission and Pressure-Modulat__SUPPLEMENT-90c80729.pdf",
+        "sha256": "669a1ad6de1f9ab44089507ab5fedaaab75803cfe27519f19d728a883dcbb655",
+        "source_record": "F:\\AI4S\\outputs\\AN_SI_COMPLETENESS_20261130\\audit\\library\\SI\\independent\\46e2d964c47f1a3f\\si_b6559ac42afcb59690c80729.standalone.json",
+        "source_record_sha256": "e48a48d9c1d927e2cc230dd326d78ffa3a9aa57137cc759ed8392d1cfebd7ca0",
+        "association_status": "DOI_ONLY",
+        "parseable": false,
+        "size_bytes": 3567613,
+        "bound_paper_ids": [],
+        "validation": {
+          "type": "pdf",
+          "page_count": 17,
+          "parseable": true
+        },
+        "basis": "official_ACS_Figshare_parent_DOI_title_and_file_manifest"
+      },
+      {
+        "id": "si_8dc2c6c3d55afbfdf7e49583",
+        "doi": "10.1021/acsami.6c06732",
+        "title": "Adsorption-Induced\nFerroelectric Symmetry Breaking\nin Two-Dimensional CuInP 2 S 6",
+        "role": "SUPPLEMENT",
+        "path": "F:\\AI4S\\outputs\\AN_SI_COMPLETENESS_20261130\\audit\\library\\SI\\independent\\5dba8cf6e2c8e24c\\Adsorption-Induced_Ferroelectric Symmetry Breaking_in T__SUPPLEMENT-f7e49583.pdf",
+        "filename": "Adsorption-Induced_Ferroelectric Symmetry Breaking_in T__SUPPLEMENT-f7e49583.pdf",
+        "sha256": "a31291db3776c06716682990debe20045e7e39509b1324794e88c872a6f14165",
+        "source_record": "F:\\AI4S\\outputs\\AN_SI_COMPLETENESS_20261130\\audit\\library\\SI\\independent\\5dba8cf6e2c8e24c\\si_8dc2c6c3d55afbfdf7e49583.standalone.json",
+        "source_record_sha256": "f589fb3fe0f82ed69fbcb98d916f8e3d1b989f49bd2064f4043df20a5a650738",
+        "association_status": "DOI_ONLY",
+        "parseable": false,
+        "size_bytes": 2329969,
+        "bound_paper_ids": [],
+        "validation": {
+          "type": "pdf",
+          "page_count": 16,
+          "parseable": true
+        },
+        "basis": "official_ACS_Figshare_parent_DOI_title_and_file_manifest"
+      },
+      {
+        "id": "si_e2a97dac93c6b712c991ce6a",
+        "doi": "10.1063/5.0326264",
+        "title": "Polarization-sensitive metasurfaces for tunable structural colors with HSB control",
+        "role": "SUPPLEMENT",
+        "path": "F:\\AI4S\\outputs\\AN_SI_COMPLETENESS_20261130\\audit\\library\\SI\\independent\\620d8f9ee8e283ae\\Polarization-sensitive metasurfaces for tunable structu__SUPPLEMENT-c991ce6a.docx",
+        "filename": "Polarization-sensitive metasurfaces for tunable structu__SUPPLEMENT-c991ce6a.docx",
+        "sha256": "f33f836701ba7adb7fa49f8c1870dfe200dd7f4c8d0d6064bf851a550c6c8a21",
+        "source_record": "F:\\AI4S\\outputs\\AN_SI_COMPLETENESS_20261130\\audit\\library\\SI\\independent\\620d8f9ee8e283ae\\si_e2a97dac93c6b712c991ce6a.standalone.json",
+        "source_record_sha256": "26f38a4df7ec4cb2a14af42b91bdee785e851a135e81371f8c98b9ddb4569ffe",
+        "association_status": "DOI_ONLY",
+        "parseable": false,
+        "size_bytes": 3012524,
+        "bound_paper_ids": [],
+        "validation": {
+          "type": "docx",
+          "parseable": false,
+          "archive_extracted": false
+        },
+        "basis": "official_publisher_Figshare_parent_DOI_title_and_file_manifest"
+      },
+      {
+        "id": "si_077d515a474ac7c47314c263",
+        "doi": "10.1098/rspa.2024.0224",
+        "title": "Spectral approaches to stress relaxation in epithelial monolayers",
+        "role": "SUPPLEMENT",
+        "path": "F:\\AI4S\\outputs\\AN_SI_COMPLETENESS_20261130\\audit\\library\\SI\\independent\\af434b308405c7ce\\Spectral approaches to stress relaxation in epithelial __SUPPLEMENT-7314c263.pdf",
+        "filename": "Spectral approaches to stress relaxation in epithelial __SUPPLEMENT-7314c263.pdf",
+        "sha256": "ed22b030c29aefa7e9716e26312294220d493207551f1f91187a95d2c1c1b265",
+        "source_record": "F:\\AI4S\\outputs\\AN_SI_COMPLETENESS_20261130\\audit\\library\\SI\\independent\\af434b308405c7ce\\si_077d515a474ac7c47314c263.standalone.json",
+        "source_record_sha256": "ba67509df4e49e91b4e48362a4f4068bfe42898d52b6b098193169bbdf6bae88",
+        "association_status": "DOI_ONLY",
+        "parseable": false,
+        "size_bytes": 334595,
+        "bound_paper_ids": [],
+        "validation": {
+          "type": "pdf",
+          "page_count": 7,
+          "parseable": true
+        },
+        "basis": "official_PMC_metadata_DOI_and_JATS_explicit_supplementary_material"
+      },
+      {
+        "id": "si_48a8517a95c47f6b127cab4f",
+        "doi": "10.1098/rspa.2024.0224",
+        "title": "Spectral approaches to stress relaxation in epithelial monolayers",
+        "role": "SUPPLEMENT",
+        "path": "F:\\AI4S\\outputs\\AN_SI_COMPLETENESS_20261130\\audit\\library\\SI\\independent\\af434b308405c7ce\\Spectral approaches to stress relaxation in epithelial __SUPPLEMENT-127cab4f.mp4",
+        "filename": "Spectral approaches to stress relaxation in epithelial __SUPPLEMENT-127cab4f.mp4",
+        "sha256": "2e3a4e1709dd1045b7446a9f825bc4fdfa739490e16646a31407419702615678",
+        "source_record": "F:\\AI4S\\outputs\\AN_SI_COMPLETENESS_20261130\\audit\\library\\SI\\independent\\af434b308405c7ce\\si_48a8517a95c47f6b127cab4f.standalone.json",
+        "source_record_sha256": "0955832732f27f40a9f238c07b81bb8bb5f9e9c0eed1135d8fa546f48193b942",
+        "association_status": "DOI_ONLY",
+        "parseable": false,
+        "size_bytes": 705605,
+        "bound_paper_ids": [],
+        "validation": {
+          "type": "mp4",
+          "parseable": false,
+          "opened": false
+        },
+        "basis": "official_publisher_Figshare_parent_DOI_title_and_file_manifest"
+      },
+      {
+        "id": "si_c0926ab4a2cc5ef0da9fa6df",
+        "doi": "10.1098/rspa.2024.0224",
+        "title": "Spectral approaches to stress relaxation in epithelial monolayers",
+        "role": "SUPPLEMENT",
+        "path": "F:\\AI4S\\outputs\\AN_SI_COMPLETENESS_20261130\\audit\\library\\SI\\independent\\af434b308405c7ce\\Spectral approaches to stress relaxation in epithelial __SUPPLEMENT-da9fa6df.mp4",
+        "filename": "Spectral approaches to stress relaxation in epithelial __SUPPLEMENT-da9fa6df.mp4",
+        "sha256": "cdb01ec98199cf2e5d090cc0e8288300f59be3d5df7b8a49d8e18b87b757b0aa",
+        "source_record": "F:\\AI4S\\outputs\\AN_SI_COMPLETENESS_20261130\\audit\\library\\SI\\independent\\af434b308405c7ce\\si_c0926ab4a2cc5ef0da9fa6df.standalone.json",
+        "source_record_sha256": "e59b29011ede2faeac0ba8fabe9fdd77cb4596ef95d64519d6190384128b9fa4",
+        "association_status": "DOI_ONLY",
+        "parseable": false,
+        "size_bytes": 777501,
+        "bound_paper_ids": [],
+        "validation": {
+          "type": "mp4",
+          "parseable": false,
+          "opened": false
+        },
+        "basis": "official_publisher_Figshare_parent_DOI_title_and_file_manifest"
+      },
+      {
+        "id": "si_4111254b50119669ff10e0a7",
+        "doi": "10.1098/rspb.2022.1062",
+        "title": "What is a mammalian omnivore? Insights into terrestrial mammalian diet diversity, body mass and evolution",
+        "role": "SUPPLEMENT",
+        "path": "F:\\AI4S\\outputs\\AN_SI_COMPLETENESS_20261130\\audit\\library\\SI\\independent\\bfc5f55664a76325\\What is a mammalian omnivore_ Insights into terrestrial__SUPPLEMENT-ff10e0a7.pdf",
+        "filename": "What is a mammalian omnivore_ Insights into terrestrial__SUPPLEMENT-ff10e0a7.pdf",
+        "sha256": "2579c9fe4c894efc010a927f63c2a370ee7e3dbc420505f2fbafebb43b168c52",
+        "source_record": "F:\\AI4S\\outputs\\AN_SI_COMPLETENESS_20261130\\audit\\library\\SI\\independent\\bfc5f55664a76325\\si_4111254b50119669ff10e0a7.standalone.json",
+        "source_record_sha256": "3b099d7a80c61489b4b0cc1e86a274b80d1beb203282dfec7a5ba5f3d966f6dc",
+        "association_status": "DOI_ONLY",
+        "parseable": false,
+        "size_bytes": 1051964,
+        "bound_paper_ids": [],
+        "validation": {
+          "type": "pdf",
+          "page_count": 11,
+          "parseable": true
+        },
+        "basis": "official_publisher_Figshare_parent_DOI_title_and_file_manifest"
+      },
+      {
+        "id": "si_714089258d999e24bd3b6dfa",
+        "doi": "10.1098/rsbl.2023.0328",
+        "title": "Small increases in ambient temperature reduce offspring body mass in an equatorial mammal",
+        "role": "SUPPLEMENT",
+        "path": "F:\\AI4S\\outputs\\AN_SI_COMPLETENESS_20261130\\audit\\library\\SI\\independent\\cb7eaccb8f42530c\\Small increases in ambient temperature reduce offspring__SUPPLEMENT-bd3b6dfa.csv",
+        "filename": "Small increases in ambient temperature reduce offspring__SUPPLEMENT-bd3b6dfa.csv",
+        "sha256": "725670f3ae30c52fb82aa851d1dd155120776c45bbb3e86c8cb83dda2ea845b0",
+        "source_record": "F:\\AI4S\\outputs\\AN_SI_COMPLETENESS_20261130\\audit\\library\\SI\\independent\\cb7eaccb8f42530c\\si_714089258d999e24bd3b6dfa.standalone.json",
+        "source_record_sha256": "1ee3579146b6fd6c76c144ae091434f0e7b62b7b3d79b0c42924182d4bf12524",
+        "association_status": "DOI_ONLY",
+        "parseable": false,
+        "size_bytes": 12022,
+        "bound_paper_ids": [],
+        "validation": {
+          "type": "csv",
+          "parseable": false,
+          "opened": false
+        },
+        "basis": "official_publisher_Figshare_parent_DOI_title_and_file_manifest"
+      },
+      {
+        "id": "si_9b5ef446ffa253a3430ac6f0",
+        "doi": "10.1063/5.0334034",
+        "title": "A tunable coincidence counter based on superconducting nanowire cryotrons",
+        "role": "SUPPLEMENT",
+        "path": "F:\\AI4S\\outputs\\AN_SI_COMPLETENESS_20261130\\audit\\library\\SI\\independent\\d46f2983a37d1658\\A tunable coincidence counter based on superconducting __SUPPLEMENT-430ac6f0.pdf",
+        "filename": "A tunable coincidence counter based on superconducting __SUPPLEMENT-430ac6f0.pdf",
+        "sha256": "8619b488035ba74238c183eedc0c98e732ed1c1b19e4d4e9a90e2b1bf826c4a8",
+        "source_record": "F:\\AI4S\\outputs\\AN_SI_COMPLETENESS_20261130\\audit\\library\\SI\\independent\\d46f2983a37d1658\\si_9b5ef446ffa253a3430ac6f0.standalone.json",
+        "source_record_sha256": "0739edc6e6018d16b9e5c8af0dd433af85a88b0e5255d2b62d72695f94ed1d5a",
+        "association_status": "DOI_ONLY",
+        "parseable": false,
+        "size_bytes": 495673,
+        "bound_paper_ids": [],
+        "validation": {
+          "type": "pdf",
+          "page_count": 8,
+          "parseable": true
+        },
+        "basis": "official_publisher_Figshare_parent_DOI_title_and_file_manifest"
+      },
+      {
+        "id": "si_b1bf1ecea1d3d8d9596888f0",
+        "doi": "10.1063/5.0334034",
+        "title": "A tunable coincidence counter based on superconducting nanowire cryotrons",
+        "role": "SUPPLEMENT",
+        "path": "F:\\AI4S\\outputs\\AN_SI_COMPLETENESS_20261130\\audit\\library\\SI\\independent\\d46f2983a37d1658\\A tunable coincidence counter based on superconducting __SUPPLEMENT-596888f0.zip",
+        "filename": "A tunable coincidence counter based on superconducting __SUPPLEMENT-596888f0.zip",
+        "sha256": "54b914469367a96b109496a06593e71710008a739625446b35f32b733813dbd2",
+        "source_record": "F:\\AI4S\\outputs\\AN_SI_COMPLETENESS_20261130\\audit\\library\\SI\\independent\\d46f2983a37d1658\\si_b1bf1ecea1d3d8d9596888f0.standalone.json",
+        "source_record_sha256": "1f8e5c58cbf05c701c99bf4cdb53abb14f0c057d5401aba97c763f790c35bb8f",
+        "association_status": "DOI_ONLY",
+        "parseable": false,
+        "size_bytes": 103861,
+        "bound_paper_ids": [],
+        "validation": {
+          "type": "zip",
+          "parseable": false,
+          "archive_extracted": false
+        },
+        "basis": "official_publisher_Figshare_parent_DOI_title_and_file_manifest"
+      },
+      {
+        "id": "si_fcc6ab98c6bd261df6474eeb",
+        "doi": "10.1002/cctc.202201687",
+        "title": "Selective Electroreduction of Oxalic Acid to Glycolic Acid by Mesoporous TiO 2 Spheres",
+        "role": "SUPPLEMENT",
+        "path": "F:\\AI4S\\outputs\\AN_SI_COMPLETENESS_20261130\\audit\\library\\SI\\independent\\f8563c5331fcb0c4\\Selective Electroreduction of Oxalic Acid to Glycolic A__SUPPLEMENT-f6474eeb.pdf",
+        "filename": "Selective Electroreduction of Oxalic Acid to Glycolic A__SUPPLEMENT-f6474eeb.pdf",
+        "sha256": "de6b3406f3b57b4b9868d28c127748d3ddf497366fd1aafc8fa90d59236e5b74",
+        "source_record": "F:\\AI4S\\outputs\\AN_SI_COMPLETENESS_20261130\\audit\\library\\SI\\independent\\f8563c5331fcb0c4\\si_fcc6ab98c6bd261df6474eeb.standalone.json",
+        "source_record_sha256": "6447c38aa84e2d14eba0da361927dd0c468b75d30b70d932358b80c6d6eb97ed",
+        "association_status": "DOI_ONLY",
+        "parseable": false,
+        "size_bytes": 1236133,
+        "bound_paper_ids": [],
+        "validation": {
+          "type": "pdf",
+          "page_count": 12,
+          "parseable": true
+        },
+        "basis": "sole_scholarly_DOI_on_official_page_and_explicit_attachment_link"
+      }
+    ],
+    "files": 15,
+    "total_bytes": 16604074,
+    "new_since_14": [
+      {
+        "id": "si_077d515a474ac7c47314c263",
+        "doi": "10.1098/rspa.2024.0224",
+        "title": "Spectral approaches to stress relaxation in epithelial monolayers",
+        "role": "SUPPLEMENT",
+        "path": "F:\\AI4S\\outputs\\AN_SI_COMPLETENESS_20261130\\audit\\library\\SI\\independent\\af434b308405c7ce\\Spectral approaches to stress relaxation in epithelial __SUPPLEMENT-7314c263.pdf",
+        "filename": "Spectral approaches to stress relaxation in epithelial __SUPPLEMENT-7314c263.pdf",
+        "sha256": "ed22b030c29aefa7e9716e26312294220d493207551f1f91187a95d2c1c1b265",
+        "source_record": "F:\\AI4S\\outputs\\AN_SI_COMPLETENESS_20261130\\audit\\library\\SI\\independent\\af434b308405c7ce\\si_077d515a474ac7c47314c263.standalone.json",
+        "source_record_sha256": "ba67509df4e49e91b4e48362a4f4068bfe42898d52b6b098193169bbdf6bae88",
+        "association_status": "DOI_ONLY",
+        "parseable": false,
+        "size_bytes": 334595,
+        "bound_paper_ids": [],
+        "validation": {
+          "type": "pdf",
+          "page_count": 7,
+          "parseable": true
+        },
+        "basis": "official_PMC_metadata_DOI_and_JATS_explicit_supplementary_material"
+      }
+    ],
+    "old_20261104_files_in_scope": 12,
+    "old_files_missing": [],
+    "original_files_unchanged": true,
+    "warnings": []
+  },
+  "publishers": [
+    {
+      "publisher": "Wiley",
+      "tested": 1,
+      "papers_with_si": 1,
+      "files": 1
+    },
+    {
+      "publisher": "Springer",
+      "tested": 1,
+      "papers_with_si": 0,
+      "files": 0
+    },
+    {
+      "publisher": "Elsevier",
+      "tested": 1,
+      "papers_with_si": 0,
+      "files": 0
+    },
+    {
+      "publisher": "ACS",
+      "tested": 4,
+      "papers_with_si": 3,
+      "files": 3
+    },
+    {
+      "publisher": "RSC",
+      "tested": 1,
+      "papers_with_si": 0,
+      "files": 0
+    },
+    {
+      "publisher": "AIP",
+      "tested": 3,
+      "papers_with_si": 2,
+      "files": 3
+    },
+    {
+      "publisher": "Taylor & Francis",
+      "tested": 4,
+      "papers_with_si": 1,
+      "files": 2
+    },
+    {
+      "publisher": "Royal Society",
+      "tested": 4,
+      "papers_with_si": 4,
+      "files": 6
+    },
+    {
+      "publisher": "MDPI",
+      "tested": 1,
+      "papers_with_si": 0,
+      "files": 0
+    }
+  ],
+  "known_missing": [
+    {
+      "doi": "10.1098/rspb.2022.1062",
+      "file_id": 38988886,
+      "size_bytes": 193367083,
+      "original_reason": "100 MiB cap",
+      "retest_limit": 268435456,
+      "retest_reason": "download not completed in 90 seconds",
+      "downloaded": false
+    }
+  ],
+  "old_matched_20": {
+    "papers_with_si": 10,
+    "files": 12
+  },
+  "new_matched_scope": {
+    "papers_with_si": 11,
+    "files": 15
+  },
+  "speed_claim": "No controlled same-network/time/concurrency speed comparison. Capability and coverage observations only.",
+  "wait_behavior": {
+    "ui_browser_default": true,
+    "auto_resume_default": true,
+    "timeout_default_seconds": 0,
+    "cli_wait_default": true,
+    "same_main_core_wait": true,
+    "live_fixture_proof": "article and file gates clear after 3 seconds with 2-second network timeout; no manual Continue"
+  },
+  "tests": {
+    "pytest-full.txt": "4297 passed, 156 skipped in 341.58s (0:05:41)",
+    "final-targeted-pytest.txt": "120 passed, 1 skipped in 5.24s",
+    "auto-wait-pytest.txt": "7 passed in 15.11s",
+    "edge-final-pytest.txt": "20 passed in 68.37s (0:01:08)",
+    "installed-pytest.txt": "138 passed in 11.73s"
+  },
+  "wheel": {
+    "path": "F:\\AI4S\\outputs\\AN_SI_COMPLETENESS_20261130\\final-dist\\aletheia_nexus-0.8.2-py3-none-any.whl",
+    "sha256": "aaace01c5cfc03055f2decfe6e167ebdcff50aa1c4da76e150af7961e2e646f2",
+    "python_modules_match": 233
+  },
+  "zip": "F:\\AI4S\\outputs\\AN_SI_COMPLETENESS_20261130\\AN_Edge_SI_11篇15文件_20261130.zip",
+  "limits": "Supported official routes and prior known SI are reconciled; this is not exhaustive proof of all undiscovered or unsupported materials. Peer review excluded by default. Original artifacts preserved."
+}

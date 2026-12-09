@@ -9,6 +9,74 @@ from aletheia_nexus.workbench.task_view import (
 )
 
 
+def test_independent_si_rows_show_si_outcome_and_doi_without_fabricating_article():
+    paper = {
+        "doi": "10.1000/si",
+        "status": "PARTIAL",
+        "main_status": "NOT_REQUESTED",
+        "si_directory": "/library/SI/independent/one",
+        "items": [{"status": "SAVED"}, {"status": "INTERACTION_REQUIRED"}],
+    }
+    for payload in [
+        {"result": {"items": [paper]}},
+        {"records": [{"item_id": paper["doi"], "status": "PARTIAL", "result": paper}]},
+    ]:
+        job = {"kind": "si_acquisition", **payload}
+        before = deepcopy(job)
+        row = task_rows(job)[0]
+        assert row["status"] == row["si_status"] == "PARTIAL"
+        assert row["document_role"] == "SUPPLEMENT" and row["title"] == paper["doi"]
+        assert row["folder"] == paper["si_directory"]
+        assert "1 份附件" in row["reason"] and "正文未请求" in row["reason"]
+        assert job == before
+
+
+def test_oversized_si_has_dedicated_visible_file_status_and_size_reason():
+    job = {
+        "kind": "si_acquisition",
+        "result": {
+            "items": [
+                {
+                    "doi": "10.1000/si",
+                    "status": "SKIPPED_TOO_LARGE",
+                    "items": [
+                        {
+                            "status": "SKIPPED_TOO_LARGE",
+                            "role": "SUPPLEMENT",
+                            "label": "large.zip",
+                            "size_bytes": 193367083,
+                            "limit_bytes": 104857600,
+                        }
+                    ],
+                }
+            ]
+        },
+    }
+    original = deepcopy(job)
+    assert "1 份文件过大" in task_rows(job)[0]["reason"]
+    row = attachment_rows(job)[0]
+    assert row["status"] == "SKIPPED_TOO_LARGE" and row["filename"] == "large.zip"
+    assert "193,367,083" in row["reason"] and "104,857,600" in row["reason"]
+    assert task_counts(task_rows(job))["skipped"] == 1
+    assert job == original
+
+
+def test_clean_si_absence_is_visible_and_is_neither_failure_nor_pending():
+    from aletheia_nexus.workbench.labels import status_label
+
+    job = {
+        "kind": "si_acquisition",
+        "result": {
+            "items": [{"doi": "10.1000/no-si", "status": "SI_NOT_FOUND", "items": []}]
+        },
+    }
+    row = task_rows(job)[0]
+    counts = task_counts([row])
+    assert status_label(row["status"]) == "未发现 SI"
+    assert "未发现 SI" in row["reason"]
+    assert counts["not_found"] == 1 and counts["failed"] == counts["pending"] == 0
+
+
 def test_title_presentation_flattens_scientific_markup_without_changing_source():
     item = {"status": "EXHAUSTED", "title": "Growth of TiO<sub>2</sub> &amp; x < y"}
     job = {"kind": "acquisition", "result": {"items": [item]}}
@@ -130,6 +198,7 @@ def test_realistic_acquisition_failure_and_independent_si_are_readable():
         "interaction": 1,
         "partial": 0,
         "skipped": 1,
+        "not_found": 0,
         "pending": 0,
     }
     assert rows[0]["status"] == "VERIFIED" and rows[0]["si_status"] == "PARTIAL"
@@ -235,3 +304,66 @@ def test_skipped_preflight_keeps_old_path_and_is_not_claimed_successful():
     row = task_rows(job)[0]
     assert row["status"] == "SKIPPED" and Path(row["folder"]) == Path("D:/old")
     assert task_counts([row])["success"] == 0
+
+
+def test_reused_verified_main_and_reference_only_attachments_are_surfaced():
+    job = {
+        "kind": "acquisition",
+        "status": "COMPLETED",
+        "result": {
+            "items": [
+                {
+                    "id": "p1",
+                    "request": {"doi": "10.1000/reused-paper", "title": "Cached Paper"},
+                    "status": "VERIFIED",
+                    "main_status": "VERIFIED",
+                    "si_status": "SI_NOT_FOUND",
+                    "reused": True,
+                    "supplements": {
+                        "items": [
+                            {
+                                "label": "external_links.zip",
+                                "role": "SUPPLEMENT",
+                                "status": "REFERENCE_ONLY",
+                            }
+                        ]
+                    },
+                },
+                {
+                    "id": "p2",
+                    "request": {"doi": "10.1000/fresh-paper", "title": "Fresh Paper"},
+                    "status": "VERIFIED",
+                    "main_status": "VERIFIED",
+                    "si_status": "NOT_REQUESTED",
+                    "reused": False,
+                },
+            ]
+        },
+    }
+    rows = task_rows(job)
+    assert rows[0]["reused"] is True
+    assert "复用已验证正文" in rows[0]["reason"]
+    assert rows[1]["reused"] is False
+    assert "正文已取得并通过来源身份核验" in rows[1]["reason"]
+    assert "复用已验证正文" not in rows[1]["reason"]
+
+    atts = attachment_rows(job)
+    assert len(atts) == 1
+    assert atts[0]["status"] == "REFERENCE_ONLY"
+    assert "外部材料链接说明" in atts[0]["reason"]
+
+    indep_si_job = {
+        "kind": "si_acquisition",
+        "result": {
+            "items": [
+                {
+                    "doi": "10.1000/si-ref",
+                    "status": "SI_NOT_FOUND",
+                    "main_status": "NOT_REQUESTED",
+                    "items": [{"status": "REFERENCE_ONLY", "label": "links.zip"}],
+                }
+            ]
+        },
+    }
+    indep_row = task_rows(indep_si_job)[0]
+    assert "仅外部链接说明" in indep_row["reason"]

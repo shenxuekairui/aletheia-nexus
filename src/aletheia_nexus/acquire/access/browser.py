@@ -621,6 +621,18 @@ class BrowserSession:
         self._cnki_finished_at: float | None = None
         self._cnki_rate_limit: BrowserAccessAttempt | None = None
         self._connection_failure = None
+        self._cdp_relay = None
+
+    @property
+    def connection_recovery(self):
+        relay = self._cdp_relay
+        if relay is not None and relay.ignored:
+            return {
+                "code": "browser_internal_empty_target_ignored",
+                "ignored_targets": relay.ignored,
+                "user_pages_preserved": True,
+            }
+        return None
 
     @property
     def connection_diagnostic(self) -> dict | None:
@@ -674,6 +686,13 @@ class BrowserSession:
                 "The browser has no live page during the human interaction wait"
             )
         pages[0].wait_for_timeout(seconds * 1000)
+
+    def new_background_page(self):
+        from .browser_engine.pages import new_background_page
+
+        return new_background_page(
+            self._ensure_started(), timeout=min(5.0, self.config.navigation_timeout)
+        )
 
     def _ensure_started(self):
         _validate_config(self.config)
@@ -734,11 +753,19 @@ class BrowserSession:
                 raise BrowserCapabilityUnavailable(message) from exc
 
         if endpoint is not None:
+            from .browser_engine.cdp_relay import existing_browser_relay
+
+            self._cdp_relay = existing_browser_relay(endpoint)
+            connection_endpoint = (
+                self._cdp_relay.endpoint
+                if self._cdp_relay is not None
+                else endpoint.strip()
+            )
             connection_started = time.monotonic()
             connection_stage = "cdp_attach"
             try:
                 browser = playwright.chromium.connect_over_cdp(
-                    endpoint.strip(),
+                    connection_endpoint,
                     timeout=self.config.navigation_timeout * 1000,
                     # Keep the established download/focus defaults used by the
                     # native article-PDF route. no_defaults is not a workaround
@@ -778,6 +805,9 @@ class BrowserSession:
                     if diagnostic is not None:
                         diagnostic["disconnect_error_type"] = type(cleanup_exc).__name__
                 finally:
+                    if self._cdp_relay is not None:
+                        self._cdp_relay.close()
+                        self._cdp_relay = None
                     if self._normal_lease is not None:
                         self._normal_lease.close()
                         self._normal_lease = None
@@ -891,6 +921,7 @@ class BrowserSession:
         manager = self._manager
         attached_external = self._attached_external
         normal_lease, self._normal_lease = self._normal_lease, None
+        relay, self._cdp_relay = self._cdp_relay, None
         self._context = None
         self._manager = None
         self._event_thread_id = None
@@ -914,6 +945,8 @@ class BrowserSession:
                 # Ordinary and explicit CDP browsers retain their windows/login.
                 manager.__exit__(None, None, None)
         finally:
+            if relay is not None:
+                relay.close()
             if normal_lease is not None:
                 normal_lease.close()
 
@@ -1081,7 +1114,7 @@ class BrowserSession:
             self._pdf_responses.clear()
             self._downloads.clear()
 
-            page = context.new_page()
+            page = self.new_background_page()
             attempt = None
             try:
                 attempt = attempt_browser_route(
@@ -1204,7 +1237,7 @@ class BrowserSession:
                 context = self._ensure_started()
                 self._pdf_responses.clear()
                 self._downloads.clear()
-                page = context.new_page()
+                page = self.new_background_page()
                 attempt = provider.fetch(
                     context=context,
                     page=page,

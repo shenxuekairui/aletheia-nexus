@@ -1,0 +1,203 @@
+"""Unit tests for 4-stage progress computation across acquisition and workbench jobs."""
+
+from __future__ import annotations
+
+from aletheia_nexus.workbench.web.components.stage_progress import compute_task_stages
+
+
+def test_completed_acquisition_without_si_translation_or_parse_does_not_claim_100_percent():
+    job = {
+        "kind": "acquisition",
+        "status": "COMPLETED",
+        "parameters": {
+            "include_si": False,
+            "workflow": {
+                "template": "{title_original}",
+                "auto_parse": False,
+                "title_translation": {"enabled": False},
+            },
+        },
+        "result": {
+            "items": [
+                {
+                    "id": "1",
+                    "status": "VERIFIED",
+                    "main_status": "VERIFIED",
+                    "si_status": "NOT_REQUESTED",
+                }
+            ],
+            "translation": {"status": "NOT_REQUESTED", "calls": []},
+        },
+    }
+    stages = {s["name"]: s for s in compute_task_stages(job)}
+    assert stages["正文"]["pct"] == 100
+    assert stages["SI"]["pct"] == 0 and stages["SI"]["state"] == "未请求"
+    assert stages["翻译命名"]["pct"] == 0 and stages["翻译命名"]["state"] == "保留原名"
+    assert stages["解析"]["pct"] == 0 and stages["解析"]["state"] == "未请求"
+
+
+def test_completed_acquisition_with_si_only_marks_main_and_si_complete():
+    job = {
+        "kind": "acquisition",
+        "status": "COMPLETED",
+        "parameters": {
+            "include_si": True,
+            "workflow": {
+                "template": "{title_original}",
+                "auto_parse": False,
+                "title_translation": {"enabled": False},
+            },
+        },
+        "result": {
+            "items": [{"id": "1", "status": "VERIFIED", "si_status": "COMPLETED"}],
+        },
+    }
+    stages = {s["name"]: s for s in compute_task_stages(job)}
+    assert stages["正文"]["pct"] == 100
+    assert stages["SI"]["pct"] == 100 and stages["SI"]["state"] == "已完成"
+    assert stages["翻译命名"]["pct"] == 0
+    assert stages["解析"]["pct"] == 0 and stages["解析"]["state"] == "未请求"
+
+
+def test_completed_acquisition_with_full_workflow_marks_all_four_stages_100():
+    job = {
+        "kind": "acquisition",
+        "status": "COMPLETED",
+        "parameters": {
+            "include_si": True,
+            "workflow": {
+                "template": "{year}-{title_zh}",
+                "auto_parse": True,
+                "title_translation": {"enabled": True},
+            },
+        },
+        "result": {
+            "items": [
+                {
+                    "id": "1",
+                    "status": "VERIFIED",
+                    "si_status": "COMPLETED",
+                    "postprocess": {
+                        "translation": {"status": "COMPLETED"},
+                        "organization": {"status": "COMPLETED"},
+                        "parsing": {"status": "COMPLETED"},
+                    },
+                }
+            ]
+        },
+    }
+    stages = {s["name"]: s for s in compute_task_stages(job)}
+    assert all(s["pct"] == 100 for s in stages.values())
+
+
+def test_completed_acquisition_without_parameters_falls_back_to_item_signals():
+    job = {
+        "kind": "acquisition",
+        "status": "COMPLETED",
+        "result": {
+            "items": [{"id": "1", "status": "VERIFIED", "si_status": "NOT_REQUESTED"}],
+        },
+    }
+    stages = {s["name"]: s for s in compute_task_stages(job)}
+    assert stages["正文"]["pct"] == 100
+    assert stages["SI"]["pct"] == 0 and stages["SI"]["state"] == "未请求"
+    assert stages["翻译命名"]["pct"] == 0
+    assert stages["解析"]["pct"] == 0 and stages["解析"]["state"] == "未请求"
+
+
+def test_partial_acquisition_verified_main_failed_si_shows_warn_si_and_verified_main():
+    job = {
+        "kind": "acquisition",
+        "status": "PARTIAL",
+        "parameters": {
+            "include_si": True,
+            "workflow": {"template": "{title_original}", "auto_parse": False},
+        },
+        "result": {
+            "items": [
+                {
+                    "id": "1",
+                    "status": "VERIFIED",
+                    "main_status": "VERIFIED",
+                    "si_status": "FAILED",
+                }
+            ],
+        },
+    }
+    stages = {s["name"]: s for s in compute_task_stages(job)}
+    assert stages["正文"]["pct"] == 100 and stages["正文"]["tone"] == "primary"
+    assert stages["SI"]["tone"] == "warn"
+    assert stages["解析"]["pct"] == 0 and stages["解析"]["state"] == "未请求"
+
+
+def test_parse_si_import_and_rename_jobs_only_fill_relevant_stages():
+    parse_stages = {
+        s["name"]: s
+        for s in compute_task_stages({"kind": "parse", "status": "COMPLETED"})
+    }
+    assert (
+        parse_stages["正文"]["pct"] == 0 and parse_stages["正文"]["state"] == "文库已有"
+    )
+    assert (
+        parse_stages["解析"]["pct"] == 100 and parse_stages["解析"]["state"] == "已解析"
+    )
+
+    si_stages = {
+        s["name"]: s
+        for s in compute_task_stages({"kind": "si_acquisition", "status": "COMPLETED"})
+    }
+    assert si_stages["正文"]["pct"] == 0
+    assert si_stages["SI"]["pct"] == 100
+
+    imp_stages = {
+        s["name"]: s
+        for s in compute_task_stages({"kind": "import", "status": "COMPLETED"})
+    }
+    assert imp_stages["正文"]["pct"] == 100 and imp_stages["正文"]["state"] == "已导入"
+    assert imp_stages["SI"]["pct"] == 0 and imp_stages["解析"]["pct"] == 0
+
+    rename_stages = {
+        s["name"]: s
+        for s in compute_task_stages({"kind": "rename", "status": "COMPLETED"})
+    }
+    assert rename_stages["翻译命名"]["pct"] == 100
+    assert (
+        rename_stages["正文"]["pct"] == 0
+        and rename_stages["SI"]["pct"] == 0
+        and rename_stages["解析"]["pct"] == 0
+    )
+
+
+def test_running_batch_postprocess_does_not_claim_100_percent_after_first_paper():
+    batch_job = {
+        "kind": "acquisition",
+        "status": "RUNNING",
+        "task_phase": "postprocess",
+        "stage": "解析正文与 SI",
+        "total": 10,
+        "current_index": 0,
+        "parameters": {
+            "include_si": True,
+            "workflow": {
+                "template": "{title_original}",
+                "auto_parse": True,
+                "title_translation": {"enabled": False},
+            },
+        },
+        "result": {"items": []},
+    }
+    stages = {s["name"]: s for s in compute_task_stages(batch_job)}
+    assert stages["正文"]["pct"] == 10 and "1/10" in stages["正文"]["state"]
+    assert stages["SI"]["pct"] == 10 and "1/10" in stages["SI"]["state"]
+    assert stages["翻译命名"]["pct"] == 0 and stages["翻译命名"]["state"] == "保留原名"
+    assert stages["解析"]["pct"] == 5 and "1/10" in stages["解析"]["state"]
+
+    single_job = {
+        **batch_job,
+        "total": 1,
+        "current_index": 0,
+    }
+    single_stages = {s["name"]: s for s in compute_task_stages(single_job)}
+    assert single_stages["正文"]["pct"] == 100
+    assert single_stages["SI"]["pct"] == 100
+    assert single_stages["解析"]["pct"] == 55
