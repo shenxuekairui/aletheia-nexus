@@ -668,3 +668,168 @@ def test_workspace_event_logger_bounds_single_oversized_event_within_max_bytes(
         assert row["schema"] == EVENT_LOG_SCHEMA
         assert row["event"] == "huge"
         assert row["truncated"] is True
+
+
+def test_redaction_covers_cookie_arrays_nested_json_and_quoted_secrets_across_artifacts(
+    tmp_path,
+):
+    import zipfile
+
+    from aletheia_nexus.core.diagnostics import export_diagnostic_bundle
+
+    cookie_val = "SYNTHETIC_COOKIE_ARR_93B7"
+    apostrophe_key = "AUDIT_KEY_it's_synthetic_77"
+    nested_cookie = "NESTED_ESCAPED_COOKIE_88"
+    playwright_cookie = "PW_COOKIE_VALUE_55"
+
+    # 1. Equivalent representations: direct dict, JSON string, nested JSON string,
+    #    Python repr, unwrapped Playwright cookie dict, and apostrophe-bearing secret.
+    direct = redact_sensitive({"cookies": [{"name": "session", "value": cookie_val}]})
+    assert cookie_val not in json.dumps(direct)
+
+    unwrapped = redact_sensitive(
+        {
+            "state": [
+                {
+                    "name": "cf_clearance",
+                    "value": playwright_cookie,
+                    "domain": ".example.org",
+                    "httpOnly": True,
+                }
+            ]
+        }
+    )
+    assert playwright_cookie not in json.dumps(unwrapped)
+
+    json_str = redact_sensitive(json.dumps({"api_key": apostrophe_key}))
+    assert apostrophe_key not in json_str
+    assert "[REDACTED]" in json_str
+
+    truncated_json = redact_sensitive(f'{{"api_key": "{apostrophe_key}", "tail": ')
+    assert apostrophe_key not in truncated_json
+
+    nested_str = redact_sensitive(
+        json.dumps(
+            {
+                "outer": json.dumps(
+                    {"cookies": [{"name": "sid", "value": nested_cookie}]}
+                )
+            }
+        )
+    )
+    assert nested_cookie not in nested_str
+
+    py_repr = redact_sensitive(
+        repr({"cookies": [{"name": "session", "value": cookie_val}]})
+    )
+    assert cookie_val not in py_repr
+
+    # 2. End-to-end TaskManager -> receipt + an-events.jsonl + diagnostics.zip
+    ws = tmp_path / "cookie_ws"
+    jobs = TaskManager(ws)
+    try:
+        payload = json.dumps(
+            {
+                "cookies": [{"name": "session", "value": cookie_val}],
+                "api_key": apostrophe_key,
+                "nested": json.dumps(
+                    {"cookies": [{"name": "sid", "value": nested_cookie}]}
+                ),
+            }
+        )
+        job = jobs.submit(
+            "parse",
+            "cookie-array-e2e",
+            [],
+            lambda _ctx: (_ for _ in ()).throw(ValueError(payload)),
+        )
+        receipt = wait_job(jobs, job["id"])
+        assert receipt["status"] == "FAILED"
+        receipt_text = json.dumps(receipt, ensure_ascii=False)
+        log_text = (ws / "logs" / "an-events.jsonl").read_text(encoding="utf-8")
+        archive = export_diagnostic_bundle(
+            tmp_path / "cookie_bundle.zip",
+            workspace=ws,
+            find_spec=lambda _: None,
+            which=lambda _: None,
+            fixed_installed=lambda: None,
+            fixed_portable=lambda: None,
+        )
+        with zipfile.ZipFile(archive) as zf:
+            bundle_text = "\n".join(
+                zf.read(name).decode("utf-8", errors="replace")
+                for name in zf.namelist()
+            )
+        for artifact in (receipt_text, log_text, bundle_text):
+            for secret in (cookie_val, apostrophe_key, nested_cookie):
+                assert secret not in artifact
+    finally:
+        jobs.close(wait=True)
+
+
+def test_benign_scientific_titles_survive_while_real_basic_and_bearer_credentials_redact(
+    tmp_path,
+):
+    import base64
+
+    benign_titles = [
+        "Basic principles of electrocatalysis",
+        "Basic kinetics of interfacial water splitting",
+        "Basic properties of high-entropy alloys",
+        "Bearer particles in electrochemical transport",
+    ]
+    for title in benign_titles:
+        assert redact_sensitive(title) == title
+
+    # Real RFC 7617 Basic auth, real Bearer tokens, and Authorization headers MUST redact.
+    basic_b64 = base64.b64encode(b"researcher:supersecret").decode("ascii")
+    assert basic_b64 not in redact_sensitive(f"Basic {basic_b64}")
+    assert "Basic [REDACTED]" in redact_sensitive(f"Basic {basic_b64}")
+
+    jwt_tok = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyMSJ9.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
+    assert jwt_tok not in redact_sensitive(f"Bearer {jwt_tok}")
+    assert "Bearer [REDACTED]" in redact_sensitive(f"Bearer {jwt_tok}")
+
+    prefixed_tok = "sk_live_synthetic1234567890"
+    assert prefixed_tok not in redact_sensitive(f"Bearer {prefixed_tok}")
+    assert "Authorization: [REDACTED]" in redact_sensitive(
+        "Authorization: Basic shortval"
+    )
+    assert "Authorization: [REDACTED]" in redact_sensitive(
+        "Authorization: Bearer shortval"
+    )
+
+    # Full TaskManager roundtrip: memory, disk JSON, and reload in a new TaskManager.
+    benign = "Basic principles of electrocatalysis"
+    ws = tmp_path / "benign_ws"
+    jobs = TaskManager(ws)
+    try:
+        job = jobs.submit(
+            "parse",
+            benign,
+            [],
+            lambda _ctx: {"title": benign, "quote": "Bearer particles in solution"},
+            parameters={"expected_title": benign},
+        )
+        receipt = wait_job(jobs, job["id"])
+        assert receipt["status"] == "COMPLETED"
+        assert receipt["label"] == benign
+        assert receipt["parameters"]["expected_title"] == benign
+        assert receipt["result"]["title"] == benign
+        assert receipt["result"]["quote"] == "Bearer particles in solution"
+
+        saved = json.loads((ws / "tasks" / f"{job['id']}.json").read_text("utf-8"))
+        assert saved["label"] == benign
+        assert saved["parameters"]["expected_title"] == benign
+        assert saved["result"]["title"] == benign
+    finally:
+        jobs.close(wait=True)
+
+    reloaded = TaskManager(ws)
+    try:
+        loaded = reloaded.get(job["id"])
+        assert loaded["label"] == benign
+        assert loaded["parameters"]["expected_title"] == benign
+        assert loaded["result"]["title"] == benign
+    finally:
+        reloaded.close(wait=True)

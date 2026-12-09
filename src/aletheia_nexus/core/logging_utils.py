@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import ast
+import base64
 import json
 import os
 import re
@@ -20,7 +22,7 @@ from aletheia_nexus.core.urls import redact_url_for_record
 EVENT_LOG_SCHEMA = "aletheia-nexus/event-log/v1"
 
 _SENSITIVE_EXACT_KEYS = re.compile(
-    r"^(?:authorization|cookie|set-cookie|apikey|secret|password|passwd|"
+    r"^(?:authorization|proxy-authorization|cookie|cookies|set-cookie|apikey|secret|password|passwd|"
     r"token|signature|sig|credential|credentials|key|"
     r"x[-_]an[-_]preview[-_]token|x[-_]amz[-_]signature|"
     r"x[-_]amz[-_]security[-_]token|x[-_]els[-_]apikey|x[-_]els[-_]insttoken)$",
@@ -29,8 +31,20 @@ _SENSITIVE_EXACT_KEYS = re.compile(
 _SENSITIVE_COMPOUND_KEYS = re.compile(
     r"(?:^|[-_])(?:api|secret|access|private|auth|signing|encryption|session)[-_]?key$|"
     r"(?:^|[-_])(?:access|bearer|auth|authorization|inst|refresh|session|security|preview)[-_]?token$|"
-    r"(?:^|[-_])(?:secret|password|passwd|cookie|credential|credentials|signature)$",
+    r"(?:^|[-_])(?:secret|password|passwd|cookies?|credential|credentials|signature)$",
     re.I,
+)
+_COOKIE_DICT_ATTRS = frozenset(
+    {
+        "domain",
+        "path",
+        "httponly",
+        "samesite",
+        "secure",
+        "expires",
+        "max-age",
+        "max_age",
+    }
 )
 _ENV_SECRET_KEY = re.compile(
     r"(?:api[_-]?key|secret|password|cookie|authorization|access[_-]?token|token)",
@@ -38,7 +52,7 @@ _ENV_SECRET_KEY = re.compile(
 )
 _URL_RE = re.compile(r"https?://[^\s<>\"'`]+", re.I)
 _HEADER_RE = re.compile(
-    r"(?i)(?<![A-Za-z0-9_-])(Authorization|Set-Cookie|Cookie|X-AN-Preview-Token)\s*:\s*[^\r\n]+"
+    r"(?i)(?<![A-Za-z0-9_-])(Authorization|Proxy-Authorization|WWW-Authenticate|Set-Cookie|Cookie|X-AN-Preview-Token)\s*:\s*[^\r\n]+"
 )
 _INLINE_PARAM_RE = re.compile(
     r"(?i)(?<![A-Za-z0-9_-])("
@@ -53,11 +67,23 @@ _PEM_PRIVATE_KEY_RE = re.compile(
     r"(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)",
     re.I,
 )
-_QUOTED_KV_RE = re.compile(
-    r"""(?P<q>\\?["'])(?P<key>[A-Za-z0-9_.-]{1,64})(?P=q)\s*:\s*"""
-    r"""(?P<vq>\\?["'])(?P<val>(?:\\.|[^"'\\])*)(?P=vq)"""
+_DOUBLE_QUOTED_KV_RE = re.compile(
+    r'"(?P<key>[A-Za-z0-9_.-]{1,64})"\s*:\s*"(?P<val>(?:\\.|[^"\\])*)"'
 )
-_AUTH_SCHEME_RE = re.compile(r"(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}")
+_SINGLE_QUOTED_KV_RE = re.compile(
+    r"'(?P<key>[A-Za-z0-9_.-]{1,64})'\s*:\s*'(?P<val>(?:\\.|[^'\\])*)'"
+)
+_ESCAPED_QUOTED_KV_RE = re.compile(
+    r'\\"(?P<key>[A-Za-z0-9_.-]{1,64})\\"\s*:\s*\\"(?P<val>(?:\\\\.|[^"\\])*)\\"'
+)
+_STANDALONE_BASIC_RE = re.compile(
+    r"\b(Basic)\s+([A-Za-z0-9+/]{8,}={0,2})(?![A-Za-z0-9+/=])"
+)
+_STANDALONE_BEARER_RE = re.compile(r"\b(Bearer)\s+([A-Za-z0-9._~+/=-]{8,})")
+_JWT_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{6,}$")
+_PREFIXED_TOKEN_RE = re.compile(
+    r"^(?:sk|pk|rk|ak|ghp|gho|ghu|ghs|ghr|glpat|xox[baprs]|pat|tok|eyJ)[A-Za-z0-9._~+/=-]{5,}$"
+)
 
 
 def is_sensitive_key(key: str) -> bool:
@@ -97,23 +123,165 @@ def _redact_url_match(match: re.Match[str]) -> str:
     return f"{redacted or ''}{trailing}"
 
 
-def _redact_quoted_kv_match(match: re.Match[str]) -> str:
-    key = match.group("key")
-    if not is_sensitive_key(key):
-        return match.group(0)
-    q = match.group("q")
-    vq = match.group("vq")
-    return f"{q}{key}{q}: {vq}[REDACTED]{vq}"
+def _is_cookie_entry_mapping(mapping: Mapping[Any, Any]) -> bool:
+    """Detect unwrapped browser/HTTP cookie dicts ({name, value, domain/httpOnly/...})."""
+    lowered_keys = {str(k).strip().lower() for k in mapping}
+    if "name" not in lowered_keys or "value" not in lowered_keys:
+        return False
+    if lowered_keys & _COOKIE_DICT_ATTRS:
+        return True
+    name_val = str(mapping.get("name") or mapping.get("Name") or "").strip()
+    return bool(name_val) and (
+        is_sensitive_key(name_val)
+        or name_val.lower()
+        in {"session", "sessionid", "sid", "jsessionid", "phpsessid", "csrftoken"}
+    )
 
 
-def _redact_string(text: str, *, max_str_len: int | None = 4096) -> str:
+def _is_rfc7617_basic_token(token: str) -> bool:
+    if len(token) < 8 or len(token) % 4 != 0:
+        return False
+    try:
+        decoded = base64.b64decode(token, validate=True)
+        text = decoded.decode("utf-8")
+    except Exception:
+        return False
+    if ":" not in text:
+        return False
+    return all(32 <= ord(ch) < 127 for ch in text)
+
+
+def _is_bearer_credential_token(token: str) -> bool:
+    if _JWT_TOKEN_RE.match(token) or _PREFIXED_TOKEN_RE.match(token):
+        return True
+    if len(token) < 16:
+        return False
+    has_digit = any(ch.isdigit() for ch in token)
+    has_upper = any(ch.isupper() for ch in token)
+    has_lower = any(ch.islower() for ch in token)
+    has_symbol = any(ch in "._~+/=-" for ch in token)
+    # Plain lowercase/titlecase English words are never standalone bearer tokens.
+    if has_digit and (has_lower or has_upper):
+        return True
+    if has_symbol and (has_digit or has_upper or token.count(".") >= 2 or "_" in token):
+        return True
+    if has_upper and has_lower and sum(ch.isupper() for ch in token) >= 2:
+        return True
+    return False
+
+
+def _redact_basic_match(match: re.Match[str]) -> str:
+    if _is_rfc7617_basic_token(match.group(2)):
+        return f"{match.group(1)} [REDACTED]"
+    return match.group(0)
+
+
+def _redact_bearer_match(match: re.Match[str]) -> str:
+    if _is_bearer_credential_token(match.group(2)):
+        return f"{match.group(1)} [REDACTED]"
+    return match.group(0)
+
+
+def _redact_quoted_kv_factory(quote: str):
+    def _replace(match: re.Match[str]) -> str:
+        key = match.group("key")
+        if not is_sensitive_key(key):
+            return match.group(0)
+        return f"{quote}{key}{quote}: {quote}[REDACTED]{quote}"
+
+    return _replace
+
+
+def _find_balanced_end(text: str, start: int, max_span: int = 65536) -> int | None:
+    open_ch = text[start]
+    close_ch = "}" if open_ch == "{" else "]"
+    depth = 0
+    in_quote: str | None = None
+    escaped = False
+    limit = min(len(text), start + max_span)
+    for idx in range(start, limit):
+        ch = text[idx]
+        if in_quote is not None:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == in_quote:
+                in_quote = None
+            continue
+        if ch in ("'", '"'):
+            in_quote = ch
+        elif ch == open_ch:
+            depth += 1
+        elif ch == close_ch:
+            depth -= 1
+            if depth == 0:
+                return idx + 1
+    return None
+
+
+def _redact_embedded_structures(text: str, *, _depth: int = 0) -> str:
+    if _depth >= 6 or ("{" not in text and "[" not in text):
+        return text
+    decoder = json.JSONDecoder()
+    out: list[str] = []
+    pos = 0
+    attempts = 0
+    length = len(text)
+    while pos < length and attempts < 64:
+        next_obj = text.find("{", pos)
+        next_arr = text.find("[", pos)
+        candidates = [idx for idx in (next_obj, next_arr) if idx != -1]
+        if not candidates:
+            out.append(text[pos:])
+            return "".join(out)
+        start = min(candidates)
+        if start > pos:
+            out.append(text[pos:start])
+        attempts += 1
+        parsed: Any = None
+        end: int | None = None
+        try:
+            parsed, end = decoder.raw_decode(text, start)
+        except ValueError:
+            span_end = _find_balanced_end(text, start)
+            if span_end is not None:
+                snippet = text[start:span_end]
+                try:
+                    parsed = ast.literal_eval(snippet)
+                    end = span_end
+                except (SyntaxError, ValueError, MemoryError):
+                    parsed = None
+                    end = None
+        if isinstance(parsed, (dict, list)) and end is not None:
+            redacted_obj = _redact_value(parsed, max_str_len=None, _depth=_depth + 1)
+            if redacted_obj != parsed:
+                out.append(json.dumps(redacted_obj, ensure_ascii=False))
+            else:
+                out.append(text[start:end])
+            pos = end
+        else:
+            out.append(text[start])
+            pos = start + 1
+    if pos < length:
+        out.append(text[pos:])
+    return "".join(out)
+
+
+def _redact_string(
+    text: str, *, max_str_len: int | None = 4096, _depth: int = 0
+) -> str:
     scrubbed = _PDF_FRAGMENT_RE.sub("<pdf-bytes-redacted>", text)
     scrubbed = _PEM_PRIVATE_KEY_RE.sub("[REDACTED_PRIVATE_KEY]", scrubbed)
+    scrubbed = _redact_embedded_structures(scrubbed, _depth=_depth)
     scrubbed = _URL_RE.sub(_redact_url_match, scrubbed)
-    scrubbed = _QUOTED_KV_RE.sub(_redact_quoted_kv_match, scrubbed)
+    scrubbed = _DOUBLE_QUOTED_KV_RE.sub(_redact_quoted_kv_factory('"'), scrubbed)
+    scrubbed = _SINGLE_QUOTED_KV_RE.sub(_redact_quoted_kv_factory("'"), scrubbed)
+    scrubbed = _ESCAPED_QUOTED_KV_RE.sub(_redact_quoted_kv_factory('\\"'), scrubbed)
     scrubbed = _HEADER_RE.sub(lambda m: f"{m.group(1)}: [REDACTED]", scrubbed)
     scrubbed = _INLINE_PARAM_RE.sub(lambda m: f"{m.group(1)}=[REDACTED]", scrubbed)
-    scrubbed = _AUTH_SCHEME_RE.sub(lambda m: f"{m.group(1)} [REDACTED]", scrubbed)
+    scrubbed = _STANDALONE_BASIC_RE.sub(_redact_basic_match, scrubbed)
+    scrubbed = _STANDALONE_BEARER_RE.sub(_redact_bearer_match, scrubbed)
     env_secrets = sorted(
         {
             secret
@@ -245,37 +413,64 @@ def summarize_exception(exc: BaseException) -> dict[str, Any]:
     return summary
 
 
-def redact_sensitive(value: Any, *, max_str_len: int | None = 4096) -> Any:
-    """Recursively redact secrets, headers, tokens, URLs, and raw PDF/binary bytes."""
+def _redact_value(
+    value: Any, *, max_str_len: int | None = 4096, _depth: int = 0
+) -> Any:
     if value is None or isinstance(value, (bool, int, float)):
         return value
     if isinstance(value, (bytes, bytearray, memoryview)):
         return f"<bytes len={len(value)}>"
     if isinstance(value, Path):
-        return _redact_string(str(value), max_str_len=max_str_len)
+        return _redact_string(str(value), max_str_len=max_str_len, _depth=_depth)
     if isinstance(value, BaseException):
-        return redact_sensitive(summarize_exception(value), max_str_len=max_str_len)
+        return _redact_value(
+            summarize_exception(value), max_str_len=max_str_len, _depth=_depth + 1
+        )
     if isinstance(value, str):
-        return _redact_string(value, max_str_len=max_str_len)
+        return _redact_string(value, max_str_len=max_str_len, _depth=_depth)
     if isinstance(value, (CookieJar, httpx.Cookies)) or (
         "cookie" in type(value).__name__.lower()
     ):
         return "[REDACTED_COOKIES]"
     if isinstance(value, Mapping):
-        result: dict[str, Any] = {}
+        if _is_cookie_entry_mapping(value):
+            result: dict[str, Any] = {}
+            for raw_key, item in value.items():
+                key_str = str(raw_key)
+                if key_str.strip().lower() == "value" or is_sensitive_key(key_str):
+                    result[key_str] = "[REDACTED]"
+                else:
+                    result[key_str] = _redact_value(
+                        item, max_str_len=max_str_len, _depth=_depth
+                    )
+            return result
+        result = {}
         for raw_key, item in value.items():
             key_str = str(raw_key)
             if is_sensitive_key(key_str):
                 result[key_str] = "[REDACTED]"
             else:
-                result[key_str] = redact_sensitive(item, max_str_len=max_str_len)
+                result[key_str] = _redact_value(
+                    item, max_str_len=max_str_len, _depth=_depth
+                )
         return result
     if isinstance(value, (list, tuple)):
-        return [redact_sensitive(item, max_str_len=max_str_len) for item in value]
+        return [
+            _redact_value(item, max_str_len=max_str_len, _depth=_depth)
+            for item in value
+        ]
     if isinstance(value, (set, frozenset)):
-        items = [redact_sensitive(item, max_str_len=max_str_len) for item in value]
+        items = [
+            _redact_value(item, max_str_len=max_str_len, _depth=_depth)
+            for item in value
+        ]
         return sorted(items, key=str)
-    return _redact_string(str(value), max_str_len=max_str_len)
+    return _redact_string(str(value), max_str_len=max_str_len, _depth=_depth)
+
+
+def redact_sensitive(value: Any, *, max_str_len: int | None = 4096) -> Any:
+    """Recursively redact secrets, headers, tokens, URLs, and raw PDF/binary bytes."""
+    return _redact_value(value, max_str_len=max_str_len, _depth=0)
 
 
 class WorkspaceEventLogger:
