@@ -76,6 +76,9 @@ _SINGLE_QUOTED_KV_RE = re.compile(
 _ESCAPED_QUOTED_KV_RE = re.compile(
     r'\\"(?P<key>[A-Za-z0-9_.-]{1,64})\\"\s*:\s*\\"(?P<val>(?:\\\\.|[^"\\])*)\\"'
 )
+_TRUNCATED_COOKIES_FALLBACK_RE = re.compile(
+    r"""(?i)(["']cookies["']\s*:\s*)\[[\s\S]*?(?:\]|$)"""
+)
 _STANDALONE_BASIC_RE = re.compile(
     r"\b(Basic)\s+([A-Za-z0-9+/]{8,}={0,2})(?![A-Za-z0-9+/=])"
 )
@@ -274,6 +277,7 @@ def _redact_string(
     scrubbed = _PDF_FRAGMENT_RE.sub("<pdf-bytes-redacted>", text)
     scrubbed = _PEM_PRIVATE_KEY_RE.sub("[REDACTED_PRIVATE_KEY]", scrubbed)
     scrubbed = _redact_embedded_structures(scrubbed, _depth=_depth)
+    scrubbed = _TRUNCATED_COOKIES_FALLBACK_RE.sub(r'\1"[REDACTED]"', scrubbed)
     scrubbed = _URL_RE.sub(_redact_url_match, scrubbed)
     scrubbed = _DOUBLE_QUOTED_KV_RE.sub(_redact_quoted_kv_factory('"'), scrubbed)
     scrubbed = _SINGLE_QUOTED_KV_RE.sub(_redact_quoted_kv_factory("'"), scrubbed)

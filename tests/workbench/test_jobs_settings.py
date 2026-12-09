@@ -708,6 +708,11 @@ def test_redaction_covers_cookie_arrays_nested_json_and_quoted_secrets_across_ar
     truncated_json = redact_sensitive(f'{{"api_key": "{apostrophe_key}", "tail": ')
     assert apostrophe_key not in truncated_json
 
+    truncated_cookies = redact_sensitive(
+        f'{{"cookies": [{{"name": "session", "value": "{cookie_val}"'
+    )
+    assert cookie_val not in truncated_cookies
+
     nested_str = redact_sensitive(
         json.dumps(
             {
