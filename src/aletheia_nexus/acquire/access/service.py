@@ -350,6 +350,38 @@ def _has_human_verification(
     return False
 
 
+def _has_ambiguous_403(
+    base_result: MultiRouteAcquisitionResult,
+    attempts=(),
+) -> bool:
+    for attempt in attempts:
+        if attempt.status != BrowserAttemptStatus.ACCESS_DENIED:
+            continue
+        if attempt.error == "ACCESS_RESTRICTED_403" or "ACCESS_RESTRICTED_403" in attempt.evidence:
+            return True
+        if any(file.error == "ACCESS_RESTRICTED_403" for file in attempt.file_attempts):
+            return True
+    if base_result.status != FullTextAcquisitionStatus.ACCESS_BLOCKED:
+        return False
+    if "ACCESS_RESTRICTED_403" in (base_result.message or ""):
+        return True
+    for attempt in base_result.route_attempts:
+        if attempt.result.status != ResolutionStatus.ACCESS_BLOCKED:
+            continue
+        err = (attempt.result.error or "").lower()
+        if "403" in err or "access was blocked" in err:
+            return True
+        if attempt.result.page is not None and attempt.result.page.http_status == 403:
+            return True
+    for attempt in base_result.file_attempts:
+        if attempt.result.status != AcquisitionStatus.ACCESS_BLOCKED:
+            continue
+        err = (attempt.result.error or "").lower()
+        if "403" in err or "access was blocked" in err:
+            return True
+    return False
+
+
 def _final_status_from_browser(
     base_result: MultiRouteAcquisitionResult,
     attempts,
@@ -406,6 +438,12 @@ def _final_status_from_browser(
             "Browser recovery reached an explicit subscription/entitlement boundary.",
         )
     if BrowserAttemptStatus.ACCESS_DENIED in statuses:
+        if _has_ambiguous_403(base_result, attempts):
+            return (
+                MaximizedAcquisitionStatus.ACCESS_DENIED,
+                "ACCESS_RESTRICTED_403: Browser recovery encountered an HTTP 403 "
+                "access-denied restriction and no route obtained a verified article.",
+            )
         return (
             MaximizedAcquisitionStatus.ACCESS_DENIED,
             "Browser recovery encountered an explicit access-denied boundary "
@@ -445,6 +483,33 @@ def _final_status_from_browser(
             "All browser recovery routes were rejected by browser URL safety preflight.",
         )
 
+    base_is_not_found = base_result.status == FullTextAcquisitionStatus.NOT_FOUND
+    base_has_no_conflict = (
+        base_is_not_found
+        or base_result.status == FullTextAcquisitionStatus.NO_CANDIDATES
+        or (
+            base_result.status == FullTextAcquisitionStatus.EXHAUSTED
+            and not base_result.route_attempts
+            and not base_result.file_attempts
+        )
+    )
+    elsevier_not_blocking = (
+        elsevier_attempt is None
+        or elsevier_attempt.status == ElsevierAccessStatus.NOT_FOUND
+    )
+    if elsevier_not_blocking and (
+        (
+            statuses
+            and statuses <= {BrowserAttemptStatus.NOT_FOUND}
+            and base_has_no_conflict
+        )
+        or (not statuses and base_is_not_found)
+    ):
+        return (
+            MaximizedAcquisitionStatus.NOT_FOUND,
+            "All checked public and browser routes returned HTTP 404 (not found).",
+        )
+
     if statuses and statuses <= {
         BrowserAttemptStatus.ERROR,
         BrowserAttemptStatus.NAVIGATION_ERROR,
@@ -453,6 +518,16 @@ def _final_status_from_browser(
         return (
             MaximizedAcquisitionStatus.ERROR,
             "All browser recovery routes failed with browser/navigation errors.",
+        )
+
+    if (
+        base_result.status == FullTextAcquisitionStatus.ACCESS_BLOCKED
+        and _has_ambiguous_403(base_result, attempts)
+    ):
+        return (
+            MaximizedAcquisitionStatus.ACCESS_DENIED,
+            "ACCESS_RESTRICTED_403: Direct HTTP returned HTTP 403 access "
+            "restriction and browser recovery did not resolve access.",
         )
 
     return (
@@ -906,14 +981,30 @@ def acquire_full_text_maximized(
 
     if public_only:
         statuses = {status.value: status for status in MaximizedAcquisitionStatus}
+        mapped_status = (
+            MaximizedAcquisitionStatus.ACCESS_DENIED
+            if base.status == FullTextAcquisitionStatus.ACCESS_BLOCKED
+            else statuses.get(
+                base.status.value, MaximizedAcquisitionStatus.EXHAUSTED
+            )
+        )
+        message = "Public acquisition finished; authenticated APIs and browser recovery were not enabled."
+        if mapped_status == MaximizedAcquisitionStatus.NOT_FOUND:
+            message = "All checked public routes returned HTTP 404 (not found)."
+        elif (
+            base.status == FullTextAcquisitionStatus.ACCESS_BLOCKED
+            and _has_ambiguous_403(base)
+        ):
+            message = (
+                "ACCESS_RESTRICTED_403: Public acquisition encountered HTTP 403 "
+                "access restriction; browser recovery was not enabled."
+            )
         return MaximizedAcquisitionResult(
             doi=normalized_doi,
-            status=statuses.get(
-                base.status.value, MaximizedAcquisitionStatus.EXHAUSTED
-            ),
+            status=mapped_status,
             base_result=base,
             elapsed_seconds=time.perf_counter() - started_at,
-            message="Public acquisition finished; authenticated APIs and browser recovery were not enabled.",
+            message=message,
         )
 
     if elsevier_config is None and auto_official_api:

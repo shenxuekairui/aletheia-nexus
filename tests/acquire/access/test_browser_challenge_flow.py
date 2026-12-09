@@ -1758,3 +1758,132 @@ def test_institution_chooser_is_treated_as_sso_handoff(tmp_path, monkeypatch):
     assert history[0].kind == ChallengeKind.SSO
     assert history[-1].kind == ChallengeKind.NONE
     assert interaction_used is True
+
+
+@pytest.mark.parametrize(
+    "content_type,body",
+    [
+        ("text/html", b"<html><title>404 Not Found</title><body>Not found</body></html>"),
+        ("application/json", b'{"error":"not_found"}'),
+    ],
+)
+def test_browser_route_maps_http_404_without_challenge_to_not_found(
+    monkeypatch, tmp_path, content_type, body
+):
+    response_obj = SimpleNamespace(
+        status=404,
+        headers={"content-type": content_type},
+        url="https://publisher.example/missing",
+    )
+    non_pdf_report = browser_route._challenge_from_non_pdf_response(response_obj, body)
+    assert non_pdf_report.kind == ChallengeKind.NONE
+    assert "HTTP_NOT_FOUND_404" in non_pdf_report.evidence
+
+    class Nav404Page(_RoutePage):
+        def goto(self, url, **kwargs):
+            self.url = url
+            self.goto_calls.append(url)
+            return response_obj
+
+    page = Nav404Page("about:blank")
+    context = _RouteContext(page)
+    monkeypatch.setattr(
+        browser_route, "_report_for_page", lambda p: ChallengeReport(ChallengeKind.NONE)
+    )
+    monkeypatch.setattr(browser_route, "native_pdf_url", lambda *a, **k: None)
+    monkeypatch.setattr(
+        browser_route, "_trigger_pdf_viewer_save", lambda *a, **k: None
+    )
+    attempt = browser_route.attempt_browser_route(
+        context,
+        page,
+        source=FullTextCandidate(
+            doi="10.1000/missing",
+            url="https://publisher.example/missing",
+            provenance=(),
+        ),
+        output_dir=tmp_path,
+        expected_title="Missing Article",
+        config=BrowserAccessConfig(profile_root=tmp_path),
+        session_blocked_urls=[],
+        session_pdf_responses=[],
+        session_downloads=[],
+    )
+    assert attempt.status == BrowserAttemptStatus.NOT_FOUND
+    assert attempt.error == "HTTP_NOT_FOUND_404"
+
+
+def test_browser_route_ambiguous_403_tries_institution_handoff_then_surfaces_403_code(
+    monkeypatch, tmp_path
+):
+    non_html_403 = SimpleNamespace(
+        status=403,
+        headers={"content-type": "text/plain"},
+        url="https://publisher.example/restricted",
+    )
+    report_403 = browser_route._challenge_from_non_pdf_response(
+        non_html_403, b"forbidden"
+    )
+    assert report_403.kind == ChallengeKind.ACCESS_DENIED
+    assert "ACCESS_RESTRICTED_403" in report_403.evidence
+
+    class Nav403Page(_RoutePage):
+        def goto(self, url, **kwargs):
+            self.url = url
+            self.goto_calls.append(url)
+            return non_html_403
+
+    page = Nav403Page("about:blank")
+    context = _RouteContext(page)
+    handoff_called = []
+    monkeypatch.setattr(
+        browser_route, "_report_for_page", lambda p: ChallengeReport(ChallengeKind.NONE)
+    )
+    monkeypatch.setattr(browser_route, "native_pdf_url", lambda *a, **k: None)
+    monkeypatch.setattr(
+        browser_route, "_trigger_pdf_viewer_save", lambda *a, **k: None
+    )
+    monkeypatch.setattr(
+        browser_route, "_trigger_embedded_pdf_frame_fetch", lambda *a, **k: None
+    )
+    monkeypatch.setattr(
+        browser_route, "_trigger_pdf_viewer_same_origin_fetch", lambda *a, **k: False
+    )
+    monkeypatch.setattr(browser_route, "_click_semantic_pdf_control", lambda p: False)
+    monkeypatch.setattr(
+        browser_route, "_ieee_selected_institution_available", lambda p: False
+    )
+    monkeypatch.setattr(
+        browser_route, "_runtime_publisher_pdf_candidate", lambda *a: None
+    )
+    monkeypatch.setattr(browser_route, "derive_pdf_candidates", lambda **k: ())
+    monkeypatch.setattr(
+        browser_route,
+        "validate_page_identity",
+        lambda **k: SimpleNamespace(status=SimpleNamespace(value="UNKNOWN"), evidence=()),
+    )
+    monkeypatch.setattr(
+        browser_route,
+        "_run_institution_handoff",
+        lambda *a, **k: handoff_called.append(True)
+        or (False, (), False, ChallengeReport(ChallengeKind.NONE)),
+    )
+
+    attempt = browser_route.attempt_browser_route(
+        context,
+        page,
+        source=FullTextCandidate(
+            doi="10.1000/restricted",
+            url="https://publisher.example/restricted",
+            provenance=(),
+        ),
+        output_dir=tmp_path,
+        expected_title="Restricted Article",
+        config=BrowserAccessConfig(profile_root=tmp_path),
+        session_blocked_urls=[],
+        session_pdf_responses=[],
+        session_downloads=[],
+    )
+    assert handoff_called == [True]
+    assert attempt.status == BrowserAttemptStatus.ACCESS_DENIED
+    assert attempt.error == "ACCESS_RESTRICTED_403"

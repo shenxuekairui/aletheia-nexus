@@ -443,3 +443,36 @@ def test_post_click_viewer_is_saved_before_closing_but_access_gate_is_preserved(
     assert len(saved) == (1 if gate == ChallengeKind.NONE else 0)
     if popup_mode:
         assert bool(closed) == (gate == ChallengeKind.NONE)
+
+
+def test_institution_wait_does_not_fallback_to_personal_reader_login(monkeypatch):
+    from an_testkit.browser_fakes import _RouteContext, _RoutePage
+
+    page = _RoutePage("https://publisher.example/article")
+    context = _RouteContext(page)
+    sso = ChallengeReport(ChallengeKind.SSO, ("Institutional sign in",))
+    monkeypatch.setattr(browser_route, "_report_for_page", lambda p: sso)
+    monkeypatch.setattr(
+        browser_route, "_click_semantic_institution_control", lambda p: True
+    )
+    monkeypatch.setattr(
+        browser_route, "_ieee_selected_institution_available", lambda p: False
+    )
+    monkeypatch.setattr(
+        browser_route,
+        "_click_reader_login_link",
+        lambda p: pytest.fail("Personal reader login fallback must never be invoked"),
+    )
+    monkeypatch.setattr(
+        browser_route,
+        "_resolve_external_auth_page",
+        lambda p, **kwargs: (sso, (sso,), True),
+    )
+
+    clicked, history, used, report = browser_route._run_institution_handoff(
+        context, page, config=BrowserAccessConfig()
+    )
+    assert clicked is True and used is True
+    assert report == sso
+    assert history == (sso,)
+    assert browser_route._status_from_challenge(report) == BrowserAttemptStatus.INTERACTION_REQUIRED

@@ -1,9 +1,146 @@
 import re
-from html import unescape
+from html import escape, unescape
+from html.parser import HTMLParser
 
 from aletheia_nexus.acquire.access.models import ChallengeKind, ChallengeReport
 
 _WS = re.compile(r"\s+")
+_HIDDEN_STYLE_RE = re.compile(
+    r"(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\b",
+    re.IGNORECASE,
+)
+_IGNORED_HTML_TAGS = frozenset({"script", "style", "noscript", "template"})
+_VOID_NON_RENDERED_TAGS = frozenset({"link", "meta", "base"})
+_VOID_HTML_TAGS = frozenset(
+    {
+        "area",
+        "base",
+        "br",
+        "col",
+        "embed",
+        "hr",
+        "img",
+        "input",
+        "link",
+        "meta",
+        "param",
+        "source",
+        "track",
+        "wbr",
+    }
+)
+_STRIP_BLOCKS_RE = re.compile(
+    r"<!--.*?-->|<(script|style|noscript|template)\b[^>]*>.*?</\1\s*>",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+class _VisibleChallengeHTMLCollector(HTMLParser):
+    """Retain only potentially rendered DOM fragments for challenge matching."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=False)
+        self.parts: list[str] = []
+        self._stack: list[tuple[str, bool, bool]] = []
+        self._ignored_depth = 0
+        self._hidden_depth = 0
+
+    @staticmethod
+    def _is_hidden(attrs_map: dict[str, str | None]) -> bool:
+        if "hidden" in attrs_map:
+            hidden_val = (attrs_map["hidden"] or "").strip().lower()
+            if hidden_val != "false":
+                return True
+        if (attrs_map.get("aria-hidden") or "").strip().lower() == "true":
+            return True
+        style = attrs_map.get("style") or ""
+        if style and _HIDDEN_STYLE_RE.search(style):
+            return True
+        return False
+
+    def _emit_tag(self, tag: str, attrs: list[tuple[str, str | None]], *, closing: bool = False) -> None:
+        if not attrs:
+            self.parts.append(f"<{tag}{'/' if closing else ''}>")
+            return
+        rendered_attrs: list[str] = []
+        for key, value in attrs:
+            if not key:
+                continue
+            if value is None:
+                rendered_attrs.append(key.lower())
+            else:
+                quote = "'" if '"' in value and "'" not in value else '"'
+                escaped = escape(value, quote=False).replace(quote, "&quot;" if quote == '"' else "&#x27;")
+                rendered_attrs.append(f"{key.lower()}={quote}{escaped}{quote}")
+        suffix = "/>" if closing else ">"
+        self.parts.append(f"<{tag} {' '.join(rendered_attrs)}{suffix}")
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        lowered = tag.lower()
+        if lowered in _VOID_NON_RENDERED_TAGS:
+            return
+        attrs_map = {k.lower(): v for k, v in attrs if k}
+        ignored = lowered in _IGNORED_HTML_TAGS
+        hidden = self._is_hidden(attrs_map)
+        if lowered in _VOID_HTML_TAGS:
+            if self._ignored_depth == 0 and self._hidden_depth == 0 and not hidden:
+                self._emit_tag(lowered, attrs, closing=True)
+            return
+        self._stack.append((lowered, ignored, hidden))
+        if ignored:
+            self._ignored_depth += 1
+        if hidden:
+            self._hidden_depth += 1
+        if self._ignored_depth == 0 and self._hidden_depth == 0:
+            self._emit_tag(lowered, attrs)
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        lowered = tag.lower()
+        if lowered in _IGNORED_HTML_TAGS or lowered in _VOID_NON_RENDERED_TAGS:
+            return
+        attrs_map = {k.lower(): v for k, v in attrs if k}
+        if self._ignored_depth == 0 and self._hidden_depth == 0 and not self._is_hidden(attrs_map):
+            self._emit_tag(lowered, attrs, closing=True)
+
+    def handle_endtag(self, tag: str) -> None:
+        lowered = tag.lower()
+        for idx in range(len(self._stack) - 1, -1, -1):
+            open_tag, ignored, hidden = self._stack[idx]
+            if open_tag == lowered:
+                closing_visible = self._ignored_depth == 0 and self._hidden_depth == 0
+                for _, rem_ignored, rem_hidden in reversed(self._stack[idx:]):
+                    if rem_ignored and self._ignored_depth > 0:
+                        self._ignored_depth -= 1
+                    if rem_hidden and self._hidden_depth > 0:
+                        self._hidden_depth -= 1
+                del self._stack[idx:]
+                if closing_visible:
+                    self.parts.append(f"</{lowered}>")
+                return
+
+    def handle_data(self, data: str) -> None:
+        if self._ignored_depth == 0 and self._hidden_depth == 0:
+            self.parts.append(data)
+
+    def handle_entityref(self, name: str) -> None:
+        if self._ignored_depth == 0 and self._hidden_depth == 0:
+            self.parts.append(f"&{name};")
+
+    def handle_charref(self, name: str) -> None:
+        if self._ignored_depth == 0 and self._hidden_depth == 0:
+            self.parts.append(f"&#{name};")
+
+
+def _extract_visible_challenge_html(html: str) -> str:
+    if not html:
+        return ""
+    collector = _VisibleChallengeHTMLCollector()
+    try:
+        collector.feed(html)
+        collector.close()
+        return "".join(collector.parts)
+    except Exception:
+        return _STRIP_BLOCKS_RE.sub(" ", html)
 
 _MAX_TITLE = 4_096
 _MAX_URL = 16_384
@@ -133,6 +270,26 @@ _SSO_TERMS = (
     "中国科技云通行证账号登录",
     "carsi",
 )
+_SSO_CONSENT_TERMS = (
+    "attribute release",
+    "attribute-release",
+    "information to be provided",
+    "personal information to be released",
+    "confirm attribute",
+    "release of information",
+    "data release consent",
+    "同意并继续",
+    "授权访问",
+    "确认授权",
+    "同意释放",
+    "属性释放",
+    "即将向以下服务提供",
+)
+_SSO_CONSENT_ACTIONS = (
+    "i agree",
+    "accept",
+    "同意",
+)
 _AUTH_TERMS = (
     "sign in to access",
     "log in to access",
@@ -151,16 +308,38 @@ _AUTH_TERMS = (
 _ENTITLEMENT_TERMS = (
     "your institution does not have access",
     "your organization does not have access",
+    "your institution does not subscribe",
+    "your organization does not subscribe",
+    "does not subscribe",
+    "not subscribed",
     "subscription required to access",
+    "institutional access required",
     "purchase this article",
+    "purchase pdf",
     "rent or buy",
     "buy this article",
     "sign in or purchase",
     "you do not have access to this pdf",
+    "full text is not available",
+    "no access to full text",
     "您的机构没有访问权限",
     "您的机构无权访问",
     "当前机构没有访问权限",
     "暂无访问权限",
+    "贵校未订购",
+    "贵校未购买",
+    "所在机构未订阅",
+    "您所在机构未订阅",
+    "您所在机构未购买",
+    "所在机构未购买",
+    "无全文访问权限",
+    "无权访问",
+    "无权下载",
+    "需购买",
+    "购买本文",
+    "购买此文",
+    "订阅后查看",
+    "订阅后下载",
 )
 _DENIED_TERMS = (
     "access denied",
@@ -195,7 +374,7 @@ def classify_access_challenge(
     title_text = _normalize(title[:_MAX_TITLE])
     url_text = _normalize(url[:_MAX_URL])
     visible = _normalize(visible_text[:_MAX_VISIBLE_TEXT])
-    html_text = _normalize(html[:_MAX_HTML])
+    html_text = _normalize(_extract_visible_challenge_html(html[:_MAX_HTML]))
     # Challenge language should normally be near the access surface, not buried
     # deep inside a scholarly article. Bound visible text to reduce topical
     # false positives while retaining login/challenge content.
@@ -272,6 +451,8 @@ def classify_access_challenge(
     # Prefer an explicit institutional/SSO path over a generic paywall marker.
     # Legitimate subscription pages frequently show both at the same time.
     sso_hits = _contains_any(semantic, _SSO_TERMS)
+    consent_hits = _contains_any(semantic, _SSO_CONSENT_TERMS)
+    consent_action_hits = _contains_any(semantic, _SSO_CONSENT_ACTIONS)
     entitlement_hits = _contains_any(semantic, _ENTITLEMENT_TERMS)
     login_url = any(
         marker in url_text
@@ -286,6 +467,8 @@ def classify_access_challenge(
             "/authorize",
             "/saml",
             "/cas/",
+            "/idp/",
+            "/consent",
         )
     )
     auth_hits = _contains_any(semantic, _AUTH_TERMS)
@@ -316,6 +499,11 @@ def classify_access_challenge(
         "机构登录",
         "机构认证",
         "中国科技云通行证登录",
+        "information to be provided",
+        "attribute release",
+        "授权访问",
+        "属性释放",
+        "同意并继续",
     )
     title_is_access_surface = any(
         title_text == marker
@@ -332,11 +520,15 @@ def classify_access_challenge(
         login_url
         or entitlement_hits
         or auth_hits
+        or consent_hits
+        or consent_action_hits
         or title_is_access_surface
         or visible_is_access_surface
         or multiple_sso_signals
     ):
         evidence = [f"SSO signal: {term}" for term in sso_hits[:3]]
+        if consent_hits:
+            evidence.append(f"SSO consent signal: {consent_hits[0]}")
         if login_url:
             evidence.append("SSO/login-like URL")
         if entitlement_hits:
@@ -345,6 +537,22 @@ def classify_access_challenge(
             )
         if title_is_access_surface:
             evidence.append("Page title is an institutional authentication surface")
+        return ChallengeReport(
+            kind=ChallengeKind.SSO,
+            evidence=tuple(evidence),
+        )
+
+    if consent_hits and (
+        login_url
+        or consent_action_hits
+        or title_is_access_surface
+        or len(visible) < 8_000
+    ):
+        evidence = [f"SSO consent signal: {term}" for term in consent_hits[:3]]
+        if consent_action_hits:
+            evidence.append(f"SSO consent action: {consent_action_hits[0]}")
+        if login_url:
+            evidence.append("SSO/login-like URL")
         return ChallengeReport(
             kind=ChallengeKind.SSO,
             evidence=tuple(evidence),

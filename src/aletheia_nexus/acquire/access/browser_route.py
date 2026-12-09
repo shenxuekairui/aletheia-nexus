@@ -446,11 +446,18 @@ def _observe_challenge_changes(
         _notify_interaction_poll(interaction_poll_callback, "poll", report, page)
         try:
             if page.is_closed():
-                return report
-            wait_seconds = poll_interval
+                return last_challenge if report.kind == ChallengeKind.NONE else report
+            wait_seconds = (
+                min(
+                    poll_interval * (2 ** min(failed_observations, 3)),
+                    max(poll_interval * 4.0, 4.0),
+                )
+                if failed_observations > 0
+                else poll_interval
+            )
             if deadline is not None:
                 wait_seconds = min(
-                    poll_interval,
+                    wait_seconds,
                     max(deadline - time.monotonic(), 0.01),
                 )
             page.wait_for_timeout(wait_seconds * 1000)
@@ -484,13 +491,11 @@ def _observe_challenge_changes(
             report.kind == ChallengeKind.UNKNOWN
             and _OBSERVATION_UNAVAILABLE in report.evidence
         ):
-            # Brief navigation races preserve the last gate. Persistent read
-            # failures must return a technical failure, not wait for a user
-            # who may already have completed authentication.
+            # Cross-origin SSO redirects and frame transitions can cause repeated
+            # transient observation misses. Keep waiting with bounded backoff
+            # while the target page remains open and within the active deadline.
             _append_report(history, report)
             failed_observations += 1
-            if failed_observations >= 3:
-                return report
             report = last_challenge
             clear_observations = 0
             clear_url = None
@@ -508,12 +513,12 @@ def _observe_challenge_changes(
                     title, url, visible_text, _ = _page_snapshot(page)
             except Exception:
                 failed_observations += 1
-                if failed_observations >= 3:
-                    report = ChallengeReport(
+                _append_report(
+                    history,
+                    ChallengeReport(
                         ChallengeKind.UNKNOWN, (_OBSERVATION_UNAVAILABLE,)
-                    )
-                    _append_report(history, report)
-                    return report
+                    ),
+                )
                 report = last_challenge
                 clear_observations = 0
                 clear_url = None
@@ -776,8 +781,19 @@ def _safe_context_get(
 
 
 def _challenge_from_non_pdf_response(response, body: bytes) -> ChallengeReport:
+    status_code = getattr(response, "status", None)
     content_type = (response.headers.get("content-type") or "").lower()
     if "html" not in content_type and b"<html" not in body[:4096].lower():
+        if status_code == 403:
+            return ChallengeReport(
+                kind=ChallengeKind.ACCESS_DENIED,
+                evidence=("ACCESS_RESTRICTED_403", "HTTP 403 non-HTML access restricted"),
+            )
+        if status_code == 404:
+            return ChallengeReport(
+                kind=ChallengeKind.NONE,
+                evidence=("HTTP_NOT_FOUND_404",),
+            )
         return ChallengeReport(kind=ChallengeKind.NONE)
     text = body[:500_000].decode("utf-8", errors="ignore")
     parsed = parse_html(text)
@@ -787,9 +803,28 @@ def _challenge_from_non_pdf_response(response, body: bytes) -> ChallengeReport:
         visible_text=parsed.visible_text,
         html=text,
     )
-    return adapter_for_url(response.url).refine_non_pdf_challenge(
+    report = adapter_for_url(response.url).refine_non_pdf_challenge(
         urlsplit(response.url), parsed.visible_text, report
     )
+    if report.kind == ChallengeKind.ACCESS_DENIED and status_code == 403:
+        if "ACCESS_RESTRICTED_403" not in report.evidence:
+            return ChallengeReport(
+                kind=report.kind,
+                evidence=(*report.evidence, "ACCESS_RESTRICTED_403"),
+            )
+        return report
+    if report.kind == ChallengeKind.NONE:
+        if status_code == 403:
+            return ChallengeReport(
+                kind=ChallengeKind.ACCESS_DENIED,
+                evidence=("ACCESS_RESTRICTED_403", "HTTP 403 access restricted"),
+            )
+        if status_code == 404:
+            return ChallengeReport(
+                kind=ChallengeKind.NONE,
+                evidence=("HTTP_NOT_FOUND_404",),
+            )
+    return report
 
 
 def _safe_referer(source_page_url: str, target_url: str) -> str | None:
@@ -899,11 +934,19 @@ def _request_pdf_candidate(
         pdf_like = b"%PDF-" in body[:1024] or "pdf" in (content_type or "").lower()
         if not pdf_like:
             challenge = _challenge_from_non_pdf_response(response, body)
+            status_code = getattr(response, "status", None)
+            error = (
+                "HTTP_NOT_FOUND_404"
+                if status_code == 404 and challenge.kind == ChallengeKind.NONE
+                else "ACCESS_RESTRICTED_403"
+                if status_code == 403 and challenge.kind == ChallengeKind.ACCESS_DENIED
+                else f"Authenticated route returned non-PDF HTTP {response.status}"
+            )
             return (
                 BrowserFileAttempt(
                     candidate=candidate,
                     source_page_url=source_page_url,
-                    error=f"Authenticated route returned non-PDF HTTP {response.status}",
+                    error=error,
                 ),
                 challenge if challenge.kind != ChallengeKind.NONE else None,
             )
@@ -1807,7 +1850,11 @@ def _observe_external_auth_page(
         report, completed = observe()
         _append_report(history, report)
     if _OBSERVATION_UNAVAILABLE in report.evidence:
-        return report, tuple(history), False
+        if not config.interactive or (
+            not config.wait_for_interaction and config.interaction_timeout <= 0
+        ):
+            return report, tuple(history), False
+        report = fallback
     # A remembered institution may have activated without any user action.
     # Briefly confirm that already-clear return even in non-interactive mode;
     # this is page stabilization, not permission to wait through a new login.
@@ -1834,6 +1881,7 @@ def _observe_external_auth_page(
         callback_url = redact_url_for_record(getattr(page, "url", "")) or ""
         config.interaction_callback(report, callback_url)
 
+    last_report = report
     failed_observations = 0
     deadline = (
         None
@@ -1841,14 +1889,27 @@ def _observe_external_auth_page(
         else time.monotonic() + config.interaction_timeout
     )
     while deadline is None or time.monotonic() < deadline:
-        _notify_interaction_poll(config.interaction_poll_callback, "poll", report, page)
-        wait_seconds = config.poll_interval
+        _notify_interaction_poll(
+            config.interaction_poll_callback, "poll", last_report, page
+        )
+        wait_seconds = (
+            min(
+                config.poll_interval * (2 ** min(failed_observations, 3)),
+                max(config.poll_interval * 4.0, 4.0),
+            )
+            if failed_observations > 0
+            else config.poll_interval
+        )
         if deadline is not None:
             wait_seconds = min(
                 wait_seconds,
                 max(deadline - time.monotonic(), 0.01),
             )
         try:
+            if page.is_closed():
+                cleared = ChallengeReport(kind=ChallengeKind.NONE)
+                _append_report(history, cleared)
+                return cleared, tuple(history), True
             page.wait_for_timeout(wait_seconds * 1000)
         except Exception:
             try:
@@ -1858,22 +1919,22 @@ def _observe_external_auth_page(
                     return cleared, tuple(history), True
             except Exception:
                 pass
-            return report, tuple(history), True
+            return last_report, tuple(history), True
 
         report, completed = observe()
         _append_report(history, report)
         if _OBSERVATION_UNAVAILABLE in report.evidence:
             failed_observations += 1
-            if failed_observations >= 3:
-                return report, tuple(history), True
-        else:
-            failed_observations = 0
+            report = last_report
+            continue
+        failed_observations = 0
+        last_report = report
         if completed or report.kind in {
             ChallengeKind.ENTITLEMENT,
             ChallengeKind.ACCESS_DENIED,
         }:
             return report, tuple(history), True
-    return report, tuple(history), True
+    return last_report, tuple(history), True
 
 
 def _run_institution_handoff(
@@ -1913,25 +1974,6 @@ def _run_institution_handoff(
         for popup in context.pages
         if id(popup) not in existing_page_ids and popup is not page
     ][:4]
-    if (
-        not new_pages
-        and str(page.url) == origin_url
-        and _report_for_page(page).kind == ChallengeKind.NONE
-        and not ieee_selected_institution
-        and (origin_pdf_control or not _has_visible_pdf_control(page))
-        and _click_reader_login_link(page)
-    ):
-        # Follow only the visible publisher login link, never a constructed
-        # identity-provider URL or credentials. Login remains a human handoff.
-        try:
-            page.wait_for_timeout(1000)
-        except Exception:
-            pass
-        new_pages = [
-            popup
-            for popup in context.pages
-            if id(popup) not in existing_page_ids and popup is not page
-        ][:4]
     if ieee_selected_institution and not new_pages:
         try:
             current_host = (urlsplit(page.url).hostname or "").lower()
@@ -2631,10 +2673,20 @@ def _attempt_browser_route(
             )
 
         if access_final.kind != ChallengeKind.NONE:
+            access_error = (
+                "ACCESS_RESTRICTED_403"
+                if access_final.kind == ChallengeKind.ACCESS_DENIED
+                and (
+                    getattr(navigation_response, "status", None) == 403
+                    or "ACCESS_RESTRICTED_403" in access_final.evidence
+                )
+                else None
+            )
             return finish_route(
                 _status_from_challenge(access_final),
                 final_url=getattr(page, "url", None) or source.url,
                 evidence=access_final.evidence,
+                error=access_error,
             )
 
         # Activation may have delivered the PDF while this route was observing
@@ -2688,10 +2740,26 @@ def _attempt_browser_route(
         for report in retry.challenge_history:
             _append_report(merged_history, report)
         merged_file_attempts = [*file_attempts, *retry.file_attempts]
+        retry_status = retry.status
+        retry_error = retry.error
+        if retry_status in {
+            BrowserAttemptStatus.NO_FILE_CANDIDATES,
+            BrowserAttemptStatus.RETRIEVAL_FAILED,
+        } and (
+            getattr(navigation_response, "status", None) == 403
+            or any(a.error == "ACCESS_RESTRICTED_403" for a in merged_file_attempts)
+            or any(
+                c.kind == ChallengeKind.ACCESS_DENIED
+                and "ACCESS_RESTRICTED_403" in c.evidence
+                for c in merged_history
+            )
+        ):
+            retry_status = BrowserAttemptStatus.ACCESS_DENIED
+            retry_error = "ACCESS_RESTRICTED_403"
         return BrowserAccessAttempt(
             source_candidate=source,
             final_url=retry.final_url,
-            status=retry.status,
+            status=retry_status,
             challenge_history=tuple(merged_history),
             file_attempts=tuple(merged_file_attempts),
             candidates_considered=len(merged_file_attempts),
@@ -2704,7 +2772,7 @@ def _attempt_browser_route(
                 ),
                 *retry.evidence,
             ),
-            error=retry.error,
+            error=retry_error,
             elapsed_seconds=time.perf_counter() - started_at,
         )
 
@@ -2944,10 +3012,21 @@ def _attempt_browser_route(
         )
 
     if final_report.kind != ChallengeKind.NONE:
+        nav_status = getattr(navigation_response, "status", None)
+        final_error = (
+            "ACCESS_RESTRICTED_403"
+            if final_report.kind == ChallengeKind.ACCESS_DENIED
+            and (
+                nav_status == 403
+                or "ACCESS_RESTRICTED_403" in final_report.evidence
+            )
+            else None
+        )
         return finish_route(
             _status_from_challenge(final_report),
             final_url=page.url,
             evidence=final_report.evidence,
+            error=final_error,
         )
 
     sync_session_events()
@@ -2969,6 +3048,15 @@ def _attempt_browser_route(
         if failed_native_candidate is not None and not _browser_native_only:
             return recover_pdf_endpoint(failed_native_candidate)
 
+    nav_status = getattr(navigation_response, "status", None)
+    if nav_status == 404:
+        return finish_route(
+            BrowserAttemptStatus.NOT_FOUND,
+            final_url=page.url,
+            evidence=("HTTP 404 not found",),
+            error="HTTP_NOT_FOUND_404",
+        )
+
     try:
         html = bounded_read(page, "content", timeout=_OBSERVATION_TIMEOUT)
         parsed = parse_html(html)
@@ -2984,6 +3072,13 @@ def _attempt_browser_route(
                 final_url=page.url,
                 evidence=(_OBSERVATION_UNAVAILABLE,),
                 error=type(exc).__name__,
+            )
+        if nav_status == 403:
+            return finish_route(
+                BrowserAttemptStatus.ACCESS_DENIED,
+                final_url=page.url,
+                evidence=("HTTP 403 access restricted",),
+                error="ACCESS_RESTRICTED_403",
             )
         return finish_route(
             BrowserAttemptStatus.ERROR,
@@ -3571,6 +3666,31 @@ def _attempt_browser_route(
         and attempt.result.status != AcquisitionStatus.INVALID_PDF
         for attempt in file_attempts
     )
+    if not any_retrieved:
+        if (
+            nav_status == 403
+            or any(attempt.error == "ACCESS_RESTRICTED_403" for attempt in file_attempts)
+            or any(
+                c.kind == ChallengeKind.ACCESS_DENIED
+                and "ACCESS_RESTRICTED_403" in c.evidence
+                for c in challenge_history
+            )
+        ):
+            return finish_route(
+                BrowserAttemptStatus.ACCESS_DENIED,
+                final_url=page.url,
+                evidence=(*identity.evidence, "HTTP 403 access restricted"),
+                error="ACCESS_RESTRICTED_403",
+            )
+        if file_attempts and all(
+            attempt.error == "HTTP_NOT_FOUND_404" for attempt in file_attempts
+        ):
+            return finish_route(
+                BrowserAttemptStatus.NOT_FOUND,
+                final_url=page.url,
+                evidence=(*identity.evidence, "HTTP 404 not found"),
+                error="HTTP_NOT_FOUND_404",
+            )
     any_file_work = bool(file_attempts)
     status = (
         BrowserAttemptStatus.RETRIEVED_UNVERIFIED

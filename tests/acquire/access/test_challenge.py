@@ -353,3 +353,77 @@ def test_live_sciencedirect_turnstile_challenge_is_classified():
     )
 
     assert report.kind == ChallengeKind.CAPTCHA
+
+
+def test_dormant_captcha_scripts_preloads_and_hidden_containers_are_ignored():
+    html = (
+        "<head>"
+        '<link rel="preload" href="https://challenges.cloudflare.com/turnstile/v0/api.js">'
+        '<script src="https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/g/turnstile/v0/api.js"></script>'
+        '<script src="https://www.google.com/recaptcha/api2/anchor?k=test"></script>'
+        "</head>"
+        "<body>"
+        "<main>Full text of the open-access article.</main>"
+        '<div style="display: none"><iframe src="https://www.google.com/recaptcha/api2/anchor"></iframe></div>'
+        '<div class="cf-turnstile" aria-hidden="true"></div>'
+        '<div class="geetest_panel" style="visibility: hidden"></div>'
+        '<template><div class="h-captcha"></div></template>'
+        "<!-- https://hcaptcha.com/captcha -->"
+        "</body>"
+    )
+    report = classify_access_challenge(
+        title="Electrocatalytic CO2 Reduction",
+        url="https://publisher.example/article/123",
+        visible_text="Full text of the open-access article.",
+        html=html,
+    )
+    assert report.kind == ChallengeKind.NONE
+
+
+def test_visible_turnstile_iframe_without_script_is_still_detected():
+    report = classify_access_challenge(
+        title="Publisher Article",
+        url="https://publisher.example/article/123",
+        visible_text="",
+        html='<main><iframe src="https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/g/turnstile/v0/abc"></iframe></main>',
+    )
+    assert report.kind == ChallengeKind.CAPTCHA
+
+
+def test_bilingual_entitlement_phrases_classify_as_entitlement():
+    for phrase in (
+        "贵校未订购该数据库，无权下载全文",
+        "您所在机构未订阅，无全文访问权限，需购买本文",
+        "订阅后查看全文",
+        "Your institution does not subscribe to this journal.",
+        "Institutional access required. Purchase PDF.",
+    ):
+        report = classify_access_challenge(
+            title="Article Access",
+            url="https://publisher.example/article/123",
+            visible_text=phrase,
+        )
+        assert report.kind == ChallengeKind.ENTITLEMENT, phrase
+
+
+def test_shibboleth_and_carsi_attribute_release_consent_is_sso_not_cookie_banner():
+    shib_consent = classify_access_challenge(
+        title="Information to be Provided",
+        url="https://idp.university.edu/idp/profile/SAML2/Redirect/SSO?execution=e1s2",
+        visible_text="Information to be provided to publisher. Attribute release. I agree.",
+    )
+    assert shib_consent.kind == ChallengeKind.SSO
+
+    carsi_consent = classify_access_challenge(
+        title="CARSI 统一身份认证",
+        url="https://idp.example.edu.cn/consent",
+        visible_text="即将向以下服务提供您的属性信息，同意并继续授权访问",
+    )
+    assert carsi_consent.kind == ChallengeKind.SSO
+
+    cookie_banner = classify_access_challenge(
+        title="Target Article",
+        url="https://publisher.example/article/123",
+        visible_text="We use cookies to improve your experience. Accept cookies. I agree.",
+    )
+    assert cookie_banner.kind == ChallengeKind.NONE

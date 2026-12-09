@@ -1374,3 +1374,151 @@ def test_needs_human_verification_propagates_and_skips_crossref_fallback(
     assert result.status == MaximizedAcquisitionStatus.NEEDS_HUMAN_VERIFICATION
     assert result.verified_result is None
     assert BatchItemStatus(result.status.value) == BatchItemStatus.NEEDS_HUMAN_VERIFICATION
+
+
+def test_http_404_maps_to_not_found_in_orchestration_public_only_and_browser(
+    monkeypatch, tmp_path
+):
+    from aletheia_nexus.acquire.discovery.models import (
+        DiscoveryProvider,
+        ProviderDiscoveryResult,
+        ProviderDiscoveryStatus,
+    )
+    from aletheia_nexus.acquire.fulltext.orchestration import service as orch_service
+
+    candidate = _candidate("https://publisher.example/404")
+    discovery = DiscoveryResult(
+        doi="10.1000/not-found",
+        candidates=(candidate,),
+        providers=(
+            ProviderDiscoveryResult(
+                provider=DiscoveryProvider.OPENALEX,
+                status=ProviderDiscoveryStatus.SUCCESS,
+                candidates=(candidate,),
+            ),
+        ),
+    )
+    monkeypatch.setattr(
+        orch_service,
+        "resolve_full_text_route",
+        lambda c, **k: RouteResolutionResult(
+            source_candidate=c,
+            status=ResolutionStatus.NOT_FOUND,
+            error="Resource not found",
+            attempts=1,
+        ),
+    )
+    base_404 = orch_service.acquire_from_discovery(
+        discovery,
+        output_dir=tmp_path / "orch",
+        use_doi_resolver_fallback=False,
+    )
+    assert base_404.status == FullTextAcquisitionStatus.NOT_FOUND
+
+    monkeypatch.setattr(service, "acquire_full_text", lambda *a, **k: base_404)
+    public_res = service.acquire_full_text_maximized(
+        "10.1000/not-found",
+        output_dir=tmp_path / "pub",
+        public_only=True,
+    )
+    assert public_res.status == MaximizedAcquisitionStatus.NOT_FOUND
+
+    monkeypatch.setattr(
+        service,
+        "acquire_with_browser",
+        lambda **k: BrowserRecoveryResult(
+            doi="10.1000/not-found",
+            attempts=(
+                BrowserAccessAttempt(
+                    candidate,
+                    candidate.url,
+                    BrowserAttemptStatus.NOT_FOUND,
+                    error="HTTP_NOT_FOUND_404",
+                ),
+            ),
+            profile_dir=tmp_path,
+        ),
+    )
+    browser_res = service.acquire_full_text_maximized(
+        "10.1000/not-found",
+        output_dir=tmp_path / "max",
+        auto_official_api=False,
+    )
+    assert browser_res.status == MaximizedAcquisitionStatus.NOT_FOUND
+
+
+def test_ambiguous_403_maps_to_access_denied_with_403_reason_and_tries_browser_first(
+    monkeypatch, tmp_path
+):
+    from aletheia_nexus.acquire.discovery.models import (
+        DiscoveryProvider,
+        ProviderDiscoveryResult,
+        ProviderDiscoveryStatus,
+    )
+    from aletheia_nexus.acquire.fulltext.orchestration import service as orch_service
+
+    candidate = _candidate("https://publisher.example/403")
+    discovery = DiscoveryResult(
+        doi="10.1000/restricted",
+        candidates=(candidate,),
+        providers=(
+            ProviderDiscoveryResult(
+                provider=DiscoveryProvider.OPENALEX,
+                status=ProviderDiscoveryStatus.SUCCESS,
+                candidates=(candidate,),
+            ),
+        ),
+    )
+    monkeypatch.setattr(
+        orch_service,
+        "resolve_full_text_route",
+        lambda c, **k: RouteResolutionResult(
+            source_candidate=c,
+            status=ResolutionStatus.ACCESS_BLOCKED,
+            error="Access was blocked while requesting https://publisher.example/403",
+            attempts=1,
+        ),
+    )
+    base_403 = orch_service.acquire_from_discovery(
+        discovery,
+        output_dir=tmp_path / "orch",
+        use_doi_resolver_fallback=False,
+    )
+    assert base_403.status == FullTextAcquisitionStatus.ACCESS_BLOCKED
+    assert "ACCESS_RESTRICTED_403" in (base_403.message or "")
+
+    monkeypatch.setattr(service, "acquire_full_text", lambda *a, **k: base_403)
+    public_res = service.acquire_full_text_maximized(
+        "10.1000/restricted",
+        output_dir=tmp_path / "pub",
+        public_only=True,
+    )
+    assert public_res.status == MaximizedAcquisitionStatus.ACCESS_DENIED
+    assert "ACCESS_RESTRICTED_403" in (public_res.message or "")
+
+    browser_calls = []
+    monkeypatch.setattr(
+        service,
+        "acquire_with_browser",
+        lambda **k: browser_calls.append(True)
+        or BrowserRecoveryResult(
+            doi="10.1000/restricted",
+            attempts=(
+                BrowserAccessAttempt(
+                    candidate,
+                    candidate.url,
+                    BrowserAttemptStatus.ACCESS_DENIED,
+                    error="ACCESS_RESTRICTED_403",
+                ),
+            ),
+            profile_dir=tmp_path,
+        ),
+    )
+    browser_res = service.acquire_full_text_maximized(
+        "10.1000/restricted",
+        output_dir=tmp_path / "max",
+        auto_official_api=False,
+    )
+    assert browser_calls == [True]
+    assert browser_res.status == MaximizedAcquisitionStatus.ACCESS_DENIED
+    assert "ACCESS_RESTRICTED_403" in (browser_res.message or "")
