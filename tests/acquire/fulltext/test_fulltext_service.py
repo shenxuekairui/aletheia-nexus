@@ -586,3 +586,162 @@ def test_seed_landing_url_runs_before_discovered_pdf_within_shared_file_budget(
     assert outcome_b.status == FullTextAcquisitionStatus.LIMIT_REACHED
     assert seen_b == [("resolve", seed), ("download", discovered.url)]
     assert len(outcome_b.file_attempts) == 1
+
+
+def test_nested_form_and_watermarked_scanned_pdfs_retained_in_human_queue_across_entries(
+    tmp_path, monkeypatch
+):
+    from pypdf import PdfWriter
+    from pypdf.generic import (
+        ArrayObject,
+        DecodedStreamObject,
+        DictionaryObject,
+        NameObject,
+        NumberObject,
+    )
+
+    from aletheia_nexus.acquire.access.artifact import finalize_access_resource
+    from aletheia_nexus.content.gate import sha256_file
+    from aletheia_nexus.core.paper_request import PaperRequest
+
+    title = "Electrocatalytic Water Activation at Interfaces"
+
+    def build_scanned(path, *, nested: bool, watermark: bool) -> str:
+        writer = PdfWriter()
+        page = writer.add_blank_page(width=300, height=400)
+        image = DecodedStreamObject()
+        image.set_data(b"\x00\x00\x00")
+        image.update(
+            {
+                NameObject("/Type"): NameObject("/XObject"),
+                NameObject("/Subtype"): NameObject("/Image"),
+                NameObject("/Width"): NumberObject(1),
+                NameObject("/Height"): NumberObject(1),
+                NameObject("/ColorSpace"): NameObject("/DeviceRGB"),
+                NameObject("/BitsPerComponent"): NumberObject(8),
+            }
+        )
+        img_ref = writer._add_object(image)
+        if nested:
+            form = DecodedStreamObject()
+            form.set_data(b"q 200 0 0 200 0 0 cm /Im0 Do Q")
+            form.update(
+                {
+                    NameObject("/Type"): NameObject("/XObject"),
+                    NameObject("/Subtype"): NameObject("/Form"),
+                    NameObject("/BBox"): ArrayObject(
+                        [NumberObject(x) for x in [0, 0, 300, 400]]
+                    ),
+                    NameObject("/Resources"): DictionaryObject(
+                        {
+                            NameObject("/XObject"): DictionaryObject(
+                                {NameObject("/Im0"): img_ref}
+                            )
+                        }
+                    ),
+                }
+            )
+            xobjs = DictionaryObject({NameObject("/Fm0"): writer._add_object(form)})
+            cmds = b"q /Fm0 Do Q\n"
+        else:
+            xobjs = DictionaryObject({NameObject("/Im0"): img_ref})
+            cmds = b"q 200 0 0 200 0 0 cm /Im0 Do Q\n"
+        resources = DictionaryObject({NameObject("/XObject"): xobjs})
+        if watermark:
+            font = DictionaryObject(
+                {
+                    NameObject("/Type"): NameObject("/Font"),
+                    NameObject("/Subtype"): NameObject("/Type1"),
+                    NameObject("/BaseFont"): NameObject("/Helvetica"),
+                }
+            )
+            resources[NameObject("/Font")] = DictionaryObject(
+                {NameObject("/F1"): writer._add_object(font)}
+            )
+            cmds += b"BT /F1 10 Tf 10 380 Td (Digitized by University Archives in December 2026) Tj ET\n"
+        page[NameObject("/Resources")] = resources
+        content = DecodedStreamObject()
+        content.set_data(cmds)
+        page[NameObject("/Contents")] = writer._add_object(content)
+        writer.add_metadata({"/Title": title})
+        with path.open("wb") as handle:
+            writer.write(handle)
+        return sha256_file(path)
+
+    for variant, nested, watermark in (
+        ("nested_form", True, False),
+        ("watermark_header", False, True),
+    ):
+        src = tmp_path / f"{variant}.pdf"
+        expected_sha = build_scanned(src, nested=nested, watermark=watermark)
+        raw_bytes = src.read_bytes()
+        candidate = FullTextCandidate(
+            doi="10.1000/effect-scan",
+            url="https://example.org/article.pdf",
+            url_type=CandidateUrlType.PDF,
+            provenance=(),
+        )
+
+        def fake_retrieve(url, *, _bytes=raw_bytes, _v=variant, **_kwargs):
+            tmp_copy = tmp_path / f"dl_{_v}.pdf"
+            tmp_copy.write_bytes(_bytes)
+            return RetrievedResource(
+                requested_url=url,
+                final_url=url,
+                http_status=200,
+                content_type="application/pdf",
+                size_bytes=tmp_copy.stat().st_size,
+                sha256=sha256_file(tmp_copy),
+                local_path=tmp_copy,
+            )
+
+        monkeypatch.setattr(service, "retrieve_to_temp", fake_retrieve)
+        pub = service.acquire_direct_pdf(
+            candidate,
+            output_dir=tmp_path / f"pub_{variant}",
+            expected_title=title,
+            max_attempts=1,
+        )
+        assert pub.status == AcquisitionStatus.NEEDS_HUMAN_VERIFICATION
+        assert pub.file_path is not None and pub.file_path.is_file()
+        assert "needs_human_verification" in str(pub.file_path)
+        assert sha256_file(pub.file_path) == expected_sha
+        pub_sidecar = json.loads(pub.sidecar_path.read_text(encoding="utf-8"))
+        assert pub_sidecar["status"] == "NEEDS_HUMAN_VERIFICATION"
+        assert "scanned_no_text_layer" in pub.identity_validation.verification_reasons
+
+        auth_tmp = tmp_path / f"auth_tmp_{variant}.pdf"
+        auth_tmp.write_bytes(raw_bytes)
+        target = PaperRequest(
+            doi=candidate.doi,
+            title=title,
+            authors=("Alice Example",),
+            journal="Synthetic Journal",
+            year=2026,
+        )
+        auth = finalize_access_resource(
+            candidate=candidate,
+            resource=RetrievedResource(
+                requested_url=candidate.url,
+                final_url=candidate.url,
+                http_status=200,
+                content_type="application/pdf",
+                size_bytes=auth_tmp.stat().st_size,
+                sha256=sha256_file(auth_tmp),
+                local_path=auth_tmp,
+            ),
+            output_dir=tmp_path / f"auth_{variant}",
+            expected_title=title,
+            keep_unverified=False,
+            transport="browser_session",
+            access_details={"mode": "synthetic"},
+            target_identity=target,
+            observed_identity=target,
+        )
+        assert auth.status == AcquisitionStatus.NEEDS_HUMAN_VERIFICATION
+        assert auth.file_path is not None and auth.file_path.is_file()
+        assert "needs_human_verification" in str(auth.file_path)
+        assert sha256_file(auth.file_path) == expected_sha
+        auth_sidecar = json.loads(auth.sidecar_path.read_text(encoding="utf-8"))
+        assert auth_sidecar["status"] == "NEEDS_HUMAN_VERIFICATION"
+        assert "scanned_no_text_layer" in auth.identity_validation.verification_reasons

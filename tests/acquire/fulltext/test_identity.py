@@ -1012,3 +1012,194 @@ def test_structural_human_verification_gates_cannot_be_bypassed_by_metadata_or_t
     assert single_pnas_article.status == IdentityStatus.MATCH
     assert single_pnas_article.document_role == DocumentRole.ARTICLE
     assert single_pnas_article.verification_reasons == ()
+
+
+def test_nested_and_cyclic_form_xobjects_and_watermark_scans_are_detected(tmp_path):
+    from pypdf import PdfWriter
+    from pypdf.generic import (
+        ArrayObject,
+        DecodedStreamObject,
+        DictionaryObject,
+        NameObject,
+        NumberObject,
+    )
+
+    from aletheia_nexus.acquire.fulltext.validation import inspect_pdf
+
+    title = "Electrocatalytic Water Activation at Interfaces"
+
+    # 1. Two-level nested Form XObject wrapping an Image XObject
+    nested_pdf = tmp_path / "nested_form.pdf"
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=300, height=400)
+    image = DecodedStreamObject()
+    image.set_data(b"\x00\x00\x00")
+    image.update(
+        {
+            NameObject("/Type"): NameObject("/XObject"),
+            NameObject("/Subtype"): NameObject("/Image"),
+            NameObject("/Width"): NumberObject(1),
+            NameObject("/Height"): NumberObject(1),
+            NameObject("/ColorSpace"): NameObject("/DeviceRGB"),
+            NameObject("/BitsPerComponent"): NumberObject(8),
+        }
+    )
+    img_ref = writer._add_object(image)
+    inner_form = DecodedStreamObject()
+    inner_form.set_data(b"q 200 0 0 200 0 0 cm /Im0 Do Q")
+    inner_form.update(
+        {
+            NameObject("/Type"): NameObject("/XObject"),
+            NameObject("/Subtype"): NameObject("/Form"),
+            NameObject("/BBox"): ArrayObject(
+                [NumberObject(x) for x in [0, 0, 300, 400]]
+            ),
+            NameObject("/Resources"): DictionaryObject(
+                {
+                    NameObject("/XObject"): DictionaryObject(
+                        {NameObject("/Im0"): img_ref}
+                    )
+                }
+            ),
+        }
+    )
+    inner_ref = writer._add_object(inner_form)
+    outer_form = DecodedStreamObject()
+    outer_form.set_data(b"q /InnerFm Do Q")
+    outer_form.update(
+        {
+            NameObject("/Type"): NameObject("/XObject"),
+            NameObject("/Subtype"): NameObject("/Form"),
+            NameObject("/BBox"): ArrayObject(
+                [NumberObject(x) for x in [0, 0, 300, 400]]
+            ),
+            NameObject("/Resources"): DictionaryObject(
+                {
+                    NameObject("/XObject"): DictionaryObject(
+                        {NameObject("/InnerFm"): inner_ref}
+                    )
+                }
+            ),
+        }
+    )
+    page[NameObject("/Resources")] = DictionaryObject(
+        {
+            NameObject("/XObject"): DictionaryObject(
+                {NameObject("/OuterFm"): writer._add_object(outer_form)}
+            )
+        }
+    )
+    content = DecodedStreamObject()
+    content.set_data(b"q /OuterFm Do Q\n")
+    page[NameObject("/Contents")] = writer._add_object(content)
+    writer.add_metadata({"/Title": title})
+    with nested_pdf.open("wb") as handle:
+        writer.write(handle)
+
+    nested_insp = inspect_pdf(nested_pdf)
+    assert nested_insp.has_images is True
+    nested_report = validate_paper_identity(
+        target_doi="10.1000/nested-scan",
+        source_url="https://example.org/nested.pdf",
+        expected_title=title,
+        inspection=nested_insp,
+    )
+    assert nested_report.status == IdentityStatus.UNKNOWN
+    assert "scanned_no_text_layer" in nested_report.verification_reasons
+
+    # 2. Cyclic Form XObject graph without any image terminates cleanly (no RecursionError)
+    cyclic_pdf = tmp_path / "cyclic_form.pdf"
+    cwriter = PdfWriter()
+    cpage = cwriter.add_blank_page(width=300, height=400)
+    cyc_form = DecodedStreamObject()
+    cyc_form.set_data(b"")
+    cyc_form.update(
+        {
+            NameObject("/Type"): NameObject("/XObject"),
+            NameObject("/Subtype"): NameObject("/Form"),
+            NameObject("/BBox"): ArrayObject(
+                [NumberObject(x) for x in [0, 0, 300, 400]]
+            ),
+        }
+    )
+    cyc_ref = cwriter._add_object(cyc_form)
+    cyc_form[NameObject("/Resources")] = DictionaryObject(
+        {NameObject("/XObject"): DictionaryObject({NameObject("/Self"): cyc_ref})}
+    )
+    cpage[NameObject("/Resources")] = DictionaryObject(
+        {NameObject("/XObject"): DictionaryObject({NameObject("/Self"): cyc_ref})}
+    )
+    with cyclic_pdf.open("wb") as handle:
+        cwriter.write(handle)
+    cyclic_insp = inspect_pdf(cyclic_pdf)
+    assert cyclic_insp.report.valid_pdf is True
+    assert cyclic_insp.has_images is False
+
+
+def test_prose_introduction_or_abstract_never_disables_multipage_si_guard():
+    title = "Electrocatalytic Water Activation at Interfaces"
+    for prose in (
+        "The introduction of this catalyst changed the rate.",
+        "Introduction of this ligand into the electrolyte improved selectivity.",
+        "Values are discussed in an abstract sense relative to control runs.",
+        "Section S1. Introduction: Experimental calibration details.",
+    ):
+        si_insp = PdfInspection(
+            report=PdfValidationReport(
+                valid_pdf=True,
+                magic_bytes_ok=True,
+                parseable=True,
+                page_count=3,
+                encrypted=False,
+            ),
+            metadata_title=title,
+            extracted_text=(
+                f"DOI: 10.1000/si-prose\nTable S1. Screening.\n{prose}\n"
+                "Figure S1. Spectra.\nSection S1. Controls."
+            ),
+            first_page_text=f"DOI: 10.1000/si-prose\nTable S1. Screening.\n{prose}",
+            page_texts=(
+                f"DOI: 10.1000/si-prose\nTable S1. Screening.\n{prose}",
+                "Figure S1. Additional characterization measurements.",
+                "Section S1. Control measurements and uncertainty.",
+            ),
+        )
+        res = validate_paper_identity(
+            target_doi="10.1000/si-prose",
+            source_url="https://example.org/article.pdf",
+            expected_title=title,
+            inspection=si_insp,
+        )
+        assert res.document_role == DocumentRole.SUPPLEMENT, prose
+
+    # Legitimate main article with real section heading citing Table S1 / Figure S1 passes.
+    main_insp = PdfInspection(
+        report=PdfValidationReport(
+            valid_pdf=True,
+            magic_bytes_ok=True,
+            parseable=True,
+            page_count=4,
+            encrypted=False,
+        ),
+        metadata_title=title,
+        extracted_text=(
+            f"{title}\nDOI: 10.1000/real-article\n"
+            "1. Introduction\nWe examine electrocatalysis (see Table S1 and Figure S1)."
+        ),
+        first_page_text=(
+            f"{title}\nDOI: 10.1000/real-article\n"
+            "1. Introduction\nWe examine electrocatalysis (see Table S1)."
+        ),
+        page_texts=(
+            f"{title}\nDOI: 10.1000/real-article\n1. Introduction\nSee Table S1.",
+            "Results and Discussion referencing Figure S1.",
+        ),
+    )
+    main_res = validate_paper_identity(
+        target_doi="10.1000/real-article",
+        source_url="https://example.org/article.pdf",
+        expected_title=title,
+        inspection=main_insp,
+    )
+    assert main_res.status == IdentityStatus.MATCH
+    assert main_res.document_role == DocumentRole.ARTICLE

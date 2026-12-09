@@ -54,9 +54,35 @@ _SI_SEQUENCE_MARKER = re.compile(
     r"\b(?:Table|Figure|Fig\.?|Scheme|Section)\s+(S(\d+))\b",
     re.IGNORECASE,
 )
-_MAIN_FRONT_MATTER_MARKER = re.compile(
-    r"(?:\babstract\b|\bintroduction\b|摘要|引言)",
-    re.IGNORECASE,
+_SI_PREFIXED_LINE_RE = re.compile(
+    r"(?i)^\s*(?:section\s+s\d+\b|s\d+\s*[.:]|si\b|supporting\b|supplementary\b|supplemental\b)"
+)
+_STANDALONE_SECTION_HEADING_RE = re.compile(
+    r"(?i)^\s*(?:(?:\d+(?:\.\d+)?|[IVX]+)\.?\s+)?(?:abstract|introduction|摘\s*要|引\s*言)\s*[:：.]?\s*$"
+)
+_RUNIN_SECTION_HEADING_RE = re.compile(
+    r"(?i)^\s*(?:(?:(?:\d+(?:\.\d+)?|[IVX]+)\.?\s+)?(?:introduction|引\s*言)|(?:abstract|摘\s*要))\s*[:：.—–-]\s+\S"
+)
+_NUMBERED_RUNIN_INTRO_RE = re.compile(
+    r"^\s*(?:\d+(?:\.\d+)?|[IVX]+)\.?\s+(?:Introduction|INTRODUCTION|引\s*言)\s+[A-Z\u4e00-\u9fff]"
+)
+_ALLCAPS_SECTION_HEADING_RE = re.compile(
+    r"(?:^|\s)(?:ABSTRACT|INTRODUCTION)(?:\s*[:：.—–-]|\s+[A-Z])"
+)
+_CJK_COLON_SECTION_HEADING_RE = re.compile(r"(?:^|\s)(?:摘\s*要|引\s*言)\s*[:：]")
+_WATERMARK_OR_STAMP_LINE_RE = re.compile(
+    r"(?i)(?:"
+    r"\b(?:downloaded\s+(?:from|by|on)|digitized\s+by|scanned\s+by|"
+    r"accessed\s+(?:on|from|via)|provided\s+by|brought\s+to\s+you\s+by|"
+    r"courtesy\s+of|copy\s+made\s+by|for\s+personal\s+use\s+only|"
+    r"all\s+rights\s+reserved|terms\s+(?:and|&)\s+conditions|"
+    r"open\s+access\s+repository|institutional\s+repository|"
+    r"electronic\s+copy\s+available\s+at|authenticated\s+download|"
+    r"this\s+content\s+downloaded\s+from|watermark)\b|"
+    r"(?:下载自|仅供个人|中国知网|版权所有|数字图书馆|扫描件)|"
+    r"^\s*https?://\S+\s*$|"
+    r"^\s*(?:page\s*)?\d+(?:\s*(?:/|of)\s*\d+)?\s*$"
+    r")"
 )
 _COVER_PAGE_MARKERS = (
     "researchgate",
@@ -275,6 +301,63 @@ def _title_score(
     return 0.0, None, False
 
 
+def _has_main_article_front_matter(text: str) -> bool:
+    """Detect genuine main-article Abstract/Introduction section headings, not prose words."""
+    if not text:
+        return False
+    normalized = unicodedata.normalize("NFKC", text)
+    for raw_line in normalized.splitlines():
+        line = raw_line.strip()
+        if not line or _SI_PREFIXED_LINE_RE.match(line):
+            continue
+        if (
+            _STANDALONE_SECTION_HEADING_RE.match(line)
+            or _RUNIN_SECTION_HEADING_RE.match(line)
+            or _NUMBERED_RUNIN_INTRO_RE.match(line)
+            or _ALLCAPS_SECTION_HEADING_RE.search(line)
+            or _CJK_COLON_SECTION_HEADING_RE.search(line)
+        ):
+            return True
+    return False
+
+
+def _extract_body_text(inspection: PdfInspection) -> str:
+    """Exclude positioned margin headers/footers and archive/download watermark lines."""
+    margin_lines: set[str] = set()
+    for margin in inspection.page_margins:
+        for block in (margin.header, margin.footer):
+            for raw_line in block.splitlines():
+                collapsed = " ".join(
+                    unicodedata.normalize("NFKC", raw_line).split()
+                ).casefold()
+                if collapsed:
+                    margin_lines.add(collapsed)
+
+    source_blocks = (
+        inspection.page_texts if inspection.page_texts else (inspection.extracted_text,)
+    )
+    body_lines: list[str] = []
+    for block in source_blocks:
+        for raw_line in block.splitlines():
+            stripped = raw_line.strip()
+            if not stripped:
+                continue
+            collapsed = " ".join(
+                unicodedata.normalize("NFKC", stripped).split()
+            ).casefold()
+            if collapsed in margin_lines:
+                continue
+            if (
+                len(stripped) <= 200
+                and _WATERMARK_OR_STAMP_LINE_RE.search(stripped)
+                and not _has_main_article_front_matter(stripped)
+                and not re.search(r"(?i)\bdoi\s*:\s*10\.", stripped)
+            ):
+                continue
+            body_lines.append(stripped)
+    return "\n".join(body_lines)
+
+
 def _headerless_multipages_si_evidence(inspection: PdfInspection) -> str | None:
     if (inspection.report.page_count or 0) < 2:
         return None
@@ -291,7 +374,7 @@ def _headerless_multipages_si_evidence(inspection: PdfInspection) -> str | None:
     if not lead_pages:
         return None
     combined = "\n".join(lead_pages)
-    if _MAIN_FRONT_MATTER_MARKER.search(combined):
+    if _has_main_article_front_matter(combined):
         return None
     pages_with_markers = 0
     has_s1_anchor = False
@@ -501,11 +584,14 @@ def validate_paper_identity(
         and identity_status != IdentityStatus.MISMATCH
     ):
         compact_text = "".join(inspection.extracted_text.split())
+        compact_body = "".join(_extract_body_text(inspection).split())
         is_image_only_no_text = bool(
             inspection.report.valid_pdf
             and (inspection.report.page_count or 0) >= 1
-            and len(compact_text) < 20
             and inspection.has_images
+            and not first_page_doi_match
+            and not title_from_text
+            and len(compact_body) < 80
         )
         is_multipage_no_text = bool(
             inspection.report.valid_pdf
@@ -519,8 +605,8 @@ def validate_paper_identity(
             if is_image_only_no_text and identity_status == IdentityStatus.MATCH:
                 identity_status = IdentityStatus.UNKNOWN
                 evidence.append(
-                    "Image-only PDF without text layer requires human verification; "
-                    "metadata title alone cannot verify identity"
+                    "Image-only or watermark-only scanned PDF without body text layer "
+                    "requires human verification; metadata title alone cannot verify identity"
                 )
 
         if expected_title and expected_title.strip() and not doi_match:
@@ -574,7 +660,7 @@ def validate_paper_identity(
                     identity_status == IdentityStatus.UNKNOWN
                     or (
                         not first_page_doi_match
-                        and not _MAIN_FRONT_MATTER_MARKER.search(front_text)
+                        and not _has_main_article_front_matter(front_text)
                     )
                 )
             )

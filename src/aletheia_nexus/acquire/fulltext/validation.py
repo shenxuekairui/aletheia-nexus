@@ -82,23 +82,74 @@ def _clean_text(value: object) -> str | None:
     return None
 
 
+_MAX_IMAGE_XOBJECT_DEPTH = 8
+_MAX_IMAGE_XOBJECT_NODES = 128
+
+
+def _xobject_cycle_key(raw_obj: object, resolved_obj: object) -> tuple[int, int] | int:
+    if hasattr(raw_obj, "idnum") and hasattr(raw_obj, "generation"):
+        return (int(raw_obj.idnum), int(raw_obj.generation))
+    ref = getattr(raw_obj, "indirect_reference", None)
+    if ref is not None and hasattr(ref, "idnum") and hasattr(ref, "generation"):
+        return (int(ref.idnum), int(ref.generation))
+    return id(resolved_obj)
+
+
+def _resources_has_images(
+    resources: object,
+    *,
+    depth: int,
+    visited: set[tuple[int, int] | int],
+    budget: list[int],
+) -> bool:
+    if depth > _MAX_IMAGE_XOBJECT_DEPTH or budget[0] <= 0:
+        return False
+    if hasattr(resources, "get_object"):
+        resources = resources.get_object()
+    if not isinstance(resources, Mapping):
+        return False
+    xobjects = resources.get("/XObject")
+    if hasattr(xobjects, "get_object"):
+        xobjects = xobjects.get_object()
+    if not isinstance(xobjects, Mapping):
+        return False
+    for raw_obj in xobjects.values():
+        if budget[0] <= 0:
+            return False
+        budget[0] -= 1
+        obj = raw_obj.get_object() if hasattr(raw_obj, "get_object") else raw_obj
+        key = _xobject_cycle_key(raw_obj, obj)
+        if key in visited:
+            continue
+        visited.add(key)
+        if not isinstance(obj, Mapping):
+            continue
+        subtype = obj.get("/Subtype")
+        if subtype == "/Image":
+            return True
+        if subtype == "/Form":
+            nested_resources = obj.get("/Resources")
+            if nested_resources is not None and _resources_has_images(
+                nested_resources,
+                depth=depth + 1,
+                visited=visited,
+                budget=budget,
+            ):
+                return True
+    return False
+
+
 def _page_has_images(page) -> bool:
     try:
         resources = page.get("/Resources")
-        if hasattr(resources, "get_object"):
-            resources = resources.get_object()
-        if not isinstance(resources, Mapping):
+        if resources is None:
             return False
-        xobjects = resources.get("/XObject")
-        if hasattr(xobjects, "get_object"):
-            xobjects = xobjects.get_object()
-        if not isinstance(xobjects, Mapping):
-            return False
-        for obj in xobjects.values():
-            if hasattr(obj, "get_object"):
-                obj = obj.get_object()
-            if isinstance(obj, Mapping) and obj.get("/Subtype") == "/Image":
-                return True
+        return _resources_has_images(
+            resources,
+            depth=0,
+            visited=set(),
+            budget=[_MAX_IMAGE_XOBJECT_NODES],
+        )
     except (
         LimitReachedError,
         PdfReadError,
@@ -108,7 +159,6 @@ def _page_has_images(page) -> bool:
         AttributeError,
     ):
         return False
-    return False
 
 
 def inspect_pdf(
