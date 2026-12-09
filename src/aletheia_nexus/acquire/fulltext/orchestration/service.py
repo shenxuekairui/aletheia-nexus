@@ -141,7 +141,10 @@ def _url_key(url: str) -> str:
 
 
 def _prepare_seed_candidates(
-    doi: str, seed_urls: tuple[str, ...]
+    doi: str,
+    seed_urls: tuple[str, ...],
+    *,
+    allow_fake_ip: bool = False,
 ) -> tuple[list[FullTextCandidate], list[RouteAttempt]]:
     safe_candidates: list[FullTextCandidate] = []
     blocked_attempts: list[RouteAttempt] = []
@@ -165,7 +168,11 @@ def _prepare_seed_candidates(
             is_best=True,
         )
         try:
-            safe_url = validate_safe_url(cleaned)
+            safe_url = (
+                validate_safe_url(cleaned, allow_fake_ip=True)
+                if allow_fake_ip
+                else validate_safe_url(cleaned)
+            )
         except AcquisitionUnsafeUrlError as exc:
             blocked_attempts.append(
                 RouteAttempt(
@@ -402,6 +409,7 @@ def acquire_from_discovery(
     skip_supplement_hints: bool = True,
     use_doi_resolver_fallback: bool = True,
     seed_urls: tuple[str, ...] = (),
+    allow_fake_ip: bool = False,
 ) -> MultiRouteAcquisitionResult:
     """Orchestrate Discovery, route resolution, fallback, and validation.
 
@@ -423,6 +431,8 @@ def acquire_from_discovery(
         raise TypeError("skip_supplement_hints must be a boolean")
     if not isinstance(use_doi_resolver_fallback, bool):
         raise TypeError("use_doi_resolver_fallback must be a boolean")
+    if not isinstance(allow_fake_ip, bool):
+        raise TypeError("allow_fake_ip must be a boolean")
     _validate_optional_limit(max_route_attempts, name="max_route_attempts")
     _validate_optional_limit(max_file_attempts, name="max_file_attempts")
     _validate_depth(max_route_depth, name="max_route_depth")
@@ -440,7 +450,9 @@ def acquire_from_discovery(
     started_at = time.perf_counter()
     doi = normalize_doi(discovery.doi)
     safe_seed_candidates, unsafe_seed_attempts = _prepare_seed_candidates(
-        doi, seed_urls
+        doi,
+        seed_urls,
+        **({"allow_fake_ip": True} if allow_fake_ip else {}),
     )
     discovery = augment_with_pmc_cloud(
         discovery,
@@ -527,6 +539,7 @@ def acquire_from_discovery(
             backoff_base=backoff_base,
             timeout=timeout,
             keep_unverified=keep_unverified,
+            **({"allow_fake_ip": True} if allow_fake_ip else {}),
         )
         file_attempts.append(
             FileAttempt(
@@ -560,6 +573,7 @@ def acquire_from_discovery(
                 max_attempts=max_attempts_per_route,
                 backoff_base=backoff_base,
                 timeout=timeout,
+                **({"allow_fake_ip": True} if allow_fake_ip else {}),
             )
             route_attempts.append(
                 RouteAttempt(
@@ -646,6 +660,7 @@ def acquire_from_discovery(
                 max_attempts=max_attempts_per_route,
                 backoff_base=backoff_base,
                 timeout=route_timeout,
+                **({"allow_fake_ip": True} if allow_fake_ip else {}),
             )
             page_route_attempts += 1
             route_attempts.append(
@@ -872,6 +887,7 @@ def acquire_full_text(
     skip_supplement_hints: bool = True,
     use_doi_resolver_fallback: bool = True,
     seed_urls: tuple[str, ...] = (),
+    allow_fake_ip: bool = False,
 ) -> MultiRouteAcquisitionResult:
     """Acquire a verified main article from a DOI using the complete v0.5 pipeline."""
 
@@ -881,6 +897,8 @@ def acquire_full_text(
         raise TypeError("auto_metadata must be a boolean")
     if not isinstance(use_doi_resolver_fallback, bool):
         raise TypeError("use_doi_resolver_fallback must be a boolean")
+    if not isinstance(allow_fake_ip, bool):
+        raise TypeError("allow_fake_ip must be a boolean")
 
     normalized_doi = normalize_doi(doi)
     started_at = time.perf_counter()
@@ -943,6 +961,7 @@ def acquire_full_text(
             skip_supplement_hints=skip_supplement_hints,
             use_doi_resolver_fallback=use_doi_resolver_fallback,
             seed_urls=seed_urls,
+            **({"allow_fake_ip": True} if allow_fake_ip else {}),
         )
 
     return replace(

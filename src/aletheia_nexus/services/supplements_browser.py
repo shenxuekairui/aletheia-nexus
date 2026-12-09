@@ -8,10 +8,10 @@ existing authentication tab.
 
 from __future__ import annotations
 
-import base64
 import re
 import time
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import unquote, urlsplit
 
@@ -23,8 +23,11 @@ from aletheia_nexus.acquire.access.browser_engine.downloads import (
     stage_completed_download,
 )
 from aletheia_nexus.acquire.access.browser_engine.observation import bounded_read
+from aletheia_nexus.acquire.access.browser_engine.streaming import (
+    BrowserStreamBlockedError,
+    stream_browser_file,
+)
 from aletheia_nexus.acquire.access.browser_engine.viewer import (
-    _PDF_FETCH_SCRIPT,
     NativeViewerDownloadError,
     is_native_pdf_placeholder,
     trigger_pdf_viewer_save,
@@ -120,6 +123,16 @@ class SupplementBrowserTransport:
         self._retained_pages = []
         self.interaction = interaction
         self._optional_article_check = False
+        self._allow_fake_ip = bool(
+            getattr(getattr(session, "config", None), "allow_fake_ip", False)
+        )
+
+    def _validate_url(self, url: str) -> str:
+        return (
+            validate_browser_network_url(url, allow_fake_ip=True)
+            if self._allow_fake_ip
+            else validate_browser_network_url(url)
+        )
 
     def _new_page(self, context):
         factory = getattr(self.session, "new_background_page", None)
@@ -230,7 +243,7 @@ class SupplementBrowserTransport:
     def _confirmed_html(self, page, *, deadline, max_bytes):
         from .supplements import _OFFICIAL_GROUPS, _under
 
-        target = validate_browser_network_url(str(page.url))
+        target = self._validate_url(str(page.url))
         host = (urlsplit(target).hostname or "").casefold()
         if not any(_under(host, d) for group in _OFFICIAL_GROUPS for d in group):
             return None
@@ -441,7 +454,7 @@ class SupplementBrowserTransport:
     ):
         from .supplements import _OFFICIAL_GROUPS, _official_link, _under
 
-        url = str(httpx.URL(validate_browser_network_url(url)))
+        url = str(httpx.URL(self._validate_url(url)))
         # Passing this session is an explicit caller decision. Ordinary startup
         # reuses the named profile under its existing lease; never infer CDP.
         try:
@@ -635,7 +648,7 @@ class SupplementBrowserTransport:
         route_limit = min(4, self.session.config.max_source_routes)
         while pending and len(visited) < route_limit and time.monotonic() < deadline:
             candidate = pending.pop(0)
-            candidate = validate_browser_network_url(candidate)
+            candidate = self._validate_url(candidate)
             if candidate in visited:
                 continue
             visited.add(candidate)
@@ -658,7 +671,7 @@ class SupplementBrowserTransport:
                     route.fallback()
                     return
                 try:
-                    target = validate_browser_network_url(str(route.request.url))
+                    target = self._validate_url(str(route.request.url))
                 except (TypeError, ValueError):
                     blocked.append(True)
                     route.abort("blockedbyclient")
@@ -715,7 +728,7 @@ class SupplementBrowserTransport:
                     from .supplements import _SUFFIXES, _official_link
 
                     download = downloads[0]
-                    final_url = validate_browser_network_url(download.url)
+                    final_url = self._validate_url(download.url)
                     if not _official_link(candidate, final_url):
                         raise SupplementBrowserError(
                             "attachment_redirect_host_not_covered"
@@ -760,7 +773,7 @@ class SupplementBrowserTransport:
                             or response.headers.get("content-disposition")
                         )
                     ):
-                        final_url = validate_browser_network_url(str(page.url))
+                        final_url = self._validate_url(str(page.url))
                         if not _official_link(candidate, final_url):
                             raise SupplementBrowserError(
                                 "attachment_redirect_host_not_covered"
@@ -777,7 +790,7 @@ class SupplementBrowserTransport:
                         )
                 if str(page.url).startswith("about:") or page.is_closed():
                     continue
-                validate_browser_network_url(str(page.url))
+                self._validate_url(str(page.url))
                 wait_started = time.monotonic()
                 report, history, human_wait, returned = self._resolve_article_challenge(
                     page,
@@ -939,7 +952,7 @@ class SupplementBrowserTransport:
     def _article_expansions(self, page, *, deadline, max_bytes, http_status):
         from .supplements import _OFFICIAL_GROUPS, _official_link, _under
 
-        current = validate_browser_network_url(str(page.url))
+        current = self._validate_url(str(page.url))
         host = (urlsplit(current).hostname or "").casefold()
         if not any(_under(host, d) for group in _OFFICIAL_GROUPS for d in group):
             return []
@@ -968,7 +981,7 @@ class SupplementBrowserTransport:
         for item in derive_route_expansions(
             parent=parent, resolution=resolution, max_candidates=4
         ):
-            target = validate_browser_network_url(item.candidate.url)
+            target = self._validate_url(item.candidate.url)
             embedded = _embedded_redirect_target(target)
             if (
                 _official_link(current, target)
@@ -1057,7 +1070,7 @@ class SupplementBrowserTransport:
     ):
         from .supplements import _attachment_url_allowed
 
-        url = str(httpx.URL(validate_browser_network_url(url)))
+        url = str(httpx.URL(self._validate_url(url)))
         if not _attachment_url_allowed(source_page, url, attachment):
             raise SupplementBrowserError("attachment_host_not_covered")
         if source_page not in self.pages:
@@ -1066,20 +1079,30 @@ class SupplementBrowserTransport:
         if source is None:
             raise SupplementBrowserError("browser_parent_page_not_available")
         if extension == ".pdf":
-            # Reuse the core viewer's bounded, abortable same-origin byte stream.
-            # It uses the browser's own TLS/session and never answers a challenge.
+            # Reuse the core bounded chunked stream on the authenticated page
+            # before falling back to same-origin or native download capture.
             blocked = []
+            redirect_rejected = []
+
+            def allowed(value):
+                final = self._validate_url(value)
+                if not _attachment_url_allowed(source_page, final, attachment):
+                    redirect_rejected.append(final)
+                    return False
+                return True
 
             def safe_fetch(route):
-                if (
-                    not str(route.request.url)
-                    .lower()
-                    .startswith(("http://", "https://"))
-                ):
-                    route.fallback()
+                request_url = str(route.request.url)
+                lowered = request_url.lower()
+                if not lowered.startswith(("http://", "https://")):
+                    if lowered.startswith(("about:", "blob:", "data:", "chrome-extension:")):
+                        route.fallback()
+                        return
+                    blocked.append(True)
+                    route.abort("blockedbyclient")
                     return
                 try:
-                    target = validate_browser_network_url(str(route.request.url))
+                    target = self._validate_url(request_url)
                 except (TypeError, ValueError):
                     blocked.append(True)
                     route.abort("blockedbyclient")
@@ -1095,76 +1118,67 @@ class SupplementBrowserTransport:
                     route.fallback()
 
             source.route("**/*", safe_fetch)
+            cors_blocked = False
+            resource = None
             try:
-                fetched = bounded_read(
+                resource = stream_browser_file(
                     source,
-                    "evaluate",
-                    _PDF_FETCH_SCRIPT,
+                    url,
+                    output_dir=output_dir,
+                    max_bytes=max_bytes,
+                    timeout=timeout,
+                    allowed_url=allowed,
+                )
+            except AcquisitionTooLargeError:
+                raise
+            except BrowserStreamBlockedError as exc:
+                cors_blocked = True
+                self.diagnostics.append(
                     {
-                        "url": url,
-                        "maxBytes": max_bytes,
-                        "timeoutMs": max(1, int(timeout * 1000)),
-                        "cache": "default",
-                        "returnBody": True,
-                        "diagnostics": True,
-                    },
-                    timeout=timeout + 2,
+                        "status": "BROWSER_PDF_STREAM_CORS_BLOCKED",
+                        "reason": exc.code,
+                        "error_type": type(exc).__name__,
+                        "url": redact_url_for_record(url),
+                    }
+                )
+            except Exception as exc:
+                self.diagnostics.append(
+                    {
+                        "status": "BROWSER_PDF_STREAM_UNAVAILABLE",
+                        "error_type": type(exc).__name__,
+                        "url": redact_url_for_record(url),
+                    }
                 )
             finally:
                 source.unroute("**/*", safe_fetch)
             if blocked:
+                if resource is not None and resource.local_path is not None:
+                    resource.local_path.unlink(missing_ok=True)
                 raise SupplementBrowserError("unsafe_attachment_redirect")
-            if isinstance(fetched, dict):
+            if redirect_rejected:
+                if resource is not None and resource.local_path is not None:
+                    resource.local_path.unlink(missing_ok=True)
+                raise SupplementBrowserError("attachment_redirect_host_not_covered")
+            if resource is not None:
                 self.diagnostics.append(
                     {
-                        "status": "BROWSER_PDF_FETCH",
-                        "http_status": fetched.get("status"),
-                        "content_type": fetched.get("contentType"),
-                        "reason": fetched.get("reason", "PDF_BYTES_RECEIVED"),
-                        "declared_bytes": fetched.get("declaredBytes"),
-                        "received_bytes": fetched.get("receivedBytes"),
-                        "document_type": fetched.get("documentType"),
-                        "error_type": fetched.get("errorType"),
-                        "url": redact_url_for_record(fetched.get("url") or url),
+                        "status": "BROWSER_PDF_STREAM_COMPLETED",
+                        "http_status": 200,
+                        "received_bytes": resource.size_bytes,
+                        "url": redact_url_for_record(resource.final_url),
                     }
                 )
-                if fetched.get("reason") in {
-                    "DECLARED_SIZE_LIMIT",
-                    "STREAM_SIZE_LIMIT",
-                }:
-                    raise AcquisitionTooLargeError(
-                        "Browser attachment exceeds the byte limit"
-                    )
-            else:
-                self.diagnostics.append(
-                    {"status": "BROWSER_PDF_FETCH", "reason": "NO_FETCH_DIAGNOSTICS"}
-                )
-            if fetched and isinstance(fetched.get("bodyBase64"), str):
-                final = validate_browser_network_url(fetched["url"])
-                if not _attachment_url_allowed(source_page, final, attachment):
-                    raise SupplementBrowserError("attachment_redirect_host_not_covered")
-                body = base64.b64decode(fetched["bodyBase64"], validate=True)
-                if len(body) > max_bytes:
-                    raise AcquisitionTooLargeError(
-                        "Browser attachment exceeds the byte limit"
-                    )
-                return _resource_from_bytes(
-                    candidate=FullTextCandidate(doi=self.doi, url=url, provenance=()),
-                    final_url=final,
-                    status=fetched.get("status"),
-                    content_type="application/pdf",
-                    body=body,
-                    output_dir=output_dir,
-                )
-            resource = self._origin_pdf_fetch(
-                url,
-                source_page=source_page,
-                output_dir=output_dir,
-                max_bytes=max_bytes,
-                timeout=timeout,
-            )
-            if resource is not None:
                 return resource
+            if not cors_blocked:
+                resource = self._origin_pdf_fetch(
+                    url,
+                    source_page=source_page,
+                    output_dir=output_dir,
+                    max_bytes=max_bytes,
+                    timeout=timeout,
+                )
+                if resource is not None:
+                    return resource
         if extension in {".mp4", ".mp3", ".mpg", ".mpeg"}:
             resource = self._origin_media_fetch(
                 url,
@@ -1189,35 +1203,38 @@ class SupplementBrowserTransport:
         self, url, *, source_page, output_dir, max_bytes, timeout, attachment
     ):
         """Read an entitled full media response in an owned background origin."""
-        from aletheia_nexus.acquire.access.browser_engine.streaming import (
-            stream_browser_file,
-        )
-
         from .supplements import _attachment_url_allowed
 
         if not callable(getattr(self.session, "new_background_page", None)):
             return None
-        target = urlsplit(validate_browser_network_url(url))
+        target = urlsplit(self._validate_url(url))
         root = f"{target.scheme}://{target.netloc}/"
         page = self._new_page(self.session._context)
         blocked = []
 
         def allowed(value):
             return _attachment_url_allowed(
-                source_page, validate_browser_network_url(value), attachment
+                source_page, self._validate_url(value), attachment
             )
 
         def guard(route):
             value = str(route.request.url)
-            if value.startswith(("http://", "https://")):
-                try:
-                    validate_browser_network_url(value)
-                    if value != root and not allowed(value):
-                        raise ValueError("attachment_redirect_host_not_covered")
-                except (TypeError, ValueError):
-                    blocked.append(True)
-                    route.abort("blockedbyclient")
+            lowered = value.lower()
+            if not lowered.startswith(("http://", "https://")):
+                if lowered.startswith(("about:", "blob:", "data:", "chrome-extension:")):
+                    route.fallback()
                     return
+                blocked.append(True)
+                route.abort("blockedbyclient")
+                return
+            try:
+                self._validate_url(value)
+                if value != root and not allowed(value):
+                    raise ValueError("attachment_redirect_host_not_covered")
+            except (TypeError, ValueError):
+                blocked.append(True)
+                route.abort("blockedbyclient")
+                return
             route.fallback()
 
         resource = None
@@ -1250,6 +1267,15 @@ class SupplementBrowserTransport:
             return resource
         except AcquisitionTooLargeError:
             raise
+        except BrowserStreamBlockedError as exc:
+            self.diagnostics.append(
+                {
+                    "status": "BROWSER_MEDIA_STREAM_CORS_BLOCKED",
+                    "reason": exc.code,
+                    "error_type": type(exc).__name__,
+                }
+            )
+            return None
         except Exception as exc:
             self.diagnostics.append(
                 {
@@ -1263,36 +1289,44 @@ class SupplementBrowserTransport:
                 page.close()
 
     def _origin_pdf_fetch(self, url, *, source_page, output_dir, max_bytes, timeout):
-        """Read a CDN PDF in its normal origin, without CORS changes or a viewer.
+        """Read a CDN PDF in its normal origin via chunked streaming.
 
         This fallback uses only an owned background tab. Parent association was
         already verified; the origin page is not bibliographic evidence. Browser
         security/cookies remain in place and file validation remains mandatory.
-        Keep in-memory transport bounded; larger files use native delivery.
         """
         from .supplements import _official_link
 
         if not callable(getattr(self.session, "new_background_page", None)):
             return None
-        target = urlsplit(validate_browser_network_url(url))
+        target = urlsplit(self._validate_url(url))
         root = f"{target.scheme}://{target.netloc}/"
         if not _official_link(source_page, url):
             raise SupplementBrowserError("attachment_host_not_covered")
         page = self._new_page(self.session._context)
         blocked = []
-        cap = min(max_bytes, 16 * 1024**2)
+
+        def allowed(value):
+            return _official_link(source_page, self._validate_url(value))
 
         def guard(route):
             value = str(route.request.url)
-            if value.startswith(("http://", "https://")):
-                try:
-                    value = validate_browser_network_url(value)
-                    if value != root and not _official_link(source_page, value):
-                        raise ValueError("attachment_redirect_host_not_covered")
-                except (TypeError, ValueError):
-                    blocked.append(True)
-                    route.abort("blockedbyclient")
+            lowered = value.lower()
+            if not lowered.startswith(("http://", "https://")):
+                if lowered.startswith(("about:", "blob:", "data:", "chrome-extension:")):
+                    route.fallback()
                     return
+                blocked.append(True)
+                route.abort("blockedbyclient")
+                return
+            try:
+                checked = self._validate_url(value)
+                if checked != root and not _official_link(source_page, checked):
+                    raise ValueError("attachment_redirect_host_not_covered")
+            except (TypeError, ValueError):
+                blocked.append(True)
+                route.abort("blockedbyclient")
+                return
             route.fallback()
 
         try:
@@ -1307,57 +1341,38 @@ class SupplementBrowserTransport:
             ):
                 return None
             budget = min(120, timeout * 4)
-            fetched = bounded_read(
+            resource = stream_browser_file(
                 page,
-                "evaluate",
-                _PDF_FETCH_SCRIPT,
-                {
-                    "url": url,
-                    "maxBytes": cap,
-                    "timeoutMs": max(1, int(budget * 1000)),
-                    "cache": "default",
-                    "returnBody": True,
-                    "diagnostics": True,
-                },
-                timeout=budget + 2,
+                url,
+                output_dir=output_dir,
+                max_bytes=max_bytes,
+                timeout=budget,
+                allowed_url=allowed,
             )
-            if not isinstance(fetched, dict):
+            if blocked:
+                resource.local_path.unlink(missing_ok=True)
                 return None
             self.diagnostics.append(
                 {
                     "status": "BROWSER_SAME_ORIGIN_PDF_FETCH",
-                    "http_status": fetched.get("status"),
-                    "reason": fetched.get("reason", "PDF_BYTES_RECEIVED"),
-                    "declared_bytes": fetched.get("declaredBytes"),
-                    "received_bytes": fetched.get("receivedBytes"),
-                    "memory_cap_bytes": cap,
-                    "url": redact_url_for_record(fetched.get("url") or url),
+                    "http_status": 200,
+                    "reason": "PDF_BYTES_RECEIVED",
+                    "received_bytes": resource.size_bytes,
+                    "url": redact_url_for_record(resource.final_url),
                 }
             )
-            if (fetched.get("declaredBytes") or 0) > max_bytes or (
-                fetched.get("receivedBytes") or 0
-            ) > max_bytes:
-                raise AcquisitionTooLargeError(
-                    "Browser attachment exceeds the byte limit"
-                )
-            if blocked or not isinstance(fetched.get("bodyBase64"), str):
-                return None
-            final = validate_browser_network_url(fetched["url"])
-            if not _official_link(source_page, final):
-                return None
-            body = base64.b64decode(fetched["bodyBase64"], validate=True)
-            if len(body) > cap:
-                return None
-            return _resource_from_bytes(
-                candidate=FullTextCandidate(doi=self.doi, url=url, provenance=()),
-                final_url=final,
-                status=fetched.get("status"),
-                content_type="application/pdf",
-                body=body,
-                output_dir=output_dir,
-            )
+            return resource
         except AcquisitionTooLargeError:
             raise
+        except BrowserStreamBlockedError as exc:
+            self.diagnostics.append(
+                {
+                    "status": "BROWSER_SAME_ORIGIN_PDF_CORS_BLOCKED",
+                    "reason": exc.code,
+                    "error_type": type(exc).__name__,
+                }
+            )
+            return None
         except Exception as exc:
             self.diagnostics.append(
                 {
@@ -1398,11 +1413,17 @@ class SupplementBrowserTransport:
         navigation_response, navigation_error, navigation_error_code = None, None, None
 
         def guard(route):
-            if not str(route.request.url).lower().startswith(("http://", "https://")):
-                route.fallback()
+            request_url = str(route.request.url)
+            lowered = request_url.lower()
+            if not lowered.startswith(("http://", "https://")):
+                if lowered.startswith(("about:", "blob:", "data:", "chrome-extension:")):
+                    route.fallback()
+                    return
+                blocked.append(True)
+                route.abort("blockedbyclient")
                 return
             try:
-                target = validate_browser_network_url(str(route.request.url))
+                target = self._validate_url(request_url)
             except (TypeError, ValueError):
                 blocked.append(True)
                 route.abort("blockedbyclient")
@@ -1889,7 +1910,7 @@ class SupplementBrowserTransport:
         diagnostic_status = (
             "BROWSER_NATIVE_PDF_RESPONSE" if pdf else "BROWSER_NATIVE_FILE_RESPONSE"
         )
-        final = validate_browser_network_url(str(response.url))
+        final = self._validate_url(str(response.url))
         if not _attachment_url_allowed(source_page, final, attachment):
             raise SupplementBrowserError("attachment_redirect_host_not_covered")
         if response.status != 200:
@@ -1976,7 +1997,7 @@ class SupplementBrowserTransport:
     ):
         from .supplements import _official_link
 
-        current = validate_browser_network_url(str(page.url))
+        current = self._validate_url(str(page.url))
         if current.split("#", 1)[0] not in {
             value.split("#", 1)[0] for value in expected_urls
         } or not _official_link(source_page, current):
@@ -2084,26 +2105,36 @@ class SupplementBrowserTransport:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return None
-        current = validate_browser_network_url(str(page.url))
+        current = self._validate_url(str(page.url))
         if current.split("#", 1)[0] not in {
             target.split("#", 1)[0] for target in expected_urls
         } or not _official_link(source_page, current):
             return None
+
+        def allowed(value):
+            return _official_link(source_page, self._validate_url(value))
+
+        resource = None
         try:
-            fetched = bounded_read(
+            resource = stream_browser_file(
                 page,
-                "evaluate",
-                _PDF_FETCH_SCRIPT,
-                {
-                    "url": url,
-                    "maxBytes": max_bytes,
-                    "timeoutMs": max(1, int(remaining * 1000)),
-                    "cache": "force-cache",
-                    "returnBody": True,
-                    "diagnostics": True,
-                },
+                url,
+                output_dir=output_dir,
+                max_bytes=max_bytes,
                 timeout=remaining,
+                allowed_url=allowed,
             )
+        except AcquisitionTooLargeError:
+            raise
+        except BrowserStreamBlockedError as exc:
+            self.diagnostics.append(
+                {
+                    "status": "BROWSER_NATIVE_VIEWER_FETCH",
+                    "reason": exc.code,
+                    "error_type": type(exc).__name__,
+                }
+            )
+            return None
         except Exception as exc:
             self.diagnostics.append(
                 {
@@ -2113,36 +2144,26 @@ class SupplementBrowserTransport:
                 }
             )
             return None
-        if not isinstance(fetched, dict):
+        if resource.local_path is None:
+            return None
+        try:
+            with Path(resource.local_path).open("rb") as handle:
+                prefix = handle.read(1024)
+        except OSError:
+            Path(resource.local_path).unlink(missing_ok=True)
+            return None
+        if b"%PDF-" not in prefix:
+            Path(resource.local_path).unlink(missing_ok=True)
             return None
         self.diagnostics.append(
             {
                 "status": "BROWSER_NATIVE_VIEWER_FETCH",
-                "reason": fetched.get("reason", "PDF_BYTES_RECEIVED"),
-                "http_status": fetched.get("status"),
-                "received_bytes": fetched.get("receivedBytes"),
+                "reason": "PDF_BYTES_RECEIVED",
+                "http_status": resource.http_status,
+                "received_bytes": resource.size_bytes,
             }
         )
-        if fetched.get("reason") in {"DECLARED_SIZE_LIMIT", "STREAM_SIZE_LIMIT"}:
-            raise AcquisitionTooLargeError("Browser attachment exceeds the byte limit")
-        if not isinstance(fetched.get("bodyBase64"), str):
-            return None
-        final = validate_browser_network_url(fetched["url"])
-        if not _official_link(source_page, final):
-            raise SupplementBrowserError("attachment_redirect_host_not_covered")
-        body = base64.b64decode(fetched["bodyBase64"], validate=True)
-        if len(body) > max_bytes:
-            raise AcquisitionTooLargeError("Browser attachment exceeds the byte limit")
-        if b"%PDF-" not in body[:1024]:
-            return None
-        return _resource_from_bytes(
-            candidate=FullTextCandidate(doi=self.doi, url=url, provenance=()),
-            final_url=final,
-            status=fetched.get("status"),
-            content_type="application/pdf",
-            body=body,
-            output_dir=output_dir,
-        )
+        return resource
 
 __all__ = [
     "SupplementBrowserError",

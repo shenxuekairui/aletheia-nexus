@@ -153,6 +153,7 @@ def acquire_direct_pdf(
     max_attempts: int = 3,
     backoff_base: float = 1.0,
     keep_unverified: bool = False,
+    allow_fake_ip: bool = False,
 ) -> AcquisitionResult:
     """Retrieve and validate one provider-reported direct PDF candidate."""
 
@@ -164,6 +165,8 @@ def acquire_direct_pdf(
         raise TypeError("expected_title must be a string or None")
     if not isinstance(keep_unverified, bool):
         raise TypeError("keep_unverified must be a boolean")
+    if not isinstance(allow_fake_ip, bool):
+        raise TypeError("allow_fake_ip must be a boolean")
 
     normalized_doi = normalize_doi(candidate.doi)
     validate_retry_config(max_attempts, backoff_base)
@@ -177,6 +180,7 @@ def acquire_direct_pdf(
                 max_bytes=max_bytes,
                 timeout=timeout,
                 max_redirects=max_redirects,
+                **({"allow_fake_ip": True} if allow_fake_ip else {}),
             ),
             max_attempts=max_attempts,
             backoff_base=backoff_base,

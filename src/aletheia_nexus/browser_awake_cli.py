@@ -6,6 +6,7 @@ import argparse
 import json
 import math
 import os
+import tempfile
 import time
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -131,11 +132,28 @@ def main(argv=None):
             **event,
         }
         if args.state_file:
-            temporary = args.state_file.with_suffix(".pending.json")
-            temporary.write_text(
-                json.dumps(value, ensure_ascii=False, indent=2), "utf-8"
-            )
-            temporary.replace(args.state_file)
+            payload = json.dumps(value, ensure_ascii=False, indent=2)
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=args.state_file.parent,
+                prefix=f".{args.state_file.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as handle:
+                temporary = Path(handle.name)
+                try:
+                    handle.write(payload)
+                    handle.flush()
+                except Exception:
+                    handle.close()
+                    temporary.unlink(missing_ok=True)
+                    raise
+            try:
+                os.replace(temporary, args.state_file)
+            except Exception:
+                temporary.unlink(missing_ok=True)
+                raise
 
     try:
         profile = browser_profile_dir(

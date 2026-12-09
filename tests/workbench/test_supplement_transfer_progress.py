@@ -141,3 +141,39 @@ def test_native_transfer_has_an_idle_budget_and_a_bounded_total_budget(
                 FILE, source_page=FILE, output_dir=tmp_path, max_bytes=100, timeout=10
             )
         assert clock[0] <= (40 if mode == "never_finishes" else 16)
+
+
+def test_inline_pdf_viewer_records_cors_stream_blocked_and_leaves_no_temp_files(
+    tmp_path, monkeypatch
+):
+    from aletheia_nexus.acquire.access.browser_engine import streaming
+
+    adapter = module.SupplementBrowserTransport(
+        SimpleNamespace(config=BrowserAccessConfig()),
+        doi="10.1000/inline-cors",
+    )
+    page = SimpleNamespace(url="https://www.nature.com/articles/s123/si.pdf")
+
+    def read(_page, _op, script, _params, **_kw):
+        if script is streaming._START:
+            return {
+                "ok": False,
+                "reason": "CORS_STREAM_BLOCKED",
+                "errorType": "TypeError",
+                "message": "Failed to fetch",
+            }
+        return None
+
+    monkeypatch.setattr(streaming, "bounded_read", read)
+    result = adapter._inline_pdf_viewer(
+        page,
+        url=page.url,
+        expected_urls={page.url},
+        source_page="https://www.nature.com/articles/s123",
+        output_dir=tmp_path,
+        max_bytes=1024,
+        deadline=module.time.monotonic() + 5,
+    )
+    assert result is None
+    assert adapter.diagnostics[-1]["reason"] == "CORS_STREAM_BLOCKED"
+    assert not list(tmp_path.iterdir())

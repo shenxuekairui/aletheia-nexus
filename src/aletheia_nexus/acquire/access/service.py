@@ -491,6 +491,7 @@ def acquire_full_text_maximized(
     skip_supplement_hints: bool = True,
     use_doi_resolver_fallback: bool = True,
     source_preference: str = "auto",
+    allow_fake_ip: bool = False,
 ) -> MaximizedAcquisitionResult:
     """Maximize legitimate full-text acquisition across all supported access layers.
 
@@ -514,6 +515,8 @@ def acquire_full_text_maximized(
         raise TypeError("auto_official_api must be a boolean")
     if not isinstance(public_only, bool):
         raise TypeError("public_only must be a boolean")
+    if not isinstance(allow_fake_ip, bool):
+        raise TypeError("allow_fake_ip must be a boolean")
     if browser_session is not None and not isinstance(browser_session, BrowserSession):
         raise TypeError("browser_session must be a BrowserSession or None")
     if browser_session is not None and browser_config is not None:
@@ -536,6 +539,9 @@ def acquire_full_text_maximized(
         if browser_session is not None
         else browser_config or BrowserAccessConfig()
     )
+    if allow_fake_ip and not config.allow_fake_ip and browser_session is None:
+        config = replace(config, allow_fake_ip=True)
+    effective_allow_fake_ip = allow_fake_ip or bool(config.allow_fake_ip)
 
     # An explicitly supplied file takes precedence over network acquisition.
     if local_pdf_path is not None:
@@ -584,7 +590,11 @@ def acquire_full_text_maximized(
                     is_best=True,
                 )
                 try:
-                    safe_url = validate_safe_url(raw_url)
+                    safe_url = (
+                        validate_safe_url(raw_url, allow_fake_ip=True)
+                        if effective_allow_fake_ip
+                        else validate_safe_url(raw_url)
+                    )
                 except AcquisitionUnsafeUrlError as exc:
                     seed_route_attempts.append(
                         RouteAttempt(
@@ -639,6 +649,11 @@ def acquire_full_text_maximized(
                             max_bytes=config.max_bytes,
                             timeout=timeout,
                             max_redirects=config.max_request_redirects,
+                            **(
+                                {"allow_fake_ip": True}
+                                if effective_allow_fake_ip
+                                else {}
+                            ),
                         )
                     except AcquisitionError as exc:
                         return AcquisitionResult(
@@ -680,6 +695,11 @@ def acquire_full_text_maximized(
                         timeout=timeout,
                         max_attempts=max_attempts_per_route,
                         backoff_base=backoff_base,
+                        **(
+                            {"allow_fake_ip": True}
+                            if effective_allow_fake_ip
+                            else {}
+                        ),
                     )
                     seed_route_attempts.append(
                         RouteAttempt(
@@ -696,8 +716,12 @@ def acquire_full_text_maximized(
                                 article_id=request.article_id,
                             )
                             try:
-                                safe_derived_url = validate_safe_url(
-                                    derived_candidate.url
+                                safe_derived_url = (
+                                    validate_safe_url(
+                                        derived_candidate.url, allow_fake_ip=True
+                                    )
+                                    if effective_allow_fake_ip
+                                    else validate_safe_url(derived_candidate.url)
                                 )
                             except AcquisitionUnsafeUrlError as exc:
                                 seed_route_attempts.append(
@@ -886,6 +910,7 @@ def acquire_full_text_maximized(
         skip_supplement_hints=skip_supplement_hints,
         use_doi_resolver_fallback=use_doi_resolver_fallback,
         seed_urls=request.seed_urls if request is not None else (),
+        **({"allow_fake_ip": True} if effective_allow_fake_ip else {}),
     )
 
     if (
