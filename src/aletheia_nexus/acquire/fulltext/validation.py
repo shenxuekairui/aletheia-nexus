@@ -30,6 +30,7 @@ class PdfInspection:
     page_margins: tuple[PdfPageMargins, ...] = ()
     page_texts: tuple[str, ...] = ()
     has_images: bool = False
+    image_scan_incomplete: bool = False
 
 
 def _page_text_and_margins(page, page_number: int):
@@ -101,21 +102,22 @@ def _resources_has_images(
     depth: int,
     visited: set[tuple[int, int] | int],
     budget: list[int],
-) -> bool:
+) -> tuple[bool, bool]:
     if depth > _MAX_IMAGE_XOBJECT_DEPTH or budget[0] <= 0:
-        return False
+        return False, True
     if hasattr(resources, "get_object"):
         resources = resources.get_object()
     if not isinstance(resources, Mapping):
-        return False
+        return False, False
     xobjects = resources.get("/XObject")
     if hasattr(xobjects, "get_object"):
         xobjects = xobjects.get_object()
     if not isinstance(xobjects, Mapping):
-        return False
+        return False, False
+    incomplete = False
     for raw_obj in xobjects.values():
         if budget[0] <= 0:
-            return False
+            return False, True
         budget[0] -= 1
         obj = raw_obj.get_object() if hasattr(raw_obj, "get_object") else raw_obj
         key = _xobject_cycle_key(raw_obj, obj)
@@ -126,24 +128,28 @@ def _resources_has_images(
             continue
         subtype = obj.get("/Subtype")
         if subtype == "/Image":
-            return True
+            return True, False
         if subtype == "/Form":
             nested_resources = obj.get("/Resources")
-            if nested_resources is not None and _resources_has_images(
-                nested_resources,
-                depth=depth + 1,
-                visited=visited,
-                budget=budget,
-            ):
-                return True
-    return False
+            if nested_resources is not None:
+                found, sub_incomplete = _resources_has_images(
+                    nested_resources,
+                    depth=depth + 1,
+                    visited=visited,
+                    budget=budget,
+                )
+                if found:
+                    return True, False
+                if sub_incomplete:
+                    incomplete = True
+    return False, incomplete
 
 
-def _page_has_images(page) -> bool:
+def _inspect_page_images(page) -> tuple[bool, bool]:
     try:
         resources = page.get("/Resources")
         if resources is None:
-            return False
+            return False, False
         return _resources_has_images(
             resources,
             depth=0,
@@ -158,7 +164,11 @@ def _page_has_images(page) -> bool:
         ValueError,
         AttributeError,
     ):
-        return False
+        return False, True
+
+
+def _page_has_images(page) -> bool:
+    return _inspect_page_images(page)[0]
 
 
 def inspect_pdf(
@@ -280,9 +290,15 @@ def inspect_pdf(
     page_margins = []
     extraction_failed = False
     has_images = False
+    image_scan_incomplete = False
     for page_index, page in enumerate(reader.pages[: min(text_pages, page_count)]):
-        if not has_images and _page_has_images(page):
-            has_images = True
+        if not has_images:
+            page_has_img, page_incomplete = _inspect_page_images(page)
+            if page_has_img:
+                has_images = True
+                image_scan_incomplete = False
+            elif page_incomplete:
+                image_scan_incomplete = True
         try:
             text, margins = _page_text_and_margins(page, page_index + 1)
             page_margins.append(margins)
@@ -302,6 +318,8 @@ def inspect_pdf(
 
     if extraction_failed and warning is None:
         warning = "Text extraction failed for one or more inspected pages"
+    elif not has_images and image_scan_incomplete and warning is None:
+        warning = "PDF image inspection stopped at XObject traversal limit"
 
     return PdfInspection(
         report=PdfValidationReport(
@@ -318,4 +336,5 @@ def inspect_pdf(
         page_margins=tuple(page_margins),
         page_texts=tuple(per_page),
         has_images=has_images,
+        image_scan_incomplete=image_scan_incomplete,
     )

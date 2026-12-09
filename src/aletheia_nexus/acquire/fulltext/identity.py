@@ -585,13 +585,18 @@ def validate_paper_identity(
     ):
         compact_text = "".join(inspection.extracted_text.split())
         compact_body = "".join(_extract_body_text(inspection).split())
-        is_image_only_no_text = bool(
+        no_verifiable_body_text = bool(
             inspection.report.valid_pdf
             and (inspection.report.page_count or 0) >= 1
-            and inspection.has_images
             and not first_page_doi_match
             and not title_from_text
             and len(compact_body) < 80
+        )
+        is_image_only_no_text = bool(no_verifiable_body_text and inspection.has_images)
+        is_incomplete_image_scan_no_text = bool(
+            no_verifiable_body_text
+            and not inspection.has_images
+            and inspection.image_scan_incomplete
         )
         is_multipage_no_text = bool(
             inspection.report.valid_pdf
@@ -607,6 +612,14 @@ def validate_paper_identity(
                 evidence.append(
                     "Image-only or watermark-only scanned PDF without body text layer "
                     "requires human verification; metadata title alone cannot verify identity"
+                )
+        elif is_incomplete_image_scan_no_text:
+            verification_reasons.append("image_scan_incomplete")
+            if identity_status == IdentityStatus.MATCH:
+                identity_status = IdentityStatus.UNKNOWN
+                evidence.append(
+                    "PDF image inspection hit XObject traversal limit without verifiable "
+                    "body text; metadata title alone cannot verify identity"
                 )
 
         if expected_title and expected_title.strip() and not doi_match:

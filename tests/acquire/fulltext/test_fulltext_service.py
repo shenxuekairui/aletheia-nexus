@@ -745,3 +745,233 @@ def test_nested_form_and_watermarked_scanned_pdfs_retained_in_human_queue_across
         auth_sidecar = json.loads(auth.sidecar_path.read_text(encoding="utf-8"))
         assert auth_sidecar["status"] == "NEEDS_HUMAN_VERIFICATION"
         assert "scanned_no_text_layer" in auth.identity_validation.verification_reasons
+
+
+def test_image_scan_depth_and_node_budget_limits_fail_closed_without_blocking_text_articles(
+    tmp_path, monkeypatch
+):
+    from pypdf import PdfWriter
+    from pypdf.generic import (
+        ArrayObject,
+        DecodedStreamObject,
+        DictionaryObject,
+        NameObject,
+        NumberObject,
+    )
+
+    from aletheia_nexus.acquire.access.artifact import finalize_access_resource
+    from aletheia_nexus.acquire.fulltext import validation
+    from aletheia_nexus.content.gate import sha256_file
+    from aletheia_nexus.core.paper_request import PaperRequest
+
+    title = "Electrocatalytic Water Activation at Interfaces"
+    depth_limit = validation._MAX_IMAGE_XOBJECT_DEPTH
+    node_limit = validation._MAX_IMAGE_XOBJECT_NODES
+
+    def build_budget_pdf(
+        path, *, forms: int = 0, empty_forms: int = 0, body_text: str | None = None
+    ) -> bytes:
+        writer = PdfWriter()
+        page = writer.add_blank_page(width=300, height=400)
+        image = DecodedStreamObject()
+        image.set_data(b"\x00\x00\x00")
+        image.update(
+            {
+                NameObject("/Type"): NameObject("/XObject"),
+                NameObject("/Subtype"): NameObject("/Image"),
+                NameObject("/Width"): NumberObject(1),
+                NameObject("/Height"): NumberObject(1),
+                NameObject("/ColorSpace"): NameObject("/DeviceRGB"),
+                NameObject("/BitsPerComponent"): NumberObject(8),
+            }
+        )
+        ref = writer._add_object(image)
+        bbox = ArrayObject([NumberObject(x) for x in [0, 0, 300, 400]])
+        for _ in range(forms):
+            form = DecodedStreamObject()
+            form.set_data(b"q /Child Do Q")
+            form.update(
+                {
+                    NameObject("/Type"): NameObject("/XObject"),
+                    NameObject("/Subtype"): NameObject("/Form"),
+                    NameObject("/BBox"): bbox,
+                    NameObject("/Resources"): DictionaryObject(
+                        {
+                            NameObject("/XObject"): DictionaryObject(
+                                {NameObject("/Child"): ref}
+                            )
+                        }
+                    ),
+                }
+            )
+            ref = writer._add_object(form)
+        xobjs = DictionaryObject()
+        for idx in range(empty_forms):
+            empty = DecodedStreamObject()
+            empty.set_data(b"q Q")
+            empty.update(
+                {
+                    NameObject("/Type"): NameObject("/XObject"),
+                    NameObject("/Subtype"): NameObject("/Form"),
+                    NameObject("/BBox"): bbox,
+                    NameObject("/Resources"): DictionaryObject(),
+                }
+            )
+            xobjs[NameObject(f"/Unused{idx}")] = writer._add_object(empty)
+        xobjs[NameObject("/Actual")] = ref
+        resources = DictionaryObject({NameObject("/XObject"): xobjs})
+        cmds = b"q /Actual Do Q\n"
+        if body_text is not None:
+            font = DictionaryObject(
+                {
+                    NameObject("/Type"): NameObject("/Font"),
+                    NameObject("/Subtype"): NameObject("/Type1"),
+                    NameObject("/BaseFont"): NameObject("/Helvetica"),
+                }
+            )
+            resources[NameObject("/Font")] = DictionaryObject(
+                {NameObject("/F1"): writer._add_object(font)}
+            )
+            safe_txt = body_text.replace("(", "\\(").replace(")", "\\)")
+            cmds += f"BT /F1 10 Tf 20 260 Td ({safe_txt}) Tj ET\n".encode("latin-1")
+        page[NameObject("/Resources")] = resources
+        content = DecodedStreamObject()
+        content.set_data(cmds)
+        page[NameObject("/Contents")] = writer._add_object(content)
+        writer.add_metadata({"/Title": title})
+        with path.open("wb") as handle:
+            writer.write(handle)
+        return path.read_bytes()
+
+    for case, forms, empty_forms, expect_incomplete in (
+        ("depth_control", depth_limit, 0, False),
+        ("depth_exceeded", depth_limit + 1, 0, True),
+        ("node_control", 0, node_limit - 1, False),
+        ("nodes_exceeded", 0, node_limit, True),
+    ):
+        src = tmp_path / f"{case}.pdf"
+        original = build_budget_pdf(src, forms=forms, empty_forms=empty_forms)
+        info = validation.inspect_pdf(src)
+        if expect_incomplete:
+            assert info.has_images is False
+            assert info.image_scan_incomplete is True
+            assert info.report.warning is not None
+        else:
+            assert info.has_images is True
+            assert info.image_scan_incomplete is False
+            assert info.report.warning is None
+
+        candidate = FullTextCandidate(
+            doi="10.1000/budget",
+            url="https://example.org/article.pdf",
+            url_type=CandidateUrlType.PDF,
+            provenance=(),
+        )
+
+        def fake_retrieve(url, *, _raw=original, _c=case, **_kwargs):
+            tmp_copy = tmp_path / f"pub_tmp_{_c}.pdf"
+            tmp_copy.write_bytes(_raw)
+            return RetrievedResource(
+                requested_url=url,
+                final_url=url,
+                http_status=200,
+                content_type="application/pdf",
+                size_bytes=tmp_copy.stat().st_size,
+                sha256=sha256_file(tmp_copy),
+                local_path=tmp_copy,
+            )
+
+        monkeypatch.setattr(service, "retrieve_to_temp", fake_retrieve)
+        pub = service.acquire_direct_pdf(
+            candidate,
+            output_dir=tmp_path / f"pub_{case}",
+            expected_title=title,
+            max_attempts=1,
+        )
+        assert pub.status == AcquisitionStatus.NEEDS_HUMAN_VERIFICATION
+        assert pub.file_path is not None and pub.file_path.read_bytes() == original
+        assert "needs_human_verification" in str(pub.file_path)
+        assert json.loads(pub.sidecar_path.read_text("utf-8"))["status"] == (
+            "NEEDS_HUMAN_VERIFICATION"
+        )
+        expected_reason = (
+            "image_scan_incomplete" if expect_incomplete else "scanned_no_text_layer"
+        )
+        assert expected_reason in pub.identity_validation.verification_reasons
+
+        auth_tmp = tmp_path / f"auth_tmp_{case}.pdf"
+        auth_tmp.write_bytes(original)
+        target = PaperRequest(
+            doi=candidate.doi,
+            title=title,
+            authors=("Alice Example",),
+            journal="Synthetic Journal",
+            year=2026,
+        )
+        auth = finalize_access_resource(
+            candidate=candidate,
+            resource=RetrievedResource(
+                requested_url=candidate.url,
+                final_url=candidate.url,
+                http_status=200,
+                content_type="application/pdf",
+                size_bytes=auth_tmp.stat().st_size,
+                sha256=sha256_file(auth_tmp),
+                local_path=auth_tmp,
+            ),
+            output_dir=tmp_path / f"auth_{case}",
+            expected_title=title,
+            keep_unverified=False,
+            transport="browser_session",
+            access_details={"mode": "synthetic"},
+            target_identity=target,
+            observed_identity=target,
+        )
+        assert auth.status == AcquisitionStatus.NEEDS_HUMAN_VERIFICATION
+        assert auth.file_path is not None and auth.file_path.read_bytes() == original
+        assert "needs_human_verification" in str(auth.file_path)
+        assert json.loads(auth.sidecar_path.read_text("utf-8"))["status"] == (
+            "NEEDS_HUMAN_VERIFICATION"
+        )
+        assert expected_reason in auth.identity_validation.verification_reasons
+
+    # Positive control: ordinary text-layer article with >128 XObjects still verifies cleanly.
+    rich_pdf = tmp_path / "rich_article_many_xobjects.pdf"
+    rich_bytes = build_budget_pdf(
+        rich_pdf,
+        empty_forms=node_limit,
+        body_text=f"{title} DOI: 10.1000/budget Abstract: We report electrocatalytic results.",
+    )
+    rich_info = validation.inspect_pdf(rich_pdf)
+    assert rich_info.image_scan_incomplete is True
+    monkeypatch.setattr(
+        service,
+        "retrieve_to_temp",
+        lambda url, **_kw: RetrievedResource(
+            requested_url=url,
+            final_url=url,
+            http_status=200,
+            content_type="application/pdf",
+            size_bytes=len(rich_bytes),
+            sha256=sha256_file(rich_pdf),
+            local_path=(
+                (tmp_path / "rich_copy.pdf").write_bytes(rich_bytes)
+                and (tmp_path / "rich_copy.pdf")
+            ),
+        ),
+    )
+    rich_res = service.acquire_direct_pdf(
+        FullTextCandidate(
+            doi="10.1000/budget",
+            url="https://example.org/rich.pdf",
+            url_type=CandidateUrlType.PDF,
+            provenance=(),
+        ),
+        output_dir=tmp_path / "pub_rich",
+        expected_title=title,
+        max_attempts=1,
+    )
+    assert rich_res.status == AcquisitionStatus.VERIFIED
+    assert (
+        rich_res.file_path is not None and rich_res.file_path.read_bytes() == rich_bytes
+    )

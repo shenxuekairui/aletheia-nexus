@@ -178,7 +178,12 @@ def validate_bibliographic_identity(
             "Unconfirmed requested bibliographic fields: " + ", ".join(missing)
         )
     if status != IdentityStatus.MISMATCH and any(
-        reason in {"scanned_no_text_layer", "collection_or_proceedings"}
+        reason
+        in {
+            "scanned_no_text_layer",
+            "image_scan_incomplete",
+            "collection_or_proceedings",
+        }
         for reason in report.verification_reasons
     ):
         status = IdentityStatus.UNKNOWN
