@@ -113,6 +113,64 @@ class VisualReportTests(unittest.TestCase):
         self.assertIn("[1] 论文甲", content)
         self.assertIn("[2] 论文乙", content)
 
+    def test_scientific_semantics_and_distinct_review_states_are_preserved(self):
+        result = self.result()
+        record = result["response"]["records"][0]
+        record["id"] = "r1"
+        record["stage"] = "measurement"
+        record["fields"]["finding"].update(
+            raw_value="2.50e1 原文拼写 <待核对>",
+            status="normalized",
+            nature="ai_synthesis",
+            step_ids=["s1"],
+        )
+        record["steps"] = [
+            {
+                "id": "s1",
+                "order": 1,
+                "description": "合成测量步骤",
+                "nature": "author_interpretation",
+                "citations": [{"source_id": "paper", "page": 1, "quote": "步骤依据"}],
+            }
+        ]
+        result["response"]["claims"][0]["nature"] = "reported"
+        result["validation"] = {
+            "record_states": {"r1": "source_located"},
+            "claim_states": {"0": "human_confirmed"},
+        }
+        result["history"] = [
+            {
+                "claim_index": 0,
+                "parent_result_id": "parent",
+                "author": "研究员",
+                "reason": "已对照原页核对主张",
+                "authority": "human",
+                "confirm": True,
+                "at": "2026-12-09T00:00:00Z",
+            }
+        ]
+        before = deepcopy(result)
+        content = self.render(result)
+        for value in (
+            "原始值：2.50e1 原文拼写 &lt;待核对&gt;",
+            "字段状态：规范化",
+            "信息性质：AI 归纳",
+            "记录核对：来源可定位",
+            "主张核对：人工已确认",
+            "信息性质：作者解释",
+            "步骤依据",
+            "关联步骤：s1",
+            "修订原因：已对照原页核对主张",
+            "人工修订 · 研究员",
+        ):
+            self.assertIn(value, content)
+        self.assertEqual(result, before)
+
+    def test_claim_without_confirmation_stays_review_required(self):
+        content = self.render(self.result())
+        self.assertIn("主张核对：待核对", content)
+        self.assertNotIn("主张核对：人工已确认", content)
+
 
 if __name__ == "__main__":
     unittest.main()

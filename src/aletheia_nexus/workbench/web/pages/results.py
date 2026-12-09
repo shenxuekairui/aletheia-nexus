@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from aletheia_nexus.workbench.web.components.action_guard import action_guard, json_view
@@ -71,7 +72,7 @@ def render_results_page(
             if state["bundle"]:
                 with ui.row().classes("gap-2 shrink-0"):
                     ui.button(
-                        "导出结果包 (MD/CSV/JSONL)",
+                        "导出结果包",
                         icon="download",
                         on_click=action_guard(lambda: _export_current()),
                     ).props("outline dense")
@@ -454,23 +455,60 @@ def render_results_page(
         ui.navigate.to("/research")
 
     def _export_current():
-        exported = presenter.export_bundle(state["selected_path"])
         with (
             ui.dialog() as dlg,
             ui.card().classes("an-modal-card w-[640px] max-w-[95vw] p-5 gap-3"),
         ):
-            ui.label("已生成多格式研究成果与审计包").classes("text-lg font-bold")
-            for p in exported.get("outputs") or exported.get("files") or []:
-                try:
-                    href = app_ctx.files.register(p)
-                    ui.link(
-                        str(p).rsplit("\\", 1)[-1].rsplit("/", 1)[-1],
-                        href,
-                        new_tab=True,
-                    )
-                except ValueError:
-                    pass
-            json_view(exported, label="导出汇总")
+            ui.label("导出研究成果与审计包").classes("text-lg font-bold")
+            formats = (
+                ui.select(
+                    {
+                        "markdown": "可读研究报告（Markdown）",
+                        "csv": "结构化数据表（CSV）",
+                        "jsonl": "逐行原生数据（JSONL）",
+                        "html": "离线可视报告（HTML，可打印 PDF）",
+                    },
+                    value=["markdown", "csv", "jsonl"],
+                    multiple=True,
+                    label="导出格式",
+                )
+                .props("outlined use-chips")
+                .classes("w-full")
+            )
+            ui.label(
+                "选择 HTML 时嵌入本地原页，最多每份来源 6 页。无需模型调用。"
+            ).classes("an-muted text-xs")
+            output_area = ui.column().classes("w-full gap-2")
+
+            def generate():
+                if not formats.value:
+                    ui.notify("请至少选择一种导出格式", type="warning")
+                    return
+                exported = presenter.export_bundle(
+                    state["selected_path"], formats=list(formats.value)
+                )
+                links = [
+                    (Path(p).name, app_ctx.files.register(p))
+                    for p in exported.get("outputs", [])
+                ]
+                output_area.clear()
+                with output_area:
+                    ui.label("导出文件已生成").classes("font-semibold")
+                    for name, href in links:
+                        if name == "report.html":
+                            ui.link(
+                                "预览可视报告（可打印 / 保存 PDF）", href, new_tab=True
+                            )
+                        ui.link("下载 " + name, href + "?download=true").props(
+                            "download"
+                        )
+                    for warning in exported.get("warnings", []):
+                        ui.label(warning).classes("an-muted text-xs")
+                    json_view(exported, label="导出汇总")
+
+            ui.button(
+                "生成导出文件", icon="download", on_click=action_guard(generate)
+            ).props("color=primary")
             ui.button("关闭", on_click=dlg.close).props("flat")
         dlg.open()
 

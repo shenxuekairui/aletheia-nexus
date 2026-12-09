@@ -1727,10 +1727,12 @@ class WorkbenchResearch:
         if slug != name or len(slug) > 64:
             slug = (slug[:40] or "export") + "-" + digest(name)[:12]
         # Existing callers keep text-only exports unless HTML is explicitly selected.
-        requested_formats = list(formats or ["markdown", "csv", "jsonl"])
+        requested_formats = list(formats or [])
         text_formats = [f for f in requested_formats if f != "html"]
         report = self.app.export_research_results(
-            paths, slug, text_formats or ["markdown"]
+            paths,
+            slug,
+            (text_formats or ["markdown"]) if "html" in requested_formats else formats,
         )
         directory = Path(report["directory"])
         native_files, exported_results, warnings = [], [], []

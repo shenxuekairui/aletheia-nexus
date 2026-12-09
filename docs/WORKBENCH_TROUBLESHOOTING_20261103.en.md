@@ -6,6 +6,16 @@ Date: 2026-11-03. Baseline: v0.8.1, Windows x64, Python 3.12.15, UI and MCP extr
 
 “Patched” means included in this proposed change, not merged or released upstream. The associated PR and release records determine publication status.
 
+## 2026-12-09: integration with the current workbench
+
+PR #14 now incorporates the 2026-12-08 main baseline (`babf39c`), retaining the compact Windows snapshots and same-directory UUID temporary files. The retired `ui.py` / `ui_research.py` remain deleted. Download and report actions are integrated into the current `workbench/web` results page; search evidence exports also request explicit downloads.
+
+In Results, choose Export bundle, review the formats, then generate the files. Only Markdown, CSV and JSONL are selected initially. Selecting HTML explicitly enables local source-page rendering, up to six pages per source, with separate preview and download links. Preview remains inline; downloads use `?download=true` on the same capability token, preserving source, path, hash and same-origin checks.
+
+The HTML report includes original field values, reporting status, information nature (direct report, author interpretation or AI synthesis), separate record and claim review states, step citations and revision history. A located source does not imply human confirmation. Claims without recorded confirmation remain review-required. Export never upgrades native confirmation states, rewrites history or adds model calls.
+
+This section describes the updated behavior. The validation counts dated 2026-11-03 below are historical; current validation is recorded in this PR's checks.
+
 ## Findings
 
 | Symptom | Finding | Remedy/status |
