@@ -385,7 +385,9 @@ def render_search_page(app_ctx, query_params=None) -> None:
                 if exported.get(k):
                     try:
                         href = app_ctx.files.register(exported[k])
-                        ui.link(f"下载 {k.upper()} 证据文件", href, new_tab=True)
+                        ui.link(
+                            f"下载 {k.upper()} 证据文件", href + "?download=true"
+                        ).props("download")
                     except ValueError:
                         pass
             json_view(exported, label="导出明细")

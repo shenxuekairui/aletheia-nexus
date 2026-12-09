@@ -27,7 +27,7 @@ def build_ui(context) -> None:
     files = FileRegistry([context.library.root, context.workspace])
 
     @app.get("/an-file/{token}")
-    def serve_file(token: str):
+    def serve_file(token: str, download: bool = False):
         try:
             path = files.resolve(token)
         except (KeyError, ValueError, FileNotFoundError) as exc:
@@ -35,7 +35,7 @@ def build_ui(context) -> None:
         return FileResponse(
             path,
             filename=path.name,
-            content_disposition_type="inline",
+            content_disposition_type="attachment" if download else "inline",
             headers={
                 "X-Content-Type-Options": "nosniff",
                 "Cache-Control": "no-store",
