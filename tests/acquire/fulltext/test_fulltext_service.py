@@ -284,7 +284,9 @@ def test_needs_human_verification_always_retained_and_isolated_from_verified(
     assert result.sidecar_path is not None and result.sidecar_path.exists()
     record = json.loads(result.sidecar_path.read_text(encoding="utf-8"))
     assert record["status"] == "NEEDS_HUMAN_VERIFICATION"
-    assert "scanned_no_text_layer" in record["identity_validation"]["verification_reasons"]
+    assert (
+        "scanned_no_text_layer" in record["identity_validation"]["verification_reasons"]
+    )
     assert not is_verified_record(record)
     assert list((tmp_path / "out").glob("*.pdf")) == []
 
@@ -371,3 +373,216 @@ def test_seed_urls_enforce_ssrf_before_transport_and_prioritize_safe_urls(
         if attempt.result.status == ResolutionStatus.UNSAFE_URL
     ]
     assert len(unsafe) == 6
+
+
+def test_image_only_pdf_with_matching_metadata_title_routes_to_human_verification_queue(
+    tmp_path, monkeypatch
+):
+    from pypdf import PdfWriter
+    from pypdf.generic import (
+        DecodedStreamObject,
+        DictionaryObject,
+        NameObject,
+        NumberObject,
+    )
+
+    from aletheia_nexus.acquire.access.artifact import finalize_access_resource
+    from aletheia_nexus.content.gate import sha256_file
+
+    title = "Electrocatalytic Water Activation at Interfaces"
+    pdf = tmp_path / "scanned.pdf"
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=300, height=400)
+    image = DecodedStreamObject()
+    image.set_data(b"\x00\x00\x00")
+    image.update(
+        {
+            NameObject("/Type"): NameObject("/XObject"),
+            NameObject("/Subtype"): NameObject("/Image"),
+            NameObject("/Width"): NumberObject(1),
+            NameObject("/Height"): NumberObject(1),
+            NameObject("/ColorSpace"): NameObject("/DeviceRGB"),
+            NameObject("/BitsPerComponent"): NumberObject(8),
+        }
+    )
+    page[NameObject("/Resources")] = DictionaryObject(
+        {
+            NameObject("/XObject"): DictionaryObject(
+                {NameObject("/Im0"): writer._add_object(image)}
+            )
+        }
+    )
+    content = DecodedStreamObject()
+    content.set_data(b"q\n200 0 0 200 0 0 cm\n/Im0 Do\nQ\n")
+    page[NameObject("/Contents")] = writer._add_object(content)
+    writer.add_metadata({"/Title": title})
+    with pdf.open("wb") as handle:
+        writer.write(handle)
+
+    candidate = FullTextCandidate(
+        doi="10.1000/scan-e2e",
+        url="https://example.org/article.pdf",
+        url_type=CandidateUrlType.PDF,
+        provenance=(),
+    )
+
+    def fake_retrieve(url, **_kwargs):
+        copy_path = tmp_path / "temp_scan.pdf"
+        copy_path.write_bytes(pdf.read_bytes())
+        return RetrievedResource(
+            requested_url=url,
+            final_url=url,
+            http_status=200,
+            content_type="application/pdf",
+            size_bytes=copy_path.stat().st_size,
+            sha256=sha256_file(copy_path),
+            local_path=copy_path,
+        )
+
+    monkeypatch.setattr(service, "retrieve_to_temp", fake_retrieve)
+    acquired = service.acquire_direct_pdf(
+        candidate,
+        output_dir=tmp_path / "library",
+        expected_title=title,
+        max_attempts=1,
+    )
+    assert acquired.status == AcquisitionStatus.NEEDS_HUMAN_VERIFICATION
+    assert acquired.file_path is not None
+    assert "needs_human_verification" in str(acquired.file_path)
+    assert acquired.identity_validation is not None
+    assert "scanned_no_text_layer" in acquired.identity_validation.verification_reasons
+    sidecar = json.loads(acquired.sidecar_path.read_text(encoding="utf-8"))
+    assert sidecar["status"] == "NEEDS_HUMAN_VERIFICATION"
+
+    access_copy = tmp_path / "access_scan.pdf"
+    access_copy.write_bytes(pdf.read_bytes())
+    access_res = finalize_access_resource(
+        candidate=candidate,
+        resource=RetrievedResource(
+            requested_url=candidate.url,
+            final_url=candidate.url,
+            http_status=200,
+            content_type="application/pdf",
+            size_bytes=access_copy.stat().st_size,
+            sha256=sha256_file(access_copy),
+            local_path=access_copy,
+        ),
+        output_dir=tmp_path / "access_library",
+        expected_title=title,
+        keep_unverified=False,
+        transport="browser_session",
+        access_details={"mode": "synthetic"},
+    )
+    assert access_res.status == AcquisitionStatus.NEEDS_HUMAN_VERIFICATION
+    assert access_res.file_path is not None
+    assert "needs_human_verification" in str(access_res.file_path)
+
+
+def test_seed_landing_url_runs_before_discovered_pdf_within_shared_file_budget(
+    tmp_path, monkeypatch
+):
+    from aletheia_nexus.acquire.discovery.models import DiscoveryResult
+    from aletheia_nexus.acquire.fulltext.orchestration import service as orch
+    from aletheia_nexus.acquire.fulltext.orchestration.models import (
+        FullTextAcquisitionStatus,
+    )
+    from aletheia_nexus.acquire.fulltext.resolution.models import (
+        DerivationMethod,
+        DerivedFullTextCandidate,
+        ResolutionStatus,
+        RouteResolutionResult,
+    )
+
+    seed = "https://example.org/preferred-landing"
+    seed_pdf = "https://example.org/preferred-from-seed.pdf"
+    discovered = FullTextCandidate(
+        doi="10.1000/seed-order",
+        url="https://example.org/discovered.pdf",
+        url_type=CandidateUrlType.PDF,
+        provenance=(),
+    )
+
+    seen_a: list[tuple[str, str]] = []
+    verified_file = tmp_path / "verified.pdf"
+    verified_file.write_bytes(b"%PDF-1.4\n%%EOF\n")
+
+    def resolve_seed_ok(candidate, **_kwargs):
+        seen_a.append(("resolve", candidate.url))
+        derived = DerivedFullTextCandidate(
+            candidate=FullTextCandidate(
+                doi=candidate.doi,
+                url=seed_pdf,
+                url_type=CandidateUrlType.PDF,
+                provenance=(),
+            ),
+            parent_url=candidate.url,
+            source_page_url=candidate.url,
+            method=DerivationMethod.CITATION_PDF_URL,
+        )
+        return RouteResolutionResult(
+            source_candidate=candidate,
+            status=ResolutionStatus.RESOLVED,
+            candidates=(derived,),
+        )
+
+    def download_a(candidate, **_kwargs):
+        seen_a.append(("download", candidate.url))
+        if candidate.url == seed_pdf:
+            return service.AcquisitionResult(
+                candidate=candidate,
+                status=AcquisitionStatus.VERIFIED,
+                file_path=verified_file,
+            )
+        return service.AcquisitionResult(
+            candidate=candidate,
+            status=AcquisitionStatus.INVALID_PDF,
+        )
+
+    monkeypatch.setattr(orch, "validate_safe_url", lambda url: url)
+    monkeypatch.setattr(orch, "augment_with_pmc_cloud", lambda value, **_kw: value)
+    monkeypatch.setattr(orch, "resolve_full_text_route", resolve_seed_ok)
+    monkeypatch.setattr(orch, "acquire_direct_pdf", download_a)
+
+    outcome_a = orch.acquire_from_discovery(
+        DiscoveryResult(doi=discovered.doi, candidates=(discovered,), providers=()),
+        output_dir=tmp_path / "out_a",
+        expected_title="Seed Order Paper",
+        seed_urls=(seed,),
+        use_doi_resolver_fallback=False,
+        max_file_attempts=1,
+        max_route_attempts=4,
+    )
+    assert outcome_a.status == FullTextAcquisitionStatus.VERIFIED
+    assert seen_a == [("resolve", seed), ("download", seed_pdf)]
+
+    seen_b: list[tuple[str, str]] = []
+
+    def resolve_seed_empty(candidate, **_kwargs):
+        seen_b.append(("resolve", candidate.url))
+        return RouteResolutionResult(
+            source_candidate=candidate,
+            status=ResolutionStatus.NO_FILE_CANDIDATES,
+        )
+
+    def download_b(candidate, **_kwargs):
+        seen_b.append(("download", candidate.url))
+        return service.AcquisitionResult(
+            candidate=candidate,
+            status=AcquisitionStatus.INVALID_PDF,
+        )
+
+    monkeypatch.setattr(orch, "resolve_full_text_route", resolve_seed_empty)
+    monkeypatch.setattr(orch, "acquire_direct_pdf", download_b)
+
+    outcome_b = orch.acquire_from_discovery(
+        DiscoveryResult(doi=discovered.doi, candidates=(discovered,), providers=()),
+        output_dir=tmp_path / "out_b",
+        expected_title="Seed Order Paper",
+        seed_urls=(seed,),
+        use_doi_resolver_fallback=False,
+        max_file_attempts=1,
+        max_route_attempts=4,
+    )
+    assert outcome_b.status == FullTextAcquisitionStatus.LIMIT_REACHED
+    assert seen_b == [("resolve", seed), ("download", discovered.url)]
+    assert len(outcome_b.file_attempts) == 1

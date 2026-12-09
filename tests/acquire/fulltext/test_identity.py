@@ -879,3 +879,136 @@ def test_inspect_pdf_populates_page_texts_and_has_images(tmp_path):
     assert inspection.has_images is True
     assert len(inspection.page_texts) == 2
     assert "Image Fixture" in inspection.page_texts[0]
+
+
+def test_structural_human_verification_gates_cannot_be_bypassed_by_metadata_or_toc(
+    tmp_path,
+):
+    from pypdf import PdfWriter
+    from pypdf.generic import (
+        DecodedStreamObject,
+        DictionaryObject,
+        NameObject,
+        NumberObject,
+    )
+
+    from aletheia_nexus.acquire.fulltext.bibliographic import (
+        validate_bibliographic_identity,
+    )
+    from aletheia_nexus.acquire.fulltext.models import (
+        AcquisitionStatus,
+        classify_retrieved,
+    )
+    from aletheia_nexus.acquire.fulltext.validation import inspect_pdf
+    from aletheia_nexus.core.paper_request import PaperRequest
+
+    title = "Electrocatalytic Water Activation at Interfaces"
+    pdf = tmp_path / "scanned_with_metadata_title.pdf"
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=300, height=400)
+    image = DecodedStreamObject()
+    image.set_data(b"\x00\x00\x00")
+    image.update(
+        {
+            NameObject("/Type"): NameObject("/XObject"),
+            NameObject("/Subtype"): NameObject("/Image"),
+            NameObject("/Width"): NumberObject(1),
+            NameObject("/Height"): NumberObject(1),
+            NameObject("/ColorSpace"): NameObject("/DeviceRGB"),
+            NameObject("/BitsPerComponent"): NumberObject(8),
+        }
+    )
+    page[NameObject("/Resources")] = DictionaryObject(
+        {
+            NameObject("/XObject"): DictionaryObject(
+                {NameObject("/Im0"): writer._add_object(image)}
+            )
+        }
+    )
+    content = DecodedStreamObject()
+    content.set_data(b"q\n200 0 0 200 0 0 cm\n/Im0 Do\nQ\n")
+    page[NameObject("/Contents")] = writer._add_object(content)
+    writer.add_metadata({"/Title": title})
+    with pdf.open("wb") as handle:
+        writer.write(handle)
+
+    scanned_inspection = inspect_pdf(pdf)
+    assert scanned_inspection.extracted_text == ""
+    assert scanned_inspection.has_images is True
+
+    scanned_report = validate_paper_identity(
+        target_doi="10.1000/scan-meta",
+        source_url="https://example.org/scan.pdf",
+        expected_title=title,
+        inspection=scanned_inspection,
+    )
+    assert scanned_report.status == IdentityStatus.UNKNOWN
+    assert scanned_report.document_role == DocumentRole.UNKNOWN
+    assert "scanned_no_text_layer" in scanned_report.verification_reasons
+    assert (
+        classify_retrieved(
+            scanned_report.status,
+            scanned_report.document_role,
+            verification_reasons=scanned_report.verification_reasons,
+        )
+        == AcquisitionStatus.NEEDS_HUMAN_VERIFICATION
+    )
+
+    bib_report = validate_bibliographic_identity(
+        target=PaperRequest(doi="10.1000/scan-meta", title=title),
+        observed=PaperRequest(doi="10.1000/scan-meta", title=title),
+        resolved_doi="10.1000/scan-meta",
+        inspection=scanned_inspection,
+        source_url="https://example.org/scan.pdf",
+    )
+    assert bib_report.status == IdentityStatus.UNKNOWN
+    assert "scanned_no_text_layer" in bib_report.verification_reasons
+
+    cross_lang_meta = validate_paper_identity(
+        target_doi="10.1000/cross-meta",
+        source_url="https://example.org/cn.pdf",
+        expected_title=title,
+        inspection=_inspection(
+            title=title,
+            text="本文系统研究了电催化水分解界面反应机理与催化剂活性位点表征方法并给出了实验验证结果",
+            page_count=4,
+        ),
+    )
+    assert cross_lang_meta.status == IdentityStatus.UNKNOWN
+    assert cross_lang_meta.document_role == DocumentRole.UNKNOWN
+    assert "cross_language_title" in cross_lang_meta.verification_reasons
+
+    toc_with_title = validate_paper_identity(
+        target_doi="10.1000/toc-hit",
+        source_url="https://example.org/proceedings.pdf",
+        expected_title=title,
+        inspection=_inspection(
+            text=(
+                "Table of Contents\n"
+                f"1. {title} .......... p. 12\n"
+                "2. Another Unrelated Study .......... p. 25\n"
+            ),
+            page_count=10,
+        ),
+    )
+    assert toc_with_title.status == IdentityStatus.UNKNOWN
+    assert toc_with_title.document_role == DocumentRole.UNKNOWN
+    assert "collection_or_proceedings" in toc_with_title.verification_reasons
+
+    single_pnas_article = validate_paper_identity(
+        target_doi="10.1073/pnas.20260001",
+        source_url="https://www.pnas.org/doi/pdf/10.1073/pnas.20260001",
+        expected_title=title,
+        inspection=_inspection(
+            text=(
+                "Proceedings of the National Academy of Sciences\n"
+                f"{title}\n"
+                "DOI: 10.1073/pnas.20260001\n"
+                "Abstract\nWe investigate interfacial electrocatalytic water activation."
+            ),
+            page_count=6,
+        ),
+    )
+    assert single_pnas_article.status == IdentityStatus.MATCH
+    assert single_pnas_article.document_role == DocumentRole.ARTICLE
+    assert single_pnas_article.verification_reasons == ()

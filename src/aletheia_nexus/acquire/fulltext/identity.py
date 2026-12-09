@@ -72,14 +72,19 @@ _COVER_PAGE_MARKERS = (
     "cover page",
     "deposited in",
 )
-_COLLECTION_INDICATORS = (
-    "proceedings of",
-    "table of contents",
-    "conference proceedings",
+_STRONG_COLLECTION_INDICATORS = (
     "entire issue",
     "论文集",
     "合订本",
     "期目录",
+)
+_PROCEEDINGS_INDICATORS = (
+    "proceedings of",
+    "conference proceedings",
+)
+_TOC_INDICATOR_RE = re.compile(
+    r"\btable of contents\b(?!\s*(?:graphic|entry|image))",
+    re.IGNORECASE,
 )
 _CORRECTION_HEADING = re.compile(
     r"^\s*(?:corrigendum|erratum|correction)\s+to\b",
@@ -429,6 +434,7 @@ def validate_paper_identity(
 
     title_similarity: float | None = None
     title_match = False
+    title_from_text = False
     if expected_title is not None:
         if not isinstance(expected_title, str):
             raise TypeError("expected_title must be a string or None")
@@ -488,31 +494,34 @@ def validate_paper_identity(
     if correction_evidence:
         identity_status = IdentityStatus.MISMATCH
 
-    if non_main_evidence:
-        # DocumentRole.SUPPLEMENT is the existing v0.5 umbrella for a valid
-        # scholarly PDF that is clearly not the main article. This includes
-        # supplementary information and auxiliary files such as reporting
-        # summaries, peer-review files and source-data documents.
-        document_role = DocumentRole.SUPPLEMENT
-    elif identity_status == IdentityStatus.MATCH:
-        document_role = DocumentRole.ARTICLE
-    else:
-        document_role = DocumentRole.UNKNOWN
-
     verification_reasons: list[str] = []
     if (
-        identity_status == IdentityStatus.UNKNOWN
-        and document_role != DocumentRole.SUPPLEMENT
-        and not locked_encrypted
+        not locked_encrypted
+        and not non_main_evidence
+        and identity_status != IdentityStatus.MISMATCH
     ):
         compact_text = "".join(inspection.extracted_text.split())
-        if (
+        is_image_only_no_text = bool(
             inspection.report.valid_pdf
             and (inspection.report.page_count or 0) >= 1
             and len(compact_text) < 20
-            and (inspection.has_images or (inspection.report.page_count or 0) >= 2)
+            and inspection.has_images
+        )
+        is_multipage_no_text = bool(
+            inspection.report.valid_pdf
+            and (inspection.report.page_count or 0) >= 2
+            and len(compact_text) < 20
+        )
+        if is_image_only_no_text or (
+            identity_status == IdentityStatus.UNKNOWN and is_multipage_no_text
         ):
             verification_reasons.append("scanned_no_text_layer")
+            if is_image_only_no_text and identity_status == IdentityStatus.MATCH:
+                identity_status = IdentityStatus.UNKNOWN
+                evidence.append(
+                    "Image-only PDF without text layer requires human verification; "
+                    "metadata title alone cannot verify identity"
+                )
 
         if expected_title and expected_title.strip() and not doi_match:
             prose_text = re.sub(
@@ -527,8 +536,17 @@ def validate_paper_identity(
                     if title_is_cjk
                     else len(_CJK_RE.findall(prose_text))
                 )
-                if opposite_count >= 20:
+                if opposite_count >= 20 and (
+                    identity_status == IdentityStatus.UNKNOWN
+                    or (not first_page_doi_match and not title_from_text)
+                ):
                     verification_reasons.append("cross_language_title")
+                    if identity_status == IdentityStatus.MATCH:
+                        identity_status = IdentityStatus.UNKNOWN
+                        evidence.append(
+                            "Cross-language body text without matching text title "
+                            "or DOI requires human verification"
+                        )
 
         front_text = (
             inspection.first_page_text
@@ -538,12 +556,46 @@ def validate_paper_identity(
         front_lower = " ".join(
             unicodedata.normalize("NFKC", front_text).lower().split()
         )
+        has_strong_collection = any(
+            term in front_lower for term in _STRONG_COLLECTION_INDICATORS
+        ) or bool(_TOC_INDICATOR_RE.search(front_lower))
+        has_proceedings_heading = any(
+            term in front_lower for term in _PROCEEDINGS_INDICATORS
+        )
+        has_multi_doi_collection = len(declared_dois) >= 3 or (
+            len(declared_dois) > 1 and (inspection.report.page_count or 0) >= 3
+        )
         if (
-            any(term in front_lower for term in _COLLECTION_INDICATORS)
-            or len(declared_dois) >= 3
-            or (len(declared_dois) > 1 and (inspection.report.page_count or 0) >= 3)
+            has_strong_collection
+            or has_multi_doi_collection
+            or (
+                has_proceedings_heading
+                and (
+                    identity_status == IdentityStatus.UNKNOWN
+                    or (
+                        not first_page_doi_match
+                        and not _MAIN_FRONT_MATTER_MARKER.search(front_text)
+                    )
+                )
+            )
         ):
             verification_reasons.append("collection_or_proceedings")
+            if identity_status == IdentityStatus.MATCH:
+                identity_status = IdentityStatus.UNKNOWN
+                evidence.append(
+                    "Table of contents or proceedings compilation requires human verification"
+                )
+
+    if non_main_evidence:
+        # DocumentRole.SUPPLEMENT is the existing v0.5 umbrella for a valid
+        # scholarly PDF that is clearly not the main article. This includes
+        # supplementary information and auxiliary files such as reporting
+        # summaries, peer-review files and source-data documents.
+        document_role = DocumentRole.SUPPLEMENT
+    elif identity_status == IdentityStatus.MATCH:
+        document_role = DocumentRole.ARTICLE
+    else:
+        document_role = DocumentRole.UNKNOWN
 
     return IdentityValidationReport(
         status=identity_status,

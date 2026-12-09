@@ -177,6 +177,11 @@ def validate_bibliographic_identity(
         evidence.append(
             "Unconfirmed requested bibliographic fields: " + ", ".join(missing)
         )
+    if status != IdentityStatus.MISMATCH and any(
+        reason in {"scanned_no_text_layer", "collection_or_proceedings"}
+        for reason in report.verification_reasons
+    ):
+        status = IdentityStatus.UNKNOWN
     role = (
         report.document_role
         if report.document_role == DocumentRole.SUPPLEMENT
