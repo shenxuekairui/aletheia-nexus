@@ -9,6 +9,7 @@ from aletheia_nexus.acquire.fulltext.exceptions import (
 )
 
 _LOCAL_HOST_SUFFIXES = (".localhost", ".local")
+_FAKE_IP_NETWORK = ipaddress.ip_network("198.18.0.0/15")
 
 
 def _reject_local_hostname(hostname: str) -> None:
@@ -17,22 +18,38 @@ def _reject_local_hostname(hostname: str) -> None:
         raise AcquisitionUnsafeUrlError(f"Refusing local hostname: {hostname}")
 
 
-def _validate_public_ip(address: str) -> None:
+def _validate_public_ip(
+    address: str,
+    *,
+    scheme: str = "https",
+    allow_fake_ip: bool = False,
+) -> None:
     ip = ipaddress.ip_address(address)
-    if not ip.is_global:
+    is_allowed_fake_ip = (
+        allow_fake_ip
+        and scheme == "https"
+        and ip.version == 4
+        and ip in _FAKE_IP_NETWORK
+    )
+    if not ip.is_global and not is_allowed_fake_ip:
         raise AcquisitionUnsafeUrlError(
             f"Refusing non-public network address: {address}"
         )
 
 
-def validate_safe_url(url: str) -> str:
+def validate_safe_url(url: str, *, allow_fake_ip: bool = False) -> str:
     """Normalize a candidate URL and reject obvious local-network targets.
 
     Acquisition follows external provider URLs, so each initial request and
     redirect target is checked before network access. DNS results are also
     inspected so a public-looking hostname cannot silently resolve to loopback,
     private, link-local, multicast, reserved, or otherwise non-global space.
+    When ``allow_fake_ip`` is enabled, only HTTPS URLs targeting or resolving to
+    198.18.0.0/15 (RFC 2544 / proxy TUN fake-IP space) are additionally permitted.
     """
+
+    if not isinstance(allow_fake_ip, bool):
+        raise TypeError("allow_fake_ip must be a bool")
 
     try:
         normalized = normalize_candidate_url(url)
@@ -40,6 +57,7 @@ def validate_safe_url(url: str) -> str:
         raise AcquisitionUnsafeUrlError(str(exc)) from exc
 
     parts = urlsplit(normalized)
+    scheme = parts.scheme.lower()
     hostname = parts.hostname
     if hostname is None:
         raise AcquisitionUnsafeUrlError("Candidate URL does not contain a host")
@@ -47,7 +65,7 @@ def validate_safe_url(url: str) -> str:
     _reject_local_hostname(hostname)
 
     try:
-        _validate_public_ip(hostname)
+        _validate_public_ip(hostname, scheme=scheme, allow_fake_ip=allow_fake_ip)
         return normalized
     except ValueError:
         pass
@@ -70,6 +88,6 @@ def validate_safe_url(url: str) -> str:
         raise AcquisitionNetworkError(f"Host resolved to no addresses: {hostname}")
 
     for address in addresses:
-        _validate_public_ip(address)
+        _validate_public_ip(address, scheme=scheme, allow_fake_ip=allow_fake_ip)
 
     return normalized

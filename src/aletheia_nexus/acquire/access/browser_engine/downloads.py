@@ -251,13 +251,6 @@ class CdpDownloadCapture:
         self._session = None
         if session is not None:
             try:
-                session.send(
-                    "Browser.setDownloadBehavior",
-                    {"behavior": "default", **self._context_params},
-                )
-            except Exception:
-                pass
-            try:
                 session.detach()
             except Exception:
                 pass

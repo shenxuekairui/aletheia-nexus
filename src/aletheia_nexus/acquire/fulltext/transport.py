@@ -47,6 +47,7 @@ def retrieve_to_temp(
     timeout: float = DEFAULT_TIMEOUT,
     max_redirects: int = DEFAULT_MAX_REDIRECTS,
     client: httpx.Client | None = None,
+    allow_fake_ip: bool = False,
 ) -> RetrievedResource:
     """Safely retrieve one external URL into a temporary local file.
 
@@ -54,13 +55,19 @@ def retrieve_to_temp(
     the next request. The response is streamed and bounded by ``max_bytes``.
     """
 
+    if not isinstance(allow_fake_ip, bool):
+        raise TypeError("allow_fake_ip must be a boolean")
     validate_http_limits(
         max_bytes=max_bytes,
         timeout=timeout,
         max_redirects=max_redirects,
     )
     started_at = time.perf_counter()
-    requested_url = validate_safe_url(url)
+    requested_url = (
+        validate_safe_url(url, allow_fake_ip=True)
+        if allow_fake_ip
+        else validate_safe_url(url)
+    )
     current_url = requested_url
     redirects: list[RedirectHop] = []
     temp_path: Path | None = None
@@ -92,7 +99,12 @@ def retrieve_to_temp(
                             raise AcquisitionRedirectError(
                                 f"Exceeded maximum redirects ({max_redirects})"
                             )
-                        next_url = validate_safe_url(urljoin(current_url, location))
+                        redirect_target = urljoin(current_url, location)
+                        next_url = (
+                            validate_safe_url(redirect_target, allow_fake_ip=True)
+                            if allow_fake_ip
+                            else validate_safe_url(redirect_target)
+                        )
                         redirects.append(
                             RedirectHop(
                                 from_url=current_url,

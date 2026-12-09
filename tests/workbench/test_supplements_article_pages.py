@@ -488,20 +488,31 @@ def test_service_keeps_owned_article_until_attachment_saved_then_releases_it(
     def blocked(*a, **kw):
         raise RuntimeError("local HTTP fixture failure")
 
-    original_read = supplements_browser.bounded_read
+    from aletheia_nexus.acquire.access.browser_engine import streaming
+
     body = pdf_bytes(120)
+    chunks = iter([body, None])
 
-    def read(page, operation, *args, **kwargs):
-        if operation != "evaluate":
-            return original_read(page, operation, *args, **kwargs)
+    def stream_read(page, operation, script, params, **kwargs):
+        assert operation == "evaluate"
         assert not page.closed and page is current._context.created[0]
-        return {
-            "url": FILE,
-            "bodyBase64": base64.b64encode(body).decode(),
-            "status": 200,
-        }
+        if script is streaming._START:
+            return {
+                "url": FILE,
+                "status": 200,
+                "declaredBytes": len(body),
+                "contentType": "application/pdf",
+            }
+        if script is streaming._CLOSE:
+            return None
+        part = next(chunks)
+        return (
+            {"done": True}
+            if part is None
+            else {"done": False, "bodyBase64": base64.b64encode(part).decode()}
+        )
 
-    monkeypatch.setattr(supplements_browser, "bounded_read", read)
+    monkeypatch.setattr(streaming, "bounded_read", stream_read)
     monkeypatch.setattr(supplements, "_retrieve_official_file", blocked)
     result = supplements.acquire_supplements(
         main, page_urls=[PAGE], page_fetch=blocked, browser_session=current

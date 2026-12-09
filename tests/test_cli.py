@@ -602,3 +602,114 @@ def test_workspace_event_logger_10mib_default_rotation(tmp_path):
     assert logger.log_path.is_file()
     assert (tmp_path / "logs" / "an-events.jsonl.1").is_file()
     assert logger.log_path.stat().st_size <= 10 * 1024 * 1024
+
+
+# ---------------------------------------------------------------------------
+# WO-06: CDP probe proxy bypass & --allow-fake-ip wiring
+# ---------------------------------------------------------------------------
+
+
+def test_cdp_ready_bypasses_system_proxy_and_refuses_redirects(monkeypatch):
+    seen_handlers = []
+
+    class FakeResponse:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    class FakeOpener:
+        def open(self, url, timeout=None):
+            assert url == "http://127.0.0.1:9222/json/version"
+            assert timeout == 1
+            return FakeResponse()
+
+    def fake_build_opener(*handlers):
+        seen_handlers.extend(handlers)
+        return FakeOpener()
+
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:7890")
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:7890")
+    monkeypatch.setattr(cli, "build_opener", fake_build_opener)
+
+    assert cli._cdp_ready("http://127.0.0.1:9222/") is True
+    assert any(
+        isinstance(h, cli.ProxyHandler) and h.proxies == {} for h in seen_handlers
+    )
+    redirect_handlers = [h for h in seen_handlers if isinstance(h, cli._NoRedirect)]
+    assert len(redirect_handlers) == 1
+    assert (
+        redirect_handlers[0].redirect_request(None, None, 302, "", {}, "http://other")
+        is None
+    )
+
+
+@pytest.mark.parametrize("flag", [[], ["--allow-fake-ip"]])
+def test_cli_allow_fake_ip_wires_public_only_and_batch(monkeypatch, tmp_path, flag):
+    public_calls = []
+
+    def fake_public(doi, **kwargs):
+        public_calls.append(kwargs.get("allow_fake_ip"))
+        return SimpleNamespace(
+            status=FullTextAcquisitionStatus.EXHAUSTED,
+            verified_result=None,
+            message="done",
+        )
+
+    monkeypatch.setattr(cli, "acquire_full_text", fake_public)
+    assert (
+        cli.main(
+            [
+                "10.1000/fakeip-public",
+                "--public-only",
+                "--output-dir",
+                str(tmp_path / "pub"),
+                *flag,
+            ]
+        )
+        == 0
+    )
+    assert public_calls == [bool(flag)]
+
+    from aletheia_nexus.acquire.access import (
+        BatchAcquisitionItem,
+        BatchAcquisitionResult,
+        BatchItemStatus,
+    )
+
+    batch_calls = []
+
+    def fake_batch(values, **kwargs):
+        batch_calls.append(
+            (kwargs["browser_config"].allow_fake_ip, kwargs.get("allow_fake_ip"))
+        )
+        return BatchAcquisitionResult(
+            items=(
+                BatchAcquisitionItem(
+                    input_value=values[0],
+                    doi="10.1000/fakeip-batch",
+                    status=BatchItemStatus.EXHAUSTED,
+                ),
+            ),
+            checkpoint_path=None,
+            halted_for_interaction=False,
+            elapsed_seconds=0,
+        )
+
+    monkeypatch.setattr(cli, "acquire_full_text_batch_maximized", fake_batch)
+    assert (
+        cli.main(
+            [
+                "10.1000/fakeip-batch",
+                "--non-interactive",
+                "--output-dir",
+                str(tmp_path / "batch"),
+                *flag,
+            ]
+        )
+        == 0
+    )
+    assert batch_calls == [(bool(flag), bool(flag))]

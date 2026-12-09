@@ -106,6 +106,14 @@ def native_fixture(
         _context=context, config=BrowserAccessConfig(auto_challenge_grace=0)
     )
 
+    from aletheia_nexus.acquire.access.browser_engine import streaming
+
+    viewer_chunks = (
+        iter([base64.b64decode(viewer["bodyBase64"]), None])
+        if isinstance(viewer, dict) and isinstance(viewer.get("bodyBase64"), str)
+        else iter([None])
+    )
+
     def read(target, operation, *args, **kwargs):
         if operation == "body":
             return target.body()
@@ -113,12 +121,30 @@ def native_fixture(
             return ""
         if args[0] == "document.contentType":
             return "application/pdf"
-        assert args[0] is module._PDF_FETCH_SCRIPT
-        scripts.append(args[1])
-        return viewer
+        pytest.fail(f"Unexpected bounded_read call: {operation} {args}")
+
+    def stream_read(target, operation, script, params, **kwargs):
+        assert operation == "evaluate"
+        if script is streaming._START:
+            scripts.append(params)
+            if isinstance(viewer, dict) and viewer.get("reason") == "STREAM_SIZE_LIMIT":
+                return {"url": FILE, "status": 200, "declaredBytes": 0}
+            return viewer
+        if script is streaming._CLOSE:
+            return None
+        assert script is streaming._PULL
+        if isinstance(viewer, dict) and viewer.get("reason") == "STREAM_SIZE_LIMIT":
+            return {"reason": "SIZE_LIMIT"}
+        part = next(viewer_chunks)
+        return (
+            {"done": True}
+            if part is None
+            else {"done": False, "bodyBase64": base64.b64encode(part).decode()}
+        )
 
     monkeypatch.setattr(module, "CdpDownloadCapture", Capture)
     monkeypatch.setattr(module, "bounded_read", read)
+    monkeypatch.setattr(streaming, "bounded_read", stream_read)
     monkeypatch.setattr(
         module,
         "_resolve_page_challenge",
@@ -338,17 +364,19 @@ def test_inline_pdf_byte_cap_applies_before_and_after_body_read(
 def test_pdf_shell_unknown_length_or_loading_response_uses_bounded_owned_viewer(
     tmp_path, monkeypatch, declared, body, finished
 ):
-    viewer = {"url": FILE, "status": 200, "bodyBase64": base64.b64encode(PDF).decode()}
+    viewer = {
+        "url": FILE,
+        "status": 200,
+        "declaredBytes": len(PDF),
+        "contentType": "application/pdf",
+        "bodyBase64": base64.b64encode(PDF).decode(),
+    }
     adapter, page, reads, scripts, _ = native_fixture(
         monkeypatch, body=body, declared=declared, finished=finished, viewer=viewer
     )
     resource = fetch(adapter, tmp_path)
     assert resource.local_path.read_bytes() == PDF and page.closed
-    assert (
-        scripts[0]["maxBytes"] == 100
-        and scripts[0]["returnBody"]
-        and scripts[0]["cache"] == "force-cache"
-    )
+    assert scripts[0]["maxBytes"] == 100
     assert bool(reads) is (declared > 0 and finished)
 
 

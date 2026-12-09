@@ -53,12 +53,37 @@ def test_cdp_download_capture_uses_completed_browser_domain_file(tmp_path):
     assert result == (saved, "https://publisher.example/article.pdf")
 
     capture.close()
-    assert session.commands[-1] == (
-        "Browser.setDownloadBehavior",
-        {"behavior": "default"},
+    assert session.commands == [behavior]
+    assert not any(
+        method == "Browser.setDownloadBehavior"
+        and params.get("behavior") == "default"
+        for method, params in session.commands
     )
     assert session.detached is True
     assert not staging_dir.exists()
+
+    # Calling close() a second time is idempotent.
+    capture.close()
+    assert session.commands == [behavior]
+
+
+def test_cdp_download_capture_close_preserve_files_for_promotion(tmp_path):
+    context = _CdpContext()
+    capture = _CdpDownloadCapture(context, tmp_path)
+    session = context.browser.session
+    staging_dir = capture.staging_dir
+    assert staging_dir is not None
+    saved = staging_dir / "keep-guid"
+    saved.write_bytes(_pdf_bytes())
+
+    capture.close(remove_files=False)
+    assert session.detached is True
+    assert saved.is_file()
+    assert not any(
+        method == "Browser.setDownloadBehavior"
+        and params.get("behavior") == "default"
+        for method, params in session.commands
+    )
 
 
 def test_explicit_save_waits_for_download_event_after_click_acknowledgement(tmp_path):
@@ -201,9 +226,11 @@ def test_native_download_behavior_and_cleanup_are_context_scoped(tmp_path):
     assert capture.active
     assert session.commands[0][1]["browserContextId"] == "owned-context"
     capture.close()
-    assert session.commands[-1] == (
-        "Browser.setDownloadBehavior",
-        {"behavior": "default", "browserContextId": "owned-context"},
+    assert session.detached is True
+    assert not any(
+        method == "Browser.setDownloadBehavior"
+        and params.get("behavior") == "default"
+        for method, params in session.commands
     )
 
 

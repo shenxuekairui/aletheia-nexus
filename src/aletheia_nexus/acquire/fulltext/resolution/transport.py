@@ -49,6 +49,7 @@ def retrieve_page(
     timeout: float = DEFAULT_PAGE_TIMEOUT,
     max_redirects: int = DEFAULT_MAX_PAGE_REDIRECTS,
     client: httpx.Client | None = None,
+    allow_fake_ip: bool = False,
 ) -> RetrievedPage:
     """Safely retrieve a bounded page route while preserving redirect evidence.
 
@@ -57,13 +58,19 @@ def retrieve_page(
     signal rather than downloading the PDF twice inside the resolution layer.
     """
 
+    if not isinstance(allow_fake_ip, bool):
+        raise TypeError("allow_fake_ip must be a boolean")
     validate_http_limits(
         max_bytes=max_bytes,
         timeout=timeout,
         max_redirects=max_redirects,
     )
     started_at = time.perf_counter()
-    requested_url = validate_safe_url(url)
+    requested_url = (
+        validate_safe_url(url, allow_fake_ip=True)
+        if allow_fake_ip
+        else validate_safe_url(url)
+    )
     current_url = requested_url
     redirects: list[RedirectHop] = []
     owns_client = client is None
@@ -97,7 +104,12 @@ def retrieve_page(
                             raise AcquisitionRedirectError(
                                 f"Exceeded maximum redirects ({max_redirects})"
                             )
-                        next_url = validate_safe_url(urljoin(current_url, location))
+                        redirect_target = urljoin(current_url, location)
+                        next_url = (
+                            validate_safe_url(redirect_target, allow_fake_ip=True)
+                            if allow_fake_ip
+                            else validate_safe_url(redirect_target)
+                        )
                         redirects.append(
                             RedirectHop(
                                 from_url=current_url,

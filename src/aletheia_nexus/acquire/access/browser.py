@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 from difflib import SequenceMatcher
 from pathlib import Path
 from threading import get_ident
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 from aletheia_nexus.acquire.access.base_provider import BaseBrowserProvider
 from aletheia_nexus.acquire.access.browser_engine.connection import (
@@ -116,6 +116,7 @@ def _validate_config(config: BrowserAccessConfig) -> None:
         "cnki_enabled",
         "cnki_search_all_titles",
         "direct_connection",
+        "allow_fake_ip",
         "cnki_context_request",
         "cnki_keep_unverified",
     ):
@@ -212,7 +213,12 @@ def browser_profile_dir(config: BrowserAccessConfig) -> Path:
     return root / config.profile_name
 
 
-def _install_context_request_guard(context) -> list[str]:
+_SAFE_INTERNAL_SCHEMES = ("about:", "blob:", "data:", "chrome-extension:")
+
+
+def _install_context_request_guard(
+    context, *, allow_fake_ip: bool = False
+) -> list[str]:
     """Protect every page/popup in the persistent context from local-network URLs."""
 
     blocked: list[str] = []
@@ -221,11 +227,21 @@ def _install_context_request_guard(context) -> list[str]:
 
     def guard(route) -> None:
         request_url = str(route.request.url)
-        if not request_url.lower().startswith(("http://", "https://")):
-            route.continue_()
+        lowered = request_url.lower()
+        if not lowered.startswith(("http://", "https://")):
+            if lowered.startswith(_SAFE_INTERNAL_SCHEMES):
+                route.continue_()
+                return
+            safe_url = redact_url_for_record(request_url) or ""
+            if safe_url not in blocked:
+                blocked.append(safe_url)
+            route.abort("blockedbyclient")
             return
         try:
-            validate_browser_network_url(request_url)
+            if allow_fake_ip:
+                validate_browser_network_url(request_url, allow_fake_ip=True)
+            else:
+                validate_browser_network_url(request_url)
         except (TypeError, ValueError):
             safe_url = redact_url_for_record(request_url) or ""
             if safe_url not in blocked:
@@ -378,22 +394,51 @@ def _preferred_document_tokens(preferred_url: str) -> tuple[str, ...]:
     return tuple(tokens)
 
 
+_DOI_IN_URL_RE = re.compile(r"10\.\d{4,9}/[^\s?#&\"'<>]+", re.IGNORECASE)
+_DOI_TRAILING_SEGMENT_RE = re.compile(
+    r"(?:\.(?:pdf|html?|xml)|/(?:e?pdf|full|abstract))+$",
+    re.IGNORECASE,
+)
+
+
+def _extract_url_dois(url: str) -> set[str]:
+    decoded = unquote(url)
+    found: set[str] = set()
+    for match in _DOI_IN_URL_RE.findall(decoded):
+        cleaned = _DOI_TRAILING_SEGMENT_RE.sub("", match).rstrip(".,;:/)")
+        try:
+            found.add(normalize_doi(cleaned).casefold())
+        except (TypeError, ValueError):
+            continue
+    return found
+
+
 def _select_attached_page(
     context,
     *,
     preferred_url: str,
     expected_title: str | None = None,
-    minimum_score: int = 0,
+    minimum_score: int = 300,
+    doi: str | None = None,
+    candidate_urls: tuple[str, ...] = (),
 ):
     """Choose the best existing web page from an attached real browser."""
 
-    preferred_host = urlsplit(preferred_url).hostname
     preferred_document_url = preferred_url.split("#", 1)[0]
     preferred_path = urlsplit(preferred_url).path.lower()
-    preferred_tokens = _preferred_document_tokens(preferred_url)
     preferred_is_pdf_route = _attached_page_is_pdf(preferred_url) or (
         "/doi/pdf/" in preferred_path or preferred_path.endswith("/pdf")
     )
+    candidate_doc_urls = {preferred_document_url} | {
+        item.split("#", 1)[0] for item in candidate_urls if item
+    }
+    candidate_hosts = {
+        urlsplit(item).hostname
+        for item in (preferred_url, *candidate_urls)
+        if item and urlsplit(item).hostname
+    }
+    preferred_tokens = _preferred_document_tokens(preferred_url)
+    target_doi = normalize_doi(doi).casefold() if doi else None
     pages = list(getattr(context, "pages", ()) or ())
     expected = _normalized_page_title(expected_title)
     candidates: list[tuple[int, int, object, bool]] = []
@@ -407,10 +452,16 @@ def _select_attached_page(
         if not url.lower().startswith(("http://", "https://")):
             continue
         score = 0
-        if preferred_is_pdf_route and url.split("#", 1)[0] == preferred_document_url:
-            score += 500
+        if url.split("#", 1)[0] in candidate_doc_urls:
+            score += 500 if preferred_is_pdf_route else 200
+        if target_doi is not None:
+            url_dois = _extract_url_dois(url)
+            if target_doi in url_dois:
+                score += 400
+            elif url_dois:
+                score -= 700
         try:
-            if preferred_host and urlsplit(url).hostname == preferred_host:
+            if urlsplit(url).hostname in candidate_hosts:
                 score += 100
         except ValueError:
             pass
@@ -455,7 +506,7 @@ def _select_attached_page(
             if observed:
                 similarity = SequenceMatcher(None, expected, observed).ratio()
                 if similarity >= 0.92:
-                    title_scores[index] = 300 + (100 if pdf_page else 0)
+                    title_scores[index] = 300 + (200 if pdf_page else 0)
 
     # Later pages win exact ties, as before. An unreadable/unobserved title is
     # unknown, not positive identity evidence and not permission to lower the
@@ -477,10 +528,15 @@ def _source_for_attached_page(
     routes: list[FullTextCandidate],
     *,
     page_url: str,
+    allow_fake_ip: bool = False,
 ) -> FullTextCandidate:
     """Represent the user's current browser tab as the authoritative handoff route."""
 
-    safe_url = validate_browser_network_url(page_url)
+    safe_url = (
+        validate_browser_network_url(page_url, allow_fake_ip=True)
+        if allow_fake_ip
+        else validate_browser_network_url(page_url)
+    )
     page_host = (urlsplit(safe_url).hostname or "").lower()
     parent = routes[0]
     for route in routes:
@@ -519,6 +575,7 @@ def _normalize_routes(
     doi: str,
     routes: tuple[FullTextCandidate, ...] | list[FullTextCandidate],
     limit: int,
+    allow_fake_ip: bool = False,
 ) -> tuple[str, list[FullTextCandidate], list[BrowserAccessAttempt]]:
     normalized_doi = normalize_doi(doi)
     normalized_routes: list[FullTextCandidate] = []
@@ -539,10 +596,18 @@ def _normalize_routes(
         seen.add(raw_key)
 
         try:
-            safe_url = validate_browser_network_url(route.url)
+            safe_url = (
+                validate_browser_network_url(route.url, allow_fake_ip=True)
+                if allow_fake_ip
+                else validate_browser_network_url(route.url)
+            )
             article_url = adapter_for_url(safe_url).article_route(urlsplit(safe_url))
             if article_url is not None:
-                safe_url = validate_browser_network_url(article_url)
+                safe_url = (
+                    validate_browser_network_url(article_url, allow_fake_ip=True)
+                    if allow_fake_ip
+                    else validate_browser_network_url(article_url)
+                )
                 route = replace(
                     route,
                     source_name="Publisher official article route from observed PII",
@@ -778,10 +843,13 @@ class BrowserSession:
                     raise RuntimeError("attached browser exposed no BrowserContext")
                 context = contexts[0]
                 context.set_default_timeout(self.config.navigation_timeout * 1000)
-                if normal_launch:
-                    # Keep URL safety on the AN-owned context; ordinary launch
-                    # is not permission to disable request guards.
-                    self._blocked_unsafe_urls = _install_context_request_guard(context)
+                # Protect every page in both AN-launched and externally attached
+                # CDP contexts against SSRF and file:// access.
+                self._blocked_unsafe_urls = (
+                    _install_context_request_guard(context, allow_fake_ip=True)
+                    if self.config.allow_fake_ip
+                    else _install_context_request_guard(context)
+                )
                 _install_context_event_capture(
                     context,
                     pdf_responses=self._pdf_responses,
@@ -877,7 +945,11 @@ class BrowserSession:
             raise
 
         context.set_default_timeout(self.config.navigation_timeout * 1000)
-        self._blocked_unsafe_urls = _install_context_request_guard(context)
+        self._blocked_unsafe_urls = (
+            _install_context_request_guard(context, allow_fake_ip=True)
+            if self.config.allow_fake_ip
+            else _install_context_request_guard(context)
+        )
         _install_context_event_capture(
             context,
             pdf_responses=self._pdf_responses,
@@ -967,6 +1039,7 @@ class BrowserSession:
             doi=doi,
             routes=routes,
             limit=self.config.max_source_routes,
+            **({"allow_fake_ip": True} if self.config.allow_fake_ip else {}),
         )
         started_at = time.perf_counter()
         attempts: list[BrowserAccessAttempt] = list(preflight_attempts)
@@ -1003,10 +1076,6 @@ class BrowserSession:
             )
 
         attached_page = self._pending_pages.pop(normalized_doi, None)
-        resume_existing = (
-            self.config.cdp_endpoint is not None
-            and self.config.cdp_resume_existing_page
-        )
         if attached_page is not None and attached_page.is_closed():
             attached_page = None
         if self._attached_external and attached_page is None:
@@ -1014,38 +1083,20 @@ class BrowserSession:
                 context,
                 preferred_url=normalized_routes[0].url,
                 expected_title=expected_title,
-                # Automatic batch navigation may leave a challenge tab open.
-                # Resume it only when its title strongly matches this paper;
-                # never fall back to an arbitrary browser tab.
-                minimum_score=(0 if resume_existing else 300),
+                # Require strong DOI/route/title identity evidence; never fall
+                # back to arbitrary unrelated open tabs even when resuming.
+                minimum_score=300,
+                doi=normalized_doi,
+                candidate_urls=tuple(route.url for route in normalized_routes),
             )
 
-        if (
-            attached_page is not None
-            or self._attached_external
-            and (resume_existing or attached_page is not None)
-        ):
+        if attached_page is not None:
             page = attached_page
-            if page is None:
-                attempts.append(
-                    BrowserAccessAttempt(
-                        source_candidate=normalized_routes[0],
-                        final_url=None,
-                        status=BrowserAttemptStatus.BROWSER_UNAVAILABLE,
-                        error="External browser has no open HTTP(S) page to resume",
-                    )
-                )
-                return BrowserRecoveryResult(
-                    doi=normalized_doi,
-                    attempts=tuple(attempts),
-                    profile_dir=self.profile_dir,
-                    elapsed_seconds=time.perf_counter() - started_at,
-                )
-
             try:
                 source = _source_for_attached_page(
                     normalized_routes,
                     page_url=page.url,
+                    **({"allow_fake_ip": True} if self.config.allow_fake_ip else {}),
                 )
             except (TypeError, ValueError) as exc:
                 attempts.append(

@@ -12,6 +12,13 @@ from aletheia_nexus.acquire.fulltext.models import RetrievedResource
 
 from .observation import bounded_read
 
+
+class BrowserStreamBlockedError(ValueError):
+    """Raised when page-context fetch is blocked by cross-origin CORS/redirect policy."""
+
+    code = "CORS_STREAM_BLOCKED"
+
+
 _START = """async ({key, url, maxBytes, timeoutMs}) => {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -32,7 +39,19 @@ _START = """async ({key, url, maxBytes, timeoutMs}) => {
     globalThis.__anResponseStreams.set(key, {reader:r.body.getReader(), controller,
       timer, size:0, maxBytes, pending:null, offset:0});
     return result;
-  } catch (error) {controller.abort(); clearTimeout(timer); throw error;}
+  } catch (error) {
+    controller.abort();
+    clearTimeout(timer);
+    if (error && (error.name === 'TypeError' || error instanceof TypeError)) {
+      return {
+        ok: false,
+        reason: 'CORS_STREAM_BLOCKED',
+        errorType: error.name || 'TypeError',
+        message: String(error.message || error),
+      };
+    }
+    throw error;
+  }
 }"""
 
 _PULL = """async ({key}) => {
@@ -89,6 +108,8 @@ def stream_browser_file(page, url, *, output_dir, max_bytes, timeout, allowed_ur
         )
         if not isinstance(meta, dict):
             raise ValueError("browser_stream_metadata_missing")
+        if meta.get("reason") == "CORS_STREAM_BLOCKED":
+            raise BrowserStreamBlockedError("CORS_STREAM_BLOCKED")
         if meta.get("reason") == "SIZE_LIMIT":
             raise AcquisitionTooLargeError("Browser attachment exceeds the byte limit")
         if (

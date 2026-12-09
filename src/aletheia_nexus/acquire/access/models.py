@@ -133,6 +133,7 @@ class BrowserAccessConfig:
 
     executable_path: Path | str | None = None
     direct_connection: bool = False
+    allow_fake_ip: bool = False
     cdp_endpoint: str | None = None
     cdp_resume_existing_page: bool = True
     interactive: bool = True

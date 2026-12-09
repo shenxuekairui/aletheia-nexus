@@ -16,7 +16,7 @@ from importlib import metadata, util
 from pathlib import Path
 from urllib.error import URLError
 from urllib.parse import urlsplit
-from urllib.request import urlopen
+from urllib.request import HTTPRedirectHandler, ProxyHandler, build_opener
 
 from aletheia_nexus import DISPLAY_NAME
 from aletheia_nexus.acquire.access import (
@@ -161,9 +161,17 @@ def _load_inputs(path: Path) -> tuple[list[object], dict[str, str]]:
     return values, titles
 
 
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 def _cdp_ready(endpoint: str) -> bool:
+    opener = build_opener(ProxyHandler({}), _NoRedirect())
     try:
-        with urlopen(f"{endpoint.rstrip('/')}/json/version", timeout=1) as response:
+        with opener.open(
+            f"{endpoint.rstrip('/')}/json/version", timeout=1
+        ) as response:
             return response.status == 200
     except (OSError, URLError):
         return False
@@ -238,6 +246,16 @@ def _add_browser_network_arguments(parser) -> None:
         action="store_true",
         help="Explicitly bypass browser proxies for this session. "
         "AN never switches network mode automatically during a task.",
+    )
+    parser.add_argument(
+        "--allow-fake-ip",
+        action="store_true",
+        default=False,
+        help=(
+            "Explicitly allow HTTPS targets resolved into the 198.18.0.0/15 "
+            "TUN/fake-IP range while keeping all private, loopback, and "
+            "metadata blocks enforced."
+        ),
     )
 
 
@@ -650,6 +668,7 @@ def main(argv: list[str] | None = None) -> int:
             max_attempts_per_route=args.max_attempts_per_route,
             max_attempts_per_file=args.max_attempts_per_file,
             keep_unverified=args.keep_unverified,
+            allow_fake_ip=args.allow_fake_ip,
         )
         print(f"{doi}: {result.status.value}")
         if result.verified_result is not None:
@@ -683,6 +702,7 @@ def main(argv: list[str] | None = None) -> int:
         executable_path=args.executable_path,
         use_system_proxy=args.browser_use_system_proxy,
         direct_connection=args.direct_connection,
+        allow_fake_ip=args.allow_fake_ip,
         cdp_endpoint=args.cdp_endpoint,
         cdp_resume_existing_page=not args.cdp_navigate,
         headless=args.headless,
@@ -751,6 +771,7 @@ def main(argv: list[str] | None = None) -> int:
         max_attempts_per_route=args.max_attempts_per_route,
         max_attempts_per_file=args.max_attempts_per_file,
         keep_unverified=args.keep_unverified,
+        allow_fake_ip=args.allow_fake_ip,
     )
     _write_report(report, result)
 
