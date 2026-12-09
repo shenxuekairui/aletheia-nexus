@@ -142,6 +142,11 @@ def test_three_articles_share_si_and_rename_preserves_official_source_receipt(tm
     receipt = Path(first["attachments"][0]["source"])
     before_receipt = receipt.read_bytes()
     before_source = Path(first["sidecar_path"]).read_bytes()
+    si_inventory = (
+        library.root / "羧酸还原" / "SI" / "json" / "paper-0.si-inventory.json"
+    )
+    assert si_inventory.is_file()
+    before_inventory = si_inventory.read_bytes()
     library.update_metadata(
         first["id"],
         title_zh="羧酸还原中文题名",
@@ -157,6 +162,7 @@ def test_three_articles_share_si_and_rename_preserves_official_source_receipt(tm
     )
     assert Path(updated["sidecar_path"]).read_bytes() == before_source
     assert receipt.read_bytes() == before_receipt
+    assert si_inventory.read_bytes() == before_inventory
     result = acquire_supplements(
         updated["pdf_path"],
         library=library,

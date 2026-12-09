@@ -679,22 +679,22 @@ def reacquire_supplements_for_papers(
     if type(max_files) is not int or not 1 <= max_files <= 100:
         raise ValueError("SI file limit must be 1..100")
     if type(max_bytes) is not int or max_bytes < 1:
-        raise ValueError("SI byte limit must be positive")
+        raise ValueError("max_bytes must be a positive integer")
     if (
         isinstance(interaction_timeout, bool)
         or not isinstance(interaction_timeout, (int, float))
         or not math.isfinite(interaction_timeout)
         or interaction_timeout < 0
     ):
-        raise ValueError("SI interaction timeout must be non-negative")
+        raise ValueError("SI interaction timeout must be non-negative or None")
     if browser_profile is not None and (
         not isinstance(browser_profile, str) or not browser_profile.strip()
     ):
-        raise ValueError("browser_profile must be a non-empty string or None")
+        raise ValueError("浏览器会话名称必须为非空字符串或 None。")
     if isinstance(paper_ids, (str, bytes)) or not isinstance(
         paper_ids, (list, tuple, set)
     ):
-        raise ValueError("paper_ids must be a sequence of paper IDs")
+        raise ValueError("论文编号列表必须为非空字符串序列。")
     raw_ids = list(paper_ids)
     if not raw_ids or any(
         not isinstance(pid, str) or not pid.strip() for pid in raw_ids

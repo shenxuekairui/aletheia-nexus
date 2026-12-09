@@ -1705,6 +1705,51 @@ def _click_semantic_institution_control(page) -> bool:
     return False
 
 
+def _is_page_closed(page) -> bool:
+    checker = getattr(page, "is_closed", None)
+    if not callable(checker):
+        return False
+    try:
+        return bool(checker())
+    except Exception:
+        return True
+
+
+def _wait_for_institution_control(
+    page,
+    *,
+    timeout: float = 2.0,
+    poll_interval: float = 0.25,
+) -> bool:
+    """Wait briefly for asynchronously rendered institutional login controls."""
+
+    if _click_semantic_institution_control(page):
+        return True
+    if timeout <= 0 or poll_interval <= 0:
+        return False
+    wait_fn = getattr(page, "wait_for_timeout", None)
+    if not callable(wait_fn):
+        return False
+    deadline = time.monotonic() + timeout
+    max_polls = max(1, int(timeout / poll_interval))
+    for _ in range(max_polls):
+        if _is_page_closed(page):
+            return False
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        wait_ms = min(poll_interval, remaining) * 1000
+        try:
+            wait_fn(wait_ms)
+        except Exception:
+            return False
+        if _is_page_closed(page):
+            return False
+        if _click_semantic_institution_control(page):
+            return True
+    return False
+
+
 def _ieee_selected_institution_available(page) -> bool:
     """Compatibility wrapper for the adapter's remembered-institution hook."""
 
@@ -1764,8 +1809,12 @@ def _reader_login_control(page, *, allow_fake_ip: bool = False):
     return None
 
 
-def _click_reader_login_link(page) -> bool:
-    control = _reader_login_control(page)
+def _click_reader_login_link(page, *, allow_fake_ip: bool = False) -> bool:
+    control = (
+        _reader_login_control(page, allow_fake_ip=True)
+        if allow_fake_ip
+        else _reader_login_control(page)
+    )
     if control is None:
         return False
     try:
@@ -1786,6 +1835,7 @@ def _resolve_external_auth_page(
     origin_pdf_control: bool = False,
     completion_check=None,
     returned_pages: list | None = None,
+    manual_takeover_report: ChallengeReport | None = None,
 ) -> tuple[ChallengeReport, tuple[ChallengeReport, ...], bool]:
     result = _observe_external_auth_page(
         page,
@@ -1797,6 +1847,11 @@ def _resolve_external_auth_page(
         origin_pdf_control=origin_pdf_control,
         completion_check=completion_check,
         returned_pages=returned_pages,
+        **(
+            {"manual_takeover_report": manual_takeover_report}
+            if manual_takeover_report is not None
+            else {}
+        ),
     )
     _notify_interaction_poll(
         config.interaction_poll_callback, "resolved", result[0], page
@@ -1815,6 +1870,7 @@ def _observe_external_auth_page(
     origin_pdf_control: bool = False,
     completion_check=None,
     returned_pages: list | None = None,
+    manual_takeover_report: ChallengeReport | None = None,
 ) -> tuple[ChallengeReport, tuple[ChallengeReport, ...], bool]:
     """Track an institutional handoff through a stable return to the publisher.
 
@@ -1824,7 +1880,7 @@ def _observe_external_auth_page(
     """
 
     history: list[ChallengeReport] = []
-    fallback = ChallengeReport(
+    fallback = manual_takeover_report or ChallengeReport(
         kind=ChallengeKind.SSO,
         evidence=("External institutional authentication page remains open",),
     )
@@ -1849,6 +1905,10 @@ def _observe_external_auth_page(
             and str(candidate.url) == origin_url
             and (origin_pdf_control or not _has_visible_pdf_control(candidate))
         )
+        if unchanged_article and manual_takeover_report is not None:
+            return_target = None
+            return_observations = 0
+            return fallback, False
         target = (id(candidate), str(candidate.url))
         if target != return_target:
             return_observations = 0
@@ -2003,6 +2063,7 @@ def _observe_external_auth_page(
 
     last_report = report
     failed_observations = 0
+    no_sleep_polls = 0
     deadline = (
         None
         if config.wait_for_interaction
@@ -2030,7 +2091,18 @@ def _observe_external_auth_page(
                 cleared = ChallengeReport(kind=ChallengeKind.NONE)
                 _append_report(history, cleared)
                 return cleared, tuple(history), True
+            before_wait = time.monotonic()
             page.wait_for_timeout(wait_seconds * 1000)
+            if (
+                manual_takeover_report is not None
+                and not config.wait_for_interaction
+            ):
+                if wait_seconds >= 0.2 and (time.monotonic() - before_wait) < 0.005:
+                    no_sleep_polls += 1
+                    if no_sleep_polls >= 4:
+                        return last_report, tuple(history), True
+                else:
+                    no_sleep_polls = 0
         except Exception:
             try:
                 if page.is_closed():
@@ -2057,18 +2129,21 @@ def _observe_external_auth_page(
     return last_report, tuple(history), True
 
 
-def _run_institution_handoff(
+def _run_institution_handoff_core(
     context,
     page,
     *,
     config: BrowserAccessConfig,
     completion_check=None,
+    allow_manual_takeover: bool = True,
 ) -> tuple[bool, tuple[ChallengeReport, ...], bool, ChallengeReport]:
     """Use one explicit institution-access control, then observe legitimate auth."""
 
     boundary = _report_for_page(page)
     if boundary.kind in {ChallengeKind.ENTITLEMENT, ChallengeKind.ACCESS_DENIED}:
         return False, (boundary,), False, boundary
+    if _OBSERVATION_UNAVAILABLE in boundary.evidence:
+        return False, (), False, ChallengeReport(kind=ChallengeKind.NONE)
 
     try:
         source_host = (urlsplit(page.url).hostname or "").lower()
@@ -2079,9 +2154,65 @@ def _run_institution_handoff(
     origin_pdf_control = _has_visible_pdf_control(page)
     ieee_selected_institution = _ieee_selected_institution_available(page)
     purchase_login = _PURCHASE_LOGIN_OPTION in boundary.evidence
-    if not _click_semantic_institution_control(page) and not (
-        purchase_login and _click_reader_login_link(page)
-    ):
+    clicked_institution = _wait_for_institution_control(page)
+    clicked_reader_login = (
+        not clicked_institution
+        and purchase_login
+        and (
+            _click_reader_login_link(page, allow_fake_ip=True)
+            if config.allow_fake_ip
+            else _click_reader_login_link(page)
+        )
+    )
+    if not clicked_institution and not clicked_reader_login:
+        if (
+            allow_manual_takeover
+            and not purchase_login
+            and config.interactive
+            and (config.wait_for_interaction or config.interaction_timeout > 0)
+            and not _is_page_closed(page)
+            and not origin_pdf_control
+            and boundary.kind
+            not in {ChallengeKind.ENTITLEMENT, ChallengeKind.ACCESS_DENIED}
+        ):
+            manual_report = ChallengeReport(
+                kind=ChallengeKind.AUTHENTICATION,
+                evidence=(
+                    "Institutional login entry not rendered; waiting on current page for manual takeover",
+                ),
+            )
+            returned_pages: list = []
+            report, observed, used = _resolve_external_auth_page(
+                page,
+                source_host=source_host,
+                config=config,
+                context=context,
+                existing_page_ids=existing_page_ids,
+                origin_url=origin_url,
+                origin_pdf_control=origin_pdf_control,
+                returned_pages=returned_pages,
+                manual_takeover_report=manual_report,
+                **(
+                    {"completion_check": completion_check}
+                    if completion_check is not None
+                    else {}
+                ),
+            )
+            if report.kind == ChallengeKind.NONE and returned_pages:
+                returned_page = returned_pages[-1]
+                if returned_page is not page:
+                    target_url = _validate_url(
+                        str(returned_page.url), allow_fake_ip=config.allow_fake_ip
+                    )
+                    try:
+                        page.goto(
+                            target_url,
+                            wait_until="domcontentloaded",
+                            timeout=config.navigation_timeout * 1000,
+                        )
+                    except Exception:
+                        pass
+            return True, observed, used, report
         return False, (), False, ChallengeReport(kind=ChallengeKind.NONE)
 
     try:
@@ -2185,6 +2316,27 @@ def _run_institution_handoff(
                         popup.close()
                 except Exception:
                     pass
+
+
+def _run_institution_handoff(
+    context,
+    page,
+    *,
+    config: BrowserAccessConfig,
+    completion_check=None,
+) -> tuple[bool, tuple[ChallengeReport, ...], bool, ChallengeReport]:
+    """Use one explicit institution-access control, then observe legitimate auth."""
+
+    return _run_institution_handoff_core(
+        context,
+        page,
+        config=config,
+        completion_check=completion_check,
+        allow_manual_takeover=True,
+    )
+
+
+_DEFAULT_RUN_INSTITUTION_HANDOFF = _run_institution_handoff
 
 
 def _status_from_challenge(report: ChallengeReport) -> BrowserAttemptStatus:
@@ -2781,23 +2933,42 @@ def _attempt_browser_route(
         verified_during_wait = delivered
         return delivered is not None
 
-    def run_institution_handoff_and_retry() -> BrowserAccessAttempt | None:
+    def run_institution_handoff_and_retry(
+        *, allow_manual_takeover: bool = True
+    ) -> BrowserAccessAttempt | None:
         nonlocal interaction_used
 
         if not _allow_access_handoff or _is_repository_route(source, page):
             return None
 
-        (
-            access_clicked,
-            access_reports,
-            access_interaction_used,
-            access_final,
-        ) = _run_institution_handoff(
-            context,
-            page,
-            config=config,
-            completion_check=check_verified_delivery,
-        )
+        if (
+            not allow_manual_takeover
+            and _run_institution_handoff is _DEFAULT_RUN_INSTITUTION_HANDOFF
+        ):
+            (
+                access_clicked,
+                access_reports,
+                access_interaction_used,
+                access_final,
+            ) = _run_institution_handoff_core(
+                context,
+                page,
+                config=config,
+                completion_check=check_verified_delivery,
+                allow_manual_takeover=False,
+            )
+        else:
+            (
+                access_clicked,
+                access_reports,
+                access_interaction_used,
+                access_final,
+            ) = _run_institution_handoff(
+                context,
+                page,
+                config=config,
+                completion_check=check_verified_delivery,
+            )
         if not access_clicked:
             return None
 
@@ -3118,7 +3289,9 @@ def _attempt_browser_route(
         initial_report.kind == ChallengeKind.SSO
         or _PURCHASE_LOGIN_OPTION in initial_report.evidence
     ):
-        handoff_result = run_institution_handoff_and_retry()
+        handoff_result = run_institution_handoff_and_retry(
+            allow_manual_takeover=False
+        )
         if handoff_result is not None:
             return handoff_result
 
@@ -3789,14 +3962,20 @@ def _attempt_browser_route(
 
     # Activate a remembered entry on a post-click viewer before leaving it.
     if _ieee_selected_institution_available(page):
-        handoff_result = run_institution_handoff_and_retry()
+        handoff_result = run_institution_handoff_and_retry(
+            allow_manual_takeover=False
+        )
         if handoff_result is not None:
             return handoff_result
 
     # A DOI resolver can be blocked before v0.5 records its final publisher
     # URL. Once the real browser reaches that page, promote the documented
     # publisher PDF route and navigate it in the same authenticated context.
-    runtime_pdf = _runtime_publisher_pdf_candidate(source, page.url)
+    runtime_pdf = (
+        _runtime_publisher_pdf_candidate(source, page.url, allow_fake_ip=True)
+        if config.allow_fake_ip
+        else _runtime_publisher_pdf_candidate(source, page.url)
+    )
     if (
         _allow_runtime_pdf_handoff
         and runtime_pdf is not None

@@ -1664,6 +1664,14 @@ class LibraryService:
                         # stable library IDs or separately audited native tasks;
                         # scientific materials live in immutable workspace copies.
                         continue
+                    if (
+                        path.name.endswith(".si-inventory.json")
+                        and isinstance(value, dict)
+                        and value.get("schema")
+                        == "aletheia-nexus/supplement-inventory/v1"
+                    ):
+                        # Immutable SI discovery/delivery inventory receipts.
+                        continue
                     if isinstance(value, dict) and any(
                         value.get("schema") == adapter["schema"]
                         and path.is_relative_to(Path(adapter["directory"]))
