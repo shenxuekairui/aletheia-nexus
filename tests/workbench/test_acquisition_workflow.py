@@ -285,3 +285,680 @@ def test_reacquire_supplements_for_papers_runs_real_task_manager_and_preserves_m
         assert stages["正文"]["pct"] == 0 and stages["正文"]["state"] == "未请求"
         assert stages["SI"]["tone"] == "warn"
         assert stages["翻译命名"]["pct"] == 0 and stages["解析"]["pct"] == 0
+
+
+def test_chain_b_si_reacquisition_browser_transport_formats_inventory_and_recovery(
+    tmp_path, monkeypatch
+):
+    """Chain B (WO-06 + WO-08): real LibraryService + TaskManager + SupplementBrowserTransport
+    with malformed HTML, MP4 CORS->CDP fallback, negative stubs, RAR5 CRC + dedup,
+    PEER_REVIEW exclusion & MATCHED / MATCHED_ALL_EXCLUDED inventory, and SI_NOT_FOUND recovery.
+    """
+    import hashlib
+    import io
+    import json
+    import struct
+    import threading
+    import zlib
+
+    from an_testkit.library import make_verified_paper
+    from an_testkit.pdf import pdf_bytes
+    from an_testkit.workbench import wait_job, workbench_app_context
+
+    from aletheia_nexus.acquire.access import browser as browser_mod
+    from aletheia_nexus.acquire.access.browser_engine import cdp_relay
+    from aletheia_nexus.acquire.access.browser_engine import downloads as downloads_mod
+    from aletheia_nexus.content.gate import sha256_file, validate_parser_input
+    from aletheia_nexus.services import supplement_figshare, supplement_inventory
+    from aletheia_nexus.services import supplements as sup_mod
+    from aletheia_nexus.workbench.acquisition import normalize_request
+    from aletheia_nexus.workbench.acquisition_recovery import recovery_preview
+    from aletheia_nexus.workbench.acquisition_workflow import (
+        reacquire_supplements_for_papers,
+    )
+    from aletheia_nexus.workbench.web.components.stage_progress import (
+        compute_task_stages,
+    )
+
+    def _bmff_box(box_type: bytes, payload: bytes) -> bytes:
+        return struct.pack(">I", 8 + len(payload)) + box_type + payload
+
+    valid_mp4 = (
+        _bmff_box(b"ftyp", b"isom\x00\x00\x02\x00isomiso2mp41")
+        + _bmff_box(b"moov", b"\x00" * 16)
+        + _bmff_box(b"mdat", b"\x00" * 16)
+    )
+    forged_ftyp_only_mp4 = _bmff_box(b"ftyp", b"isom\x00\x00\x02\x00isom")
+
+    def _rar5_vint(value: int) -> bytes:
+        out = bytearray()
+        while True:
+            c = value & 0x7F
+            value >>= 7
+            if value:
+                out.append(c | 0x80)
+            else:
+                out.append(c)
+                return bytes(out)
+
+    def _rar5_block(head_type: int, flags: int = 0, payload: bytes = b"") -> bytes:
+        body = _rar5_vint(head_type) + _rar5_vint(flags) + payload
+        crc_region = _rar5_vint(len(body)) + body
+        return struct.pack("<I", zlib.crc32(crc_region) & 0xFFFFFFFF) + crc_region
+
+    valid_rar5 = b"Rar!\x1a\x07\x01\x00" + _rar5_block(1, 0, b"\x00") + _rar5_block(5, 0)
+    truncated_rar_stub = b"Rar!\x1a\x07\x01\x00"
+
+    enc_buf = io.BytesIO()
+    enc_w = PdfWriter()
+    enc_w.add_blank_page(width=100, height=100)
+    enc_w.encrypt("secret")
+    enc_w.write(enc_buf)
+    encrypted_pdf = enc_buf.getvalue()
+    review_pdf = pdf_bytes(title="Peer Review Report")
+
+    doi_p1 = "10.1098/chain-b-one"
+    title_p1 = "Chain B Paper One"
+    landing_url = "https://royalsocietypublishing.org/doi/10.1098/chain-b-one"
+
+    malformed_html = (
+        f'<html><head><meta name="citation_doi" content="{doi_p1}">'
+        f"<title>{title_p1}</title></head><body>"
+        '<section id="supplementary-information">'
+        "<h2>Supplementary Information</h2>"
+        '<p><b><a href="https://rsci.silverchair-cdn.com/esm/chain-b/video.mp4">'
+        "Supplementary Video 1</a></p></b>"
+        '<div><span><a href="https://royalsocietypublishing.org/esm/chain-b/archive-alias.rar">'
+        "Supplementary File Mirror</a></div></span>"
+        '<p><i><a href="https://royalsocietypublishing.org/esm/chain-b/forged.mp4">'
+        "Supplementary Video Forged</a></p></i>"
+        '<p><a href="https://royalsocietypublishing.org/esm/chain-b/stub.rar">'
+        "Supplementary Archive Stub</a></p>"
+        '<p><a href="https://royalsocietypublishing.org/esm/chain-b/encrypted.pdf">'
+        "Supplementary Information Encrypted PDF</a></p>"
+        '<p><a href="https://royalsocietypublishing.org/esm/chain-b/review-html.pdf">'
+        "Peer Review File</a></p>"
+        "</section></body></html>"
+    )
+
+    payload_by_url = {
+        "https://ndownloader.figshare.com/files/8001": (
+            valid_rar5,
+            "https://ndownloader.figshare.com/files/8001",
+        ),
+        "https://rsci.silverchair-cdn.com/esm/chain-b/video.mp4": (
+            valid_mp4,
+            "https://silverchair-cdn.com/full/esm/video.mp4",
+        ),
+        "https://royalsocietypublishing.org/esm/chain-b/archive-alias.rar": (
+            valid_rar5,
+            "https://royalsocietypublishing.org/esm/chain-b/archive-alias.rar",
+        ),
+        "https://royalsocietypublishing.org/esm/chain-b/forged.mp4": (
+            forged_ftyp_only_mp4,
+            "https://royalsocietypublishing.org/esm/chain-b/forged.mp4",
+        ),
+        "https://royalsocietypublishing.org/esm/chain-b/stub.rar": (
+            truncated_rar_stub,
+            "https://royalsocietypublishing.org/esm/chain-b/stub.rar",
+        ),
+        "https://royalsocietypublishing.org/esm/chain-b/encrypted.pdf": (
+            encrypted_pdf,
+            "https://royalsocietypublishing.org/esm/chain-b/encrypted.pdf",
+        ),
+    }
+
+    # Figshare official manifest for P1: 1 SUPPLEMENT (RAR5) + 1 PEER_REVIEW (excluded).
+    rar_md5 = hashlib.md5(valid_rar5).hexdigest()
+    review_md5 = hashlib.md5(review_pdf).hexdigest()
+    mid_run_started = threading.Event()
+    mid_run_continue = threading.Event()
+
+    def _fake_figshare_read_json(url, *, timeout=30.0, search=None):
+        del timeout, search
+        if url.endswith("/search"):
+            mid_run_started.set()
+            assert mid_run_continue.wait(timeout=5.0)
+            payload = [
+                {
+                    "id": 80001,
+                    "doi": "10.6084/m9.figshare.80001",
+                    "resource_doi": doi_p1,
+                    "resource_title": title_p1,
+                    "url_public_html": "https://rs.figshare.com/articles/dataset/80001",
+                }
+            ]
+        else:
+            payload = {
+                "id": 80001,
+                "version": 1,
+                "doi": "10.6084/m9.figshare.80001",
+                "resource_doi": doi_p1,
+                "resource_title": title_p1,
+                "title": "Supplementary Files",
+                "url_public_html": "https://rs.figshare.com/articles/dataset/80001",
+                "is_public": True,
+                "is_confidential": False,
+                "is_embargoed": False,
+                "status": "public",
+                "files": [
+                    {
+                        "id": 8001,
+                        "name": "supplementary_data.rar",
+                        "size": len(valid_rar5),
+                        "computed_md5": rar_md5,
+                        "is_link_only": False,
+                        "download_url": "https://ndownloader.figshare.com/files/8001",
+                    },
+                    {
+                        "id": 8002,
+                        "name": "peer_review_file.pdf",
+                        "size": len(review_pdf),
+                        "computed_md5": review_md5,
+                        "is_link_only": False,
+                        "download_url": "https://ndownloader.figshare.com/files/8002",
+                    },
+                ],
+            }
+        raw = json.dumps(payload).encode("utf-8")
+        return payload, hashlib.sha256(raw).hexdigest()
+
+    monkeypatch.setattr(supplement_figshare, "_read_json", _fake_figshare_read_json)
+
+    # Force public HTTP routes to fall back to real SupplementBrowserTransport.
+    monkeypatch.setattr(
+        sup_mod,
+        "retrieve_page",
+        lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("require_browser_page")),
+    )
+    monkeypatch.setattr(
+        sup_mod,
+        "_retrieve_official_file",
+        lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("require_browser_file")),
+    )
+
+    # Track CdpDownloadCapture sessions to verify non-reset close().
+    cdp_sessions = []
+    capture_instances = []
+    orig_capture = downloads_mod.CdpDownloadCapture
+
+    class _TrackedSiCapture(orig_capture):
+        def __init__(self, context, out_dir):
+            super().__init__(context, out_dir)
+            capture_instances.append(self)
+
+    monkeypatch.setattr(downloads_mod, "CdpDownloadCapture", _TrackedSiCapture)
+    from aletheia_nexus.services import supplements_browser as sup_browser_mod
+
+    monkeypatch.setattr(sup_browser_mod, "CdpDownloadCapture", _TrackedSiCapture)
+
+    class _SiCdpSession:
+        def __init__(self, context, *, target_id="target-0"):
+            self.context = context
+            self.target_id = target_id
+            self.handlers = {}
+            self.commands = []
+            self.detached = False
+
+        def on(self, event, callback):
+            self.handlers.setdefault(event, []).append(callback)
+
+        def send(self, method, params=None):
+            params = dict(params or {})
+            self.commands.append((method, params))
+            if method == "Target.getBrowserContexts":
+                return {"browserContextIds": ["ctx-si"]}
+            if method == "Target.getTargetInfo":
+                return {
+                    "targetInfo": {
+                        "targetId": self.target_id,
+                        "browserContextId": "ctx-si",
+                    }
+                }
+            if method == "Page.getFrameTree":
+                return {"frameTree": {"frame": {"id": "frame-si"}}}
+            if method == "Target.createTarget":
+                tid = f"bg-{len(self.context.pages) + 1}"
+                bg = _SiPage(self.context, target_id=tid)
+                self.context.pages.append(bg)
+                return {"targetId": tid}
+            return {}
+
+        def detach(self):
+            self.detached = True
+
+        def emit(self, event, payload):
+            for cb in list(self.handlers.get(event, ())):
+                cb(payload)
+
+    class _SiPage:
+        def __init__(self, context, *, target_id="page-0"):
+            self._impl_obj = object()
+            self.context = context
+            self.target_id = target_id
+            self.url = "about:blank"
+            self._closed = False
+            self._routes = []
+            self._handlers = {}
+            self.main_frame = SimpleNamespace(url="about:blank")
+            self._cdp = _SiCdpSession(context, target_id=target_id)
+            self._html = "<html></html>"
+            self._title = ""
+            self._visible = ""
+
+        def is_closed(self):
+            return self._closed
+
+        def close(self):
+            self._closed = True
+
+        def wait_for_timeout(self, ms):
+            pass
+
+        def route(self, pattern, fn):
+            self._routes.append((pattern, fn))
+
+        def unroute(self, pattern, fn=None):
+            self._routes = [
+                (p, f) for p, f in self._routes if not (p == pattern and (fn is None or f is fn))
+            ]
+
+        def on(self, event, cb):
+            self._handlers.setdefault(event, []).append(cb)
+
+        def remove_listener(self, event, cb):
+            if event in self._handlers:
+                self._handlers[event] = [f for f in self._handlers[event] if f is not cb]
+
+        def title(self):
+            return self._title
+
+        def content(self):
+            return self._html
+
+        def evaluate(self, expr, arg=None):
+            if "CORS_STREAM_BLOCKED" in expr:
+                # Simulate cross-origin fetch() TypeError for MP4 streaming -> triggers CDP fallback!
+                return {
+                    "ok": False,
+                    "reason": "CORS_STREAM_BLOCKED",
+                    "errorType": "TypeError",
+                    "message": "Failed to fetch",
+                }
+            if "__anResponseStreams" in expr:
+                return None
+            if "document.documentElement" in expr:
+                return [self._title, self.url, self._visible, self._html]
+            if "document.body.innerText" in expr:
+                return self._visible
+            if "document.readyState" in expr:
+                return "complete"
+            if "document.contentType" in expr:
+                return "text/html"
+            return None
+
+        def goto(self, url, **kwargs):
+            # Run context and page route guards.
+            for guard_fn in [
+                *([self.context.route_guard] if self.context.route_guard else []),
+                *(fn for _, fn in self._routes),
+            ]:
+                aborted = []
+
+                class _Route:
+                    request = SimpleNamespace(
+                        url=url,
+                        redirected_from=None,
+                        is_navigation_request=lambda: True,
+                        frame=self.main_frame,
+                    )
+
+                    @staticmethod
+                    def continue_():
+                        pass
+
+                    @staticmethod
+                    def fallback():
+                        pass
+
+                    @staticmethod
+                    def abort(reason=None):
+                        aborted.append(reason)
+
+                guard_fn(_Route())
+                if aborted:
+                    raise RuntimeError(f"Blocked by guard: {aborted[0]}")
+
+            if url == landing_url:
+                self.url = landing_url
+                self.main_frame.url = landing_url
+                self._title = title_p1
+                self._visible = "Supplementary Information"
+                self._html = malformed_html
+                return SimpleNamespace(
+                    status=200,
+                    headers={"content-type": "text/html; charset=utf-8"},
+                    url=landing_url,
+                )
+
+            if url == "https://rsci.silverchair-cdn.com/":
+                self.url = url
+                self.main_frame.url = url
+                return SimpleNamespace(
+                    status=200,
+                    headers={"content-type": "text/html"},
+                    url=url,
+                )
+
+            if url in payload_by_url:
+                body, final_url = payload_by_url[url]
+                cap = capture_instances[-1]
+                assert cap.active and cap.staging_dir is not None
+                guid = f"dl-{len(capture_instances)}"
+                dest = cap.staging_dir / guid
+                dest.write_bytes(body)
+                cap.session.emit(
+                    "Browser.downloadWillBegin",
+                    {"guid": guid, "url": final_url, "frameId": "frame-si"},
+                )
+                cap.session.emit(
+                    "Browser.downloadProgress",
+                    {"guid": guid, "state": "completed", "filePath": str(dest)},
+                )
+                raise RuntimeError("Download is starting")
+
+            return SimpleNamespace(status=404, headers={"content-type": "text/html"}, url=url)
+
+    class _SiContext:
+        def __init__(self):
+            self.pages = [_SiPage(self, target_id="initial-tab")]
+            self.browser = _SiBrowser(self)
+            self.route_guard = None
+            self.handlers = {}
+
+        def set_default_timeout(self, ms):
+            pass
+
+        def route(self, pattern, fn):
+            self.route_guard = fn
+
+        def on(self, event, fn):
+            self.handlers.setdefault(event, []).append(fn)
+
+        def new_cdp_session(self, page):
+            return page._cdp
+
+        def new_page(self):
+            p = _SiPage(self, target_id=f"fg-{len(self.pages) + 1}")
+            self.pages.append(p)
+            return p
+
+        def close(self):
+            pass
+
+    class _SiBrowser:
+        def __init__(self, context):
+            self.context = context
+            self.contexts = [context]
+            self.version = "155.0.0.0"
+
+        def new_browser_cdp_session(self):
+            sess = _SiCdpSession(self.context)
+            cdp_sessions.append(sess)
+            return sess
+
+    class _SiManager:
+        def __init__(self, context):
+            self._pw = SimpleNamespace(
+                chromium=SimpleNamespace(
+                    launch_persistent_context=lambda **kw: context,
+                    connect_over_cdp=lambda ep, **kw: context.browser,
+                )
+            )
+
+        def __enter__(self):
+            return self._pw
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(
+        browser_mod,
+        "_load_playwright",
+        lambda: lambda: _SiManager(_SiContext()),
+    )
+    monkeypatch.setattr(
+        browser_mod,
+        "normal_browser_endpoint",
+        lambda *a, **kw: "http://127.0.0.1:9222",
+    )
+    monkeypatch.setattr(cdp_relay, "existing_browser_relay", lambda ep: None)
+
+    with workbench_app_context(tmp_path) as app_ctx:
+        ctx = app_ctx.lease
+        p1 = make_verified_paper(
+            ctx.library,
+            doi=doi_p1,
+            title=title_p1,
+            folder="催化",
+        )
+        p1_pdf = Path(p1["pdf_path"])
+        p1_sidecar = Path(p1["sidecar_path"])
+        # Record official source_page_url in sidecar before capturing baseline SHA-256.
+        sc_data = json.loads(p1_sidecar.read_text(encoding="utf-8"))
+        sc_data["access"] = {"source_page_url": landing_url}
+        p1_sidecar.write_text(
+            json.dumps(sc_data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+        p1 = next(
+            it
+            for it in ctx.library.scan()["items"]
+            if Path(it["pdf_path"]).resolve() == p1_pdf.resolve()
+        )
+        before_p1_pdf_sha = sha256_file(p1_pdf)
+        before_p1_sidecar_sha = sha256_file(p1_sidecar)
+
+        # Register P2: verified main PDF missing DOI.
+        no_doi_src = tmp_path / "no-doi.pdf"
+        _write_blank_pdf(no_doi_src)
+        p2 = ctx.library.import_pdf(no_doi_src, title="No DOI Paper", folder="催化")
+
+        job = ctx.jobs.submit(
+            "si_acquisition",
+            "Chain B 独立 SI 获取",
+            [p1["id"], p2["id"]],
+            lambda job_ctx: reacquire_supplements_for_papers(
+                ctx,
+                [p1["id"], p2["id"]],
+                include_peer_review=False,
+                browser_profile="si-chain-b",
+                context=job_ctx,
+            ),
+            parameters={"paper_ids": [p1["id"], p2["id"]]},
+        )
+
+        # Verify mid-run 4-stage progress while job is RUNNING.
+        assert mid_run_started.wait(timeout=5.0)
+        mid_snapshot = ctx.jobs.get(job["id"])
+        assert mid_snapshot["status"] == "RUNNING"
+        mid_stages = {s["name"]: s for s in compute_task_stages(mid_snapshot)}
+        assert mid_stages["正文"]["pct"] == 0 and mid_stages["正文"]["state"] == "未请求"
+        assert mid_stages["SI"]["pct"] >= 35 and mid_stages["SI"]["tone"] == "primary"
+        assert mid_stages["翻译命名"]["pct"] == 0
+        assert mid_stages["解析"]["pct"] == 0
+        mid_run_continue.set()
+
+        done = wait_job(ctx.jobs, job["id"], timeout=10.0)
+        assert done["status"] == "PARTIAL"
+        post_stages = {s["name"]: s for s in compute_task_stages(done)}
+        assert post_stages["正文"]["pct"] == 0 and post_stages["正文"]["state"] == "未请求"
+        assert post_stages["SI"]["tone"] == "warn"
+        assert post_stages["翻译命名"]["pct"] == 0 and post_stages["翻译命名"]["state"] == "保留原名"
+        assert post_stages["解析"]["pct"] == 0 and post_stages["解析"]["state"] == "独立池"
+
+        result = done["result"]
+        assert result["main_status_unchanged"] is True
+        r1, r2 = result["items"]
+        assert r1["paper_id"] == p1["id"]
+        assert r2["paper_id"] == p2["id"]
+        assert r2["status"] == "SKIPPED" and r2["reason"] == "missing_doi"
+
+        # Verify P1 valid SI delivery: MP4 (via CORS -> CDP fallback), RAR5 (header_verified_only + dedup),
+        # encrypted PDF (parseable=False, encrypted_or_empty_pdf), and negative stubs cleanly rejected.
+        si_dir = p1_pdf.parent / "SI"
+        saved_items = [it for it in r1["items"] if it["status"] == "SAVED"]
+        failed_items = [it for it in r1["items"] if it["status"] == "FAILED"]
+
+        saved_suffixes = {Path(it["path"]).suffix.lower() for it in saved_items}
+        assert {".mp4", ".rar", ".pdf"} <= saved_suffixes
+        assert any(
+            it.get("integrity_depth") == "header_verified_only" and Path(it["path"]).suffix.lower() == ".rar"
+            for it in saved_items
+        )
+        assert len(list(si_dir.glob("*.rar"))) == 1
+        assert any(
+            it.get("parseable") is False
+            and it.get("unparseable_reason") == "encrypted_or_empty_pdf"
+            for it in saved_items
+        )
+        assert {it.get("error") for it in failed_items} >= {
+            "invalid_media_attachment",
+            "invalid_compressed_attachment",
+        }
+        assert any(
+            d.get("status") == "BROWSER_MEDIA_STREAM_CORS_BLOCKED"
+            and d.get("reason") == "CORS_STREAM_BLOCKED"
+            for d in r1.get("diagnostics", [])
+        )
+        assert any(
+            d.get("status") == "DUPLICATE_ATTACHMENT_CONTENT"
+            for d in r1.get("diagnostics", [])
+        )
+        assert any(
+            d.get("status") == "PEER_REVIEW_EXCLUDED"
+            for d in r1.get("diagnostics", [])
+        )
+
+        # Verify CdpDownloadCapture detached WITHOUT Browser.setDownloadBehavior(behavior="default").
+        download_cdp = [
+            s
+            for s in cdp_sessions
+            if any(m == "Browser.setDownloadBehavior" for m, _ in s.commands)
+        ]
+        assert download_cdp
+        for sess in download_cdp:
+            assert sess.detached is True
+            assert not any(
+                m == "Browser.setDownloadBehavior" and p.get("behavior") == "default"
+                for m, p in sess.commands
+            )
+
+        # Verify atomic SI inventory persisted with MATCHED manifest status.
+        inv_path = Path(r1["inventory_path"])
+        assert inv_path == si_dir / "json" / f"{p1_pdf.stem}.si-inventory.json"
+        inv_payload = json.loads(inv_path.read_text(encoding="utf-8"))
+        assert inv_payload["schema"] == "aletheia-nexus/supplement-inventory/v1"
+        assert any(
+            e["delivery"].get("status") == "REUSED"
+            and e["source_url"].endswith("/archive-alias.rar")
+            for e in inv_payload["entries"]
+        )
+        assert len(inv_payload["manifests"]) == 1
+        assert inv_payload["manifests"][0]["status"] == "MATCHED"
+        assert inv_payload["manifests"][0]["delivered_count"] == 1
+        assert inv_payload["manifests"][0]["excluded_count"] == 1
+
+        # Verify MATCHED_ALL_EXCLUDED when all manifest candidates are excluded.
+        all_excl_inv = {
+            "doi": doi_p1,
+            "sources": [],
+            "manifests": [
+                {
+                    "id": "figshare:999:v1",
+                    "scope": "OFFICIAL_RECORD_VERSION",
+                    "expected_count": 1,
+                    "listing_complete": True,
+                    "candidate_ids": ["sic_only_review"],
+                }
+            ],
+            "entries": [
+                {
+                    "id": "sic_only_review",
+                    "role": "PEER_REVIEW",
+                    "source_url": "https://ndownloader.figshare.com/files/999",
+                    "source_url_sha256": "0" * 64,
+                    "label": "Peer Review File",
+                    "sources": ["publisher_manifest"],
+                }
+            ],
+            "discovery": {"issues": []},
+        }
+        reconciled_all_excl = supplement_inventory.reconcile_delivery(
+            all_excl_inv, (), excluded_roles=("PEER_REVIEW",)
+        )
+        assert reconciled_all_excl["manifests"][0]["status"] == "MATCHED_ALL_EXCLUDED"
+
+        # Verify P1 main PDF & .acquisition.json SHA-256 unchanged and no temp/staging files remain.
+        assert sha256_file(p1_pdf) == before_p1_pdf_sha
+        assert sha256_file(p1_sidecar) == before_p1_sidecar_sha
+        validate_parser_input(p1_pdf)
+        assert not list(si_dir.rglob("*.part"))
+        assert not list(si_dir.rglob("*.crdownload"))
+        if (si_dir / "_browser-downloads").exists():
+            assert not [
+                p for p in (si_dir / "_browser-downloads").rglob("*") if p.is_file()
+            ]
+
+        # Verify acquisition_recovery classifies a checked SI_NOT_FOUND paper as COMPLETE (can_retry=False).
+        acq_service = ctx.acquisition
+        p1_checked = validate_parser_input(p1_pdf)
+        req_dict = {"doi": doi_p1, "title": title_p1, "folder": "催化"}
+        req_batch_key = normalize_request(req_dict).batch_key
+        cp_path = acq_service.state_dir / "checked-si-not-found.checkpoint.json"
+        cp_path.parent.mkdir(parents=True, exist_ok=True)
+        cp_path.write_text(
+            json.dumps(
+                {
+                    "schema": "aletheia-nexus/access-batch-checkpoint/v1",
+                    "records": {
+                        req_batch_key: {
+                            "doi": doi_p1,
+                            "status": "VERIFIED",
+                            "verified_path": str(p1_pdf),
+                            "sha256": p1_checked.pdf_sha256,
+                            "sidecar_sha256": p1_checked.sidecar_sha256,
+                        }
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        checked_zero_job = {
+            "id": "job-si-not-found",
+            "kind": "acquisition",
+            "status": "COMPLETED",
+            "parameters": {
+                "library": str(ctx.library.root),
+                "requests": [req_dict],
+                "options": {"include_si": True},
+            },
+            "records": [],
+            "result": {
+                "checkpoint": str(cp_path),
+                "items": [
+                    {
+                        "request": req_dict,
+                        "status": "VERIFIED",
+                        "main_status": "VERIFIED",
+                        "si_status": "SI_NOT_FOUND",
+                        "supplements": {
+                            "truncated": False,
+                            "inventory": {"discovery": {"status": "CHECKED"}},
+                        },
+                    }
+                ],
+            },
+        }
+        preview = recovery_preview(checked_zero_job, acq_service)
+        assert preview["rows"][0]["category"] == "COMPLETE"
+        assert preview["rows"][0]["can_retry"] is False

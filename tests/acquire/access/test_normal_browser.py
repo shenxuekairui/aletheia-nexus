@@ -565,6 +565,31 @@ def test_explicit_cdp_bypasses_normal_launch_and_profile_lease(monkeypatch, tmp_
     with browser.BrowserSession(config) as session:
         session._ensure_started()
         assert session._normal_lease is None
-        assert not manager.context.routes
+        assert len(manager.context.routes) == 1
+        pattern, guard = manager.context.routes[0]
+        assert pattern == "**/*"
+
+        for bad_url in ("file:///etc/passwd", "http://169.254.169.254/latest/meta-data"):
+            aborted = []
+            continued = []
+            guard(
+                SimpleNamespace(
+                    request=SimpleNamespace(url=bad_url),
+                    abort=lambda reason: aborted.append(reason),
+                    continue_=lambda: continued.append(True),
+                )
+            )
+            assert aborted == ["blockedbyclient"] and not continued
+
+        aborted = []
+        continued = []
+        guard(
+            SimpleNamespace(
+                request=SimpleNamespace(url="https://publisher.example/article"),
+                abort=lambda reason: aborted.append(reason),
+                continue_=lambda: continued.append(True),
+            )
+        )
+        assert continued == [True] and not aborted
     assert manager.calls == [config.cdp_endpoint]
     assert manager.closed and not manager.context.closed
