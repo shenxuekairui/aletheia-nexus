@@ -18,6 +18,8 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urljoin, urlsplit
 
 import httpx
+from pypdf import PdfReader
+from pypdf.errors import LimitReachedError, PdfReadError
 
 from aletheia_nexus.acquire.fulltext.exceptions import AcquisitionTooLargeError
 from aletheia_nexus.acquire.fulltext.resolution.identity import (
@@ -27,13 +29,13 @@ from aletheia_nexus.acquire.fulltext.resolution.identity import (
 from aletheia_nexus.acquire.fulltext.resolution.parser import HtmlLink, parse_html
 from aletheia_nexus.acquire.fulltext.resolution.transport import retrieve_page
 from aletheia_nexus.acquire.fulltext.transport import retrieve_to_temp
-from aletheia_nexus.acquire.fulltext.validation import inspect_pdf
 from aletheia_nexus.content.gate import sha256_file, validate_parser_input
 from aletheia_nexus.content.local import register_local_pdf
 from aletheia_nexus.core.artifact_paths import acquisition_sidecar_path
 from aletheia_nexus.core.identifiers.doi import normalize_doi
 from aletheia_nexus.core.urls import redact_url_for_record
 
+from .settings import atomic_json
 from .supplement_interaction import SIInteraction, SIWaitStopped
 from .supplement_inventory import (
     candidate_id,
@@ -510,10 +512,48 @@ def _validate_attachment(path: Path, suffix: str) -> dict:
     if prefix.startswith((b"<!doctype html", b"<html", b"<script")):
         raise ValueError("attachment_is_html_or_login_page")
     if suffix == ".pdf":
-        report = inspect_pdf(path, text_pages=0).report
-        if not report.valid_pdf:
+        if b"%pdf-" not in prefix:
             raise ValueError("invalid_supplement_pdf")
-        return {"type": "pdf", "page_count": report.page_count, "parseable": True}
+        try:
+            reader = PdfReader(str(path), strict=False)
+            encrypted = bool(reader.is_encrypted)
+            if encrypted:
+                try:
+                    unlocked = bool(reader.decrypt(""))
+                except Exception:
+                    unlocked = False
+                if not unlocked:
+                    return {
+                        "type": "pdf",
+                        "page_count": 0,
+                        "encrypted": True,
+                        "parseable": False,
+                        "unparseable_reason": "encrypted_or_empty_pdf",
+                    }
+            page_count = len(reader.pages)
+        except (
+            LimitReachedError,
+            PdfReadError,
+            KeyError,
+            TypeError,
+            ValueError,
+            NotImplementedError,
+        ):
+            return {
+                "type": "pdf",
+                "page_count": 0,
+                "parseable": False,
+                "unparseable_reason": "encrypted_or_empty_pdf",
+            }
+        if page_count < 1:
+            return {
+                "type": "pdf",
+                "page_count": 0,
+                "encrypted": encrypted,
+                "parseable": False,
+                "unparseable_reason": "encrypted_or_empty_pdf",
+            }
+        return {"type": "pdf", "page_count": page_count, "parseable": True}
     if suffix in {".zip", ".xlsx", ".docx", ".pptx", ".odt", ".ods", ".odp"}:
         if suffix == ".zip":
             from .supplement_formats import reject_reference_only_archive
@@ -596,10 +636,20 @@ def _validate_attachment(path: Path, suffix: str) -> dict:
         (b"\x00\x00\x01\xba", b"\x00\x00\x01\xb3")
     ):
         raise ValueError("invalid_media_attachment")
-    elif suffix == ".rar" and not prefix.startswith(
-        (b"rar!\x1a\x07\x00", b"rar!\x1a\x07\x01\x00")
-    ):
-        raise ValueError("invalid_compressed_attachment")
+    elif suffix in {".mp4", ".mov"}:
+        from .supplement_formats import validate_isobmff_container
+
+        validate_isobmff_container(path)
+    elif suffix == ".rar":
+        from .supplement_formats import validate_rar_archive
+
+        rar_info = validate_rar_archive(path)
+        return {
+            "type": "rar",
+            "parseable": False,
+            "opened": False,
+            "integrity_depth": rar_info["integrity_depth"],
+        }
     return {"type": suffix[1:], "parseable": False, "opened": False}
 
 
@@ -680,16 +730,100 @@ def _known_attachment(main, directory: Path, attachment: dict, library=None):
                     from .supplement_formats import reject_reference_only_archive
 
                     reject_reference_only_archive(candidate)
-                return {
+                validation_meta = receipt.get("validation") or {}
+                known_item = {
                     "status": "REUSED",
                     "path": str(candidate),
                     "role": receipt["role"],
                     "sha256": receipt["sha256"],
                     "source_record": str(receipt_path),
+                    "parseable": bool(validation_meta.get("parseable")),
                 }
+                if "unparseable_reason" in validation_meta:
+                    known_item["unparseable_reason"] = validation_meta[
+                        "unparseable_reason"
+                    ]
+                if "integrity_depth" in validation_meta:
+                    known_item["integrity_depth"] = validation_meta["integrity_depth"]
+                return known_item
         except (OSError, ValueError, KeyError):
             continue
     return None
+
+
+def _seed_known_content(main, directory: Path, library=None) -> dict:
+    """Index already-verified attachments for this main article by (role, sha256)."""
+    if not directory.is_dir():
+        return {}
+    receipts = [
+        (receipt_path, directory / receipt_path.name.removesuffix(".attachment.json"))
+        for receipt_path in (directory / "json").glob("*.attachment.json")
+    ]
+    if library is not None and hasattr(library, "scan"):
+        for paper in library.scan()["items"]:
+            if paper.get("pdf_sha256") != main.pdf_sha256:
+                continue
+            for item in paper.get("attachments", []):
+                source = item.get("source")
+                if isinstance(source, str):
+                    try:
+                        receipts.append(
+                            (
+                                library.path(source, existing=True),
+                                library.path(item["path"], existing=True),
+                            )
+                        )
+                    except (OSError, ValueError):
+                        continue
+    by_content = {}
+    for receipt_path, candidate in receipts:
+        try:
+            if any(
+                path.is_symlink()
+                or (hasattr(path, "is_junction") and path.is_junction())
+                for path in (receipt_path, candidate)
+            ):
+                continue
+            receipt = json.loads(receipt_path.read_text("utf-8"))
+            if not isinstance(receipt, dict) or not isinstance(
+                receipt.get("parent"), dict
+            ):
+                continue
+            if (
+                receipt.get("schema") == _SCHEMA
+                and receipt.get("parent", {}).get("pdf_sha256") == main.pdf_sha256
+                and receipt.get("parent", {}).get("article_id") == main.article_id
+                and receipt.get("parent", {}).get("sidecar_sha256")
+                == main.sidecar_sha256
+                and isinstance(receipt.get("role"), str)
+                and isinstance(receipt.get("sha256"), str)
+                and candidate.is_file()
+                and sha256_file(candidate) == receipt["sha256"]
+            ):
+                if candidate.suffix.lower() == ".zip":
+                    from .supplement_formats import reject_reference_only_archive
+
+                    reject_reference_only_archive(candidate)
+                key = (receipt["role"], receipt["sha256"])
+                if key in by_content:
+                    continue
+                validation_meta = receipt.get("validation") or {}
+                entry = {
+                    "status": "REUSED",
+                    "path": str(candidate),
+                    "role": receipt["role"],
+                    "sha256": receipt["sha256"],
+                    "source_record": str(receipt_path),
+                    "parseable": bool(validation_meta.get("parseable")),
+                }
+                if "unparseable_reason" in validation_meta:
+                    entry["unparseable_reason"] = validation_meta["unparseable_reason"]
+                if "integrity_depth" in validation_meta:
+                    entry["integrity_depth"] = validation_meta["integrity_depth"]
+                by_content[key] = entry
+        except (OSError, ValueError, KeyError):
+            continue
+    return by_content
 
 
 def _attachment_url_allowed(source_page, url, attachment=None):
@@ -1417,6 +1551,7 @@ def acquire_supplements(
     max_files=20,
     max_bytes=100 * 1024 * 1024,
     timeout=30.0,
+    include_peer_review: bool = False,
     page_fetch=None,
     file_fetch=None,
     browser_session=None,
@@ -1430,6 +1565,8 @@ def acquire_supplements(
     immutable official-link receipt. Main acquisition evidence stays unchanged.
     Other roles are retained distinctly and never enter the parser as SI.
     """
+    if type(include_peer_review) is not bool:
+        raise ValueError("include_peer_review must be boolean")
     main = validate_parser_input(main_pdf)
     browser = None
     interaction = (
@@ -1455,6 +1592,7 @@ def acquire_supplements(
             max_files=max_files,
             max_bytes=max_bytes,
             timeout=timeout,
+            include_peer_review=include_peer_review,
             page_fetch=page_fetch,
             file_fetch=file_fetch,
             browser=browser,
@@ -1490,10 +1628,13 @@ def _acquire_supplements(
     max_files,
     max_bytes,
     timeout,
+    include_peer_review: bool = False,
     page_fetch,
     file_fetch,
     browser,
 ):
+    if type(include_peer_review) is not bool:
+        raise ValueError("include_peer_review must be boolean")
     if main.document_role != "ARTICLE":
         raise ValueError("attachments require a main article")
     if not main.doi:
@@ -1532,18 +1673,37 @@ def _acquire_supplements(
     discoveries, errors, diagnostics = (
         discovery[k] for k in ("items", "errors", "diagnostics")
     )
+    candidates = [
+        item
+        for item in discoveries
+        if include_peer_review or item["role"] != "PEER_REVIEW"
+    ]
+    if len(candidates) != len(discoveries):
+        diagnostics.append(
+            {
+                "status": "PEER_REVIEW_EXCLUDED",
+                "count": len(discoveries) - len(candidates),
+            }
+        )
     discovery_truncated = discovery["truncated"]
     repository_provenance = discovery["repository_provenance"]
     items = []
     deliveries = []
-    for attachment in discoveries[:max_files]:
+    by_content = _seed_known_content(main, directory, library)
+    for attachment in candidates[:max_files]:
         if attachment.get("expected_size", 0) > max_bytes:
             items.append(_oversized_attachment(attachment, max_bytes=max_bytes))
             record_delivery(deliveries, attachment, items[-1])
             continue
         known = _known_attachment(main, directory, attachment, library)
         if known:
-            items.append(known)
+            by_content.setdefault((known["role"], known["sha256"]), known)
+            if not any(
+                item.get("path") == known["path"]
+                and item.get("role") == known["role"]
+                for item in items
+            ):
+                items.append(known)
             record_delivery(deliveries, attachment, known)
             if library:
                 library.register_attachment(
@@ -1624,6 +1784,33 @@ def _acquire_supplements(
             if resource.sha256 == main.pdf_sha256:
                 raise ValueError("attachment_duplicates_main_article")
             role = attachment["role"]
+            duplicate = by_content.get((role, resource.sha256))
+            if duplicate:
+                diagnostics.append(
+                    {
+                        "status": "DUPLICATE_ATTACHMENT_CONTENT",
+                        "source_record": duplicate["source_record"],
+                        "path": duplicate["path"],
+                        "sha256": duplicate["sha256"],
+                        "source_url": redact_url_for_record(attachment["url"]),
+                    }
+                )
+                reused_entry = {**duplicate, "status": "REUSED"}
+                if not any(
+                    item.get("path") == duplicate["path"]
+                    and item.get("role") == duplicate["role"]
+                    for item in items
+                ):
+                    items.append(reused_entry)
+                if library:
+                    library.register_attachment(
+                        main.pdf_path,
+                        duplicate["path"],
+                        role=duplicate["role"],
+                        source_record=duplicate["source_record"],
+                    )
+                record_delivery(deliveries, attachment, reused_entry)
+                continue
             suffix_label = {
                 "SUPPLEMENT": "SI",
                 "SOURCE_DATA": "SourceData",
@@ -1698,7 +1885,11 @@ def _acquire_supplements(
                 },
                 "validation": validation,
             }
-            if attachment["extension"] == ".pdf" and role == "SUPPLEMENT":
+            if (
+                attachment["extension"] == ".pdf"
+                and role == "SUPPLEMENT"
+                and validation.get("parseable", True)
+            ):
                 register_local_pdf(
                     target,
                     output_dir=directory,
@@ -1713,20 +1904,26 @@ def _acquire_supplements(
                 library.register_attachment(
                     main.pdf_path, target, role=role, source_record=record
                 )
-            items.append(
-                {
-                    "status": "SAVED",
-                    "path": str(target),
-                    "role": role,
-                    "sha256": resource.sha256,
-                    "source_record": str(record),
-                    "transport": transport,
-                    "parseable": validation["parseable"],
-                    "identity_status": "DECLARED"
-                    if role == "SUPPLEMENT" and attachment["extension"] == ".pdf"
-                    else "OFFICIAL_LINK",
-                }
-            )
+            saved_item = {
+                "status": "SAVED",
+                "path": str(target),
+                "role": role,
+                "sha256": resource.sha256,
+                "source_record": str(record),
+                "transport": transport,
+                "parseable": validation["parseable"],
+                "identity_status": "DECLARED"
+                if role == "SUPPLEMENT"
+                and attachment["extension"] == ".pdf"
+                and validation.get("parseable", True)
+                else "OFFICIAL_LINK",
+            }
+            if "unparseable_reason" in validation:
+                saved_item["unparseable_reason"] = validation["unparseable_reason"]
+            if "integrity_depth" in validation:
+                saved_item["integrity_depth"] = validation["integrity_depth"]
+            items.append(saved_item)
+            by_content[(role, resource.sha256)] = saved_item
             record_delivery(deliveries, attachment, items[-1])
         except SIWaitStopped as exc:
             if exc.error is not None:
@@ -1771,21 +1968,31 @@ def _acquire_supplements(
         finally:
             if temporary:
                 temporary.unlink(missing_ok=True)
+    truncated = discovery_truncated or len(candidates) > max_files
+    reconciled_inventory = reconcile_delivery(
+        discovery["inventory"],
+        deliveries,
+        excluded_roles=() if include_peer_review else ("PEER_REVIEW",),
+        max_files=max_files,
+        stop_reason="INTERACTION_SKIPPED"
+        if any(i["status"] == "SKIPPED" for i in items)
+        else None,
+    )
+    inv_path = None
+    if discoveries or items:
+        inv_path = records / f"{main.pdf_path.stem}.si-inventory.json"
+        if not inv_path.resolve().is_relative_to(records.resolve()):
+            raise ValueError("unsafe_SI_inventory_path")
+        atomic_json(inv_path, reconciled_inventory)
     return {
         "status": supplement_outcome(
-            items, errors, truncated=discovery_truncated or len(discoveries) > max_files
+            items, errors, truncated=truncated
         ),
         "items": items,
-        "discovered": len(discoveries),
-        "inventory": reconcile_delivery(
-            discovery["inventory"],
-            deliveries,
-            max_files=max_files,
-            stop_reason="INTERACTION_SKIPPED"
-            if any(i["status"] == "SKIPPED" for i in items)
-            else None,
-        ),
-        "truncated": discovery_truncated or len(discoveries) > max_files,
+        "discovered": len(candidates),
+        "inventory": reconciled_inventory,
+        "inventory_path": str(inv_path) if inv_path is not None else None,
+        "truncated": truncated,
         "errors": errors,
         "diagnostics": diagnostics
         + (browser.diagnostics if browser is not None else []),

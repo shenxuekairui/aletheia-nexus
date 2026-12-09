@@ -129,3 +129,159 @@ def test_postprocessor_translate_missing_english_handles_cjk_and_no_consent(tmp_
         [paper["id"]], {"enabled": True, "consent": False}, SimpleNamespace()
     )
     assert res["status"] == "COMPLETED" and res["pending"] == 0
+
+
+def test_reacquire_supplements_for_papers_runs_real_task_manager_and_preserves_main(
+    tmp_path, monkeypatch
+):
+    import hashlib
+    import io
+    import json
+    import struct
+    import zlib
+
+    from an_testkit.library import make_verified_paper
+    from an_testkit.pdf import pdf_bytes
+    from an_testkit.workbench import wait_job, workbench_app_context
+
+    from aletheia_nexus.content.gate import sha256_file, validate_parser_input
+    from aletheia_nexus.workbench import supplements as sup_mod
+    from aletheia_nexus.workbench.acquisition_workflow import (
+        reacquire_supplements_for_papers,
+    )
+    from aletheia_nexus.workbench.web.components.stage_progress import (
+        compute_task_stages,
+    )
+
+    def _rar5_vint(value: int) -> bytes:
+        out = bytearray()
+        while True:
+            c = value & 0x7F
+            value >>= 7
+            if value:
+                out.append(c | 0x80)
+            else:
+                out.append(c)
+                return bytes(out)
+
+    def _rar5_block(head_type: int, flags: int = 0, payload: bytes = b"") -> bytes:
+        body = _rar5_vint(head_type) + _rar5_vint(flags) + payload
+        crc_region = _rar5_vint(len(body)) + body
+        return struct.pack("<I", zlib.crc32(crc_region) & 0xFFFFFFFF) + crc_region
+
+    rar5 = b"Rar!\x1a\x07\x01\x00" + _rar5_block(1, 0, b"\x00") + _rar5_block(5, 0)
+    enc_buf = io.BytesIO()
+    enc_w = PdfWriter()
+    enc_w.add_blank_page(width=100, height=100)
+    enc_w.encrypt("pw")
+    enc_w.write(enc_buf)
+    valid_si_pdf = pdf_bytes(title="Valid SI")
+
+    with workbench_app_context(tmp_path) as app_ctx:
+        ctx = app_ctx.lease
+        p1 = make_verified_paper(
+            ctx.library,
+            doi="10.1000/reacq-one",
+            title="Catalyst Paper One",
+            folder="催化",
+        )
+        # Second verified paper missing DOI (local imported PDF without DOI)
+        no_doi_src = tmp_path / "no-doi.pdf"
+        _write_blank_pdf(no_doi_src)
+        p2 = ctx.library.import_pdf(no_doi_src, title="No DOI Paper", folder="催化")
+
+        p1_pdf = Path(p1["pdf_path"])
+        p1_sidecar = Path(p1["sidecar_path"])
+        before_p1 = (sha256_file(p1_pdf), p1_sidecar.read_bytes())
+
+        observed_profiles = []
+        orig_acquire = sup_mod.acquire_supplements
+
+        def fake_page_fetch(url, **kwargs):
+            return SimpleNamespace(
+                text=(
+                    '<meta name="citation_doi" content="10.1000/reacq-one">'
+                    '<a href="/si.pdf">Supplementary Information</a>'
+                    '<a href="/archive.rar">Supplementary File</a>'
+                    '<a href="/archive-dup.rar">Supplementary File Mirror</a>'
+                    '<a href="/enc.pdf">Supplementary Information Encrypted PDF</a>'
+                    '<a href="/review.pdf">Peer Review File</a>'
+                ),
+                final_url="https://www.nature.com/articles/reacq-one",
+                body_truncated=False,
+                redirects=(),
+            )
+
+        bodies = {
+            "/si.pdf": valid_si_pdf,
+            "/archive.rar": rar5,
+            "/archive-dup.rar": rar5,
+            "/enc.pdf": enc_buf.getvalue(),
+        }
+
+        def fake_file_fetch(url, output_dir, **kwargs):
+            key = "/" + url.rsplit("/", 1)[1]
+            part = Path(output_dir) / "dl.part"
+            part.write_bytes(bodies[key])
+            return SimpleNamespace(
+                local_path=part,
+                sha256=hashlib.sha256(bodies[key]).hexdigest(),
+                final_url=url,
+            )
+
+        def wrapped_acquire(main_pdf, **kw):
+            bs = kw.get("browser_session")
+            if bs is not None:
+                observed_profiles.append(bs.config.profile_name)
+            kw.pop("browser_session", None)
+            return orig_acquire(
+                main_pdf,
+                **kw,
+                page_urls=["https://www.nature.com/articles/reacq-one"],
+                page_fetch=fake_page_fetch,
+                file_fetch=fake_file_fetch,
+            )
+
+        monkeypatch.setattr(sup_mod, "acquire_supplements", wrapped_acquire)
+
+        job = ctx.jobs.submit(
+            "si_acquisition",
+            "为已入库论文补抓 SI",
+            [p1["id"], p2["id"]],
+            lambda job_ctx: reacquire_supplements_for_papers(
+                ctx,
+                [p1["id"], p2["id"], p1["id"]],
+                browser_profile="si-profile",
+                context=job_ctx,
+            ),
+            parameters={"paper_ids": [p1["id"], p2["id"]]},
+        )
+        done = wait_job(ctx.jobs, job["id"], timeout=10.0)
+        assert done["status"] == "PARTIAL"
+        result = done["result"]
+        assert result["status"] == "PARTIAL"
+        assert result["total"] == 2
+        assert result["main_status_unchanged"] is True
+        assert observed_profiles == ["si-profile"]
+
+        r1, r2 = result["items"]
+        assert r1["paper_id"] == p1["id"] and r1["status"] == "COMPLETED"
+        assert r2["paper_id"] == p2["id"] and r2["status"] == "SKIPPED" and r2["reason"] == "missing_doi"
+
+        si_dir = p1_pdf.parent / "SI"
+        assert si_dir.is_dir()
+        assert {Path(item["path"]).parent for item in r1["items"]} == {si_dir}
+        assert any(item.get("integrity_depth") == "header_verified_only" for item in r1["items"])
+        assert any(item.get("unparseable_reason") == "encrypted_or_empty_pdf" for item in r1["items"])
+        inv_path = Path(r1["inventory_path"])
+        assert inv_path == si_dir / "json" / f"{p1_pdf.stem}.si-inventory.json"
+        inv_payload = json.loads(inv_path.read_text("utf-8"))
+        assert inv_payload["schema"] == "aletheia-nexus/supplement-inventory/v1"
+
+        # Main PDF & sidecar hashes remain untouched; library attachments updated cleanly.
+        assert (sha256_file(p1_pdf), p1_sidecar.read_bytes()) == before_p1
+        validate_parser_input(p1_pdf)
+        stages = {s["name"]: s for s in compute_task_stages(done)}
+        assert stages["正文"]["pct"] == 0 and stages["正文"]["state"] == "未请求"
+        assert stages["SI"]["tone"] == "warn"
+        assert stages["翻译命名"]["pct"] == 0 and stages["解析"]["pct"] == 0

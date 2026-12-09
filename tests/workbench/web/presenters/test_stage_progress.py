@@ -167,3 +167,34 @@ def test_running_batch_postprocess_does_not_claim_100_percent_after_first_paper(
     assert single_stages["正文"]["pct"] == 100
     assert single_stages["SI"]["pct"] == 100
     assert single_stages["解析"]["pct"] == 55
+
+
+def test_si_acquisition_4_stage_progress_contract_across_lifecycle():
+    running = {
+        "kind": "si_acquisition",
+        "status": "RUNNING",
+        "stage": "独立 SI 获取",
+        "total": 4,
+        "current_index": 2,
+    }
+    run_stages = {s["name"]: s for s in compute_task_stages(running)}
+    assert run_stages["正文"] == {"name": "正文", "pct": 0, "state": "未请求", "tone": "neutral"}
+    assert run_stages["SI"] == {"name": "SI", "pct": 50, "state": "独立 SI 获取", "tone": "primary"}
+    assert run_stages["翻译命名"] == {"name": "翻译命名", "pct": 0, "state": "保留原名", "tone": "neutral"}
+    assert run_stages["解析"] == {"name": "解析", "pct": 0, "state": "独立池", "tone": "neutral"}
+
+    waiting = {**running, "status": "INTERACTION_REQUIRED", "current_index": 0}
+    wait_stages = {s["name"]: s for s in compute_task_stages(waiting)}
+    assert wait_stages["SI"]["pct"] >= 25 and wait_stages["SI"]["tone"] == "warn"
+    assert wait_stages["SI"]["state"] == "待完成验证"
+
+    for status, expected_state in (
+        ("PARTIAL", "部分完成"),
+        ("FAILED", "失败"),
+        ("CANCELLED", "已取消"),
+        ("INTERRUPTED", "已中断"),
+    ):
+        term_stages = {s["name"]: s for s in compute_task_stages({**running, "status": status})}
+        assert term_stages["SI"]["state"] == expected_state
+        assert term_stages["SI"]["tone"] == "warn"
+        assert term_stages["正文"]["pct"] == 0

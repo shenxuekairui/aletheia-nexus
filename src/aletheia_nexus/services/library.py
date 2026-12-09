@@ -1165,7 +1165,10 @@ class LibraryService:
             shutil.copyfile(source, prepared)
             if sha256_file(prepared) != digest:
                 raise ValueError("attachment source changed while copying")
-            if suffix == ".pdf" and (role == "SUPPLEMENT" or declared):
+            if suffix == ".pdf" and (
+                (role == "SUPPLEMENT" and validation.get("parseable", True))
+                or declared
+            ):
                 if declared:
                     sidecar = json_output_path(
                         prepared.with_suffix(".acquisition.json")
@@ -1204,7 +1207,9 @@ class LibraryService:
                 },
                 "validation": {
                     **validation,
-                    "parseable": suffix == ".pdf" and role == "SUPPLEMENT",
+                    "parseable": bool(validation.get("parseable"))
+                    and suffix == ".pdf"
+                    and role == "SUPPLEMENT",
                 },
                 "network_access": False,
             }
@@ -1242,7 +1247,9 @@ class LibraryService:
                     "binding_basis": "same_DOI_and_title_to_selected_main",
                     "validation": {
                         **validation,
-                        "parseable": suffix == ".pdf" and role == "SUPPLEMENT",
+                        "parseable": bool(validation.get("parseable"))
+                        and suffix == ".pdf"
+                        and role == "SUPPLEMENT",
                     },
                 }
             staged_receipt = staging / "receipt.json"

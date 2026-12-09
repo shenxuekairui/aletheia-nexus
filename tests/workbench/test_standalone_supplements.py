@@ -774,3 +774,42 @@ def test_legacy_reference_only_zip_is_neither_listed_nor_reused(setup, monkeypat
     assert result["items"][0]["status"] == "REFERENCE_ONLY"
     assert all(i["status"] not in {"SAVED", "REUSED"} for i in result["items"])
     assert original_path.exists()  # Preserve historical bytes and receipts.
+
+
+def test_standalone_inventory_persistence_bind_missing_hints_and_chemical_title_normalization(
+    setup,
+):
+    import hashlib
+
+    library, service, options, state, _ = setup
+    state["html"] = (
+        f'<meta name="citation_doi" content="{DOI}">'
+        '<a href="/si.pdf">Supplementary Information</a>'
+        '<a href="/table.csv">Supplementary Table</a>'
+        '<a href="/review.pdf">Peer review history</a>'
+    )
+    state["bodies"]["/table.csv"] = OSError("network error")
+    first = service.acquire(DOI, **options)
+    assert first["status"] == "PARTIAL"
+    doi_hash = hashlib.sha256(DOI.encode()).hexdigest()[:16]
+    inv_path = library.root / "SI" / "independent" / doi_hash / "json" / f"{doi_hash}.si-inventory.json"
+    assert first["inventory_path"] == str(inv_path)
+    assert inv_path.is_file()
+    inv_json = json.loads(inv_path.read_text("utf-8"))
+    assert inv_json["schema"] == "aletheia-nexus/supplement-inventory/v1"
+    # list() and _verified_doi_cache() must ignore json/*.si-inventory.json without warnings.
+    assert not service.list()["warnings"]
+    assert not service._verified_doi_cache(DOI)[1]
+
+    # Bind onto a main article whose title uses Unicode subscripts and collapsed spaces.
+    main = main_paper(library, doi=DOI, title="CO₂   reduction on Cu₂O⁰")
+    service.validate_parent(
+        {"doi": DOI, "title": "CO<sub>2</sub> reduction on Cu&lt;sub&gt;2&lt;/sub&gt;O0", "sha256": "f" * 64},
+        validate_parser_input(main),
+    )
+    main_exact = main_paper(library, doi=DOI, title=TITLE)
+    bound = service.bind(main_exact)
+    assert bound["status"] == "COMPLETED"
+    assert bound["si_inventory_path"] == str(inv_path)
+    assert len(bound["missing_candidate_ids"]) == 2
+    assert {m["status"] for m in bound["missing_items"]} == {"FAILED", "EXCLUDED"}

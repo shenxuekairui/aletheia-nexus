@@ -337,3 +337,49 @@ def test_malformed_history_checkpoint_is_actionable_and_never_used(service, payl
     Path(job["result"]["checkpoint"]).write_text(json.dumps(payload), encoding="utf-8")
     with pytest.raises(ValueError, match="检查点格式无效"):
         recovery_preview(job, service)
+
+
+def test_checked_zero_si_is_complete_by_default_and_manually_recheckable(service):
+    request = PaperRequest(doi="10.1000/checked-no-si", folder="分类")
+    _, record = verified(service, request)
+    checked_item = {
+        "request": asdict(request),
+        "status": "VERIFIED",
+        "si_status": "SI_NOT_FOUND",
+        "supplements": {
+            "status": "SI_NOT_FOUND",
+            "truncated": False,
+            "inventory": {"discovery": {"status": "CHECKED", "issues": []}},
+        },
+    }
+    job = original_job(service, [request], {request.batch_key: record}, [checked_item])
+    preview = recovery_preview(job, service)
+    row = preview["rows"][0]
+    assert row["category"] == "COMPLETE"
+    assert row["can_retry"] is False
+    assert row["selected"] is False
+    with pytest.raises(ValueError, match="完整完成"):
+        recovery_requests(preview, [request.batch_key])
+
+    manual = recovery_preview(job, service, force_recheck_si=True)
+    mrow = manual["rows"][0]
+    assert mrow["category"] == "COMPLETE"
+    assert mrow["can_retry"] is True
+    assert mrow["selected"] is False
+    assert recovery_requests(manual, [request.batch_key]) == [asdict(request)]
+
+    incomplete_item = {
+        "request": asdict(request),
+        "status": "VERIFIED",
+        "si_status": "SI_NOT_FOUND",
+        "supplements": {
+            "status": "SI_NOT_FOUND",
+            "truncated": False,
+            "inventory": {"discovery": {"status": "INCOMPLETE", "issues": [{"reason": "FAILED"}]}},
+        },
+    }
+    inc_job = original_job(service, [request], {request.batch_key: record}, [incomplete_item])
+    inc_row = recovery_preview(inc_job, service)["rows"][0]
+    assert inc_row["category"] == "SI_INCOMPLETE"
+    assert inc_row["can_retry"] is True
+    assert inc_row["selected"] is True

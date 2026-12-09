@@ -66,6 +66,9 @@ def record_delivery(deliveries, attachment, result):
                         "error_type",
                         "size_bytes",
                         "limit_bytes",
+                        "parseable",
+                        "unparseable_reason",
+                        "integrity_depth",
                     )
                     if k in result
                 }
@@ -202,13 +205,14 @@ def reconcile_delivery(
         )
         expected = manifest.get("expected_count")
         complete = bool(manifest.get("listing_complete"))
+        excluded = sum(
+            entries.get(key, {}).get("delivery", {}).get("status") == "EXCLUDED"
+            for key in ids
+        )
         manifest.update(
             discovered_count=len(ids),
             delivered_count=delivered,
-            excluded_count=sum(
-                entries.get(key, {}).get("delivery", {}).get("status") == "EXCLUDED"
-                for key in ids
-            ),
+            excluded_count=excluded,
             unresolved_declared_count=max(0, expected - len(ids))
             if expected is not None
             else None,
@@ -226,15 +230,21 @@ def reconcile_delivery(
             if any(entries.get(key, {}).get("conflicts") for key in ids)
             else "MISMATCH"
             if expected != len(ids)
+            else "MATCHED_ALL_EXCLUDED"
+            if expected > 0 and delivered == 0 and excluded == expected
             else "MATCHED"
-            if delivered == expected
+            if delivered + excluded == expected
             else "INCOMPLETE"
         )
 
     counts = Counter(entry["delivery"]["status"] for entry in entries.values())
     delivered = [e for e in entries.values() if e["delivery"]["status"] in DELIVERED]
     unique = {(e["role"], e["delivery"].get("sha256") or e["id"]) for e in delivered}
-    material = [e for e in selected if e["delivery"]["status"] != "REFERENCE_ONLY"]
+    material = [
+        e
+        for e in selected
+        if e["delivery"]["status"] not in {"REFERENCE_ONLY", "EXCLUDED"}
+    ]
     all_processed = bool(material) and all(
         e["delivery"]["status"] in DELIVERED for e in material
     )

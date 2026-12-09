@@ -6,6 +6,7 @@ import importlib
 
 _LAZY_SUBMODULES = {
     "acquisition_input",
+    "acquisition_workflow",
     "input_normalization",
     "library",
     "scientific_text",
@@ -29,4 +30,8 @@ _LAZY_SUBMODULES = {
 def __getattr__(name: str):
     if name in _LAZY_SUBMODULES:
         return importlib.import_module(f"{__name__}.{name}")
+    if name == "reacquire_supplements_for_papers":
+        return importlib.import_module(
+            f"{__name__}.acquisition_workflow"
+        ).reacquire_supplements_for_papers
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

@@ -91,7 +91,11 @@ def test_si_shared_folder_independent_provenance_dedup_and_partial_failure(tmp_p
         register_attachment=lambda *args, **kw: registrations.append((args, kw))
     )
     result = acquire_supplements(
-        main, library=library, page_fetch=page_fetch, file_fetch=file_fetch
+        main,
+        library=library,
+        include_peer_review=True,
+        page_fetch=page_fetch,
+        file_fetch=file_fetch,
     )
     assert result["status"] == "PARTIAL"
     assert source.sidecar_path.read_bytes() == original
@@ -112,7 +116,11 @@ def test_si_shared_folder_independent_provenance_dedup_and_partial_failure(tmp_p
     assert len(registrations) == len(saved)
     first_calls = len(calls)
     second = acquire_supplements(
-        main, library=library, page_fetch=page_fetch, file_fetch=file_fetch
+        main,
+        library=library,
+        include_peer_review=True,
+        page_fetch=page_fetch,
+        file_fetch=file_fetch,
     )
     assert sum(item["status"] == "REUSED" for item in second["items"]) == len(saved)
     assert len(calls) == first_calls + 2  # Only the two invalid PDF attachments retry.
@@ -167,3 +175,51 @@ def test_si_symlink_directory_rejected_before_network(tmp_path):
         acquire_supplements(
             main, page_fetch=lambda *a, **k: pytest.fail("network must not run")
         )
+
+
+def test_coupled_si_excludes_peer_review_by_default_dedups_by_role_sha256_and_writes_inventory(
+    tmp_path,
+):
+    main = tmp_path / "main.pdf"
+    main.write_bytes(pdf_bytes(tmp_path, "main.pdf"))
+    register_local_pdf(main, output_dir=tmp_path, title="Research main", doi=DOI)
+    si_body = pdf_bytes(tmp_path, "si.pdf", 120)
+    calls = []
+
+    html = f'''<html><head><meta name="citation_doi" content="{DOI}"></head><body>
+    <a href="/files/si-a.pdf">Supplementary Information A</a>
+    <a href="/files/si-b.pdf">Supplementary Information B</a>
+    <a href="/files/review.pdf">Peer Review File</a>
+    </body></html>'''
+
+    def file_fetch(url, output_dir, **kwargs):
+        calls.append(url)
+        temporary = Path(output_dir) / f".{len(calls)}.part"
+        temporary.write_bytes(si_body)
+        return SimpleNamespace(
+            local_path=temporary, sha256=hashlib.sha256(si_body).hexdigest(), final_url=url
+        )
+
+    result = acquire_supplements(
+        main,
+        page_urls=[URL],
+        page_fetch=lambda *a, **k: SimpleNamespace(
+            text=html, final_url=URL, body_truncated=False
+        ),
+        file_fetch=file_fetch,
+    )
+    assert result["status"] == "COMPLETED"
+    assert len(result["items"]) == 1
+    assert result["items"][0]["status"] == "SAVED"
+    assert all("review.pdf" not in u for u in calls)
+    assert any(d.get("status") == "PEER_REVIEW_EXCLUDED" for d in result["diagnostics"])
+    assert any(
+        d.get("status") == "DUPLICATE_ATTACHMENT_CONTENT" for d in result["diagnostics"]
+    )
+    inv_path = Path(result["inventory_path"])
+    assert inv_path == tmp_path / "SI" / "json" / "main.si-inventory.json"
+    assert inv_path.is_file()
+    inv_payload = json.loads(inv_path.read_text("utf-8"))
+    assert inv_payload["schema"] == "aletheia-nexus/supplement-inventory/v1"
+    statuses = [e["delivery"]["status"] for e in inv_payload["entries"]]
+    assert statuses == ["SAVED", "REUSED", "EXCLUDED"]

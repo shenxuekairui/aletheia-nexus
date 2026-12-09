@@ -10,6 +10,8 @@ from aletheia_nexus.services.supplement_formats import (
     reject_reference_only_archive,
     resolve_extension,
     response_filename_suffix,
+    validate_isobmff_container,
+    validate_rar_archive,
 )
 
 __all__ = [
@@ -17,6 +19,8 @@ __all__ = [
     "reject_reference_only_archive",
     "resolve_extension",
     "response_filename_suffix",
+    "validate_isobmff_container",
+    "validate_rar_archive",
 ]
 
 sys.modules[__name__] = _impl
