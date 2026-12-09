@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import math
 from copy import deepcopy
+from dataclasses import fields
 from pathlib import Path
 
 
@@ -640,3 +642,317 @@ class AcquisitionPostprocessor:
             checkpoint_path=checkpoint_path,
             refresh=refresh,
         )
+
+
+def reacquire_supplements_for_papers(
+    ctx,
+    paper_ids,
+    *,
+    include_peer_review: bool = False,
+    browser_profile: str | None = None,
+    max_files: int = 20,
+    max_bytes: int = 100 * 1024 * 1024,
+    interaction_timeout: float = 0,
+    auto_resume_interaction: bool = True,
+    context=None,
+) -> dict:
+    """Re-acquire SI for already-imported library papers into their shared SI/ folder."""
+    from contextlib import nullcontext
+
+    from aletheia_nexus.acquire.access.browser import (
+        BrowserSession,
+    )
+    from aletheia_nexus.acquire.access.browser import (
+        _validate_config as _validate_browser_config,
+    )
+    from aletheia_nexus.acquire.access.models import BrowserAccessConfig
+    from aletheia_nexus.content.gate import validate_parser_input
+
+    from . import supplements
+    from .defaults import ui_acquisition_defaults
+    from .jobs import TaskCancelled
+
+    if type(include_peer_review) is not bool:
+        raise ValueError("include_peer_review must be boolean")
+    if type(auto_resume_interaction) is not bool:
+        raise ValueError("auto_resume_interaction must be boolean")
+    if type(max_files) is not int or not 1 <= max_files <= 100:
+        raise ValueError("SI file limit must be 1..100")
+    if type(max_bytes) is not int or max_bytes < 1:
+        raise ValueError("SI byte limit must be positive")
+    if (
+        isinstance(interaction_timeout, bool)
+        or not isinstance(interaction_timeout, (int, float))
+        or not math.isfinite(interaction_timeout)
+        or interaction_timeout < 0
+    ):
+        raise ValueError("SI interaction timeout must be non-negative")
+    if browser_profile is not None and (
+        not isinstance(browser_profile, str) or not browser_profile.strip()
+    ):
+        raise ValueError("browser_profile must be a non-empty string or None")
+    if isinstance(paper_ids, (str, bytes)) or not isinstance(
+        paper_ids, (list, tuple, set)
+    ):
+        raise ValueError("paper_ids must be a sequence of paper IDs")
+    raw_ids = list(paper_ids)
+    if not raw_ids or any(
+        not isinstance(pid, str) or not pid.strip() for pid in raw_ids
+    ):
+        raise ValueError("select at least one paper")
+    prepared = list(dict.fromkeys(pid.strip() for pid in raw_ids))
+
+    settings_store = getattr(ctx, "settings", None)
+    settings_acq = (
+        settings_store.get("acquisition")
+        if settings_store is not None and hasattr(settings_store, "get")
+        else None
+    )
+    if settings_acq is None:
+        acq_obj = getattr(ctx, "acquisition", None)
+        if isinstance(getattr(acq_obj, "defaults", None), dict):
+            settings_acq = acq_obj.defaults
+    use_browser = browser_profile is not None or (
+        isinstance(settings_acq, dict)
+        and bool(settings_acq.get("browser_enabled"))
+        and not bool(settings_acq.get("public_only"))
+    )
+
+    if use_browser:
+        valid_fields = {f.name for f in fields(BrowserAccessConfig)}
+        defaults_browser = ui_acquisition_defaults()["browser"]
+        raw_browser = (
+            settings_acq.get("browser")
+            if isinstance(settings_acq, dict)
+            and isinstance(settings_acq.get("browser"), dict)
+            else {}
+        )
+        browser_opts = {
+            k: v
+            for k, v in {**defaults_browser, **raw_browser}.items()
+            if k in valid_fields
+        }
+        if browser_profile is not None:
+            browser_opts["profile_name"] = browser_profile.strip()
+        browser_opts["interaction_timeout"] = (
+            float(interaction_timeout) if interaction_timeout else 180.0
+        )
+        browser_config = BrowserAccessConfig(**browser_opts)
+        _validate_browser_config(browser_config)
+        session_cm = BrowserSession(browser_config)
+    else:
+        session_cm = nullcontext(None)
+
+    total = len(prepared)
+    items = []
+    with session_cm as session:
+        if context is not None:
+            context.checkpoint()
+            context.progress(0, total, stage="独立 SI 获取")
+        for index, paper_id in enumerate(prepared, 1):
+            if context is not None:
+                context.checkpoint()
+            paper = ctx.library.get(paper_id)
+            if paper is None:
+                if context is not None:
+                    context.progress(
+                        index - 1,
+                        total,
+                        stage="独立 SI 获取",
+                        current={"paper_id": paper_id},
+                    )
+                row = {
+                    "paper_id": paper_id,
+                    "status": "FAILED",
+                    "reason": "paper_not_found",
+                    "error": "paper_not_found",
+                    "items": [],
+                    "main_status_unchanged": True,
+                }
+                if context is not None:
+                    context.record(paper_id, "FAILED", result=row)
+                    context.progress(index, total, stage="独立 SI 获取", item=row)
+                items.append(row)
+                continue
+
+            try:
+                main = validate_parser_input(
+                    paper["pdf_path"], sidecar_path=paper.get("sidecar_path")
+                )
+            except TaskCancelled:
+                raise
+            except Exception as exc:
+                if context is not None:
+                    context.progress(
+                        index - 1,
+                        total,
+                        stage="独立 SI 获取",
+                        current={
+                            "paper_id": paper_id,
+                            "doi": paper.get("doi"),
+                            "title": paper.get("title"),
+                        },
+                    )
+                row = {
+                    "paper_id": paper_id,
+                    "doi": paper.get("doi"),
+                    "title": paper.get("title"),
+                    "status": "FAILED",
+                    "reason": str(exc)
+                    if isinstance(exc, ValueError)
+                    else type(exc).__name__,
+                    "error": type(exc).__name__,
+                    "items": [],
+                    "main_status_unchanged": True,
+                }
+                if context is not None:
+                    context.record(
+                        paper_id,
+                        "FAILED",
+                        result=row,
+                        doi=paper.get("doi"),
+                        title=paper.get("title"),
+                    )
+                    context.progress(index, total, stage="独立 SI 获取", item=row)
+                items.append(row)
+                continue
+
+            paper_title = main.title or paper.get("title")
+            if not main.doi:
+                if context is not None:
+                    context.progress(
+                        index - 1,
+                        total,
+                        stage="独立 SI 获取",
+                        current={
+                            "paper_id": paper_id,
+                            "doi": None,
+                            "title": paper_title,
+                        },
+                    )
+                row = {
+                    "paper_id": paper_id,
+                    "doi": None,
+                    "title": paper_title,
+                    "pdf_path": str(main.pdf_path),
+                    "status": "SKIPPED",
+                    "reason": "missing_doi",
+                    "items": [],
+                    "main_status_unchanged": True,
+                }
+                if context is not None:
+                    context.record(
+                        paper_id,
+                        "SKIPPED",
+                        result=row,
+                        doi=None,
+                        title=paper_title,
+                    )
+                    context.progress(index, total, stage="独立 SI 获取", item=row)
+                items.append(row)
+                continue
+
+            if context is not None:
+                context.progress(
+                    index - 1,
+                    total,
+                    stage="独立 SI 获取",
+                    current={
+                        "paper_id": paper_id,
+                        "doi": main.doi,
+                        "title": paper_title,
+                    },
+                )
+                if hasattr(context, "should_skip") and context.should_skip(paper_id):
+                    row = {
+                        "paper_id": paper_id,
+                        "doi": main.doi,
+                        "title": paper_title,
+                        "pdf_path": str(main.pdf_path),
+                        "status": "SKIPPED",
+                        "reason": "user_skipped_before_dispatch",
+                        "items": [],
+                        "main_status_unchanged": True,
+                    }
+                    context.record(
+                        paper_id,
+                        "SKIPPED",
+                        result=row,
+                        doi=main.doi,
+                        title=paper_title,
+                    )
+                    context.progress(index, total, stage="独立 SI 获取", item=row)
+                    items.append(row)
+                    continue
+
+            try:
+                si = supplements.acquire_supplements(
+                    main.pdf_path,
+                    library=ctx.library,
+                    include_peer_review=include_peer_review,
+                    browser_session=session,
+                    max_files=max_files,
+                    max_bytes=max_bytes,
+                    context=context,
+                    auto_resume_interaction=auto_resume_interaction,
+                    interaction_timeout=interaction_timeout,
+                )
+            except TaskCancelled:
+                raise
+            except Exception as exc:
+                si = {
+                    "status": "FAILED",
+                    "items": [],
+                    "errors": [{"status": "FAILED", "error": type(exc).__name__}],
+                    "main_status_unchanged": True,
+                }
+
+            row = {
+                **si,
+                "paper_id": paper_id,
+                "doi": main.doi,
+                "title": paper_title,
+                "pdf_path": str(main.pdf_path),
+                "main_status_unchanged": True,
+            }
+            if context is not None:
+                context.record(
+                    paper_id,
+                    si["status"],
+                    result=si,
+                    doi=main.doi,
+                    title=paper_title,
+                )
+                context.progress(index, total, stage="独立 SI 获取", item=row)
+            items.append(row)
+
+    statuses = [item["status"] for item in items]
+    any_saved = any(
+        entry.get("status") in {"SAVED", "REUSED"}
+        for item in items
+        for entry in item.get("items", [])
+    )
+    if all(s == "SI_NOT_FOUND" for s in statuses):
+        overall = "SI_NOT_FOUND"
+    elif all(s == "SKIPPED" for s in statuses):
+        overall = "SKIPPED"
+    elif all(s in {"COMPLETED", "SI_NOT_FOUND"} for s in statuses):
+        overall = "COMPLETED"
+    elif any_saved or any(s in {"COMPLETED", "PARTIAL"} for s in statuses):
+        overall = "PARTIAL"
+    elif any(s == "INTERACTION_REQUIRED" for s in statuses):
+        overall = "INTERACTION_REQUIRED"
+    elif all(s in {"SKIPPED_TOO_LARGE", "SKIPPED"} for s in statuses):
+        overall = (
+            "SKIPPED_TOO_LARGE"
+            if any(s == "SKIPPED_TOO_LARGE" for s in statuses)
+            else "SKIPPED"
+        )
+    else:
+        overall = "FAILED"
+    return {
+        "status": overall,
+        "items": items,
+        "total": total,
+        "main_status_unchanged": True,
+    }

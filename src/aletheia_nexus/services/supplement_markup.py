@@ -27,6 +27,26 @@ _VOID = {
     "track",
     "wbr",
 }
+_HIDDEN_CONTAINERS = {"script", "style", "template", "nav", "footer"}
+_SECTION_CONTAINERS = {"section", "div", "aside", "li", "article"}
+_INLINE_TAGS = {
+    "a",
+    "b",
+    "big",
+    "button",
+    "code",
+    "em",
+    "font",
+    "i",
+    "label",
+    "p",
+    "small",
+    "span",
+    "strong",
+    "sub",
+    "sup",
+    "u",
+}
 _BOUNDARY = re.compile(
     r"^(?:references|bibliography|acknowledg?ments?|author information|article information|permissions|参考文献)\b",
     re.I,
@@ -40,13 +60,27 @@ class SupplementMarkup(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.role = role
         self.stack, self.headings, self.links = [], {}, []
-        self.heading, self.heading_text = None, []
+        self.heading, self.heading_text, self.heading_depth = None, [], 0
         self.active = []
         self.truncated = False
 
+    def _finalize_heading(self):
+        if self.heading is None:
+            return
+        label = " ".join(self.heading_text).strip()
+        self.headings = {
+            level: role
+            for level, role in self.headings.items()
+            if level < self.heading
+        }
+        self.headings[self.heading] = (
+            False if _BOUNDARY.match(label) else self.role(label)
+        )
+        self.heading, self.heading_text, self.heading_depth = None, [], 0
+
     def handle_starttag(self, tag, attrs):
         values = dict(attrs)
-        hidden = tag in {"script", "style", "template", "nav", "footer"} or any(
+        hidden = tag in _HIDDEN_CONTAINERS or any(
             node[2] for node in self.stack
         )
         semantic = " ".join(
@@ -54,7 +88,7 @@ class SupplementMarkup(HTMLParser):
         )
         role = (
             self.role(semantic)
-            if tag in {"section", "div", "aside", "li", "article"}
+            if tag in _SECTION_CONTAINERS
             else None
         )
         if tag not in _VOID:
@@ -62,7 +96,11 @@ class SupplementMarkup(HTMLParser):
         if hidden:
             return
         if re.fullmatch(r"h[1-6]", tag):
-            self.heading, self.heading_text = int(tag[1]), []
+            if self.heading is not None:
+                self._finalize_heading()
+            self.heading = int(tag[1])
+            self.heading_text = []
+            self.heading_depth = len(self.stack)
         href = values.get("href") if tag in {"a", "link"} else None
         if tag in {"a", "button"} and (
             not href or href.startswith(("#", "javascript:"))
@@ -107,7 +145,7 @@ class SupplementMarkup(HTMLParser):
         }
         self.links.append(entry)
         if tag in {"a", "button"}:
-            self.active.append(len(self.links) - 1)
+            self.active.append((len(self.links) - 1, len(self.stack)))
 
     def handle_data(self, data):
         if any(node[2] for node in self.stack):
@@ -115,26 +153,39 @@ class SupplementMarkup(HTMLParser):
         if self.heading is not None:
             self.heading_text.append(data)
         if self.active:
-            self.links[self.active[-1]]["text"].append(data)
+            self.links[self.active[-1][0]]["text"].append(data)
 
     def handle_endtag(self, tag):
         if self.heading is not None and tag == f"h{self.heading}":
-            label = " ".join(self.heading_text).strip()
-            self.headings = {
-                level: role
-                for level, role in self.headings.items()
-                if level < self.heading
-            }
-            self.headings[self.heading] = (
-                False if _BOUNDARY.match(label) else self.role(label)
-            )
-            self.heading, self.heading_text = None, []
-        if self.active and self.links[self.active[-1]]["tag"] == tag:
-            self.active.pop()
-        for index in range(len(self.stack) - 1, -1, -1):
-            if self.stack[index][0] == tag:
-                del self.stack[index:]
+            self._finalize_heading()
+        for active_index in range(len(self.active) - 1, -1, -1):
+            link_index, _ = self.active[active_index]
+            if self.links[link_index]["tag"] == tag:
+                del self.active[active_index:]
                 break
+        for index in range(len(self.stack) - 1, -1, -1):
+            if self.stack[index][0] != tag:
+                continue
+            above = self.stack[index + 1 :]
+            if tag in _INLINE_TAGS and any(
+                node[0] in _SECTION_CONTAINERS | _HIDDEN_CONTAINERS
+                or node[1] is not None
+                for node in above
+            ):
+                del self.stack[index]
+            elif tag == "div" and any(
+                node[0] in (_SECTION_CONTAINERS - {"div"}) | _HIDDEN_CONTAINERS
+                or node[1] is not None
+                for node in above
+            ):
+                del self.stack[index]
+            else:
+                del self.stack[index:]
+            break
+        if self.heading is not None and len(self.stack) < self.heading_depth:
+            self._finalize_heading()
+        while self.active and self.active[-1][1] > len(self.stack):
+            self.active.pop()
 
     def candidates(self):
         return [

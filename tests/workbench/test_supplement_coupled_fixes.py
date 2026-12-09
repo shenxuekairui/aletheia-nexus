@@ -171,3 +171,25 @@ def test_empty_first_browser_article_is_rechecked_before_si_absence():
     )
     assert article_source["attempts"][-2]["status"] == "NOT_FOUND"
     assert any(d["status"] == "EMPTY_ARTICLE_RECHECK" for d in result["diagnostics"])
+
+
+def test_supplement_markup_preserves_outer_scope_across_mismatched_tags():
+    from aletheia_nexus.workbench.supplement_markup import SupplementMarkup
+    from aletheia_nexus.workbench.supplements import attachment_role
+
+    html = """
+    <div><span><div class="supplementary"></span>
+      <a href="/si-1.pdf"><span>Download</span> <b>Item 1</b></a>
+    </div>
+    <section class="supplementary-material"><p>Intro text
+      <a href="/si-2.csv">Data 2</div><p>Unrelated body text</p>
+    </section>
+    <div><nav><span></div><a href="/nav-ignored.pdf">Supplementary Material</a></nav>
+    """
+    parser = SupplementMarkup(attachment_role)
+    parser.feed(html)
+    candidates = parser.candidates()
+    assert [(link.url, role, " ".join(link.text.split())) for link, role in candidates] == [
+        ("/si-1.pdf", "SUPPLEMENT", "Download Item 1"),
+        ("/si-2.csv", "SUPPLEMENT", "Data 2"),
+    ]

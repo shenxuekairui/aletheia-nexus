@@ -315,3 +315,29 @@ def test_explicit_unhandled_si_link_cannot_become_clean_absence(url):
     )
     assert not result["items"] and result["errors"]
     assert result["inventory"]["discovery"]["status"] == "INCOMPLETE"
+
+
+def test_excluded_peer_review_reconciles_matched_and_matched_all_excluded():
+    si = file("s1.pdf", role="SUPPLEMENT")
+    review = file("review.pdf", role="PEER_REVIEW")
+    inv_mixed = reconcile_inventory(DOI, source([si, review], expected=2), [si, review])
+    deliveries = []
+    record_delivery(
+        deliveries,
+        si,
+        {"status": "SAVED", "sha256": "a" * 64, "parseable": False, "unparseable_reason": "encrypted_or_empty_pdf"},
+    )
+    reconciled_mixed = reconcile_delivery(
+        inv_mixed, deliveries, excluded_roles=("PEER_REVIEW",)
+    )
+    assert reconciled_mixed["manifests"][0]["status"] == "MATCHED"
+    assert reconciled_mixed["manifests"][0]["excluded_count"] == 1
+    assert reconciled_mixed["delivery"]["all_selected_candidates_delivered"] is True
+    assert reconciled_mixed["entries"][0]["delivery"]["unparseable_reason"] == "encrypted_or_empty_pdf"
+
+    inv_all_excluded = reconcile_inventory(DOI, source([review], expected=1), [review])
+    reconciled_excluded = reconcile_delivery(
+        inv_all_excluded, (), excluded_roles=("PEER_REVIEW",)
+    )
+    assert reconciled_excluded["manifests"][0]["status"] == "MATCHED_ALL_EXCLUDED"
+    assert reconciled_excluded["manifests"][0]["excluded_count"] == 1

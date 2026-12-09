@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import hashlib
+import html
 import json
 import math
 import re
+import unicodedata
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -19,9 +21,11 @@ from aletheia_nexus.content.gate import sha256_file, validate_parser_input
 from aletheia_nexus.core.identifiers.doi import normalize_doi
 from aletheia_nexus.core.urls import redact_url_for_record
 
+from .settings import atomic_json
 from .supplement_figshare import PUBLISHERS
 from .supplement_interaction import SIInteraction, SIWaitStopped
 from .supplement_inventory import (
+    DELIVERED,
     candidate_id,
     incomplete_discovery_errors,
     reconcile_delivery,
@@ -692,6 +696,20 @@ class StandaloneSupplementService:
             if interaction_skipped:
                 break
         truncated = discovery["truncated"] or len(candidates) > max_files
+        reconciled_inventory = reconcile_delivery(
+            discovery["inventory"],
+            deliveries,
+            excluded_roles=() if include_peer_review else ("PEER_REVIEW",),
+            max_files=max_files,
+            stop_reason="INTERACTION_SKIPPED" if interaction_skipped else None,
+        )
+        doi_hash = hashlib.sha256(doi.encode()).hexdigest()[:16]
+        inv_path = None
+        if all_candidates or items:
+            inv_path = self.library.path(
+                directory / "json" / f"{doi_hash}.si-inventory.json"
+            )
+            atomic_json(inv_path, reconciled_inventory)
         return {
             "status": supplement_outcome(items, errors, truncated=truncated),
             "doi": doi,
@@ -701,13 +719,8 @@ class StandaloneSupplementService:
             "diagnostics": diagnostics,
             "truncated": truncated,
             "discovered": len(candidates),
-            "inventory": reconcile_delivery(
-                discovery["inventory"],
-                deliveries,
-                excluded_roles=() if include_peer_review else ("PEER_REVIEW",),
-                max_files=max_files,
-                stop_reason="INTERACTION_SKIPPED" if interaction_skipped else None,
-            ),
+            "inventory": reconciled_inventory,
+            "inventory_path": str(inv_path) if inv_path is not None else None,
             "si_directory": str(directory) if directory.exists() else None,
             "association_status": "DOI_ONLY",
             "main_status": "NOT_REQUESTED",
@@ -824,6 +837,37 @@ class StandaloneSupplementService:
             )
             for entry in entries
         ]
+        doi_hash = hashlib.sha256(main.doi.encode()).hexdigest()[:16]
+        inv_path = self.library.path(
+            ROOT / doi_hash / "json" / f"{doi_hash}.si-inventory.json"
+        )
+        missing_items = []
+        si_inventory_path = None
+        if inv_path.is_file() and not inv_path.is_symlink():
+            si_inventory_path = str(inv_path)
+            try:
+                inv_data = json.loads(inv_path.read_text("utf-8"))
+                for inv_entry in inv_data.get("entries") or []:
+                    if not isinstance(inv_entry, dict):
+                        continue
+                    delivery = inv_entry.get("delivery") or {}
+                    if delivery.get("status") not in DELIVERED:
+                        missing_items.append(
+                            {
+                                "id": inv_entry.get("id"),
+                                "role": inv_entry.get("role"),
+                                "label": inv_entry.get("label"),
+                                "source_url": inv_entry.get("source_url"),
+                                "status": delivery.get("status"),
+                                "reason": delivery.get("reason"),
+                                "error": delivery.get("error"),
+                            }
+                        )
+            except (OSError, ValueError, TypeError):
+                pass
+        missing_candidate_ids = [
+            m["id"] for m in missing_items if isinstance(m.get("id"), str)
+        ]
         return {
             "status": "PARTIAL"
             if items and warnings
@@ -834,17 +878,32 @@ class StandaloneSupplementService:
             else "NOT_FOUND",
             "items": items,
             "warnings": warnings,
+            "missing_candidate_ids": missing_candidate_ids,
+            "missing_items": missing_items,
+            "si_inventory_path": si_inventory_path,
             "main_unchanged": True,
         }
+
+    @staticmethod
+    def _normalized_parent_title(value):
+        if not isinstance(value, str):
+            return ""
+        text = html.unescape(value)
+        text = parse_html(text).visible_text
+        text = unicodedata.normalize("NFKC", text)
+        text = re.sub(r"\s+", " ", text).strip()
+        return _title(text)
 
     @staticmethod
     def validate_parent(entry, main):
         if entry["sha256"] == main.pdf_sha256:
             raise ValueError("standalone_attachment_duplicates_main_article")
-        if entry["doi"] != main.doi or (
+        entry_title = StandaloneSupplementService._normalized_parent_title(
             entry.get("title")
-            and main.title
-            and _title(entry["title"]) != _title(main.title)
+        )
+        main_title = StandaloneSupplementService._normalized_parent_title(main.title)
+        if entry["doi"] != main.doi or (
+            entry_title and main_title and entry_title != main_title
         ):
             raise ValueError(
                 "standalone attachment DOI/title does not match the selected main article"
