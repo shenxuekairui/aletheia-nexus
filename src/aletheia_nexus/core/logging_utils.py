@@ -80,9 +80,10 @@ _TRUNCATED_COOKIES_FALLBACK_RE = re.compile(
     r"""(?i)(["']cookies["']\s*:\s*)\[[\s\S]*?(?:\]|$)"""
 )
 _STANDALONE_BASIC_RE = re.compile(
-    r"\b(Basic)\s+([A-Za-z0-9+/]{8,}={0,2})(?![A-Za-z0-9+/=])"
+    r"\b(Basic)\s+([A-Za-z0-9+/]{8,}={0,2})(?![A-Za-z0-9+/=])",
+    re.I,
 )
-_STANDALONE_BEARER_RE = re.compile(r"\b(Bearer)\s+([A-Za-z0-9._~+/=-]{8,})")
+_STANDALONE_BEARER_RE = re.compile(r"\b(Bearer)\s+([A-Za-z0-9._~+/=-]{8,})", re.I)
 _JWT_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{6,}$")
 _PREFIXED_TOKEN_RE = re.compile(
     r"^(?:sk|pk|rk|ak|ghp|gho|ghu|ghs|ghr|glpat|xox[baprs]|pat|tok|eyJ)[A-Za-z0-9._~+/=-]{5,}$"

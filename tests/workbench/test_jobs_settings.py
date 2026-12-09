@@ -779,30 +779,73 @@ def test_benign_scientific_titles_survive_while_real_basic_and_bearer_credential
 
     benign_titles = [
         "Basic principles of electrocatalysis",
+        "basic principles of electrocatalysis",
+        "BASIC properties of high-entropy alloys",
         "Basic kinetics of interfacial water splitting",
         "Basic properties of high-entropy alloys",
         "Bearer particles in electrochemical transport",
+        "bearer particles in electrochemical transport",
     ]
     for title in benign_titles:
         assert redact_sensitive(title) == title
 
-    # Real RFC 7617 Basic auth, real Bearer tokens, and Authorization headers MUST redact.
+    # Real RFC 7617 Basic auth and Bearer tokens MUST redact across all scheme casings.
     basic_b64 = base64.b64encode(b"researcher:supersecret").decode("ascii")
-    assert basic_b64 not in redact_sensitive(f"Basic {basic_b64}")
-    assert "Basic [REDACTED]" in redact_sensitive(f"Basic {basic_b64}")
+    for scheme in ("Basic", "basic", "bAsIc", "BASIC"):
+        out = redact_sensitive(f"{scheme} {basic_b64}")
+        assert basic_b64 not in out
+        assert f"{scheme} [REDACTED]" in out
 
     jwt_tok = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyMSJ9.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
-    assert jwt_tok not in redact_sensitive(f"Bearer {jwt_tok}")
-    assert "Bearer [REDACTED]" in redact_sensitive(f"Bearer {jwt_tok}")
-
     prefixed_tok = "sk_live_synthetic1234567890"
-    assert prefixed_tok not in redact_sensitive(f"Bearer {prefixed_tok}")
+    for scheme in ("Bearer", "bearer", "bEaReR", "BEARER"):
+        assert jwt_tok not in redact_sensitive(f"{scheme} {jwt_tok}")
+        assert prefixed_tok not in redact_sensitive(f"{scheme} {prefixed_tok}")
+        assert f"{scheme} [REDACTED]" in redact_sensitive(f"{scheme} {prefixed_tok}")
+
     assert "Authorization: [REDACTED]" in redact_sensitive(
-        "Authorization: Basic shortval"
+        "Authorization: basic shortval"
     )
     assert "Authorization: [REDACTED]" in redact_sensitive(
-        "Authorization: Bearer shortval"
+        "Authorization: bearer shortval"
     )
+
+    # End-to-end failed job with lowercase standalone basic/bearer -> zero leak in receipt, log, ZIP.
+    import zipfile
+
+    from aletheia_nexus.core.diagnostics import export_diagnostic_bundle
+
+    case_ws = tmp_path / "scheme_case_ws"
+    case_jobs = TaskManager(case_ws)
+    try:
+        case_job = case_jobs.submit(
+            "parse",
+            "scheme-case-e2e",
+            [],
+            lambda _ctx: (_ for _ in ()).throw(
+                ValueError(f"basic {basic_b64}\nbearer {prefixed_tok}")
+            ),
+        )
+        case_receipt = wait_job(case_jobs, case_job["id"])
+        assert case_receipt["status"] == "FAILED"
+        case_archive = export_diagnostic_bundle(
+            tmp_path / "case_bundle.zip",
+            workspace=case_ws,
+            find_spec=lambda _: None,
+            which=lambda _: None,
+            fixed_installed=lambda: None,
+            fixed_portable=lambda: None,
+        )
+        with zipfile.ZipFile(case_archive) as zf:
+            case_bundle = "\n".join(
+                zf.read(n).decode("utf-8", errors="replace") for n in zf.namelist()
+            )
+        case_log = (case_ws / "logs" / "an-events.jsonl").read_text(encoding="utf-8")
+        for artifact in (json.dumps(case_receipt), case_log, case_bundle):
+            assert basic_b64 not in artifact
+            assert prefixed_tok not in artifact
+    finally:
+        case_jobs.close(wait=True)
 
     # Full TaskManager roundtrip: memory, disk JSON, and reload in a new TaskManager.
     benign = "Basic principles of electrocatalysis"
