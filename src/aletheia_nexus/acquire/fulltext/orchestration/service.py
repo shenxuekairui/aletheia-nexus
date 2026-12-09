@@ -45,6 +45,7 @@ from aletheia_nexus.acquire.fulltext.pmc_cloud import (
 )
 from aletheia_nexus.acquire.fulltext.resolution.models import (
     DerivedFullTextCandidate,
+    PageType,
     ResolutionStatus,
     RouteResolutionResult,
 )
@@ -324,17 +325,46 @@ def _exclusive_access_outcome(
         if attempt.result.status != AcquisitionStatus.VERIFIED:
             terminal_statuses.append(attempt.result.status.value)
 
+    if not terminal_statuses:
+        return None
+    if all(status == ResolutionStatus.NOT_FOUND.value for status in terminal_statuses):
+        return FullTextAcquisitionStatus.NOT_FOUND
+
     barriers = {
         ResolutionStatus.ACCESS_BLOCKED.value,
         ResolutionStatus.AUTH_REQUIRED.value,
     }
-    if not terminal_statuses or any(
-        status not in barriers for status in terminal_statuses
-    ):
+    if any(status not in barriers for status in terminal_statuses):
         return None
     if ResolutionStatus.AUTH_REQUIRED.value in terminal_statuses:
         return FullTextAcquisitionStatus.AUTH_REQUIRED
     return FullTextAcquisitionStatus.ACCESS_BLOCKED
+
+
+def _has_ambiguous_403(
+    *,
+    route_attempts: list[RouteAttempt],
+    file_attempts: list[FileAttempt],
+) -> bool:
+    for attempt in route_attempts:
+        if attempt.result.status != ResolutionStatus.ACCESS_BLOCKED:
+            continue
+        if attempt.result.page is None and "access was blocked" in (attempt.result.error or "").lower():
+            return True
+        if (
+            attempt.result.page is not None
+            and attempt.result.page.http_status == 403
+            and attempt.result.page_type != PageType.CHALLENGE
+        ):
+            return True
+    for attempt in file_attempts:
+        if attempt.result.status != AcquisitionStatus.ACCESS_BLOCKED:
+            continue
+        if "access was blocked" in (attempt.result.error or "").lower() or "403" in (
+            attempt.result.error or ""
+        ):
+            return True
+    return False
 
 
 def _queue_expansions(
@@ -824,12 +854,24 @@ def acquire_from_discovery(
         message = "Stopped after reaching " + " and ".join(reasons)
     elif exclusive_access == FullTextAcquisitionStatus.ACCESS_BLOCKED:
         status = exclusive_access
-        message = "All terminal route and file attempts were explicitly access blocked"
+        if _has_ambiguous_403(
+            route_attempts=route_attempts,
+            file_attempts=file_attempts,
+        ):
+            message = (
+                "All terminal route and file attempts were explicitly access blocked "
+                "(ACCESS_RESTRICTED_403)"
+            )
+        else:
+            message = "All terminal route and file attempts were explicitly access blocked"
     elif exclusive_access == FullTextAcquisitionStatus.AUTH_REQUIRED:
         status = exclusive_access
         message = (
             "All terminal route and file attempts ended at an access/auth boundary"
         )
+    elif exclusive_access == FullTextAcquisitionStatus.NOT_FOUND:
+        status = exclusive_access
+        message = "All checked route and file attempts returned HTTP 404 (not found)"
     elif not file_attempts:
         status = FullTextAcquisitionStatus.NO_CANDIDATES
         if discovery_failed:

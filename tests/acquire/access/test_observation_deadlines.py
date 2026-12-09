@@ -224,7 +224,9 @@ def test_failed_clearance_snapshot_can_still_be_cancelled_by_user(monkeypatch):
 
 
 @pytest.mark.parametrize("external", [False, True])
-def test_persistent_read_failure_ends_an_existing_human_wait(monkeypatch, external):
+def test_transient_observation_unavailable_survives_over_three_misses_and_recovers(
+    monkeypatch, external
+):
     from aletheia_nexus.acquire.access import BrowserAccessConfig
 
     class Page:
@@ -236,7 +238,80 @@ def test_persistent_read_failure_ends_an_existing_human_wait(monkeypatch, extern
 
         def wait_for_timeout(self, ms):
             self.polls += 1
-            assert self.polls < 8, "technical failure must not wait indefinitely"
+            assert self.polls < 15, "wait loop must terminate once page stabilizes"
+
+    page = Page()
+    unavailable = ChallengeReport(
+        ChallengeKind.UNKNOWN, (browser_route._OBSERVATION_UNAVAILABLE,)
+    )
+    initial = ChallengeReport(ChallengeKind.SSO)
+    # 5 consecutive _OBSERVATION_UNAVAILABLE misses (>3) followed by clearance.
+    monkeypatch.setattr(
+        browser_route,
+        "_report_for_page",
+        lambda p: (
+            initial
+            if p.polls == 0
+            else unavailable
+            if p.polls <= 5
+            else ChallengeReport(ChallengeKind.NONE)
+        ),
+    )
+    monkeypatch.setattr(
+        browser_route,
+        "_page_snapshot",
+        lambda p: ("Article", p.url, "Article abstract", ""),
+    )
+    poll_states = []
+    if external:
+        report, history, used = browser_route._resolve_external_auth_page(
+            page,
+            source_host="publisher.example",
+            config=BrowserAccessConfig(
+                interactive=True,
+                wait_for_interaction=True,
+                poll_interval=0.005,
+                interaction_poll_callback=lambda event, r, _url: poll_states.append(
+                    (event, r.kind)
+                ),
+            ),
+        )
+        assert used
+    else:
+        history = []
+        report = browser_route._wait_until_challenge_changes(
+            page,
+            initial=initial,
+            seconds=None,
+            poll_interval=0.005,
+            history=history,
+            interaction_poll_callback=lambda event, r, _url: poll_states.append(
+                (event, r.kind)
+            ),
+        )
+    assert report.kind == ChallengeKind.NONE
+    assert page.polls > 5
+    assert unavailable in history
+    assert not any(kind == ChallengeKind.UNKNOWN for _, kind in poll_states)
+    assert any(event == "poll" and kind == ChallengeKind.SSO for event, kind in poll_states)
+
+
+@pytest.mark.parametrize("external", [False, True])
+def test_persistent_observation_unavailable_exits_at_deadline_or_close_preserving_challenge(
+    monkeypatch, external
+):
+    from aletheia_nexus.acquire.access import BrowserAccessConfig
+
+    class Page:
+        url = "https://publisher.example/article"
+        polls = 0
+
+        def is_closed(self):
+            return False
+
+        def wait_for_timeout(self, ms):
+            self.polls += 1
+            time.sleep(ms / 1000)
 
     page = Page()
     unavailable = ChallengeReport(
@@ -252,19 +327,39 @@ def test_persistent_read_failure_ends_an_existing_human_wait(monkeypatch, extern
         report, _, used = browser_route._resolve_external_auth_page(
             page,
             source_host="publisher.example",
-            config=BrowserAccessConfig(interactive=True, wait_for_interaction=True),
+            config=BrowserAccessConfig(
+                interactive=True,
+                wait_for_interaction=False,
+                interaction_timeout=0.025,
+                poll_interval=0.005,
+            ),
         )
         assert used
     else:
         report = browser_route._wait_until_challenge_changes(
             page,
             initial=initial,
-            seconds=None,
-            poll_interval=0.01,
+            seconds=0.025,
+            poll_interval=0.005,
             history=[],
         )
-    assert report == unavailable
-    assert page.polls == 3
+    assert report == initial
+    assert page.polls >= 1
+
+    class ClosedAfterFourPage(Page):
+        def is_closed(self):
+            return self.polls >= 4
+
+    closed_page = ClosedAfterFourPage()
+    closed_report = browser_route._wait_until_challenge_changes(
+        closed_page,
+        initial=initial,
+        seconds=None,
+        poll_interval=0.001,
+        history=[],
+    )
+    assert closed_report == initial
+    assert closed_page.polls == 4
 
 
 @pytest.mark.browser_live

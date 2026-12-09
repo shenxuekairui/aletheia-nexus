@@ -227,3 +227,54 @@ def test_empty_extensionless_pdf_document_can_finish_wait_but_html_cannot(
     )
     if mime_type == "application/pdf":
         assert page.index == 3
+
+
+def test_sso_cross_origin_backoff_survives_more_than_three_snapshot_failures(
+    monkeypatch,
+):
+    waits_ms = []
+    poll_events = []
+
+    class RedirectingPage:
+        url = "https://publisher.example/article"
+        step = 0
+
+        def is_closed(self):
+            return False
+
+        def wait_for_timeout(self, milliseconds):
+            waits_ms.append(milliseconds)
+            self.step += 1
+
+    page = RedirectingPage()
+    sso = ChallengeReport(ChallengeKind.SSO)
+
+    def report_for_page(_page):
+        if _page.step <= 4:
+            return ChallengeReport(ChallengeKind.NONE)
+        return ChallengeReport(ChallengeKind.NONE)
+
+    def snapshot(_page):
+        if _page.step <= 4:
+            raise TimeoutError("cross-origin frame detached")
+        return ("Article", _page.url, "Article abstract", "<main>ok</main>")
+
+    monkeypatch.setattr(browser_route, "_report_for_page", report_for_page)
+    monkeypatch.setattr(browser_route, "_page_snapshot", snapshot)
+
+    history = [sso]
+    result = browser_route._wait_until_challenge_changes(
+        page,
+        initial=sso,
+        seconds=None,
+        poll_interval=0.01,
+        history=history,
+        interaction_poll_callback=lambda event, rep, _url: poll_events.append(
+            (event, rep.kind)
+        ),
+    )
+    assert result.kind == ChallengeKind.NONE
+    assert page.step == 8
+    # Bounded backoff grows on consecutive failures (10ms -> 20ms -> 40ms -> 80ms)
+    assert waits_ms[1] > waits_ms[0] and waits_ms[2] > waits_ms[1]
+    assert any(event == "poll" and kind == ChallengeKind.SSO for event, kind in poll_events)

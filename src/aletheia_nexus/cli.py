@@ -21,6 +21,7 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, build_opener
 from aletheia_nexus import DISPLAY_NAME
 from aletheia_nexus.acquire.access import (
     BatchAcquisitionItem,
+    BatchAcquisitionResult,
     BatchItemStatus,
     BrowserAccessConfig,
     PaperRequest,
@@ -52,6 +53,7 @@ from aletheia_nexus.parsing_cli import (
     parser_config,
     parsing_backend,
 )
+from aletheia_nexus.services.settings import atomic_json
 
 
 def _load_inputs(path: Path) -> tuple[list[object], dict[str, str]]:
@@ -394,17 +396,7 @@ def _write_report(path: Path, result) -> None:
             for item in result.items
         ],
     }
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(path.suffix + ".part")
-    try:
-        temporary.write_text(
-            json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
-        )
-        temporary.replace(path)
-    except Exception:
-        temporary.unlink(missing_ok=True)
-        raise
+    atomic_json(path, payload)
 
 
 def _acquire_public_organized(doi, *, request, output_dir, **kwargs):
@@ -738,6 +730,31 @@ def main(argv: list[str] | None = None) -> int:
             use_system_proxy=config.resolved_use_system_proxy,
         )
 
+    report_items: list[BatchAcquisitionItem] = []
+    batch_started = time.perf_counter()
+
+    def _progress_with_report(
+        item: BatchAcquisitionItem, index: int, total: int
+    ) -> None:
+        _progress(item, index, total)
+        slot = index - 1
+        if 0 <= slot < len(report_items):
+            report_items[slot] = item
+        else:
+            report_items.append(item)
+        _write_report(
+            report,
+            BatchAcquisitionResult(
+                items=tuple(report_items),
+                checkpoint_path=checkpoint,
+                halted_for_interaction=any(
+                    entry.status == BatchItemStatus.DEFERRED
+                    for entry in report_items
+                ),
+                elapsed_seconds=time.perf_counter() - batch_started,
+            ),
+        )
+
     result = acquire_full_text_batch_maximized(
         values,
         output_dir=args.output_dir,
@@ -758,7 +775,7 @@ def main(argv: list[str] | None = None) -> int:
         stop_on_interaction=args.stop_on_interaction,
         max_item_attempts=args.max_item_attempts,
         retry_backoff=args.retry_backoff,
-        progress_callback=_progress,
+        progress_callback=_progress_with_report,
         unpaywall_email=args.unpaywall_email,
         openalex_api_key=args.openalex_api_key,
         metadata_mailto=args.metadata_mailto,

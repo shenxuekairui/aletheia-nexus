@@ -713,3 +713,127 @@ def test_cli_allow_fake_ip_wires_public_only_and_batch(monkeypatch, tmp_path, fl
         == 0
     )
     assert batch_calls == [(bool(flag), bool(flag))]
+
+
+# --- WO-07: --no-resume checkpoint preservation & incremental atomic --report ---
+
+
+def test_cli_no_resume_preserves_existing_checkpoint_and_incremental_report_survives_abort(
+    monkeypatch, tmp_path
+):
+    from aletheia_nexus.acquire.access import (
+        BatchAcquisitionItem,
+        BatchItemStatus,
+        MaximizedAcquisitionResult,
+        MaximizedAcquisitionStatus,
+    )
+    from aletheia_nexus.acquire.access import batch as batch_module
+    from aletheia_nexus.acquire.discovery.models import DiscoveryResult
+    from aletheia_nexus.acquire.fulltext.orchestration.models import (
+        MultiRouteAcquisitionResult,
+    )
+
+    out = tmp_path / "out"
+    out.mkdir()
+    pdf_a = out / "existing.pdf"
+    pdf_a.write_bytes(b"%PDF-1.4\nexisting\n")
+    digest_a = hashlib.sha256(pdf_a.read_bytes()).hexdigest()
+    sidecar_a = out / "json" / "existing.acquisition.json"
+    sidecar_a.parent.mkdir(parents=True, exist_ok=True)
+    sidecar_a.write_text('{"doi":"10.1000/a"}', encoding="utf-8")
+    sidecar_digest_a = hashlib.sha256(sidecar_a.read_bytes()).hexdigest()
+
+    checkpoint = out / "json" / "batch-checkpoint.json"
+    checkpoint.write_text(
+        json.dumps(
+            {
+                "schema": "aletheia-nexus/access-batch-checkpoint/v1",
+                "records": {
+                    "10.1000/a": {
+                        "doi": "10.1000/a",
+                        "status": "VERIFIED",
+                        "verified_path": str(pdf_a),
+                        "sha256": digest_a,
+                        "sidecar_sha256": sidecar_digest_a,
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    dois_file = tmp_path / "dois.txt"
+    dois_file.write_text("10.1000/b\n", encoding="utf-8")
+    report_path = tmp_path / "custom-report.json"
+
+    monkeypatch.setattr(
+        batch_module,
+        "acquire_full_text_maximized",
+        lambda doi, **kw: MaximizedAcquisitionResult(
+            doi=doi,
+            status=MaximizedAcquisitionStatus.NOT_FOUND,
+            base_result=MultiRouteAcquisitionResult(
+                doi=doi,
+                status=FullTextAcquisitionStatus.NOT_FOUND,
+                discovery=DiscoveryResult(doi=doi, candidates=(), providers=()),
+            ),
+            message="All checked routes returned HTTP 404 (not found).",
+        ),
+    )
+
+    exit_code = cli.entrypoint(
+        [
+            "acquire",
+            str(dois_file),
+            "--output-dir",
+            str(out),
+            "--checkpoint",
+            str(checkpoint),
+            "--report",
+            str(report_path),
+            "--no-resume",
+            "--non-interactive",
+        ]
+    )
+    assert exit_code == 0
+    saved_cp = json.loads(checkpoint.read_text(encoding="utf-8"))["records"]
+    assert saved_cp["10.1000/a"]["sha256"] == digest_a
+    assert saved_cp["10.1000/b"]["status"] == "NOT_FOUND"
+    assert json.loads(report_path.read_text(encoding="utf-8"))["items"][0]["status"] == "NOT_FOUND"
+
+    # Incremental report flush: aborting after item 1 leaves a valid JSON report
+    # on disk containing item 1 and zero leftover .part files.
+    crash_report = tmp_path / "crash-report.json"
+
+    def fake_batch(values, *, progress_callback, **kwargs):
+        progress_callback(
+            BatchAcquisitionItem(
+                input_value="10.1000/first",
+                doi="10.1000/first",
+                status=BatchItemStatus.VERIFIED,
+                verified_path=pdf_a,
+            ),
+            1,
+            2,
+        )
+        raise KeyboardInterrupt("simulated mid-batch abort")
+
+    monkeypatch.setattr(cli, "acquire_full_text_batch_maximized", fake_batch)
+    with pytest.raises(KeyboardInterrupt):
+        cli.entrypoint(
+            [
+                "acquire",
+                str(dois_file),
+                "--output-dir",
+                str(out),
+                "--report",
+                str(crash_report),
+                "--non-interactive",
+            ]
+        )
+    assert crash_report.is_file()
+    partial = json.loads(crash_report.read_text(encoding="utf-8"))
+    assert partial["schema"] == "aletheia-nexus/access-batch-report/v1"
+    assert [row["doi"] for row in partial["items"]] == ["10.1000/first"]
+    assert partial["items"][0]["status"] == "VERIFIED"
+    assert not list(tmp_path.glob("crash-report.json.*.part"))
