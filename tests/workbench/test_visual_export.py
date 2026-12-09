@@ -2,6 +2,7 @@
 
 import base64
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -203,7 +204,23 @@ def test_visual_download_browser(native_result, tmp_path):
                         preview.get_by_text("原始值：25 C for 2 h", exact=True).count()
                         == 1
                     )
-                    assert preview.locator("img").count() == 1
+                    if shutil.which("pdftoppm"):
+                        assert preview.locator("img").count() == 1
+                    else:
+                        assert preview.locator("img").count() == 0
+                        assert (
+                            page.get_by_text(
+                                "可视报告的部分原页未能嵌入", exact=False
+                            ).count()
+                            > 0
+                        )
+                        assert (
+                            preview.get_by_text(
+                                "当前没有嵌入原页，可在溯光研究成果中点击引用核对原文。",
+                                exact=True,
+                            ).count()
+                            == 1
+                        )
                     for width, height in ((1280, 800), (1920, 1080), (390, 844)):
                         preview.set_viewport_size({"width": width, "height": height})
                         assert preview.evaluate(
@@ -290,6 +307,24 @@ def test_source_changed_during_render_discards_images(native_result, monkeypatch
         "aletheia_nexus.processing.materials.render_page",
         lambda *a, **k: b"untrusted-image",
     )
+    report = research.export([str(path)], formats=["html"])
+    html = (Path(report["directory"]) / "report.html").read_text(encoding="utf-8")
+    assert report["warnings"]
+    assert "25 C for 2 h" in html
+    assert "data:image/png;base64," not in html
+    assert path.read_bytes() == before
+
+
+def test_html_without_renderer_keeps_text_and_reports_omitted_images(
+    native_result, monkeypatch
+):
+    research, path = native_result
+    before = path.read_bytes()
+
+    def unavailable(*args, **kwargs):
+        raise ProcessingError("page_renderer_unavailable")
+
+    monkeypatch.setattr("aletheia_nexus.processing.materials.render_page", unavailable)
     report = research.export([str(path)], formats=["html"])
     html = (Path(report["directory"]) / "report.html").read_text(encoding="utf-8")
     assert report["warnings"]
