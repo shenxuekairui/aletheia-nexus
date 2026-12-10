@@ -10,7 +10,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from .downloads import CdpDownloadCapture
+from .downloads import CdpDownloadCapture, create_download_capture
 from .observation import bounded_read
 
 _PDF_VIEWER_EXTENSION_ID = "mhjfbmdgcfjbbpaeojofohoefgiehjai"
@@ -550,11 +550,25 @@ def trigger_pdf_viewer_save(
         owned_frame_ids = set()
     owns_capture = native_capture is None
     capture = (
-        CdpDownloadCapture(context, output_dir) if owns_capture else native_capture
+        create_download_capture(
+            CdpDownloadCapture,
+            context,
+            output_dir,
+            page=page,
+            max_bytes=max_bytes,
+        )
+        if owns_capture
+        else native_capture
     )
     session = capture.session
     staging_dir = capture.staging_dir
-    if session is None or staging_dir is None:
+    if (
+        session is None
+        or staging_dir is None
+        or not getattr(capture, "uses_browser_download_behavior", True)
+    ):
+        if owns_capture:
+            capture.close()
         return unavailable("NativePdfViewerCaptureUnavailable")
 
     target_session: str | None = None

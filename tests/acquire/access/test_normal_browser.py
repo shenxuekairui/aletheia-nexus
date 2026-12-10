@@ -593,3 +593,63 @@ def test_explicit_cdp_bypasses_normal_launch_and_profile_lease(monkeypatch, tmp_
         assert continued == [True] and not aborted
     assert manager.calls == [config.cdp_endpoint]
     assert manager.closed and not manager.context.closed
+
+
+def test_external_cdp_close_unguards_adopted_and_created_pages_without_closing_user_tabs(
+    monkeypatch, tmp_path
+):
+    user_tab = _Page()
+    user_tab.url = "http://127.0.0.1:4100/app"
+    adopted_tab = _Page()
+    adopted_tab.url = "https://publisher.example/doi/10.1000/target"
+    manager = _Manager()
+    manager.context.pages = [user_tab, adopted_tab]
+    unrouted = []
+    manager.context.unroute = lambda pattern, handler: unrouted.append((pattern, handler))
+    monkeypatch.setattr(browser, "_load_playwright", lambda: lambda: manager)
+    monkeypatch.setattr(
+        browser, "normal_browser_endpoint", lambda *a, **kw: pytest.fail("already open")
+    )
+
+    with browser.BrowserSession(
+        BrowserAccessConfig(profile_root=tmp_path, cdp_endpoint="http://127.0.0.1:9222")
+    ) as session:
+        context = session._ensure_started()
+        assert len(context.routes) == 1
+        guard = context.routes[0][1]
+        session._register_controlled_page(adopted_tab, adopted=True)
+
+        # Unrelated user tab passes via fallback/continue without blocking.
+        user_events = []
+        guard(
+            SimpleNamespace(
+                request=SimpleNamespace(
+                    url="http://127.0.0.1:4100/api",
+                    frame=SimpleNamespace(page=user_tab),
+                ),
+                fallback=lambda: user_events.append("fallback"),
+                continue_=lambda: user_events.append("continue"),
+                abort=lambda reason: user_events.append(("abort", reason)),
+            )
+        )
+        assert user_events == ["fallback"]
+
+        # Adopted tab is protected against private network / file://.
+        adopted_events = []
+        guard(
+            SimpleNamespace(
+                request=SimpleNamespace(
+                    url="http://127.0.0.1:4100/api",
+                    frame=SimpleNamespace(page=adopted_tab),
+                ),
+                fallback=lambda: adopted_events.append("fallback"),
+                continue_=lambda: adopted_events.append("continue"),
+                abort=lambda reason: adopted_events.append(("abort", reason)),
+            )
+        )
+        assert adopted_events == [("abort", "blockedbyclient")]
+
+    assert len(unrouted) == 1
+    assert user_tab.closed is False
+    assert adopted_tab.closed is False
+    assert not manager.context.closed

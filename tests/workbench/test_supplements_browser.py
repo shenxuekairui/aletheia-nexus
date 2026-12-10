@@ -769,3 +769,148 @@ def test_dom_discovery_tries_public_file_before_browser_and_preserves_real_attac
         main.read_bytes(),
         validate_parser_input(main).sidecar_path.read_bytes(),
     ) == original
+
+
+def test_supplements_browser_registers_controlled_pages_and_supports_per_page_capture(
+    tmp_path, monkeypatch
+):
+    from aletheia_nexus.acquire.access.models import (
+        BrowserAccessConfig,
+        ChallengeKind,
+        ChallengeReport,
+    )
+    from aletheia_nexus.acquire.fulltext.exceptions import AcquisitionTooLargeError
+
+    registered = []
+    unregistered = []
+
+    class PerPageCapture:
+        active = True
+        uses_browser_download_behavior = False
+        _context_params = {}
+
+        def __init__(self, context, directory, *, page=None, max_bytes=None):
+            assert page is not None
+            assert max_bytes == 50
+            self.handlers = {}
+            self.too_large_detected = False
+            self.staging_dir = Path(directory) / "per-page"
+            self.staging_dir.mkdir(parents=True, exist_ok=True)
+            self.file = self.staging_dir / "owned-guid"
+            self.file.write_bytes(b"PER_PAGE_SUPPLEMENT_BYTES")
+            self.session = SimpleNamespace(
+                on=lambda ev, cb: self.handlers.setdefault(ev, []).append(cb),
+                send=lambda method, *_a: pytest.fail(
+                    f"Per-page mode must not call {method}"
+                ),
+            )
+            captures.append(self)
+
+        def wait(self, page, timeout, *, expected_url=None, expected_guid=None):
+            if self.too_large_detected:
+                return None
+            return self.file, FILE
+
+        def close(self, *, remove_files=True):
+            pass
+
+    captures = []
+    closed_pages = []
+
+    class Page:
+        url = FILE
+        main_frame = object()
+
+        def __init__(self):
+            self.closed = False
+            self.handlers = {}
+
+        def on(self, ev, cb):
+            self.handlers[ev] = cb
+
+        def route(self, pattern, fn):
+            pass
+
+        def goto(self, url, **kwargs):
+            cap = captures[-1]
+            for cb in cap.handlers.get("Browser.downloadWillBegin", ()):
+                cb({"guid": "owned-guid", "url": url, "frameId": "owned-frame"})
+            for cb in cap.handlers.get("Browser.downloadProgress", ()):
+                cb(
+                    {
+                        "guid": "owned-guid",
+                        "state": "completed",
+                        "receivedBytes": 25,
+                        "totalBytes": 25,
+                    }
+                )
+            raise RuntimeError("Page.goto: net::ERR_BLOCKED_BY_CLIENT")
+
+        def wait_for_timeout(self, ms):
+            pass
+
+        def is_closed(self):
+            return self.closed
+
+        def close(self):
+            self.closed = True
+            closed_pages.append(self)
+
+    context = SimpleNamespace(
+        pages=[],
+        new_page=Page,
+        new_cdp_session=lambda p: SimpleNamespace(
+            send=lambda m: {"frameTree": {"frame": {"id": "owned-frame"}}},
+            on=lambda *a: None,
+            detach=lambda: None,
+        ),
+    )
+    session = SimpleNamespace(
+        _context=context,
+        config=BrowserAccessConfig(auto_challenge_grace=0),
+        _register_controlled_page=lambda p, **kw: registered.append((p, kw)),
+        _unregister_controlled_page=lambda p: unregistered.append(p),
+    )
+    monkeypatch.setattr(supplements_browser, "CdpDownloadCapture", PerPageCapture)
+    monkeypatch.setattr(
+        supplements_browser, "validate_browser_network_url", lambda url: url
+    )
+    monkeypatch.setattr(
+        supplements_browser,
+        "_resolve_page_challenge",
+        lambda *a, **kw: (ChallengeReport(ChallengeKind.NONE), (), False),
+    )
+
+    transport = supplements_browser.SupplementBrowserTransport(session, doi=DOI)
+    adopted = Page()
+    adopted.url = PAGE
+    transport._remember_page(adopted, PAGE, HTML, transport="browser_existing_DOM")
+    assert registered[0] == (adopted, {"adopted": True})
+
+    res = transport._native_file(
+        FILE, source_page=PAGE, output_dir=tmp_path, max_bytes=50, timeout=1
+    )
+    assert res.local_path.read_bytes() == b"PER_PAGE_SUPPLEMENT_BYTES"
+    assert len(registered) == 2
+    assert len(unregistered) == 1
+    assert not captures[0].staging_dir.exists()
+
+    # Oversized per-page transfer surfaces AcquisitionTooLargeError cleanly.
+    def fail_oversized(url, **kwargs):
+        captures[-1].too_large_detected = True
+        raise RuntimeError("Page.goto: net::ERR_BLOCKED_BY_CLIENT")
+
+    context.new_page = lambda: SimpleNamespace(
+        url=FILE,
+        main_frame=object(),
+        on=lambda *a: None,
+        route=lambda *a: None,
+        goto=fail_oversized,
+        wait_for_timeout=lambda *a: None,
+        is_closed=lambda: False,
+        close=lambda: None,
+    )
+    with pytest.raises(AcquisitionTooLargeError):
+        transport._native_file(
+            FILE, source_page=PAGE, output_dir=tmp_path, max_bytes=50, timeout=1
+        )

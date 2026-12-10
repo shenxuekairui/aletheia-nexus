@@ -2573,4 +2573,3 @@ def test_chain_a_cdp_fake_ip_carsi_revisit_capture_no_resume_and_incremental_rep
     assert final_report["schema"] == "aletheia-nexus/access-batch-report/v1"
     assert [row["status"] for row in final_report["items"]] == ["VERIFIED", "VERIFIED"]
     assert not list(tmp_path.rglob("*.part"))
-

@@ -619,3 +619,283 @@ def test_captured_response_honors_content_length_before_body(tmp_path):
 
     assert attempt.result is None
     assert "exceeds max_bytes" in attempt.error
+
+
+def test_real_context_without_page_stays_inactive_and_exposes_behavior_flag():
+    from aletheia_nexus.acquire.access.browser_engine.downloads import (
+        _is_attachment_download_response,
+    )
+
+    fake_real_context = SimpleNamespace(
+        _impl_obj=object(),
+        browser=SimpleNamespace(
+            new_browser_cdp_session=lambda: pytest.fail(
+                "Must not send Browser.setDownloadBehavior when page is None"
+            )
+        ),
+    )
+    capture = _CdpDownloadCapture(fake_real_context, ".")
+    assert capture.active is False
+    assert capture.staging_dir is None
+    assert capture.uses_browser_download_behavior is False
+    capture.close()
+
+    # Attachment vs inline MIME classification checks.
+    assert _is_attachment_download_response(
+        {
+            "responseStatusCode": 200,
+            "resourceType": "Document",
+            "responseHeaders": [
+                {"name": "Content-Type", "value": "application/pdf"},
+                {"name": "Content-Disposition", "value": 'attachment; filename="a.pdf"'},
+            ],
+        }
+    )
+    assert not _is_attachment_download_response(
+        {
+            "responseStatusCode": 200,
+            "resourceType": "Document",
+            "responseHeaders": [
+                {"name": "Content-Type", "value": "application/pdf"},
+                {"name": "Content-Disposition", "value": 'inline; filename="a.pdf"'},
+            ],
+        }
+    )
+    assert not _is_attachment_download_response(
+        {
+            "responseStatusCode": 200,
+            "resourceType": "Fetch",
+            "responseHeaders": [
+                {"name": "Content-Type", "value": "application/octet-stream"},
+                {"name": "Content-Disposition", "value": 'attachment; filename="a.bin"'},
+            ],
+        }
+    )
+
+
+@pytest.mark.browser_live
+def test_real_chromium_download_isolation_preserves_user_dir_and_captures_owned_page(
+    tmp_path,
+):
+    import socket
+    import subprocess
+    import threading
+    import time
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from pathlib import Path
+
+    from playwright.sync_api import sync_playwright
+
+    from aletheia_nexus.acquire.access.browser_engine import viewer
+    from aletheia_nexus.acquire.access.browser_engine.runtime import (
+        fixed_portable_browser,
+    )
+    from aletheia_nexus.cli import _cdp_ready
+
+    user_payload = b"USER_ORDINARY_DOWNLOAD_BYTES"
+    owned_payload = b"%PDF-1.4\nOWNED_ATTACHMENT_BYTES"
+    oversized_payload = b"%PDF-1.4\n" + (b"X" * 2048)
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path.startswith("/user/"):
+                name = self.path.rsplit("/", 1)[-1]
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header(
+                    "Content-Disposition", f'attachment; filename="{name}"'
+                )
+                self.send_header("Content-Length", str(len(user_payload)))
+                self.end_headers()
+                self.wfile.write(user_payload)
+            elif self.path == "/owned.pdf":
+                self.send_response(200)
+                self.send_header("Content-Type", "application/pdf")
+                self.send_header(
+                    "Content-Disposition", 'attachment; filename="owned-leaked.pdf"'
+                )
+                self.send_header("Content-Length", str(len(owned_payload)))
+                self.end_headers()
+                self.wfile.write(owned_payload)
+            elif self.path == "/oversized.pdf":
+                self.send_response(200)
+                self.send_header("Content-Type", "application/pdf")
+                self.send_header(
+                    "Content-Disposition", 'attachment; filename="oversized.pdf"'
+                )
+                self.send_header("Content-Length", str(len(oversized_payload)))
+                self.end_headers()
+                self.wfile.write(oversized_payload)
+            else:
+                body = b"<title>Inline HTML</title><p>ok</p>"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        def log_message(self, *_):
+            pass
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_port}"
+
+    executable = fixed_portable_browser()
+    if executable is None:
+        with sync_playwright() as p:
+            executable = Path(p.chromium.executable_path)
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    endpoint = f"http://127.0.0.1:{port}"
+    proc = subprocess.Popen(
+        [
+            str(executable),
+            "--headless=new",
+            "--remote-debugging-address=127.0.0.1",
+            f"--remote-debugging-port={port}",
+            f"--user-data-dir={tmp_path / 'cdp-profile'}",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--no-proxy-server",
+            "about:blank",
+        ],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+
+    def expect_user_download(pg, url):
+        with pg.expect_download(timeout=5000) as ev:
+            try:
+                pg.goto(url, timeout=5000)
+            except Exception:
+                pass
+        item = ev.value
+        try:
+            item.path()
+        except Exception:
+            pass
+        pg.wait_for_timeout(100)
+        return item
+
+    try:
+        deadline = time.monotonic() + 15
+        while not _cdp_ready(endpoint):
+            if time.monotonic() > deadline:
+                raise RuntimeError("Isolated Chromium CDP failed to start")
+            time.sleep(0.1)
+
+        with sync_playwright() as p:
+            browser = p.chromium.connect_over_cdp(endpoint)
+            context = browser.contexts[0]
+            user_page = context.pages[0]
+            user_dir = tmp_path / "user-dir"
+            user_dir.mkdir()
+            orig_cdp = browser.new_browser_cdp_session()
+            orig_cdp.send(
+                "Browser.setDownloadBehavior",
+                {
+                    "behavior": "allow",
+                    "downloadPath": str(user_dir),
+                    "eventsEnabled": True,
+                },
+            )
+            expect_user_download(user_page, base + "/user/before.bin")
+            assert (user_dir / "before.bin").read_bytes() == user_payload
+
+            # 1. page=None capture never alters user_dir before, during, or after close.
+            idle = _CdpDownloadCapture(context, tmp_path / "idle-cap")
+            assert idle.active is False
+            assert idle.staging_dir is None
+            assert idle.uses_browser_download_behavior is False
+            idle.close()
+            expect_user_download(user_page, base + "/user/after-idle.bin")
+            assert (user_dir / "after-idle.bin").read_bytes() == user_payload
+
+            # 2. page=owned_page captures owned attachment without leaking to user_dir,
+            # passes inline HTML through, enforces max_bytes, and preserves user_dir!
+            owned_page = context.new_page()
+            cap = _CdpDownloadCapture(
+                context, tmp_path / "owned-cap", page=owned_page, max_bytes=512
+            )
+            assert cap.active is True
+            assert cap.uses_browser_download_behavior is False
+            try:
+                assert owned_page.goto(base + "/inline").status == 200
+                assert owned_page.title() == "Inline HTML"
+                try:
+                    owned_page.goto(base + "/owned.pdf")
+                except Exception:
+                    pass
+                saved = cap.wait(owned_page, 2)
+                assert saved is not None
+                assert saved[0].read_bytes() == owned_payload
+                assert not (user_dir / "owned-leaked.pdf").exists()
+
+                # Oversized attachment is canceled and never leaks.
+                try:
+                    owned_page.goto(base + "/oversized.pdf")
+                except Exception:
+                    pass
+                assert cap.too_large_detected is True
+                assert not (user_dir / "oversized.pdf").exists()
+
+                # Unrelated user tab still writes to user_dir during & after per-page capture!
+                expect_user_download(user_page, base + "/user/during-owned.bin")
+                assert (user_dir / "during-owned.bin").read_bytes() == user_payload
+
+                # Native PDF viewer save returns unavailable without clicking Save on shared context.
+                diags = []
+                assert (
+                    viewer.trigger_pdf_viewer_save(
+                        context,
+                        owned_page,
+                        doi="10.1000/test",
+                        output_dir=tmp_path / "viewer-out",
+                        expected_title=None,
+                        timeout=1,
+                        max_bytes=512,
+                        diagnostics=diags,
+                    )
+                    is None
+                )
+                assert diags == ["NativePdfViewerCaptureUnavailable"]
+            finally:
+                cap.close()
+                owned_page.close()
+
+            expect_user_download(user_page, base + "/user/after-owned.bin")
+            assert (user_dir / "after-owned.bin").read_bytes() == user_payload
+            assert sorted(f.name for f in user_dir.iterdir()) == [
+                "after-idle.bin",
+                "after-owned.bin",
+                "before.bin",
+                "during-owned.bin",
+            ]
+            orig_cdp.detach()
+
+            # 3. Managed browser.new_context(accept_downloads=True) preserves accept_downloads.
+            ctx2 = browser.new_context(accept_downloads=True)
+            try:
+                p2 = ctx2.new_page()
+                dl_before = expect_user_download(p2, base + "/user/ctx2-before.bin")
+                assert Path(dl_before.path()).read_bytes() == user_payload
+                cap2 = _CdpDownloadCapture(ctx2, tmp_path / "ctx2-cap")
+                assert cap2.active is False
+                cap2.close()
+                dl_after = expect_user_download(p2, base + "/user/ctx2-after.bin")
+                assert Path(dl_after.path()).read_bytes() == user_payload
+            finally:
+                ctx2.close()
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
+        srv.shutdown()
+        srv.server_close()

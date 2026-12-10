@@ -375,3 +375,252 @@ def test_allow_fake_ip_validation_and_service_passthrough(monkeypatch, tmp_path)
     assert res.status is not None
     assert seen == [True]
     assert isinstance(RetrievedResource, type)
+
+
+@pytest.mark.browser_live
+def test_external_cdp_guard_scopes_to_owned_adopted_and_popup_pages_real_chromium(
+    monkeypatch, tmp_path
+):
+    import socket
+    import subprocess
+    import threading
+    import time
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from urllib.parse import urlsplit
+
+    from playwright.sync_api import sync_playwright
+
+    from aletheia_nexus.acquire.access import security
+    from aletheia_nexus.acquire.access.browser_engine.runtime import (
+        fixed_portable_browser,
+    )
+    from aletheia_nexus.acquire.access.models import BrowserAttemptStatus
+    from aletheia_nexus.cli import _cdp_ready
+
+    forbidden_hits = []
+
+    class ForbiddenHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            forbidden_hits.append(self.path)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.end_headers()
+            self.wfile.write(b"PRIVATE_TARGET_REACHED")
+
+        def log_message(self, *_):
+            pass
+
+    class PublisherHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/app":
+                body = b"<title>Local User App</title><body>User App</body>"
+                ctype = "text/html"
+            elif self.path == "/article":
+                body = (
+                    b"<html><head><title>Target Article</title>"
+                    b'<meta name="citation_doi" content="10.1000/owned-cdp">'
+                    b"</head><body>"
+                    b'<button id="pop_bad" onclick="window.open(\'/redir-unsafe\')">pop</button>'
+                    b'<button id="pop_ok" onclick="window.open(\'/safe-popup\')">ok</button>'
+                    b"</body></html>"
+                )
+                ctype = "text/html"
+            elif self.path == "/safe-popup":
+                body = b"<title>Safe Popup</title><p>ok</p>"
+                ctype = "text/html"
+            elif self.path == "/redir-unsafe":
+                self.send_response(302)
+                self.send_header(
+                    "Location", f"http://127.0.0.1:{forbidden_srv.server_port}/from-redir"
+                )
+                self.end_headers()
+                return
+            elif self.path == "/sub-check":
+                body = (
+                    f'<title>Sub</title><img src="http://127.0.0.1:{forbidden_srv.server_port}/sub.png">'
+                    .encode("utf-8")
+                )
+                ctype = "text/html"
+            else:
+                body = b"ok"
+                ctype = "text/plain"
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_):
+            pass
+
+    forbidden_srv = ThreadingHTTPServer(("127.0.0.1", 0), ForbiddenHandler)
+    pub_srv = ThreadingHTTPServer(("127.0.0.1", 0), PublisherHandler)
+    threading.Thread(target=forbidden_srv.serve_forever, daemon=True).start()
+    threading.Thread(target=pub_srv.serve_forever, daemon=True).start()
+    pub_base = f"http://127.0.0.1:{pub_srv.server_port}"
+    forbidden_base = f"http://127.0.0.1:{forbidden_srv.server_port}"
+
+    real_validate = security.validate_browser_network_url
+
+    def allow_only_pub_srv(url, *, allow_fake_ip=False):
+        parsed = urlsplit(str(url))
+        if (
+            parsed.scheme == "http"
+            and parsed.hostname == "127.0.0.1"
+            and parsed.port == pub_srv.server_port
+        ):
+            return str(url)
+        return (
+            real_validate(url, allow_fake_ip=True)
+            if allow_fake_ip
+            else real_validate(url)
+        )
+
+    monkeypatch.setattr(browser, "validate_browser_network_url", allow_only_pub_srv)
+    monkeypatch.setattr(security, "validate_browser_network_url", allow_only_pub_srv)
+
+    executable = fixed_portable_browser()
+    if executable is None:
+        with sync_playwright() as p:
+            executable = Path(p.chromium.executable_path)
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    endpoint = f"http://127.0.0.1:{port}"
+    profile_dir = tmp_path / "ext-profile"
+    proc = subprocess.Popen(
+        [
+            str(executable),
+            "--headless=new",
+            "--remote-debugging-address=127.0.0.1",
+            f"--remote-debugging-port={port}",
+            f"--user-data-dir={profile_dir}",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--no-proxy-server",
+            "about:blank",
+        ],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    try:
+        deadline = time.monotonic() + 15
+        while not _cdp_ready(endpoint):
+            if time.monotonic() > deadline:
+                raise RuntimeError("Isolated Chromium CDP failed to start")
+            time.sleep(0.1)
+
+        preexisting_route_hits = []
+        session = browser.BrowserSession(
+            BrowserAccessConfig(
+                profile_root=tmp_path / "an-config",
+                profile_name="ext-probe",
+                cdp_endpoint=endpoint,
+                navigation_timeout=5,
+            )
+        )
+        try:
+            context = session._ensure_started()
+            user_tab = context.pages[0]
+            user_tab.route(
+                "**/user-mock",
+                lambda route: (
+                    preexisting_route_hits.append(route.request.url),
+                    route.fulfill(status=200, content_type="text/plain", body="MOCK_OK"),
+                ),
+            )
+            assert user_tab.goto(pub_base + "/app").status == 200
+            assert user_tab.goto(forbidden_base + "/user-local").status == 200
+            assert user_tab.goto(pub_base + "/user-mock").text() == "MOCK_OK"
+            assert preexisting_route_hits
+
+            # User-opened tab while AN is attached must also remain unblocked.
+            user_new_tab = context.new_page()
+            assert user_new_tab.goto(forbidden_base + "/user-new-tab").status == 200
+
+            # AN-owned background page blocks direct, 3xx redirect, and subresource SSRF.
+            owned = session.new_background_page()
+            with pytest.raises(Exception):
+                owned.goto(forbidden_base + "/owned-direct")
+            owned_redir = session.new_background_page()
+            with pytest.raises(Exception):
+                owned_redir.goto(pub_base + "/redir-unsafe")
+            owned_sub = session.new_background_page()
+            owned_sub.goto(pub_base + "/sub-check")
+            owned_sub.wait_for_timeout(150)
+
+            # Controlled popup initial 3xx redirect race is blocked before hitting target!
+            owned_pop = session.new_background_page()
+            owned_pop.goto(pub_base + "/article")
+            with context.expect_page() as pop_bad_info:
+                owned_pop.click("#pop_bad")
+            pop_bad = pop_bad_info.value
+            pop_bad.wait_for_timeout(250)
+            assert "PRIVATE_TARGET_REACHED" not in pop_bad.content()
+
+            with context.expect_page() as pop_ok_info:
+                owned_pop.click("#pop_ok")
+            pop_ok = pop_ok_info.value
+            pop_ok.wait_for_load_state("domcontentloaded")
+            assert pop_ok.title() == "Safe Popup"
+
+            # AN-adopted page is guarded while acquired, then released on close without closing tab.
+            adopted_tab = context.new_page()
+            adopted_tab.goto(pub_base + "/article")
+            from aletheia_nexus.acquire.access import browser_route
+
+            monkeypatch.setattr(
+                browser_route,
+                "attempt_browser_route",
+                lambda *a, **kw: SimpleNamespace(
+                    source_candidate=kw["source"],
+                    final_url=adopted_tab.url,
+                    status=BrowserAttemptStatus.NO_FILE_CANDIDATES,
+                    challenge_history=(),
+                    file_attempts=(),
+                    result=None,
+                ),
+            )
+            monkeypatch.setattr(
+                browser,
+                "attempt_browser_route",
+                lambda *a, **kw: SimpleNamespace(
+                    source_candidate=kw["source"],
+                    final_url=adopted_tab.url,
+                    status=BrowserAttemptStatus.NO_FILE_CANDIDATES,
+                    challenge_history=(),
+                    file_attempts=(),
+                    result=None,
+                ),
+            )
+            session._register_controlled_page(adopted_tab, adopted=True)
+            with pytest.raises(Exception):
+                adopted_tab.goto(forbidden_base + "/adopted-blocked")
+
+            assert not any(
+                p in forbidden_hits for p in ("/owned-direct", "/from-redir", "/sub.png", "/adopted-blocked")
+            )
+        finally:
+            session.close()
+
+        # After BrowserSession.close(), adopted & user tabs remain alive and unguarded.
+        with sync_playwright() as p:
+            reattached = p.chromium.connect_over_cdp(endpoint)
+            ctx = reattached.contexts[0]
+            assert any(
+                not pg.is_closed() and "/article" in pg.url for pg in ctx.pages
+            )
+            assert ctx.pages[0].goto(forbidden_base + "/after-close").status == 200
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
+        forbidden_srv.shutdown()
+        forbidden_srv.server_close()
+        pub_srv.shutdown()
+        pub_srv.server_close()

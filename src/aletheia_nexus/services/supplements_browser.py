@@ -20,6 +20,7 @@ import httpx
 from aletheia_nexus.acquire.access.browser import BrowserCapabilityUnavailable
 from aletheia_nexus.acquire.access.browser_engine.downloads import (
     CdpDownloadCapture,
+    create_download_capture,
     stage_completed_download,
 )
 from aletheia_nexus.acquire.access.browser_engine.observation import bounded_read
@@ -136,7 +137,16 @@ class SupplementBrowserTransport:
 
     def _new_page(self, context):
         factory = getattr(self.session, "new_background_page", None)
-        return factory() if callable(factory) else context.new_page()
+        page = factory() if callable(factory) else context.new_page()
+        register = getattr(self.session, "_register_controlled_page", None)
+        if callable(register):
+            register(page)
+        return page
+
+    def _unregister_page(self, page) -> None:
+        unregister = getattr(self.session, "_unregister_controlled_page", None)
+        if callable(unregister):
+            unregister(page)
 
     def _challenge_config(self, deadline, stage, page=None):
         config = replace(
@@ -184,6 +194,7 @@ class SupplementBrowserTransport:
             try:
                 if not page.is_closed():
                     page.close()
+                self._unregister_page(page)
             except Exception as exc:
                 self.diagnostics.append(
                     {
@@ -203,6 +214,10 @@ class SupplementBrowserTransport:
         http_status=None,
         access_clear=False,
     ):
+        register = getattr(self.session, "_register_controlled_page", None)
+        if callable(register):
+            is_owned = any(owned is page for owned in self._owned_pages)
+            register(page, adopted=not is_owned)
         self.pages[str(page.url)] = page
         self.pages[redact_url_for_record(str(page.url))] = page
         self.pages[requested_url] = page
@@ -945,8 +960,10 @@ class SupplementBrowserTransport:
                 # rejected clear page can be released immediately.
                 remembered = any(value is page for value in self.pages.values())
                 retained = any(value is page for value in self._retained_pages)
-                if not remembered and not retained and not page.is_closed():
-                    page.close()
+                if not remembered and not retained:
+                    if not page.is_closed():
+                        page.close()
+                    self._unregister_page(page)
         raise SupplementBrowserError("browser_parent_page_not_available")
 
     def _article_expansions(self, page, *, deadline, max_bytes, http_status):
@@ -1287,6 +1304,7 @@ class SupplementBrowserTransport:
         finally:
             if not page.is_closed():
                 page.close()
+            self._unregister_page(page)
 
     def _origin_pdf_fetch(self, url, *, source_page, output_dir, max_bytes, timeout):
         """Read a CDN PDF in its normal origin via chunked streaming.
@@ -1384,6 +1402,7 @@ class SupplementBrowserTransport:
         finally:
             if not page.is_closed():
                 page.close()
+            self._unregister_page(page)
 
     def _native_file(
         self,
@@ -1400,7 +1419,9 @@ class SupplementBrowserTransport:
 
         context = self.session._context
         page = self._new_page(context)
-        capture = CdpDownloadCapture(context, output_dir)
+        capture = create_download_capture(
+            CdpDownloadCapture, context, output_dir, page=page, max_bytes=max_bytes
+        )
         owned_urls, owned_guids, too_large, blocked = {url}, {}, [], []
         owned_frames, cancelled, completed = set(), set(), set()
         pdf_responses, inline_responses = [], []
@@ -1443,7 +1464,7 @@ class SupplementBrowserTransport:
         def begun(event):
             guid = event.get("guid")
             if (
-                attachment is not None
+                (attachment is not None or allowed_url is not None)
                 and event.get("frameId") in owned_frames
                 and isinstance(event.get("url"), str)
                 and (
@@ -1488,14 +1509,15 @@ class SupplementBrowserTransport:
                 > max_bytes
             ):
                 too_large.append(True)
-                try:
-                    capture.session.send(
-                        "Browser.cancelDownload",
-                        {"guid": event["guid"], **capture._context_params},
-                    )
-                    cancelled.add(guid)
-                except Exception:
-                    pass  # The byte-cap failure below still prevents saving it.
+                if getattr(capture, "uses_browser_download_behavior", True):
+                    try:
+                        capture.session.send(
+                            "Browser.cancelDownload",
+                            {"guid": event["guid"], **capture._context_params},
+                        )
+                        cancelled.add(guid)
+                    except Exception:
+                        pass  # The byte-cap failure below still prevents saving it.
 
         def observed_response(response):
             from .supplement_formats import MIME_SUFFIXES
@@ -1669,7 +1691,7 @@ class SupplementBrowserTransport:
             ):
                 if blocked:
                     raise SupplementBrowserError("unsafe_attachment_redirect")
-                if too_large:
+                if too_large or getattr(capture, "too_large_detected", False):
                     raise AcquisitionTooLargeError(
                         "Browser attachment exceeds the byte limit"
                     )
@@ -1809,7 +1831,7 @@ class SupplementBrowserTransport:
         finally:
             # Restore browser defaults, but do not delete unrelated transfers the
             # user may have initiated in another tab of this owned AN context.
-            if capture.active:
+            if capture.active and getattr(capture, "uses_browser_download_behavior", True):
                 for guid in owned_guids.keys() - completed - cancelled:
                     try:
                         capture.session.send(
@@ -1844,8 +1866,15 @@ class SupplementBrowserTransport:
                                 (capture.staging_dir / name).unlink(missing_ok=True)
                             except OSError:
                                 pass
-            if not retained and not page.is_closed():
-                page.close()
+                if not getattr(capture, "uses_browser_download_behavior", True):
+                    try:
+                        capture.staging_dir.rmdir()
+                    except OSError:
+                        pass
+            if not retained:
+                if not page.is_closed():
+                    page.close()
+                self._unregister_page(page)
 
     def _inline_pdf_response(
         self,
@@ -2011,7 +2040,7 @@ class SupplementBrowserTransport:
             while time.monotonic() < end:
                 if blocked:
                     raise SupplementBrowserError("unsafe_attachment_redirect")
-                if too_large:
+                if too_large or getattr(capture, "too_large_detected", False):
                     raise AcquisitionTooLargeError(
                         "Browser attachment exceeds the byte limit"
                     )

@@ -16,6 +16,9 @@ from aletheia_nexus.acquire.access.browser_engine.downloads import (
     LocalBrowserDownload as _LocalBrowserDownload,
 )
 from aletheia_nexus.acquire.access.browser_engine.downloads import (
+    create_download_capture as _create_download_capture,
+)
+from aletheia_nexus.acquire.access.browser_engine.downloads import (
     save_browser_download,
     stage_completed_download,
 )
@@ -2921,7 +2924,13 @@ def _attempt_browser_route(
         # HTTP clients can be challenged while the browser is already entitled.
         # Navigate the observed endpoint once and use the normal visible
         # challenge wait and native delivery, without another HTTP replay.
-        capture = _CdpDownloadCapture(context, output_dir)
+        capture = _create_download_capture(
+            _CdpDownloadCapture,
+            context,
+            output_dir,
+            page=page,
+            max_bytes=config.max_bytes,
+        )
         try:
             recovered = attempt_browser_route(
                 context,
@@ -3273,8 +3282,12 @@ def _attempt_browser_route(
     navigation_response = None
     if _navigate_source:
         navigation_error: Exception | None = None
-        native_download = _native_download_capture or _CdpDownloadCapture(
-            context, output_dir
+        native_download = _native_download_capture or _create_download_capture(
+            _CdpDownloadCapture,
+            context,
+            output_dir,
+            page=page,
+            max_bytes=config.max_bytes,
         )
         control_capture = native_download
         try:
@@ -3363,6 +3376,30 @@ def _attempt_browser_route(
                     final_url=source.url,
                     evidence=("Direct browser navigation produced a download",),
                 )
+            if (
+                not getattr(native_download, "uses_browser_download_behavior", True)
+                and native_download.started
+                and "ERR_BLOCKED_BY_CLIENT" in str(navigation_error)
+            ):
+                if getattr(native_download, "too_large_detected", False):
+                    file_attempts.append(
+                        BrowserFileAttempt(
+                            candidate=source,
+                            source_page_url=getattr(page, "url", None) or source.url,
+                            method="cdp_browser_download",
+                            error="AcquisitionTooLargeError",
+                        )
+                    )
+                    return finish_route(
+                        BrowserAttemptStatus.RETRIEVAL_FAILED,
+                        final_url=getattr(page, "url", None),
+                        error="AcquisitionTooLargeError",
+                    )
+                if captured_download is not None:
+                    return finish_route(
+                        BrowserAttemptStatus.RETRIEVAL_FAILED,
+                        final_url=getattr(page, "url", None),
+                    )
             return finish_route(
                 BrowserAttemptStatus.NAVIGATION_ERROR,
                 final_url=getattr(page, "url", None),
@@ -3732,7 +3769,13 @@ def _attempt_browser_route(
     existing_page_ids = {id(open_page) for open_page in context.pages}
     # A viewer-specific save may have temporarily replaced download behavior.
     # Re-arm for this click, retaining earlier staging until the route exits.
-    control_capture = _CdpDownloadCapture(context, output_dir)
+    control_capture = _create_download_capture(
+        _CdpDownloadCapture,
+        context,
+        output_dir,
+        page=page,
+        max_bytes=config.max_bytes,
+    )
     _capture_scope.callback(control_capture.close)
     doi_token = _CURRENT_TARGET_DOI.set(source.doi)
     try:

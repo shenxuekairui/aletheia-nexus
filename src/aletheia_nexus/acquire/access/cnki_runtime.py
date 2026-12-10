@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 from aletheia_nexus.acquire.access.browser_engine.downloads import (
     CdpDownloadCapture,
     LocalBrowserDownload,
+    create_download_capture,
 )
 from aletheia_nexus.acquire.access.browser_engine.observation import (
     bounded_read,
@@ -445,7 +446,15 @@ class CNKIFileCapture:
         self.context_closed = False
         self._rate_limited_page = None
         self._native = (
-            CdpDownloadCapture(context, output_dir) if output_dir is not None else None
+            create_download_capture(
+                CdpDownloadCapture,
+                context,
+                output_dir,
+                page=page,
+                max_bytes=max_bytes,
+            )
+            if output_dir is not None
+            else None
         )
         self._subscriptions: list[tuple[object, str, object]] = []
         self._listen(page, "download", self._on_download)
@@ -535,8 +544,38 @@ class CNKIFileCapture:
                     kind=ChallengeKind.ACCESS_DENIED, evidence=(CNKI_RATE_LIMITED,)
                 ),
             )
+        if (
+            self._native is not None
+            and self._native.active
+            and not getattr(self._native, "uses_browser_download_behavior", True)
+            and self._native.started
+        ):
+            page = next((p for p in self.pages if not p.is_closed()), None)
+            if page is not None:
+                saved = self._native.wait(page, 0)
+                if saved is not None:
+                    path, url = saved
+                    matched_dl = next(
+                        (d for d in self.downloads if d.url == url), None
+                    )
+                    if matched_dl is not None:
+                        self.downloads.remove(matched_dl)
+                    return LocalBrowserDownload(
+                        path,
+                        url,
+                        getattr(matched_dl, "suggested_filename", "")
+                        if matched_dl is not None
+                        else "",
+                    )
         if self.downloads:
-            if self._native is not None and self._native.active:
+            if (
+                self._native is not None
+                and self._native.active
+                and (
+                    getattr(self._native, "uses_browser_download_behavior", True)
+                    or self._native.started
+                )
+            ):
                 # Browser-domain completion is authoritative after a generic
                 # route has changed Chromium's download behavior, or when the
                 # browser is attached over CDP. save_as can otherwise copy an
@@ -600,9 +639,11 @@ class CNKIFileCapture:
     def transfer_pending(self):
         pending_downloads = bool(self.downloads)
         if self._native is not None and self._native.active:
-            pending_downloads = any(
-                self._native.pending_for(download.url) for download in self.downloads
-            )
+            if getattr(self._native, "uses_browser_download_behavior", True) or self._native.started:
+                pending_downloads = any(
+                    self._native.pending_for(download.url)
+                    for download in self.downloads
+                )
         return (
             pending_downloads
             or bool(

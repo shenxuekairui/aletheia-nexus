@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 from difflib import SequenceMatcher
 from pathlib import Path
 from threading import get_ident
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urljoin, urlsplit
 
 from aletheia_nexus.acquire.access.base_provider import BaseBrowserProvider
 from aletheia_nexus.acquire.access.browser_engine.connection import (
@@ -214,42 +214,167 @@ def browser_profile_dir(config: BrowserAccessConfig) -> Path:
 
 
 _SAFE_INTERNAL_SCHEMES = ("about:", "blob:", "data:", "chrome-extension:")
+_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+
+
+def _is_allowed_browser_url(request_url: str, *, allow_fake_ip: bool = False) -> bool:
+    lowered = request_url.lower()
+    if not lowered.startswith(("http://", "https://")):
+        return lowered.startswith(_SAFE_INTERNAL_SCHEMES)
+    try:
+        if allow_fake_ip:
+            validate_browser_network_url(request_url, allow_fake_ip=True)
+        else:
+            validate_browser_network_url(request_url)
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
+def _route_request_page(request):
+    try:
+        frame = request.frame
+    except Exception:
+        return None
+    if frame is None:
+        return None
+    try:
+        return frame.page
+    except Exception:
+        return None
+
+
+def _allow_route(route) -> None:
+    fallback = getattr(route, "fallback", None)
+    if callable(fallback):
+        fallback()
+    else:
+        route.continue_()
 
 
 def _install_context_request_guard(
-    context, *, allow_fake_ip: bool = False
+    context,
+    *,
+    allow_fake_ip: bool = False,
+    is_controlled_request=None,
+    max_redirects: int = 10,
+    page_fetch_sessions: dict[int, object] | None = None,
+    _guard_holder: list | None = None,
 ) -> list[str]:
-    """Protect every page/popup in the persistent context from local-network URLs."""
+    """Protect controlled pages/popups in the context from local-network URLs."""
 
     blocked: list[str] = []
     if not hasattr(context, "route"):
         return blocked
 
-    def guard(route) -> None:
-        request_url = str(route.request.url)
-        lowered = request_url.lower()
-        if not lowered.startswith(("http://", "https://")):
-            if lowered.startswith(_SAFE_INTERNAL_SCHEMES):
-                route.continue_()
-                return
-            safe_url = redact_url_for_record(request_url) or ""
-            if safe_url not in blocked:
-                blocked.append(safe_url)
-            route.abort("blockedbyclient")
-            return
-        try:
-            if allow_fake_ip:
-                validate_browser_network_url(request_url, allow_fake_ip=True)
-            else:
-                validate_browser_network_url(request_url)
-        except (TypeError, ValueError):
-            safe_url = redact_url_for_record(request_url) or ""
-            if safe_url not in blocked:
-                blocked.append(safe_url)
-            route.abort("blockedbyclient")
-            return
-        route.continue_()
+    preexisting_pages = (
+        {id(page) for page in (getattr(context, "pages", ()) or ())}
+        if is_controlled_request is None
+        else set()
+    )
 
+    def _record_blocked(url: str) -> None:
+        safe_url = redact_url_for_record(url) or ""
+        if safe_url not in blocked:
+            blocked.append(safe_url)
+
+    def guard(route) -> None:
+        request = route.request
+        if is_controlled_request is not None:
+            controlled = bool(is_controlled_request(request))
+        else:
+            try:
+                frame = request.frame
+            except AttributeError:
+                controlled = True
+            except Exception:
+                controlled = True
+            else:
+                try:
+                    pg = frame.page if frame is not None else None
+                except Exception:
+                    pg = None
+                controlled = pg is None or id(pg) not in preexisting_pages
+
+        if not controlled:
+            _allow_route(route)
+            return
+
+        request_url = str(request.url)
+        if not _is_allowed_browser_url(request_url, allow_fake_ip=allow_fake_ip):
+            _record_blocked(request_url)
+            route.abort("blockedbyclient")
+            return
+
+        if (
+            is_controlled_request is not None
+            and page_fetch_sessions is not None
+            and request_url.lower().startswith(("http://", "https://"))
+            and callable(getattr(route, "fetch", None))
+            and callable(getattr(route, "fulfill", None))
+            and callable(getattr(request, "is_navigation_request", None))
+            and request.is_navigation_request()
+        ):
+            pg = _route_request_page(request)
+            if pg is None or id(pg) not in page_fetch_sessions:
+                cur = request_url
+                method = str(getattr(request, "method", "GET") or "GET").upper()
+                redirect_limit = max(0, int(max_redirects))
+                hops = 0
+                while True:
+                    resp = None
+                    try:
+                        fetch_kwargs = {"url": cur, "max_redirects": 0}
+                        if hops > 0 and method != "GET":
+                            fetch_kwargs["method"] = method
+                        resp = route.fetch(**fetch_kwargs)
+                    except Exception:
+                        if resp is not None:
+                            try:
+                                resp.dispose()
+                            except Exception:
+                                pass
+                        break
+                    try:
+                        status = int(resp.status)
+                        headers = getattr(resp, "headers", None)
+                        loc = headers.get("location") if headers else None
+                        if status in _REDIRECT_STATUSES and loc:
+                            next_url = urljoin(cur, str(loc))
+                            try:
+                                resp.dispose()
+                            except Exception:
+                                pass
+                            resp = None
+                            if not _is_allowed_browser_url(
+                                next_url, allow_fake_ip=allow_fake_ip
+                            ):
+                                _record_blocked(next_url)
+                                route.abort("blockedbyclient")
+                                return
+                            if hops >= redirect_limit:
+                                route.abort("blockedbyclient")
+                                return
+                            if status == 303 or (
+                                status in {301, 302} and method == "POST"
+                            ):
+                                method = "GET"
+                            cur = next_url
+                            hops += 1
+                            continue
+                        route.fulfill(response=resp)
+                        return
+                    finally:
+                        if resp is not None:
+                            try:
+                                resp.dispose()
+                            except Exception:
+                                pass
+
+        _allow_route(route)
+
+    if _guard_holder is not None:
+        _guard_holder.append(guard)
     context.route("**/*", guard)
     return blocked
 
@@ -261,14 +386,21 @@ def _install_context_event_capture(
     downloads: list[object],
     snapshot_pdf_responses: bool = False,
     max_bytes: int | None = None,
+    is_controlled_page=None,
 ) -> None:
-    """Capture PDF responses and downloads from every page, including popups."""
+    """Capture PDF responses and downloads from every controlled page, including popups."""
 
     if not hasattr(context, "on"):
         return
 
     def on_response(response, *, finished: bool = False) -> None:
         try:
+            if is_controlled_page is not None:
+                request = getattr(response, "request", None)
+                if request is not None:
+                    pg = _route_request_page(request)
+                    if pg is not None and not is_controlled_page(pg):
+                        return
             headers = dict(response.headers)
             content_type = (headers.get("content-type") or "").lower()
             disposition = (headers.get("content-disposition") or "").lower()
@@ -318,12 +450,13 @@ def _install_context_event_capture(
         except Exception:
             return
 
-    def on_download(download) -> None:
-        downloads.append(download)
-
     def attach_page(page) -> None:
         try:
-            page.on("download", on_download)
+            def on_page_download(download) -> None:
+                if is_controlled_page is None or is_controlled_page(page):
+                    downloads.append(download)
+
+            page.on("download", on_page_download)
         except Exception:
             return
 
@@ -687,6 +820,16 @@ class BrowserSession:
         self._cnki_rate_limit: BrowserAccessAttempt | None = None
         self._connection_failure = None
         self._cdp_relay = None
+        self._controlled_pages: set[int] = set()
+        self._adopted_pages: set[int] = set()
+        self._controlled_target_ids: set[str] = set()
+        self._pending_popup_tids: set[str] = set()
+        self._page_fetch_sessions: dict[int, object] = {}
+        self._browser_target_session = None
+        self._browser_target_handlers: list[tuple[str, object]] = []
+        self._context_listeners: list[tuple[str, object]] = []
+        self._page_listeners: dict[int, tuple[object, list[tuple[str, object]]]] = {}
+        self._guard_handler = None
 
     @property
     def connection_recovery(self):
@@ -752,12 +895,297 @@ class BrowserSession:
             )
         pages[0].wait_for_timeout(seconds * 1000)
 
+    def _is_controlled_page(self, page) -> bool:
+        if page is None:
+            return False
+        if not self._attached_external:
+            return True
+        if id(page) in self._controlled_pages:
+            return True
+        try:
+            opener = page.opener() if callable(getattr(page, "opener", None)) else None
+        except Exception:
+            opener = None
+        if opener is not None and id(opener) in self._controlled_pages:
+            self._register_controlled_page(page)
+            return True
+        return False
+
+    def _is_controlled_request(self, request) -> bool:
+        try:
+            frame = request.frame
+        except AttributeError:
+            return True
+        except Exception:
+            pg = None
+        else:
+            try:
+                pg = frame.page if frame is not None else None
+            except Exception:
+                pg = None
+        if pg is None:
+            is_nav = (
+                callable(getattr(request, "is_navigation_request", None))
+                and request.is_navigation_request()
+            )
+            return bool(is_nav and self._pending_popup_tids)
+        return self._is_controlled_page(pg)
+
+    def _register_controlled_page(self, page, *, adopted: bool = False) -> None:
+        if page is None:
+            return
+        pid = id(page)
+        self._controlled_pages.add(pid)
+        if adopted:
+            self._adopted_pages.add(pid)
+        if pid not in self._page_listeners and callable(getattr(page, "on", None)):
+            listeners: list[tuple[str, object]] = []
+
+            def on_popup(popup) -> None:
+                self._register_controlled_page(popup)
+
+            def on_close(*_) -> None:
+                self._unregister_controlled_page(page)
+
+            try:
+                page.on("popup", on_popup)
+                listeners.append(("popup", on_popup))
+                page.on("close", on_close)
+                listeners.append(("close", on_close))
+                self._page_listeners[pid] = (page, listeners)
+            except Exception:
+                pass
+
+        context = self._context
+        if (
+            self._attached_external
+            and context is not None
+            and pid not in self._page_fetch_sessions
+            and callable(getattr(context, "new_cdp_session", None))
+        ):
+            fetch_session = None
+            try:
+                fetch_session = context.new_cdp_session(page)
+                try:
+                    info = fetch_session.send("Target.getTargetInfo").get(
+                        "targetInfo", {}
+                    )
+                    tid = info.get("targetId")
+                    if isinstance(tid, str) and tid:
+                        self._controlled_target_ids.add(tid)
+                        self._pending_popup_tids.discard(tid)
+                except Exception:
+                    pass
+
+                allow_fake_ip = bool(self.config.allow_fake_ip)
+                blocked_urls = self._blocked_unsafe_urls
+
+                def on_request_paused(event) -> None:
+                    request_id = event.get("requestId")
+                    if not request_id:
+                        return
+                    req = event.get("request") or {}
+                    req_url = str(req.get("url") or "")
+                    if _is_allowed_browser_url(req_url, allow_fake_ip=allow_fake_ip):
+                        try:
+                            fetch_session.send(
+                                "Fetch.continueRequest", {"requestId": request_id}
+                            )
+                        except Exception:
+                            pass
+                    else:
+                        safe_url = redact_url_for_record(req_url) or ""
+                        if safe_url not in blocked_urls:
+                            blocked_urls.append(safe_url)
+                        try:
+                            fetch_session.send(
+                                "Fetch.failRequest",
+                                {
+                                    "requestId": request_id,
+                                    "errorReason": "BlockedByClient",
+                                },
+                            )
+                        except Exception:
+                            pass
+
+                fetch_session.on("Fetch.requestPaused", on_request_paused)
+                fetch_session.send(
+                    "Fetch.enable",
+                    {"patterns": [{"urlPattern": "*", "requestStage": "Request"}]},
+                )
+                self._page_fetch_sessions[pid] = fetch_session
+            except Exception:
+                if fetch_session is not None:
+                    try:
+                        fetch_session.detach()
+                    except Exception:
+                        pass
+
+    def _unregister_controlled_page(self, page) -> None:
+        if page is None:
+            return
+        pid = id(page)
+        self._controlled_pages.discard(pid)
+        self._adopted_pages.discard(pid)
+        entry = self._page_listeners.pop(pid, None)
+        if entry is not None:
+            target_page, listeners = entry
+            remove = getattr(target_page, "remove_listener", None)
+            if callable(remove):
+                for event_name, callback in listeners:
+                    try:
+                        remove(event_name, callback)
+                    except Exception:
+                        pass
+        fetch_session = self._page_fetch_sessions.pop(pid, None)
+        if fetch_session is not None:
+            try:
+                fetch_session.send("Fetch.disable")
+            except Exception:
+                pass
+            try:
+                fetch_session.detach()
+            except Exception:
+                pass
+
+    def _setup_external_target_tracking(self, browser, context) -> None:
+        if callable(getattr(context, "on", None)):
+            def on_page(page) -> None:
+                try:
+                    opener = (
+                        page.opener()
+                        if callable(getattr(page, "opener", None))
+                        else None
+                    )
+                except Exception:
+                    opener = None
+                if opener is not None and id(opener) in self._controlled_pages:
+                    self._register_controlled_page(page)
+
+            try:
+                context.on("page", on_page)
+                self._context_listeners.append(("page", on_page))
+            except Exception:
+                pass
+
+        if callable(getattr(browser, "new_browser_cdp_session", None)):
+            target_session = None
+            try:
+                target_session = browser.new_browser_cdp_session()
+
+                def on_target_created(event) -> None:
+                    info = event.get("targetInfo") or {}
+                    tid = info.get("targetId")
+                    opener_id = info.get("openerId")
+                    if (
+                        isinstance(tid, str)
+                        and tid
+                        and opener_id in self._controlled_target_ids
+                        and info.get("type") in {"page", "popup", ""}
+                    ):
+                        self._pending_popup_tids.add(tid)
+                        self._controlled_target_ids.add(tid)
+
+                def on_target_destroyed(event) -> None:
+                    tid = event.get("targetId")
+                    if isinstance(tid, str) and tid:
+                        self._pending_popup_tids.discard(tid)
+                        self._controlled_target_ids.discard(tid)
+
+                target_session.on("Target.targetCreated", on_target_created)
+                target_session.on("Target.targetDestroyed", on_target_destroyed)
+                target_session.send("Target.setDiscoverTargets", {"discover": True})
+                self._browser_target_session = target_session
+                self._browser_target_handlers = [
+                    ("Target.targetCreated", on_target_created),
+                    ("Target.targetDestroyed", on_target_destroyed),
+                ]
+            except Exception:
+                if target_session is not None:
+                    try:
+                        target_session.detach()
+                    except Exception:
+                        pass
+
+    def _teardown_external_guards(self, context) -> None:
+        guard_handler = self._guard_handler
+        self._guard_handler = None
+        if (
+            context is not None
+            and guard_handler is not None
+            and callable(getattr(context, "unroute", None))
+        ):
+            try:
+                context.unroute("**/*", guard_handler)
+            except Exception:
+                pass
+
+        for pid in list(self._page_fetch_sessions):
+            fetch_session = self._page_fetch_sessions.pop(pid, None)
+            if fetch_session is not None:
+                try:
+                    fetch_session.send("Fetch.disable")
+                except Exception:
+                    pass
+                try:
+                    fetch_session.detach()
+                except Exception:
+                    pass
+
+        for pid in list(self._page_listeners):
+            entry = self._page_listeners.pop(pid, None)
+            if entry is not None:
+                target_page, listeners = entry
+                remove = getattr(target_page, "remove_listener", None)
+                if callable(remove):
+                    for event_name, callback in listeners:
+                        try:
+                            remove(event_name, callback)
+                        except Exception:
+                            pass
+
+        if context is not None and callable(getattr(context, "remove_listener", None)):
+            for event_name, callback in list(self._context_listeners):
+                try:
+                    context.remove_listener(event_name, callback)
+                except Exception:
+                    pass
+        self._context_listeners.clear()
+
+        target_session = self._browser_target_session
+        self._browser_target_session = None
+        handlers = list(self._browser_target_handlers)
+        self._browser_target_handlers.clear()
+        if target_session is not None:
+            remove = getattr(target_session, "remove_listener", None)
+            if callable(remove):
+                for event_name, callback in handlers:
+                    try:
+                        remove(event_name, callback)
+                    except Exception:
+                        pass
+            try:
+                target_session.send("Target.setDiscoverTargets", {"discover": False})
+            except Exception:
+                pass
+            try:
+                target_session.detach()
+            except Exception:
+                pass
+
+        self._controlled_pages.clear()
+        self._adopted_pages.clear()
+        self._controlled_target_ids.clear()
+        self._pending_popup_tids.clear()
+
     def new_background_page(self):
         from .browser_engine.pages import new_background_page
 
-        return new_background_page(
+        page = new_background_page(
             self._ensure_started(), timeout=min(5.0, self.config.navigation_timeout)
         )
+        self._register_controlled_page(page)
+        return page
 
     def _ensure_started(self):
         _validate_config(self.config)
@@ -843,21 +1271,30 @@ class BrowserSession:
                     raise RuntimeError("attached browser exposed no BrowserContext")
                 context = contexts[0]
                 context.set_default_timeout(self.config.navigation_timeout * 1000)
-                # Protect every page in both AN-launched and externally attached
-                # CDP contexts against SSRF and file:// access.
-                self._blocked_unsafe_urls = (
-                    _install_context_request_guard(context, allow_fake_ip=True)
-                    if self.config.allow_fake_ip
-                    else _install_context_request_guard(context)
+                # Scope external CDP request guards strictly to AN-owned,
+                # AN-adopted, and controlled popup pages (including 3xx redirects
+                # and subresources), leaving unrelated user tabs undisturbed.
+                guard_holder: list = []
+                self._blocked_unsafe_urls = _install_context_request_guard(
+                    context,
+                    allow_fake_ip=bool(self.config.allow_fake_ip),
+                    is_controlled_request=self._is_controlled_request,
+                    max_redirects=self.config.max_request_redirects,
+                    page_fetch_sessions=self._page_fetch_sessions,
+                    _guard_holder=guard_holder,
                 )
+                self._guard_handler = guard_holder[0] if guard_holder else None
+                self._setup_external_target_tracking(browser, context)
                 _install_context_event_capture(
                     context,
                     pdf_responses=self._pdf_responses,
                     downloads=self._downloads,
                     snapshot_pdf_responses=True,
                     max_bytes=self.config.max_bytes,
+                    is_controlled_page=self._is_controlled_page,
                 )
             except Exception as exc:
+                self._teardown_external_guards(None)
                 diagnostic = None
                 if not isinstance(exc, BrowserCapabilityUnavailable):
                     diagnostic = connection_failure_diagnostic(
@@ -945,11 +1382,14 @@ class BrowserSession:
             raise
 
         context.set_default_timeout(self.config.navigation_timeout * 1000)
-        self._blocked_unsafe_urls = (
-            _install_context_request_guard(context, allow_fake_ip=True)
-            if self.config.allow_fake_ip
-            else _install_context_request_guard(context)
+        guard_holder: list = []
+        self._blocked_unsafe_urls = _install_context_request_guard(
+            context,
+            allow_fake_ip=bool(self.config.allow_fake_ip),
+            is_controlled_request=lambda _req: True,
+            _guard_holder=guard_holder,
         )
+        self._guard_handler = guard_holder[0] if guard_holder else None
         _install_context_event_capture(
             context,
             pdf_responses=self._pdf_responses,
@@ -1007,6 +1447,7 @@ class BrowserSession:
         self._connection_failure = None
 
         try:
+            self._teardown_external_guards(context)
             if context is not None and not attached_external:
                 try:
                     context.close()
@@ -1066,6 +1507,7 @@ class BrowserSession:
             # That is not an observed human handoff that subsequently cleared.
             if _report_for_page(retained).kind == ChallengeKind.NONE:
                 return
+            self._register_controlled_page(retained, adopted=self._attached_external)
             self._pending_pages[normalized_doi] = retained
             original_host = urlsplit(source.url).hostname
             current_url = str(getattr(original_page, "url", "") or "")
@@ -1092,6 +1534,7 @@ class BrowserSession:
 
         if attached_page is not None:
             page = attached_page
+            self._register_controlled_page(page, adopted=True)
             try:
                 source = _source_for_attached_page(
                     normalized_routes,
@@ -1099,6 +1542,7 @@ class BrowserSession:
                     **({"allow_fake_ip": True} if self.config.allow_fake_ip else {}),
                 )
             except (TypeError, ValueError) as exc:
+                self._unregister_controlled_page(page)
                 attempts.append(
                     BrowserAccessAttempt(
                         source_candidate=normalized_routes[0],
@@ -1140,6 +1584,8 @@ class BrowserSession:
             self._downloads.clear()
             if attempt.status == BrowserAttemptStatus.INTERACTION_REQUIRED:
                 retain_interaction(attempt, page, normalized_routes[0])
+            else:
+                self._unregister_controlled_page(page)
             if verified is not None or attempt.status in {
                 BrowserAttemptStatus.INTERACTION_REQUIRED,
                 BrowserAttemptStatus.ENTITLEMENT_REQUIRED,
@@ -1187,8 +1633,10 @@ class BrowserSession:
                 )
                 if preserve_interaction_page:
                     retain_interaction(attempt, page, source)
-                if not preserve_interaction_page and not page.is_closed():
-                    page.close()
+                if not preserve_interaction_page:
+                    if not page.is_closed():
+                        page.close()
+                    self._unregister_controlled_page(page)
                 self._blocked_unsafe_urls.clear()
                 self._pdf_responses.clear()
                 self._downloads.clear()
@@ -1329,6 +1777,7 @@ class BrowserSession:
                             page.close()
                     except Exception:
                         pass
+                    self._unregister_controlled_page(page)
             if target_closed:
                 # A fresh connection/context uses the same local profile. Never
                 # restart after a manual handoff or repeat an acquired download.
