@@ -216,9 +216,7 @@ def test_no_session_never_starts_browser_on_blocked_public_sources(
     )
 
 
-def test_same_origin_pdf_fetch_streams_chunks_without_navigation(
-    tmp_path, monkeypatch
-):
+def test_same_origin_pdf_fetch_streams_chunks_without_navigation(tmp_path, monkeypatch):
     from aletheia_nexus.acquire.access.browser_engine import streaming
 
     source = page()
@@ -271,8 +269,7 @@ def test_same_origin_pdf_fetch_streams_chunks_without_navigation(
     assert closed == [True]
     assert routes == removed and not hasattr(source, "goto")
     assert any(
-        d["status"] == "BROWSER_PDF_STREAM_COMPLETED"
-        for d in transport.diagnostics
+        d["status"] == "BROWSER_PDF_STREAM_COMPLETED" for d in transport.diagnostics
     )
 
 
@@ -393,7 +390,9 @@ def test_cors_stream_blocked_pdf_falls_back_to_native_download(tmp_path, monkeyp
             }
         return None
 
-    def fake_native(url, *, source_page, output_dir, max_bytes, timeout, attachment=None):
+    def fake_native(
+        url, *, source_page, output_dir, max_bytes, timeout, attachment=None
+    ):
         native_called.append(url)
         target = Path(output_dir) / "native-fallback.part"
         target.write_bytes(expected_bytes)
@@ -414,7 +413,9 @@ def test_cors_stream_blocked_pdf_falls_back_to_native_download(tmp_path, monkeyp
     monkeypatch.setattr(
         transport,
         "_origin_pdf_fetch",
-        lambda *a, **k: pytest.fail("CORS_STREAM_BLOCKED must fall back directly to native capture"),
+        lambda *a, **k: pytest.fail(
+            "CORS_STREAM_BLOCKED must fall back directly to native capture"
+        ),
     )
     monkeypatch.setattr(transport, "_native_file", fake_native)
 
@@ -428,9 +429,7 @@ def test_cors_stream_blocked_pdf_falls_back_to_native_download(tmp_path, monkeyp
     )
     assert native_called == [FILE]
     assert resource.local_path.read_bytes() == expected_bytes
-    assert any(
-        d.get("reason") == "CORS_STREAM_BLOCKED" for d in transport.diagnostics
-    )
+    assert any(d.get("reason") == "CORS_STREAM_BLOCKED" for d in transport.diagnostics)
     assert not list(tmp_path.glob(".an-browser-*"))
 
 
@@ -465,7 +464,9 @@ def test_cors_stream_blocked_media_closes_probe_and_falls_back_to_native(
             }
         return None
 
-    def fake_native(url, *, source_page, output_dir, max_bytes, timeout, attachment=None):
+    def fake_native(
+        url, *, source_page, output_dir, max_bytes, timeout, attachment=None
+    ):
         assert max_bytes == 1024
         target = Path(output_dir) / "media-native.part"
         target.write_bytes(expected_bytes)
@@ -914,3 +915,94 @@ def test_supplements_browser_registers_controlled_pages_and_supports_per_page_ca
         transport._native_file(
             FILE, source_page=PAGE, output_dir=tmp_path, max_bytes=50, timeout=1
         )
+
+
+def test_native_file_passes_timeout_and_skips_challenge_probe_after_blank_timeout(
+    monkeypatch, tmp_path
+):
+    import time as _time
+
+    from aletheia_nexus.acquire.access.models import (
+        BrowserAccessConfig,
+        ChallengeKind,
+        ChallengeReport,
+    )
+
+    captured_timeouts: list[float | None] = []
+    challenge_calls: list[bool] = []
+
+    class RecordingCapture:
+        active = True
+        uses_browser_download_behavior = False
+        too_large_detected = False
+
+        def __init__(
+            self, context, output_dir, *, page=None, max_bytes=None, timeout=None
+        ):
+            captured_timeouts.append(timeout)
+            self.staging_dir = tmp_path / "timeout-staging"
+            self.staging_dir.mkdir(exist_ok=True)
+            self.session = SimpleNamespace(on=lambda *a: None)
+
+        def poll(self):
+            pass
+
+        def wait(self, *args, **kwargs):
+            return None
+
+        def close(self, *, remove_files=True):
+            pass
+
+    def timed_out_goto(url, **kwargs):
+        _time.sleep(0.06)
+        raise TimeoutError("Page.goto: Timeout 50ms exceeded.")
+
+    page = SimpleNamespace(
+        url="about:blank",
+        main_frame=object(),
+        on=lambda *a: None,
+        route=lambda *a: None,
+        goto=timed_out_goto,
+        wait_for_timeout=lambda *a: None,
+        is_closed=lambda: False,
+        close=lambda: None,
+    )
+    context = SimpleNamespace(
+        pages=[],
+        new_page=lambda: page,
+        new_cdp_session=lambda p: SimpleNamespace(
+            send=lambda m: {"frameTree": {"frame": {"id": "owned-frame"}}},
+            on=lambda *a: None,
+            detach=lambda: None,
+        ),
+    )
+    session = SimpleNamespace(
+        _context=context,
+        config=BrowserAccessConfig(auto_challenge_grace=0),
+    )
+    monkeypatch.setattr(supplements_browser, "CdpDownloadCapture", RecordingCapture)
+    monkeypatch.setattr(
+        supplements_browser, "validate_browser_network_url", lambda url: url
+    )
+    monkeypatch.setattr(
+        supplements_browser,
+        "_resolve_page_challenge",
+        lambda *a, **kw: (
+            challenge_calls.append(True),
+            (ChallengeReport(ChallengeKind.NONE), (), False),
+        )[1],
+    )
+
+    transport = supplements_browser.SupplementBrowserTransport(session, doi=DOI)
+    out = tmp_path / "stalled-out"
+    out.mkdir()
+    with pytest.raises(
+        supplements_browser.SupplementBrowserError,
+        match="browser_attachment_delivery_not_completed",
+    ):
+        transport._native_file(
+            FILE, source_page=PAGE, output_dir=out, max_bytes=1024, timeout=0.05
+        )
+    assert captured_timeouts == [0.05]
+    assert challenge_calls == []
+    assert list(out.rglob("*")) == []

@@ -12,6 +12,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
 
+from .observation import bounded_read
+
 
 class EmptyBrowserDownload(ValueError):
     """The transport exposed an empty placeholder, not a downloaded document."""
@@ -247,6 +249,7 @@ def create_download_capture(
     *,
     page=None,
     max_bytes: int | None = None,
+    timeout: float | None = None,
 ):
     """Instantiate CdpDownloadCapture or a 2-arg test mock/subclass safely."""
     kwargs: dict[str, object] = {}
@@ -259,6 +262,8 @@ def create_download_capture(
             kwargs["page"] = page
         if has_var_kw or "max_bytes" in params:
             kwargs["max_bytes"] = max_bytes
+        if has_var_kw or "timeout" in params:
+            kwargs["timeout"] = timeout
     except (TypeError, ValueError):
         pass
     return capture_cls(context, output_dir, **kwargs)
@@ -307,6 +312,7 @@ class CdpDownloadCapture:
         *,
         page=None,
         max_bytes: int | None = None,
+        timeout: float | None = None,
     ) -> None:
         self._session = None
         self._fetch_session = None
@@ -317,7 +323,10 @@ class CdpDownloadCapture:
         self._supports_native_viewer_save = False
         self._page = page
         self._max_bytes = max_bytes
+        self._timeout = float(timeout) if timeout is not None and timeout > 0 else None
         self._too_large_guids: set[str] = set()
+        self._timed_out_guids: set[str] = set()
+        self._stream_unavailable_guids: set[str] = set()
         self._listeners: dict[str, list] = {}
         self._owned_frame_id: str | None = None
         self._pending_page_downloads: list[object] = []
@@ -510,6 +519,32 @@ class CdpDownloadCapture:
     def _on_page_download(self, download) -> None:
         self._pending_page_downloads.append(download)
 
+    @staticmethod
+    def _cdp_send(
+        session,
+        method: str,
+        params: dict | None = None,
+        *,
+        timeout: float | None = None,
+    ):
+        send = session.send
+        is_unpatched_playwright = (
+            timeout is not None
+            and getattr(session, "_impl_obj", None) is not None
+            and getattr(send, "__func__", None) is getattr(type(session), "send", None)
+        )
+        if is_unpatched_playwright:
+            if params is None:
+                return bounded_read(
+                    session, "send", method, timeout=max(0.001, timeout)
+                )
+            return bounded_read(
+                session, "send", method, params, timeout=max(0.001, timeout)
+            )
+        if params is None:
+            return send(method)
+        return send(method, params)
+
     def _on_fetch_paused(self, event: dict) -> None:
         session = self._fetch_session
         if session is None:
@@ -556,9 +591,11 @@ class CdpDownloadCapture:
                 },
             )
             try:
-                session.send(
+                self._cdp_send(
+                    session,
                     "Fetch.failRequest",
                     {"requestId": request_id, "errorReason": "BlockedByClient"},
+                    timeout=0.2,
                 )
             except Exception:
                 pass
@@ -577,9 +614,11 @@ class CdpDownloadCapture:
                 },
             )
             try:
-                session.send(
+                self._cdp_send(
+                    session,
                     "Fetch.failRequest",
                     {"requestId": request_id, "errorReason": "BlockedByClient"},
+                    timeout=0.2,
                 )
             except Exception:
                 pass
@@ -588,15 +627,34 @@ class CdpDownloadCapture:
         dest = staging_dir / guid
         received = 0
         oversized = False
+        timed_out = False
         stream_handle = None
+        stream_timeout = getattr(self, "_timeout", None)
+        stream_deadline = (
+            (time.monotonic() + stream_timeout) if stream_timeout is not None else None
+        )
         try:
             try:
-                stream_resp = session.send(
-                    "Fetch.takeResponseBodyAsStream", {"requestId": request_id}
+                remaining = (
+                    (stream_deadline - time.monotonic())
+                    if stream_deadline is not None
+                    else None
+                )
+                if remaining is not None and remaining <= 0:
+                    timed_out = True
+                    raise TimeoutError("Browser download stream exceeded timeout")
+                stream_resp = self._cdp_send(
+                    session,
+                    "Fetch.takeResponseBodyAsStream",
+                    {"requestId": request_id},
+                    timeout=remaining,
                 )
                 stream_handle = (
                     stream_resp.get("stream") if isinstance(stream_resp, dict) else None
                 )
+            except TimeoutError:
+                timed_out = True
+                raise
             except Exception:
                 stream_handle = None
 
@@ -604,9 +662,31 @@ class CdpDownloadCapture:
                 try:
                     with dest.open("xb") as handle:
                         while True:
-                            part = session.send(
-                                "IO.read", {"handle": stream_handle, "size": 262144}
+                            remaining = (
+                                (stream_deadline - time.monotonic())
+                                if stream_deadline is not None
+                                else None
                             )
+                            if remaining is not None and remaining <= 0:
+                                timed_out = True
+                                raise TimeoutError(
+                                    "Browser download read exceeded timeout"
+                                )
+                            read_size = (
+                                min(262144, max(1, (max_bytes - received) + 1))
+                                if max_bytes is not None
+                                else 262144
+                            )
+                            try:
+                                part = self._cdp_send(
+                                    session,
+                                    "IO.read",
+                                    {"handle": stream_handle, "size": read_size},
+                                    timeout=remaining,
+                                )
+                            except TimeoutError:
+                                timed_out = True
+                                raise
                             data = (
                                 part.get("data", "") if isinstance(part, dict) else ""
                             )
@@ -625,25 +705,18 @@ class CdpDownloadCapture:
                                 break
                 finally:
                     try:
-                        session.send("IO.close", {"handle": stream_handle})
+                        self._cdp_send(
+                            session,
+                            "IO.close",
+                            {"handle": stream_handle},
+                            timeout=0.2,
+                        )
                     except Exception:
                         pass
             else:
-                body_resp = session.send(
-                    "Fetch.getResponseBody", {"requestId": request_id}
-                )
-                raw = body_resp.get("body", "") if isinstance(body_resp, dict) else ""
-                chunk = (
-                    base64.b64decode(raw)
-                    if isinstance(body_resp, dict) and body_resp.get("base64Encoded")
-                    else str(raw).encode("utf-8")
-                )
-                received = len(chunk)
-                if max_bytes is not None and received > max_bytes:
-                    oversized = True
-                elif received > 0:
-                    with dest.open("xb") as handle:
-                        handle.write(chunk)
+                # Never fall back to Fetch.getResponseBody: it reads and
+                # base64-encodes the entire response body before enforcing max_bytes.
+                self._stream_unavailable_guids.add(guid)
 
             if oversized or received <= 0:
                 dest.unlink(missing_ok=True)
@@ -675,6 +748,8 @@ class CdpDownloadCapture:
         except Exception:
             dest.unlink(missing_ok=True)
             transfer.state = "canceled"
+            if timed_out:
+                self._timed_out_guids.add(guid)
             self._emit_listener_event(
                 "Browser.downloadProgress",
                 {
@@ -686,9 +761,14 @@ class CdpDownloadCapture:
             )
         finally:
             try:
-                session.send(
+                self._cdp_send(
+                    session,
                     "Fetch.failRequest",
-                    {"requestId": request_id, "errorReason": "BlockedByClient"},
+                    {
+                        "requestId": request_id,
+                        "errorReason": "TimedOut" if timed_out else "BlockedByClient",
+                    },
+                    timeout=0.2,
                 )
             except Exception:
                 pass
@@ -840,6 +920,19 @@ class CdpDownloadCapture:
                 return None
             page.wait_for_timeout(100)
 
+    @staticmethod
+    def _cdp_detach(session, *, timeout: float = 0.2) -> None:
+        detach = session.detach
+        is_unpatched_playwright = getattr(
+            session, "_impl_obj", None
+        ) is not None and getattr(detach, "__func__", None) is getattr(
+            type(session), "detach", None
+        )
+        if is_unpatched_playwright:
+            bounded_read(session, "detach", timeout=max(0.001, timeout))
+        else:
+            detach()
+
     def close(self, *, remove_files: bool = True) -> None:
         fetch_session = getattr(self, "_fetch_session", None)
         self._fetch_session = None
@@ -854,11 +947,11 @@ class CdpDownloadCapture:
                     except Exception:
                         pass
             try:
-                fetch_session.send("Fetch.disable")
+                self._cdp_send(fetch_session, "Fetch.disable", timeout=0.2)
             except Exception:
                 pass
             try:
-                fetch_session.detach()
+                self._cdp_detach(fetch_session, timeout=0.2)
             except Exception:
                 pass
 
@@ -877,7 +970,7 @@ class CdpDownloadCapture:
         self._session = None
         if session is not None:
             try:
-                session.detach()
+                self._cdp_detach(session, timeout=0.2)
             except Exception:
                 pass
         if remove_files and self._staging_dir is not None:

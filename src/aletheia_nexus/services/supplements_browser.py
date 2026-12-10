@@ -1426,7 +1426,12 @@ class SupplementBrowserTransport:
         context = self.session._context
         page = self._new_page(context)
         capture = create_download_capture(
-            CdpDownloadCapture, context, output_dir, page=page, max_bytes=max_bytes
+            CdpDownloadCapture,
+            context,
+            output_dir,
+            page=page,
+            max_bytes=max_bytes,
+            timeout=timeout,
         )
         owned_urls, owned_guids, too_large, blocked = {url}, {}, [], []
         owned_frames, cancelled, completed = set(), set(), set()
@@ -1635,68 +1640,94 @@ class SupplementBrowserTransport:
             deadline = started + timeout
             hard_deadline = started + timeout * 4
             if not owned_guids:
-                wait_started = time.monotonic()
-                report, _, human_wait = _resolve_page_challenge(
-                    page,
-                    config=self._challenge_config(deadline, "si_attachment_file"),
-                    return_host=urlsplit(url).hostname,
-                    # Attachment downloads can complete while the tab keeps
-                    # its CAPTCHA/blank redirect document. Only a completed,
-                    # frame-and-URL-owned transfer may end that human wait;
-                    # normal size/format/hash validation still follows below.
-                    completion_check=lambda: any(
-                        capture.wait(
-                            page,
-                            0,
-                            expected_url=observed,
-                            expected_guid=guid,
-                            expected_frame_ids=owned_frames,
-                        )
-                        is not None
-                        for guid, observed in tuple(owned_guids.items())
-                    ),
-                )
-                if human_wait:
-                    waited = time.monotonic() - wait_started
-                    deadline += waited
-                    hard_deadline += waited
-                try:
-                    content_type = bounded_read(
-                        page, "evaluate", "document.contentType", timeout=2
+                current_url = str(getattr(page, "url", "") or "")
+                if (
+                    navigation_error == "TimeoutError"
+                    and time.monotonic() >= deadline
+                    and self.interaction is None
+                    and current_url in {"", "about:blank"}
+                ):
+                    self.diagnostics.append(
+                        {
+                            "status": "NATIVE_ATTACHMENT_PAGE",
+                            "challenge": ChallengeKind.UNKNOWN.value,
+                            "reason": "NAVIGATION_TIMEOUT",
+                            "url": redact_url_for_record(current_url),
+                            "page_retained": False,
+                        }
                     )
-                    title = bounded_read(page, "title", timeout=2)
-                except Exception:
+                else:
+                    wait_started = time.monotonic()
+                    report, _, human_wait = _resolve_page_challenge(
+                        page,
+                        config=self._challenge_config(deadline, "si_attachment_file"),
+                        return_host=urlsplit(url).hostname,
+                        # Attachment downloads can complete while the tab keeps
+                        # its CAPTCHA/blank redirect document. Only a completed,
+                        # frame-and-URL-owned transfer may end that human wait;
+                        # normal size/format/hash validation still follows below.
+                        completion_check=lambda: any(
+                            capture.wait(
+                                page,
+                                0,
+                                expected_url=observed,
+                                expected_guid=guid,
+                                expected_frame_ids=owned_frames,
+                            )
+                            is not None
+                            for guid, observed in tuple(owned_guids.items())
+                        ),
+                    )
+                    if human_wait:
+                        waited = time.monotonic() - wait_started
+                        deadline += waited
+                        hard_deadline += waited
                     content_type, title = None, None
-                gate = {
-                    "status": "NATIVE_ATTACHMENT_PAGE",
-                    "challenge": report.kind.value,
-                    "content_type": content_type,
-                    "title": title[:200] if isinstance(title, str) else None,
-                    "url": redact_url_for_record(str(page.url)),
-                    "page_retained": False,
-                }
-                self.diagnostics.append(gate)
-                if report.kind in {
-                    ChallengeKind.BOT_CHALLENGE,
-                    ChallengeKind.CAPTCHA,
-                    ChallengeKind.AUTHENTICATION,
-                    ChallengeKind.SSO,
-                    ChallengeKind.MFA,
-                }:
-                    retained = True
-                    gate.update(
-                        page_retained=True,
-                        needs_manual_check=True,
-                        message="附件页面已保留，需要人工登录或验证。请在 AN 浏览器完成后继续或仅补取 SI。",
-                    )
-                    raise SupplementBrowserError("attachment_interaction_required")
-                if report.kind == ChallengeKind.ACCESS_DENIED:
-                    raise SupplementBrowserError("attachment_access_denied")
-                if report.kind == ChallengeKind.ENTITLEMENT:
-                    raise SupplementBrowserError("attachment_entitlement_required")
-            while time.monotonic() < min(
-                hard_deadline, max(deadline, progressed_at[0] + timeout)
-            ):
+                    if self.interaction is not None or time.monotonic() < hard_deadline:
+                        obs_timeout = min(
+                            2.0, max(0.05, hard_deadline - time.monotonic())
+                        )
+                        try:
+                            content_type = bounded_read(
+                                page,
+                                "evaluate",
+                                "document.contentType",
+                                timeout=obs_timeout,
+                            )
+                            title = bounded_read(page, "title", timeout=obs_timeout)
+                        except Exception:
+                            content_type, title = None, None
+                    gate = {
+                        "status": "NATIVE_ATTACHMENT_PAGE",
+                        "challenge": report.kind.value,
+                        "content_type": content_type,
+                        "title": title[:200] if isinstance(title, str) else None,
+                        "url": redact_url_for_record(str(page.url)),
+                        "page_retained": False,
+                    }
+                    self.diagnostics.append(gate)
+                    if report.kind in {
+                        ChallengeKind.BOT_CHALLENGE,
+                        ChallengeKind.CAPTCHA,
+                        ChallengeKind.AUTHENTICATION,
+                        ChallengeKind.SSO,
+                        ChallengeKind.MFA,
+                    }:
+                        retained = True
+                        gate.update(
+                            page_retained=True,
+                            needs_manual_check=True,
+                            message="附件页面已保留，需要人工登录或验证。请在 AN 浏览器完成后继续或仅补取 SI。",
+                        )
+                        raise SupplementBrowserError("attachment_interaction_required")
+                    if report.kind == ChallengeKind.ACCESS_DENIED:
+                        raise SupplementBrowserError("attachment_access_denied")
+                    if report.kind == ChallengeKind.ENTITLEMENT:
+                        raise SupplementBrowserError("attachment_entitlement_required")
+            while True:
+                loop_end = min(hard_deadline, max(deadline, progressed_at[0] + timeout))
+                if time.monotonic() >= loop_end:
+                    break
                 poll = getattr(capture, "poll", None)
                 if callable(poll):
                     poll()
@@ -1807,9 +1838,19 @@ class SupplementBrowserTransport:
                             size_bytes=size,
                             sha256=digest,
                         )
+                if (
+                    owned_guids
+                    and all(guid in completed for guid in owned_guids)
+                    and not pdf_responses
+                    and not inline_responses
+                ):
+                    break
                 if not capture.active or page.is_closed():
                     break
-                page.wait_for_timeout(100)
+                sleep_ms = min(
+                    100, max(10, int(max(0.0, loop_end - time.monotonic()) * 1000))
+                )
+                page.wait_for_timeout(sleep_ms)
             self.diagnostics.append(
                 {
                     "status": "BROWSER_NATIVE_INCOMPLETE",
@@ -1863,6 +1904,11 @@ class SupplementBrowserTransport:
                                     "needs_manual_check": True,
                                 }
                             )
+            if not retained and frame_session is not None:
+                try:
+                    frame_session.send("Page.stopLoading")
+                except Exception:
+                    pass
             capture.close(remove_files=False)
             if frame_session is not None:
                 try:

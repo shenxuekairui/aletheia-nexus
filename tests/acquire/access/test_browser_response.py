@@ -715,6 +715,114 @@ def test_supports_playwright_page_downloads_distinguishes_managed_and_shared_cdp
     assert not _supports_playwright_page_downloads(SimpleNamespace(), is_incognito=True)
 
 
+def test_fetch_paused_never_falls_back_to_whole_body_and_bounds_reads_and_timeout(
+    tmp_path,
+):
+    import base64
+
+    def _make_capture(send_fn, *, max_bytes=16, timeout=None):
+        fetch_session = SimpleNamespace(
+            send=send_fn,
+            on=lambda *a: None,
+            remove_listener=lambda *a: None,
+            detach=lambda: None,
+        )
+        page = SimpleNamespace(on=lambda *a: None, remove_listener=lambda *a: None)
+        ctx = SimpleNamespace(
+            _impl_obj=object(),
+            new_cdp_session=lambda _p: fetch_session,
+            browser=None,
+        )
+        return _CdpDownloadCapture(
+            ctx, tmp_path / "cap", page=page, max_bytes=max_bytes, timeout=timeout
+        )
+
+    event = {
+        "requestId": "req-1",
+        "resourceType": "Document",
+        "responseStatusCode": 200,
+        "request": {"url": "https://publisher.example/unknown-size.bin"},
+        "responseHeaders": [
+            {"name": "Content-Type", "value": "application/octet-stream"},
+            {"name": "Content-Disposition", "value": 'attachment; filename="a.bin"'},
+        ],
+    }
+
+    # 1. Stream API failure must NEVER call Fetch.getResponseBody.
+    calls_fail: list[tuple[str, dict | None]] = []
+
+    def send_stream_fails(method, params=None):
+        calls_fail.append((method, params))
+        if method == "Fetch.takeResponseBodyAsStream":
+            raise RuntimeError("stream api unavailable")
+        if method == "Fetch.getResponseBody":
+            pytest.fail("Fetch.getResponseBody whole-body fallback must never run")
+        return {}
+
+    cap1 = _make_capture(send_stream_fails, max_bytes=16)
+    try:
+        cap1._on_fetch_paused(event)
+        assert not any(m == "Fetch.getResponseBody" for m, _ in calls_fail)
+        assert any(m == "Fetch.failRequest" for m, _ in calls_fail)
+        assert cap1.too_large_detected is False
+        assert cap1.staging_dir is not None and list(cap1.staging_dir.iterdir()) == []
+    finally:
+        cap1.close()
+
+    # 2. Unknown-size stream caps IO.read size to max_bytes + 1 and stops immediately.
+    read_sizes: list[int] = []
+    closed_handles: list[str] = []
+
+    def send_oversized_stream(method, params=None):
+        if method == "Fetch.takeResponseBodyAsStream":
+            return {"stream": "stream-1"}
+        if method == "IO.read":
+            size = int(params["size"])
+            read_sizes.append(size)
+            return {
+                "data": base64.b64encode(b"x" * size).decode("ascii"),
+                "base64Encoded": True,
+                "eof": False,
+            }
+        if method == "IO.close":
+            closed_handles.append(params["handle"])
+        return {}
+
+    cap2 = _make_capture(send_oversized_stream, max_bytes=16)
+    try:
+        cap2._on_fetch_paused(event)
+        assert read_sizes == [17]
+        assert closed_handles == ["stream-1"]
+        assert cap2.too_large_detected is True
+        assert cap2.staging_dir is not None and list(cap2.staging_dir.iterdir()) == []
+    finally:
+        cap2.close()
+
+    # 3. IO.read TimeoutError cancels cleanly, closes stream, and uses TimedOut.
+    fail_reasons: list[str] = []
+    timed_out_closed: list[str] = []
+
+    def send_timeout_stream(method, params=None):
+        if method == "Fetch.takeResponseBodyAsStream":
+            return {"stream": "stream-2"}
+        if method == "IO.read":
+            raise TimeoutError("Browser observation exceeded its read deadline")
+        if method == "IO.close":
+            timed_out_closed.append(params["handle"])
+        if method == "Fetch.failRequest":
+            fail_reasons.append(params.get("errorReason"))
+        return {}
+
+    cap3 = _make_capture(send_timeout_stream, max_bytes=1024, timeout=0.2)
+    try:
+        cap3._on_fetch_paused(event)
+        assert timed_out_closed == ["stream-2"]
+        assert fail_reasons == ["TimedOut"]
+        assert cap3.staging_dir is not None and list(cap3.staging_dir.iterdir()) == []
+    finally:
+        cap3.close()
+
+
 @pytest.mark.browser_live
 def test_real_chromium_native_pdf_viewer_save_works_in_isolated_and_persistent_contexts(
     tmp_path,
