@@ -671,7 +671,6 @@ def _observe_challenge_changes(
                             page,
                             "evaluate",
                             "document.contentType",
-                            None,
                             timeout=_OBSERVATION_TIMEOUT,
                         )
                         == "application/pdf"
