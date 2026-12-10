@@ -469,6 +469,11 @@ class CdpDownloadCapture:
         """Drain pending Playwright page downloads into transfers/events."""
         self._drain_page_downloads()
 
+    def tracks_url(self, url: str) -> bool:
+        """Return True when this capture has observed a transfer for ``url``."""
+        self._drain_page_downloads()
+        return any(transfer.url == url for transfer in self._transfers.values())
+
     @property
     def too_large_detected(self) -> bool:
         return bool(getattr(self, "_too_large_guids", set()))

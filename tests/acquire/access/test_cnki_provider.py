@@ -2721,9 +2721,7 @@ def test_detail_bibliography_detects_thesis_and_allows_missing_volume_issue():
                 "meta[name='citation_publication_date']": _Element(
                     content="2024-06-01"
                 ),
-                "meta[name='citation_dissertation_name']": _Element(
-                    content="清华大学"
-                ),
+                "meta[name='citation_dissertation_name']": _Element(content="清华大学"),
                 ".row li": _Element(text="学位授予单位：清华大学"),
             }
             return mapping.get(selector, _EmptyLocator())
@@ -2792,3 +2790,77 @@ def test_cnki_detail_page_none_guard_and_needs_human_verification_propagation(
     assert attempt.result.status == AcquisitionStatus.NEEDS_HUMAN_VERIFICATION
     assert attempt.result.file_path is not None and attempt.result.file_path.exists()
     assert attempt.result.file_path.parent.name == "needs_human_verification"
+
+
+def test_cnki_target_blank_uses_full_navigation_timeout_and_untracked_popup_download(
+    tmp_path,
+):
+    from aletheia_nexus.acquire.access.cnki_runtime import CNKIFileCapture
+
+    observed_timeouts: list[float] = []
+
+    for target_attr, expected_ms in [("_blank", 5000.0), ("", 3000.0)]:
+        observed_timeouts.clear()
+        page = _SearchPage("中文论文标题")
+        detail = _DetailPage()
+        orig_get_attr = page.link.get_attribute
+
+        def _get_attr(name, _orig=orig_get_attr, _val=target_attr):
+            if name == "target":
+                return _val
+            return _orig(name)
+
+        page.link.get_attribute = _get_attr
+
+        class _RecordingContext(_Context):
+            def expect_page(self, **kwargs):
+                observed_timeouts.append(kwargs.get("timeout"))
+                return super().expect_page(**kwargs)
+
+        context = _RecordingContext(detail)
+        detail.pdf._click = lambda _c=context, _d=detail: _c.emit(
+            "response", _response(_d)
+        )
+        attempt = _fetch(
+            page,
+            detail,
+            tmp_path / f"case-{target_attr or 'none'}",
+            context=context,
+            config=BrowserAccessConfig(navigation_timeout=5),
+        )
+        assert attempt.status == BrowserAttemptStatus.VERIFIED
+        assert observed_timeouts == [expected_ms]
+
+    # Untracked popup download must not be starved when page-scoped native capture
+    # has an unrelated transfer URL.
+    class _FakeNative:
+        active = True
+        uses_browser_download_behavior = False
+        started = True
+
+        def tracks_url(self, url: str) -> bool:
+            return url == "https://kns.cnki.net/other.pdf"
+
+        def wait(self, page, timeout, *, expected_url=None):
+            return None
+
+        def pending_for(self, url: str) -> bool:
+            return False
+
+        def close(self):
+            pass
+
+    detail_page = _DetailPage()
+    ctx = _Context(detail_page)
+    capture = CNKIFileCapture(ctx, detail_page, max_bytes=1024 * 1024)
+    capture._native = _FakeNative()
+    popup_download = SimpleNamespace(
+        url="https://kns.cnki.net/popup-article.pdf",
+        suggested_filename="article.pdf",
+    )
+    capture.downloads.append(popup_download)
+    try:
+        assert capture.transfer_pending is True
+        assert capture.next_file() is popup_download
+    finally:
+        capture.close()

@@ -1221,9 +1221,27 @@ class CNKIProvider(BaseBrowserProvider):
                         else:
                             pages_before_click = tuple(getattr(context, "pages", ()))
                             try:
+                                target_attr = (
+                                    (selected.link.get_attribute("target") or "")
+                                    .strip()
+                                    .casefold()
+                                )
+                            except Exception:
+                                target_attr = ""
+                            opens_new_tab = bool(target_attr) and target_attr not in {
+                                "_self",
+                                "_top",
+                                "_parent",
+                            }
+                            popup_timeout = (
+                                config.navigation_timeout
+                                if opens_new_tab
+                                else min(config.navigation_timeout, 3.0)
+                            )
+                            try:
                                 with context.expect_page(
                                     predicate=lambda opened: opened.opener() is page,
-                                    timeout=min(config.navigation_timeout, 1.5) * 1000,
+                                    timeout=popup_timeout * 1000,
                                 ) as popup_info:
                                     selected.link.click()
                                 detail_page = popup_info.value
