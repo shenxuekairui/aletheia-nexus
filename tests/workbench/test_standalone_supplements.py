@@ -813,3 +813,239 @@ def test_standalone_inventory_persistence_bind_missing_hints_and_chemical_title_
     assert bound["si_inventory_path"] == str(inv_path)
     assert len(bound["missing_candidate_ids"]) == 2
     assert {m["status"] for m in bound["missing_items"]} == {"FAILED", "EXCLUDED"}
+
+
+def _standalone_bmff_box(box_type: bytes, payload: bytes) -> bytes:
+    import struct
+
+    return struct.pack(">I", 8 + len(payload)) + box_type + payload
+
+
+def _standalone_valid_mp4() -> bytes:
+    return (
+        _standalone_bmff_box(b"ftyp", b"isom\x00\x00\x02\x00isomiso2mp41")
+        + _standalone_bmff_box(b"moov", b"\x00" * 16)
+        + _standalone_bmff_box(b"mdat", b"\x00" * 16)
+    )
+
+
+def _standalone_valid_rar5() -> bytes:
+    import struct
+    import zlib
+
+    def vint(value: int) -> bytes:
+        out = bytearray()
+        while True:
+            c = value & 0x7F
+            value >>= 7
+            if value:
+                out.append(c | 0x80)
+            else:
+                out.append(c)
+                return bytes(out)
+
+    def block(head_type: int, flags: int = 0, payload: bytes = b"") -> bytes:
+        body = vint(head_type) + vint(flags) + payload
+        crc_region = vint(len(body)) + body
+        return struct.pack("<I", zlib.crc32(crc_region) & 0xFFFFFFFF) + crc_region
+
+    return b"Rar!\x1a\x07\x01\x00" + block(1, 0, b"\x00") + block(5, 0)
+
+
+def _write_legacy_standalone_receipt(
+    library,
+    *,
+    doi: str,
+    url: str,
+    filename: str,
+    body: bytes,
+    role: str = "SUPPLEMENT",
+) -> tuple[str, Path, Path]:
+    import hashlib
+
+    from aletheia_nexus.workbench.standalone_supplements import ROOT, SCHEMA, _id
+
+    doi_dir = library.path(ROOT / hashlib.sha256(doi.encode()).hexdigest()[:16])
+    doi_dir.mkdir(parents=True, exist_ok=True)
+    source_hash = hashlib.sha256(url.encode()).hexdigest()
+    digest = hashlib.sha256(body).hexdigest()
+    identifier = _id(doi, role, source_hash, digest)
+    file_path = doi_dir / filename
+    file_path.write_bytes(body)
+    receipt_path = doi_dir / f"{identifier}.standalone.json"
+    receipt = {
+        "schema": SCHEMA,
+        "id": identifier,
+        "doi": doi,
+        "title": TITLE,
+        "association_status": "DOI_ONLY",
+        "main_pdf": None,
+        "role": role,
+        "sha256": digest,
+        "file_name": filename,
+        "source_url_sha256": source_hash,
+        "validation": {"parseable": False, "parser_ready": False},
+    }
+    receipt_path.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+    return identifier, file_path, receipt_path
+
+
+def test_legacy_invalid_non_zip_and_corrupt_zip_rejected_across_standalone_methods(setup):
+    library, service, options, state, calls = setup
+    mp4_url = "https://www.nature.com/movie.mp4"
+    rar_url = "https://www.nature.com/archive.rar"
+    zip_url = "https://www.nature.com/bundle.zip"
+    exe_url = "https://www.nature.com/tool.exe"
+
+    bad_records = [
+        _write_legacy_standalone_receipt(
+            library, doi=DOI, url=mp4_url, filename="legacy.mp4", body=b"FAKE_MP4"
+        ),
+        _write_legacy_standalone_receipt(
+            library, doi=DOI, url=rar_url, filename="legacy.rar", body=b"Rar!\x1a\x07\x01\x00"
+        ),
+        _write_legacy_standalone_receipt(
+            library, doi=DOI, url=zip_url, filename="legacy.zip", body=b"not a zip"
+        ),
+        _write_legacy_standalone_receipt(
+            library, doi=DOI, url=exe_url, filename="legacy.exe", body=b"MZstub"
+        ),
+    ]
+    snapshots = {
+        p: p.read_bytes()
+        for _, fpath, rpath in bad_records
+        for p in (fpath, rpath)
+    }
+
+    for identifier, _, _ in bad_records:
+        with pytest.raises((ValueError, zipfile.BadZipFile)):
+            service.get(identifier)
+
+    listed = service.list()
+    assert listed["items"] == []
+    assert len(listed["warnings"]) == 4
+
+    cached, warnings = service._verified_doi_cache(DOI)
+    assert cached == []
+    assert len(warnings) == 4
+
+    main = main_paper(library)
+    for identifier, _, _ in bad_records:
+        with pytest.raises((ValueError, zipfile.BadZipFile)):
+            service.bind(main, [identifier])
+    bound = service.bind(main)
+    assert bound["status"] == "FAILED"
+    assert bound["items"] == []
+    assert len(bound["warnings"]) == 4
+
+    state["html"] = (
+        f'<meta name="citation_doi" content="{DOI}">'
+        '<a href="/movie.mp4">Supplementary Movie 1</a>'
+        '<a href="/archive.rar">Supplementary File 2</a>'
+        '<a href="/bundle.zip">Supplementary Data 3</a>'
+    )
+    state["bodies"]["/movie.mp4"] = b"STILL_FAKE_MP4"
+    state["bodies"]["/archive.rar"] = b"Rar!\x1a\x07\x01\x00"
+    state["bodies"]["/bundle.zip"] = b"still not a zip"
+    still_bad = service.acquire(DOI, **options)
+    assert still_bad["status"] == "FAILED"
+    assert [i["status"] for i in still_bad["items"]] == ["FAILED", "FAILED", "FAILED"]
+    assert len(calls) == 3
+    assert {p: p.read_bytes() for p in snapshots} == snapshots
+
+    # When upstream recovers with valid payloads, new receipts/files are written cleanly.
+    zip_buf = io.BytesIO()
+    with zipfile.ZipFile(zip_buf, "w") as archive:
+        archive.writestr("data.csv", "a,b\n1,2\n")
+    state["bodies"]["/movie.mp4"] = _standalone_valid_mp4()
+    state["bodies"]["/archive.rar"] = _standalone_valid_rar5()
+    state["bodies"]["/bundle.zip"] = zip_buf.getvalue()
+    recovered = service.acquire(DOI, **options)
+    assert recovered["status"] == "COMPLETED"
+    assert [i["status"] for i in recovered["items"]] == ["SAVED", "SAVED", "SAVED"]
+    assert all(i["parseable"] is False for i in recovered["items"])
+    assert any(
+        i.get("integrity_depth") == "header_verified_only" for i in recovered["items"]
+    )
+    assert {p: p.read_bytes() for p in snapshots} == snapshots
+
+
+def test_valid_legacy_standalone_attachments_reuse_with_fresh_integrity_and_doi_only_parseable(
+    setup,
+):
+    library, service, options, state, calls = setup
+    enc_buf = io.BytesIO()
+    enc_w = PdfWriter()
+    enc_w.add_blank_page(width=100, height=100)
+    enc_w.encrypt("secret")
+    enc_w.write(enc_buf)
+
+    mp4_id, mp4_path, mp4_rec = _write_legacy_standalone_receipt(
+        library,
+        doi=DOI,
+        url="https://www.nature.com/movie.mp4",
+        filename="valid.mp4",
+        body=_standalone_valid_mp4(),
+    )
+    rar_id, rar_path, rar_rec = _write_legacy_standalone_receipt(
+        library,
+        doi=DOI,
+        url="https://www.nature.com/archive.rar",
+        filename="valid.rar",
+        body=_standalone_valid_rar5(),
+    )
+    pdf_id, pdf_path, pdf_rec = _write_legacy_standalone_receipt(
+        library,
+        doi=DOI,
+        url="https://www.nature.com/si.pdf",
+        filename="valid.pdf",
+        body=pdf_bytes(),
+    )
+    enc_id, enc_path, enc_rec = _write_legacy_standalone_receipt(
+        library,
+        doi=DOI,
+        url="https://www.nature.com/locked.pdf",
+        filename="locked.pdf",
+        body=enc_buf.getvalue(),
+    )
+    before = {
+        p: p.read_bytes()
+        for p in (
+            mp4_path,
+            mp4_rec,
+            rar_path,
+            rar_rec,
+            pdf_path,
+            pdf_rec,
+            enc_path,
+            enc_rec,
+        )
+    }
+
+    assert service.get(rar_id)["integrity_depth"] == "header_verified_only"
+    assert service.get(enc_id)["unparseable_reason"] == "encrypted_or_empty_pdf"
+    listed = service.list()
+    assert {item["id"] for item in listed["items"]} == {mp4_id, rar_id, pdf_id, enc_id}
+    assert all(item["parseable"] is False for item in listed["items"])
+
+    state["html"] = (
+        f'<meta name="citation_doi" content="{DOI}">'
+        '<a href="/movie.mp4">Supplementary Movie 1</a>'
+        '<a href="/archive.rar">Supplementary File 2</a>'
+        '<a href="/si.pdf">Supplementary Information 3</a>'
+        '<a href="/locked.pdf">Supplementary Information 4</a>'
+    )
+    reused = service.acquire(DOI, **options)
+    assert reused["status"] == "COMPLETED"
+    assert [item["status"] for item in reused["items"]] == ["REUSED"] * 4
+    assert all(item["parseable"] is False for item in reused["items"])
+    assert any(
+        item["id"] == rar_id and item.get("integrity_depth") == "header_verified_only"
+        for item in reused["items"]
+    )
+    assert any(
+        item["id"] == enc_id and item.get("unparseable_reason") == "encrypted_or_empty_pdf"
+        for item in reused["items"]
+    )
+    assert calls == []
+    assert {p: p.read_bytes() for p in before} == before

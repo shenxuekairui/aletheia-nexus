@@ -8,6 +8,7 @@ import json
 import math
 import re
 import unicodedata
+import zipfile
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -34,9 +35,11 @@ from .supplement_inventory import (
 )
 from .supplement_repositories import _title
 from .supplements import (
+    _SUFFIXES,
     _is_attachment_too_large,
     _oversized_attachment,
     _retrieve_official_file,
+    _validate_attachment,
     _write_new_json,
     discover_supplement_candidates,
     supplement_outcome,
@@ -92,14 +95,14 @@ class StandaloneSupplementService:
         path = self.library.path(record.parent / name, existing=True)
         if data.get("role") not in ROLES or sha256_file(path) != data.get("sha256"):
             raise ValueError("standalone file hash or role mismatch")
-        if path.suffix.lower() == ".zip":
-            from .supplement_formats import reject_reference_only_archive
-
-            reject_reference_only_archive(path)
+        suffix = path.suffix.lower()
+        if suffix not in _SUFFIXES:
+            raise ValueError("unsupported_attachment_extension")
+        validation = _validate_attachment(path, suffix)
         expected = _id(doi, data["role"], data["source_url_sha256"], data["sha256"])
         if data.get("id") != expected or record.name != expected + ".standalone.json":
             raise ValueError("standalone receipt identity mismatch")
-        return {
+        entry = {
             "id": expected,
             "doi": doi,
             "title": data.get("title"),
@@ -114,6 +117,11 @@ class StandaloneSupplementService:
             "size_bytes": path.stat().st_size,
             "record": data,
         }
+        if "unparseable_reason" in validation:
+            entry["unparseable_reason"] = validation["unparseable_reason"]
+        if "integrity_depth" in validation:
+            entry["integrity_depth"] = validation["integrity_depth"]
+        return entry
 
     def list(self, *, pending_only=False):
         base = self.library.path(ROOT)
@@ -132,7 +140,7 @@ class StandaloneSupplementService:
                 item["bound_paper_ids"] = bindings.get(item["id"], [])
                 if not pending_only or not item["bound_paper_ids"]:
                     items.append(item)
-            except (OSError, ValueError, KeyError, TypeError) as exc:
+            except (OSError, ValueError, KeyError, TypeError, zipfile.BadZipFile) as exc:
                 warnings.append(
                     {"source_record": str(record), "error": type(exc).__name__}
                 )
@@ -166,7 +174,7 @@ class StandaloneSupplementService:
                 if item["doi"] != doi:
                     raise ValueError("standalone receipt belongs to another DOI")
                 items.append(item)
-            except (OSError, ValueError, KeyError, TypeError) as exc:
+            except (OSError, ValueError, KeyError, TypeError, zipfile.BadZipFile) as exc:
                 warnings.append(
                     {"source_record": str(record), "error": type(exc).__name__}
                 )

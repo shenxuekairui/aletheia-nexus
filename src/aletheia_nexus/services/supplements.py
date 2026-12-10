@@ -505,6 +505,8 @@ def discover_attachments(
 
 
 def _validate_attachment(path: Path, suffix: str) -> dict:
+    if suffix not in _SUFFIXES:
+        raise ValueError("unsupported_attachment_extension")
     if path.stat().st_size == 0:
         raise ValueError("empty_attachment")
     with path.open("rb") as handle:
@@ -664,7 +666,9 @@ def _write_new_json(path: Path, payload: dict) -> None:
         handle.write("\n")
 
 
-def _known_attachment(main, directory: Path, attachment: dict, library=None):
+def _known_attachment(
+    main, directory: Path, attachment: dict, library=None, *, diagnostics=None
+):
     if not directory.is_dir():
         return None
     url_key = hashlib.sha256(attachment["url"].encode()).hexdigest()
@@ -726,11 +730,28 @@ def _known_attachment(main, directory: Path, attachment: dict, library=None):
                             != attachment["expected_md5"]
                         ):
                             continue
-                if candidate.suffix.lower() == ".zip":
-                    from .supplement_formats import reject_reference_only_archive
-
-                    reject_reference_only_archive(candidate)
-                validation_meta = receipt.get("validation") or {}
+                suffix = candidate.suffix.lower()
+                try:
+                    if suffix not in _SUFFIXES:
+                        raise ValueError("unsupported_attachment_extension")
+                    validation_meta = _validate_attachment(candidate, suffix)
+                except (OSError, ValueError, KeyError, zipfile.BadZipFile) as exc:
+                    if diagnostics is not None:
+                        reason = (
+                            str(exc)
+                            if isinstance(exc, ValueError)
+                            and re.fullmatch(r"[a-z_]+", str(exc))
+                            else type(exc).__name__
+                        )
+                        diagnostics.append(
+                            {
+                                "status": "LEGACY_ATTACHMENT_VALIDATION_FAILED",
+                                "path": str(candidate),
+                                "source_record": str(receipt_path),
+                                "error": reason,
+                            }
+                        )
+                    continue
                 known_item = {
                     "status": "REUSED",
                     "path": str(candidate),
@@ -746,12 +767,12 @@ def _known_attachment(main, directory: Path, attachment: dict, library=None):
                 if "integrity_depth" in validation_meta:
                     known_item["integrity_depth"] = validation_meta["integrity_depth"]
                 return known_item
-        except (OSError, ValueError, KeyError):
+        except (OSError, ValueError, KeyError, zipfile.BadZipFile):
             continue
     return None
 
 
-def _seed_known_content(main, directory: Path, library=None) -> dict:
+def _seed_known_content(main, directory: Path, library=None, *, diagnostics=None) -> dict:
     """Index already-verified attachments for this main article by (role, sha256)."""
     if not directory.is_dir():
         return {}
@@ -800,14 +821,31 @@ def _seed_known_content(main, directory: Path, library=None) -> dict:
                 and candidate.is_file()
                 and sha256_file(candidate) == receipt["sha256"]
             ):
-                if candidate.suffix.lower() == ".zip":
-                    from .supplement_formats import reject_reference_only_archive
-
-                    reject_reference_only_archive(candidate)
                 key = (receipt["role"], receipt["sha256"])
                 if key in by_content:
                     continue
-                validation_meta = receipt.get("validation") or {}
+                suffix = candidate.suffix.lower()
+                try:
+                    if suffix not in _SUFFIXES:
+                        raise ValueError("unsupported_attachment_extension")
+                    validation_meta = _validate_attachment(candidate, suffix)
+                except (OSError, ValueError, KeyError, zipfile.BadZipFile) as exc:
+                    if diagnostics is not None:
+                        reason = (
+                            str(exc)
+                            if isinstance(exc, ValueError)
+                            and re.fullmatch(r"[a-z_]+", str(exc))
+                            else type(exc).__name__
+                        )
+                        diagnostics.append(
+                            {
+                                "status": "LEGACY_ATTACHMENT_VALIDATION_FAILED",
+                                "path": str(candidate),
+                                "source_record": str(receipt_path),
+                                "error": reason,
+                            }
+                        )
+                    continue
                 entry = {
                     "status": "REUSED",
                     "path": str(candidate),
@@ -821,7 +859,7 @@ def _seed_known_content(main, directory: Path, library=None) -> dict:
                 if "integrity_depth" in validation_meta:
                     entry["integrity_depth"] = validation_meta["integrity_depth"]
                 by_content[key] = entry
-        except (OSError, ValueError, KeyError):
+        except (OSError, ValueError, KeyError, zipfile.BadZipFile):
             continue
     return by_content
 
@@ -1689,13 +1727,17 @@ def _acquire_supplements(
     repository_provenance = discovery["repository_provenance"]
     items = []
     deliveries = []
-    by_content = _seed_known_content(main, directory, library)
+    by_content = _seed_known_content(
+        main, directory, library, diagnostics=diagnostics
+    )
     for attachment in candidates[:max_files]:
         if attachment.get("expected_size", 0) > max_bytes:
             items.append(_oversized_attachment(attachment, max_bytes=max_bytes))
             record_delivery(deliveries, attachment, items[-1])
             continue
-        known = _known_attachment(main, directory, attachment, library)
+        known = _known_attachment(
+            main, directory, attachment, library, diagnostics=diagnostics
+        )
         if known:
             by_content.setdefault((known["role"], known["sha256"]), known)
             if not any(

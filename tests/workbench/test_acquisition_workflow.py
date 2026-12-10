@@ -962,3 +962,168 @@ def test_chain_b_si_reacquisition_browser_transport_formats_inventory_and_recove
         preview = recovery_preview(checked_zero_job, acq_service)
         assert preview["rows"][0]["category"] == "COMPLETE"
         assert preview["rows"][0]["can_retry"] is False
+
+
+def test_reacquire_supplements_task_manager_rejects_legacy_corrupt_si_and_preserves_history(
+    tmp_path, monkeypatch
+):
+    import hashlib
+    import json
+    import struct
+
+    from an_testkit.library import make_verified_paper
+    from an_testkit.pdf import pdf_bytes
+    from an_testkit.workbench import wait_job, workbench_app_context
+
+    from aletheia_nexus.content.gate import validate_parser_input
+    from aletheia_nexus.workbench import supplements as sup_mod
+    from aletheia_nexus.workbench.acquisition_workflow import (
+        reacquire_supplements_for_papers,
+    )
+
+    def _bmff_box(box_type: bytes, payload: bytes) -> bytes:
+        return struct.pack(">I", 8 + len(payload)) + box_type + payload
+
+    valid_mp4 = (
+        _bmff_box(b"ftyp", b"isom\x00\x00\x02\x00isomiso2mp41")
+        + _bmff_box(b"moov", b"\x00" * 16)
+        + _bmff_box(b"mdat", b"\x00" * 16)
+    )
+    valid_pdf = pdf_bytes(title="Valid Legacy PDF SI")
+    legacy_bad_mp4 = b"AUDIT_SYNTHETIC_NOT_A_MOVIE"
+    legacy_bad_rar = b"Rar!\x1a\x07\x01\x00"
+
+    doi = "10.1000/task-legacy-si"
+    page_url = "https://www.nature.com/articles/task-legacy-si"
+    mp4_url = "https://www.nature.com/files/movie.mp4"
+    rar_url = "https://www.nature.com/files/archive.rar"
+    pdf_url = "https://www.nature.com/files/guide.pdf"
+
+    with workbench_app_context(tmp_path) as app_ctx:
+        ctx = app_ctx.lease
+        paper = make_verified_paper(
+            ctx.library, doi=doi, title="Task Legacy SI Paper", folder="催化"
+        )
+        p_pdf = Path(paper["pdf_path"])
+        p_sidecar = Path(paper["sidecar_path"])
+        main = validate_parser_input(p_pdf)
+        si_dir = p_pdf.parent / "SI"
+        (si_dir / "json").mkdir(parents=True, exist_ok=True)
+
+        def seed_legacy(slot: int, ext: str, body: bytes, url: str) -> tuple[Path, Path]:
+            fpath = si_dir / f"{p_pdf.stem}__SI-{slot:02d}{ext}"
+            fpath.write_bytes(body)
+            rpath = si_dir / "json" / f"{fpath.name}.attachment.json"
+            rpath.write_text(
+                json.dumps(
+                    {
+                        "schema": sup_mod._SCHEMA,
+                        "role": "SUPPLEMENT",
+                        "status": "SAVED",
+                        "sha256": hashlib.sha256(body).hexdigest(),
+                        "parent": {
+                            "article_id": main.article_id,
+                            "pdf_sha256": main.pdf_sha256,
+                            "sidecar_sha256": main.sidecar_sha256,
+                        },
+                        "source_url_sha256": hashlib.sha256(url.encode()).hexdigest(),
+                        "validation": {"parseable": False},
+                    },
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            return fpath, rpath
+
+        old_mp4, old_mp4_rec = seed_legacy(1, ".mp4", legacy_bad_mp4, mp4_url)
+        old_rar, old_rar_rec = seed_legacy(2, ".rar", legacy_bad_rar, rar_url)
+        old_pdf, old_pdf_rec = seed_legacy(3, ".pdf", valid_pdf, pdf_url)
+        snapshots = {
+            p: p.read_bytes()
+            for p in (
+                p_pdf,
+                p_sidecar,
+                old_mp4,
+                old_mp4_rec,
+                old_rar,
+                old_rar_rec,
+                old_pdf,
+                old_pdf_rec,
+            )
+        }
+
+        html = (
+            f'<meta name="citation_doi" content="{doi}">'
+            '<a href="/files/movie.mp4">Supplementary Movie 1</a>'
+            '<a href="/files/archive.rar">Supplementary File 2</a>'
+            '<a href="/files/guide.pdf">Supplementary Information 3</a>'
+        )
+        upstream = {
+            mp4_url: valid_mp4,
+            rar_url: legacy_bad_rar,  # Still truncated upstream!
+        }
+        calls = []
+
+        def fake_page_fetch(url, **_):
+            return SimpleNamespace(text=html, final_url=page_url, body_truncated=False)
+
+        def fake_file_fetch(url, output_dir, **_):
+            calls.append(url)
+            part = Path(output_dir) / f"dl-{len(calls)}.part"
+            body = upstream[url]
+            part.write_bytes(body)
+            return SimpleNamespace(
+                local_path=part,
+                sha256=hashlib.sha256(body).hexdigest(),
+                final_url=url,
+            )
+
+        orig_acquire = sup_mod.acquire_supplements
+        monkeypatch.setattr(
+            sup_mod,
+            "acquire_supplements",
+            lambda mpdf, **kw: orig_acquire(
+                mpdf,
+                **{k: v for k, v in kw.items() if k != "browser_session"},
+                page_urls=[page_url],
+                page_fetch=fake_page_fetch,
+                file_fetch=fake_file_fetch,
+            ),
+        )
+
+        job = ctx.jobs.submit(
+            "si_acquisition",
+            "Legacy SI 升级校验",
+            [paper["id"]],
+            lambda job_ctx: reacquire_supplements_for_papers(
+                ctx, [paper["id"]], context=job_ctx
+            ),
+            parameters={"paper_ids": [paper["id"]]},
+        )
+        done = wait_job(ctx.jobs, job["id"], timeout=10.0)
+        assert done["status"] == "PARTIAL"
+        r1 = done["result"]["items"][0]
+        assert r1["status"] == "PARTIAL"
+        assert calls == [mp4_url, rar_url]  # Valid legacy PDF was NOT re-downloaded.
+
+        assert any(
+            it["status"] == "SAVED" and Path(it["path"]) != old_mp4 and Path(it["path"]).suffix == ".mp4"
+            for it in r1["items"]
+        )
+        assert any(
+            it["status"] == "FAILED" and it.get("error") == "invalid_compressed_attachment"
+            for it in r1["items"]
+        )
+        assert any(
+            it["status"] == "REUSED"
+            and Path(it["path"]) == old_pdf
+            and it["parseable"] is True
+            for it in r1["items"]
+        )
+        assert any(
+            d["status"] == "LEGACY_ATTACHMENT_VALIDATION_FAILED"
+            for d in r1.get("diagnostics", [])
+        )
+        assert {p: p.read_bytes() for p in snapshots} == snapshots
+        validate_parser_input(p_pdf)

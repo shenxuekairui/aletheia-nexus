@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import zipfile
 from copy import deepcopy
 from dataclasses import asdict
 from hashlib import sha256
@@ -11,11 +12,48 @@ from uuid import uuid4
 
 from aletheia_nexus.content.gate import sha256_file, validate_parser_input
 from aletheia_nexus.core.artifact_paths import acquisition_sidecar_path
+from aletheia_nexus.services.supplements import _SUFFIXES, _validate_attachment
 
 from .acquisition import _options, normalize_request
 from .settings import atomic_json
 
 CHECKPOINT_SCHEMA = "aletheia-nexus/access-batch-checkpoint/v1"
+
+
+def _valid_saved_si_item(item: dict, root: Path) -> bool:
+    if not isinstance(item, dict) or item.get("status") not in {"SAVED", "REUSED"}:
+        return False
+    raw_path = item.get("path")
+    if not isinstance(raw_path, str):
+        return False
+    path = Path(raw_path)
+    if path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction()):
+        return False
+    try:
+        resolved = path.resolve()
+        if not resolved.is_relative_to(root):
+            return False
+        if path.is_relative_to(root):
+            cur = root
+            for part in path.relative_to(root).parts[:-1]:
+                cur = cur / part
+                if cur.is_symlink() or (hasattr(cur, "is_junction") and cur.is_junction()):
+                    return False
+        elif path.parent.is_symlink() or (
+            hasattr(path.parent, "is_junction") and path.parent.is_junction()
+        ):
+            return False
+        if not path.is_file():
+            return False
+        if sha256_file(path) != item.get("sha256"):
+            return False
+        suffix = path.suffix.lower()
+        if suffix not in _SUFFIXES:
+            return False
+        _validate_attachment(path, suffix)
+    except (OSError, ValueError, KeyError, zipfile.BadZipFile):
+        return False
+    return True
 
 
 def recovery_preview(job, service, *, force_recheck_si: bool = False):
@@ -141,12 +179,7 @@ def recovery_preview(job, service, *, force_recheck_si: bool = False):
             if complete_si and options["include_si"]:
                 saved = supplements_data.get("items") or []
                 complete_si = bool(saved) and all(
-                    a.get("status") in {"SAVED", "REUSED"}
-                    and isinstance(a.get("path"), str)
-                    and Path(a["path"]).resolve().is_relative_to(root)
-                    and Path(a["path"]).is_file()
-                    and sha256_file(Path(a["path"])) == a.get("sha256")
-                    for a in saved
+                    _valid_saved_si_item(a, root) for a in saved
                 )
             if complete_si:
                 category = "COMPLETE"
