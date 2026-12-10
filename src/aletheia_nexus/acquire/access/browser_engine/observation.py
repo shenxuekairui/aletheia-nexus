@@ -6,6 +6,48 @@ Keep the private sync/async bridge here, rather than using a worker thread
 """
 
 import asyncio
+import inspect
+
+_PLAYWRIGHT_SYNC_METHODS = frozenset(
+    {"evaluate", "evaluate_handle", "content", "is_visible", "inner_text"}
+)
+
+
+def _playwright_runtime():
+    try:
+        from playwright._impl._helper import to_milliseconds
+        from playwright._impl._sync_base import SyncBase, mapping
+    except ImportError:
+        return None, None, None
+    return SyncBase, mapping, to_milliseconds
+
+
+def _adapt_impl_call(target, method, args, kwargs):
+    SyncBase, mapping, to_milliseconds = _playwright_runtime()
+    is_sync_base = SyncBase is not None and isinstance(target, SyncBase)
+    public = getattr(target, method, None)
+    if callable(public) and (is_sync_base or method in _PLAYWRIGHT_SYNC_METHODS):
+        try:
+            sig = inspect.signature(public)
+        except (TypeError, ValueError):
+            sig = None
+        if sig is not None and not any(
+            p.kind
+            in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
+            for p in sig.parameters.values()
+        ):
+            bound = sig.bind(*args, **kwargs)
+            bound.apply_defaults()
+            if "arg" in bound.arguments and mapping is not None:
+                bound.arguments["arg"] = mapping.to_impl(bound.arguments["arg"])
+            if "timeout" in bound.arguments:
+                raw_timeout = bound.arguments["timeout"]
+                if raw_timeout is None:
+                    bound.arguments["timeout"] = None
+                elif to_milliseconds is not None:
+                    bound.arguments["timeout"] = to_milliseconds(raw_timeout)
+            return bound.args, bound.kwargs, mapping
+    return args, kwargs, mapping if is_sync_base else None
 
 
 def _consume_result(task):
@@ -37,7 +79,15 @@ def bounded_read(target, method, *args, timeout=2.0, **kwargs):
     if impl is None or not callable(sync):
         # Lightweight non-Playwright adapters used by the unit tests.
         return getattr(target, method)(*args, **kwargs)
-    return sync(_with_deadline(getattr(impl, method)(*args, **kwargs), timeout))
+    call_args, call_kwargs, result_mapping = _adapt_impl_call(
+        target, method, args, kwargs
+    )
+    result = sync(
+        _with_deadline(getattr(impl, method)(*call_args, **call_kwargs), timeout)
+    )
+    if result_mapping is not None:
+        return result_mapping.from_maybe_impl(result)
+    return result
 
 
 def frame_visible(frame, *, timeout=2.0):
@@ -49,7 +99,38 @@ def frame_visible(frame, *, timeout=2.0):
     async def observe():
         element = await impl.frame_element()
         try:
-            return await element.is_visible()
+            if not await element.is_visible():
+                return False
+            evaluate = getattr(element, "evaluate", None)
+            if callable(evaluate):
+                script = """el => {
+                    for (
+                        let cur = el;
+                        cur;
+                        cur = cur.parentElement || (cur.parentNode && cur.parentNode.host) || null
+                    ) {
+                        if (cur.hasAttribute('hidden')) {
+                            const hiddenVal = (cur.getAttribute('hidden') || '').trim().toLowerCase();
+                            if (hiddenVal !== 'false') return false;
+                        }
+                        if ((cur.getAttribute('aria-hidden') || '').trim().toLowerCase() === 'true') {
+                            return false;
+                        }
+                        if (parseFloat(getComputedStyle(cur).opacity) === 0) {
+                            return false;
+                        }
+                    }
+                    return true;
+                }"""
+                try:
+                    sig = inspect.signature(evaluate)
+                    takes_arg = len(sig.parameters) >= 2
+                except (TypeError, ValueError):
+                    takes_arg = True
+                return bool(
+                    await (evaluate(script, None) if takes_arg else evaluate(script))
+                )
+            return True
         finally:
             await element.dispose()
 
@@ -70,7 +151,7 @@ def native_pdf_url(page, *, frame=None, timeout=2.0):
     async def observe():
         session = await impl.context.new_cdp_session(impl)
         try:
-            tree = await session.send("Page.getFrameTree")
+            tree = await session.send("Page.getFrameTree", params=None, timeout=None)
             target = (
                 getattr(frame, "_impl_obj", None)
                 if frame is not None

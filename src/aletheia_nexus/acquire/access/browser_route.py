@@ -178,18 +178,129 @@ _SOFT_PURCHASE_SIGNALS = frozenset(
     )
 )
 _SNAPSHOT_SCRIPT = """() => {
+    const MAX_HTML = 500000;
+    const SKIP_TAGS = new Set([
+      'SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'LINK', 'META', 'BASE'
+    ]);
+    const VOID_TAGS = new Set([
+      'AREA', 'BASE', 'BR', 'COL', 'EMBED', 'HR', 'IMG', 'INPUT',
+      'LINK', 'META', 'PARAM', 'SOURCE', 'TRACK', 'WBR'
+    ]);
+    const isHiddenAttr = (el) => {
+      if (el.hasAttribute('hidden')) {
+        const val = (el.getAttribute('hidden') || '').trim().toLowerCase();
+        if (val !== 'false') return true;
+      }
+      return (el.getAttribute('aria-hidden') || '').trim().toLowerCase() === 'true';
+    };
+    const isHardHidden = (el, style) => {
+      if (isHiddenAttr(el)) return true;
+      if (style.display === 'none') return true;
+      if (parseFloat(style.opacity) === 0) return true;
+      return false;
+    };
+    const escAttr = (v) => String(v)
+      .replace(/&/g, '&amp;')
+      .replace(/"/g, '&quot;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+    const escText = (v) => String(v)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+
+    const serialize = (el, budget) => {
+      if (!el || el.nodeType !== 1 || budget.used >= MAX_HTML) {
+        return { html: '', hasVisibleEl: false };
+      }
+      const tag = (el.tagName || '').toUpperCase();
+      if (!tag || SKIP_TAGS.has(tag)) return { html: '', hasVisibleEl: false };
+      const style = getComputedStyle(el);
+      if (isHardHidden(el, style)) return { html: '', hasVisibleEl: false };
+
+      const visHidden = style.visibility === 'hidden' || style.visibility === 'collapse';
+      const lowerTag = tag.toLowerCase();
+      const isVoid = VOID_TAGS.has(tag);
+
+      let attrs = '';
+      if (!visHidden) {
+        for (const attr of el.attributes) {
+          attrs += attr.value === ''
+            ? ` ${attr.name}`
+            : ` ${attr.name}="${escAttr(attr.value)}"`;
+        }
+      }
+
+      if (isVoid) {
+        if (visHidden) return { html: '', hasVisibleEl: false };
+        if (el.getClientRects().length === 0 && style.display !== 'contents') {
+          return { html: '', hasVisibleEl: false };
+        }
+        const out = `<${lowerTag}${attrs}/>`;
+        budget.used += out.length;
+        return { html: out, hasVisibleEl: true };
+      }
+
+      const openTag = visHidden ? '' : `<${lowerTag}${attrs}>`;
+      const closeTag = visHidden ? '' : `</${lowerTag}>`;
+      budget.used += openTag.length + closeTag.length;
+
+      let childrenHtml = '';
+      let hasVisibleChildEl = false;
+      for (const child of el.childNodes) {
+        if (budget.used >= MAX_HTML) break;
+        if (child.nodeType === 1) {
+          const res = serialize(child, budget);
+          if (res.html) {
+            childrenHtml += res.html;
+            if (res.hasVisibleEl) hasVisibleChildEl = true;
+          }
+        } else if (child.nodeType === 3 && !visHidden) {
+          const text = escText(child.nodeValue || '');
+          if (text) {
+            childrenHtml += text;
+            budget.used += text.length;
+          }
+        }
+      }
+
+      if (visHidden) {
+        return { html: childrenHtml, hasVisibleEl: hasVisibleChildEl };
+      }
+
+      const boxless = el.getClientRects().length === 0
+        && style.display !== 'contents'
+        && tag !== 'HTML'
+        && tag !== 'BODY';
+      if (boxless && !hasVisibleChildEl) {
+        return { html: '', hasVisibleEl: false };
+      }
+      return { html: `${openTag}${childrenHtml}${closeTag}`, hasVisibleEl: true };
+    };
+
+    const hasZeroOpacityAncestor = (el) => {
+      for (let cur = el; cur; cur = cur.parentElement) {
+        if (parseFloat(getComputedStyle(cur).opacity) === 0) return true;
+      }
+      return false;
+    };
+
     const labels = Array.from(document.querySelectorAll(
       'a, button, [role="button"], [role="link"]'
     )).filter(el => el.getClientRects().length
-      && !el.closest('[hidden], [aria-hidden="true"]')
+      && !el.closest('[hidden]:not([hidden="false"]), [aria-hidden="true"]')
       && !['hidden', 'collapse'].includes(getComputedStyle(el).visibility)
+      && !hasZeroOpacityAncestor(el)
     ).slice(0, 200).flatMap(el => [
       el.innerText || '', el.getAttribute('title') || '',
       el.getAttribute('aria-label') || ''
     ]).filter(Boolean).join(' ');
+
+    const root = document.documentElement;
+    const serialized = root ? serialize(root, { used: 0 }).html : '';
     return [document.title.slice(0, 4096), location.href,
       ((document.body?.innerText || '') + '\\n' + labels).slice(0, 100000),
-      (document.documentElement?.outerHTML || '').slice(0, 500000)];
+      serialized.slice(0, MAX_HTML)];
 }"""
 
 
@@ -202,6 +313,7 @@ def _page_snapshot(page, *, timeout=None) -> tuple[str, str, str, str]:
                 page,
                 "evaluate",
                 _SNAPSHOT_SCRIPT,
+                None,
                 timeout=_OBSERVATION_TIMEOUT if timeout is None else timeout,
             )
         )
@@ -268,6 +380,7 @@ def _report_for_page(page) -> ChallengeReport:
         url=url,
         visible_text=visible_text,
         html=html,
+        dom_visibility_verified=getattr(page, "_impl_obj", None) is not None,
     )
     report = adapter_for_url(url).refine_page_challenge(page, report)
     if (
@@ -308,6 +421,7 @@ def _report_for_page(page) -> ChallengeReport:
                 url=frame_url,
                 visible_text=frame_text,
                 html=frame_html,
+                dom_visibility_verified=getattr(frame, "_impl_obj", None) is not None,
             )
             if embedded.kind in _AUTH_KINDS:
                 return embedded
@@ -554,6 +668,7 @@ def _observe_challenge_changes(
                             page,
                             "evaluate",
                             "document.contentType",
+                            None,
                             timeout=_OBSERVATION_TIMEOUT,
                         )
                         == "application/pdf"

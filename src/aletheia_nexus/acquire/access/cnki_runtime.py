@@ -222,6 +222,7 @@ def _resume_ready(page) -> bool:
                 "evaluate",
                 "() => document.readyState !== 'loading' && "
                 "Boolean(document.body && document.body.innerText.trim())",
+                None,
                 timeout=_READ_TIMEOUT,
             )
         )
