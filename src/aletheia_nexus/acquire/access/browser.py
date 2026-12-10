@@ -259,6 +259,7 @@ def _install_context_request_guard(
     is_controlled_request=None,
     max_redirects: int = 10,
     page_fetch_sessions: dict[int, object] | None = None,
+    is_browser_fetch_enabled=None,
     _guard_holder: list | None = None,
 ) -> list[str]:
     """Protect controlled pages/popups in the context from local-network URLs."""
@@ -280,6 +281,12 @@ def _install_context_request_guard(
 
     def guard(route) -> None:
         request = route.request
+        pg_before = _route_request_page(request)
+        was_fetch_armed = (
+            page_fetch_sessions is not None
+            and pg_before is not None
+            and id(pg_before) in page_fetch_sessions
+        )
         if is_controlled_request is not None:
             controlled = bool(is_controlled_request(request))
         else:
@@ -306,70 +313,74 @@ def _install_context_request_guard(
             route.abort("blockedbyclient")
             return
 
+        browser_fetch_active = bool(
+            callable(is_browser_fetch_enabled) and is_browser_fetch_enabled()
+        )
         if (
             is_controlled_request is not None
+            and not browser_fetch_active
             and page_fetch_sessions is not None
+            and not was_fetch_armed
             and request_url.lower().startswith(("http://", "https://"))
             and callable(getattr(route, "fetch", None))
             and callable(getattr(route, "fulfill", None))
             and callable(getattr(request, "is_navigation_request", None))
             and request.is_navigation_request()
         ):
-            pg = _route_request_page(request)
-            if pg is None or id(pg) not in page_fetch_sessions:
-                cur = request_url
-                method = str(getattr(request, "method", "GET") or "GET").upper()
-                redirect_limit = max(0, int(max_redirects))
-                hops = 0
-                while True:
-                    resp = None
-                    try:
-                        fetch_kwargs = {"url": cur, "max_redirects": 0}
-                        if hops > 0 and method != "GET":
-                            fetch_kwargs["method"] = method
-                        resp = route.fetch(**fetch_kwargs)
-                    except Exception:
-                        if resp is not None:
-                            try:
-                                resp.dispose()
-                            except Exception:
-                                pass
-                        break
-                    try:
-                        status = int(resp.status)
-                        headers = getattr(resp, "headers", None)
-                        loc = headers.get("location") if headers else None
-                        if status in _REDIRECT_STATUSES and loc:
-                            next_url = urljoin(cur, str(loc))
-                            try:
-                                resp.dispose()
-                            except Exception:
-                                pass
-                            resp = None
-                            if not _is_allowed_browser_url(
-                                next_url, allow_fake_ip=allow_fake_ip
-                            ):
-                                _record_blocked(next_url)
-                                route.abort("blockedbyclient")
-                                return
-                            if hops >= redirect_limit:
-                                route.abort("blockedbyclient")
-                                return
-                            if status == 303 or (
-                                status in {301, 302} and method == "POST"
-                            ):
-                                method = "GET"
-                            cur = next_url
-                            hops += 1
-                            continue
-                        route.fulfill(response=resp)
-                        return
-                    finally:
-                        if resp is not None:
-                            try:
-                                resp.dispose()
-                            except Exception:
-                                pass
+            cur = request_url
+            method = str(getattr(request, "method", "GET") or "GET").upper()
+            redirect_limit = max(0, int(max_redirects))
+            hops = 0
+            while True:
+                resp = None
+                try:
+                    fetch_kwargs = {"url": cur, "max_redirects": 0}
+                    if hops > 0 and method != "GET":
+                        fetch_kwargs["method"] = method
+                    resp = route.fetch(**fetch_kwargs)
+                except Exception:
+                    if resp is not None:
+                        try:
+                            resp.dispose()
+                        except Exception:
+                            pass
+                    route.abort("blockedbyclient")
+                    return
+                try:
+                    status = int(resp.status)
+                    headers = getattr(resp, "headers", None)
+                    loc = headers.get("location") if headers else None
+                    if status in _REDIRECT_STATUSES and loc:
+                        next_url = urljoin(cur, str(loc))
+                        try:
+                            resp.dispose()
+                        except Exception:
+                            pass
+                        resp = None
+                        if not _is_allowed_browser_url(
+                            next_url, allow_fake_ip=allow_fake_ip
+                        ):
+                            _record_blocked(next_url)
+                            route.abort("blockedbyclient")
+                            return
+                        if hops >= redirect_limit:
+                            route.abort("blockedbyclient")
+                            return
+                        if status == 303 or (
+                            status in {301, 302} and method == "POST"
+                        ):
+                            method = "GET"
+                        cur = next_url
+                        hops += 1
+                        continue
+                    route.fulfill(response=resp)
+                    return
+                finally:
+                    if resp is not None:
+                        try:
+                            resp.dispose()
+                        except Exception:
+                            pass
 
         _allow_route(route)
 
@@ -823,9 +834,11 @@ class BrowserSession:
         self._controlled_pages: set[int] = set()
         self._adopted_pages: set[int] = set()
         self._controlled_target_ids: set[str] = set()
+        self._controlled_frame_ids: set[str] = set()
         self._pending_popup_tids: set[str] = set()
         self._page_fetch_sessions: dict[int, object] = {}
         self._browser_target_session = None
+        self._browser_fetch_enabled: bool = False
         self._browser_target_handlers: list[tuple[str, object]] = []
         self._context_listeners: list[tuple[str, object]] = []
         self._page_listeners: dict[int, tuple[object, list[tuple[str, object]]]] = {}
@@ -973,46 +986,81 @@ class BrowserSession:
                     tid = info.get("targetId")
                     if isinstance(tid, str) and tid:
                         self._controlled_target_ids.add(tid)
+                        self._controlled_frame_ids.add(tid)
                         self._pending_popup_tids.discard(tid)
                 except Exception:
                     pass
 
-                allow_fake_ip = bool(self.config.allow_fake_ip)
-                blocked_urls = self._blocked_unsafe_urls
-
-                def on_request_paused(event) -> None:
-                    request_id = event.get("requestId")
-                    if not request_id:
+                def _record_frame_tree(tree_node) -> None:
+                    if not isinstance(tree_node, dict):
                         return
-                    req = event.get("request") or {}
-                    req_url = str(req.get("url") or "")
-                    if _is_allowed_browser_url(req_url, allow_fake_ip=allow_fake_ip):
-                        try:
-                            fetch_session.send(
-                                "Fetch.continueRequest", {"requestId": request_id}
-                            )
-                        except Exception:
-                            pass
-                    else:
-                        safe_url = redact_url_for_record(req_url) or ""
-                        if safe_url not in blocked_urls:
-                            blocked_urls.append(safe_url)
-                        try:
-                            fetch_session.send(
-                                "Fetch.failRequest",
-                                {
-                                    "requestId": request_id,
-                                    "errorReason": "BlockedByClient",
-                                },
-                            )
-                        except Exception:
-                            pass
+                    frame = tree_node.get("frame") or {}
+                    fid = frame.get("id")
+                    if isinstance(fid, str) and fid:
+                        self._controlled_frame_ids.add(fid)
+                    for child in tree_node.get("childFrames") or ():
+                        _record_frame_tree(child)
 
-                fetch_session.on("Fetch.requestPaused", on_request_paused)
-                fetch_session.send(
-                    "Fetch.enable",
-                    {"patterns": [{"urlPattern": "*", "requestStage": "Request"}]},
-                )
+                try:
+                    tree = fetch_session.send("Page.getFrameTree")
+                    _record_frame_tree(tree.get("frameTree"))
+                except Exception:
+                    pass
+
+                try:
+                    def on_frame_attached(event) -> None:
+                        fid = event.get("frameId")
+                        if isinstance(fid, str) and fid:
+                            self._controlled_frame_ids.add(fid)
+
+                    def on_frame_navigated(event) -> None:
+                        fid = (event.get("frame") or {}).get("id")
+                        if isinstance(fid, str) and fid:
+                            self._controlled_frame_ids.add(fid)
+
+                    fetch_session.on("Page.frameAttached", on_frame_attached)
+                    fetch_session.on("Page.frameNavigated", on_frame_navigated)
+                    fetch_session.send("Page.enable")
+                except Exception:
+                    pass
+
+                if not self._browser_fetch_enabled:
+                    allow_fake_ip = bool(self.config.allow_fake_ip)
+                    blocked_urls = self._blocked_unsafe_urls
+
+                    def on_request_paused(event) -> None:
+                        request_id = event.get("requestId")
+                        if not request_id:
+                            return
+                        req = event.get("request") or {}
+                        req_url = str(req.get("url") or "")
+                        if _is_allowed_browser_url(req_url, allow_fake_ip=allow_fake_ip):
+                            try:
+                                fetch_session.send(
+                                    "Fetch.continueRequest", {"requestId": request_id}
+                                )
+                            except Exception:
+                                pass
+                        else:
+                            safe_url = redact_url_for_record(req_url) or ""
+                            if safe_url not in blocked_urls:
+                                blocked_urls.append(safe_url)
+                            try:
+                                fetch_session.send(
+                                    "Fetch.failRequest",
+                                    {
+                                        "requestId": request_id,
+                                        "errorReason": "BlockedByClient",
+                                    },
+                                )
+                            except Exception:
+                                pass
+
+                    fetch_session.on("Fetch.requestPaused", on_request_paused)
+                    fetch_session.send(
+                        "Fetch.enable",
+                        {"patterns": [{"urlPattern": "*", "requestStage": "Request"}]},
+                    )
                 self._page_fetch_sessions[pid] = fetch_session
             except Exception:
                 if fetch_session is not None:
@@ -1077,29 +1125,123 @@ class BrowserSession:
                     info = event.get("targetInfo") or {}
                     tid = info.get("targetId")
                     opener_id = info.get("openerId")
+                    opener_frame = info.get("openerFrameId")
+                    kind = info.get("type")
                     if (
                         isinstance(tid, str)
                         and tid
-                        and opener_id in self._controlled_target_ids
-                        and info.get("type") in {"page", "popup", ""}
+                        and (
+                            opener_id in self._controlled_target_ids
+                            or opener_frame in self._controlled_frame_ids
+                        )
+                        and kind in {"page", "popup", "iframe", ""}
                     ):
-                        self._pending_popup_tids.add(tid)
+                        if kind in {"page", "popup", ""}:
+                            self._pending_popup_tids.add(tid)
                         self._controlled_target_ids.add(tid)
+                        self._controlled_frame_ids.add(tid)
 
                 def on_target_destroyed(event) -> None:
                     tid = event.get("targetId")
                     if isinstance(tid, str) and tid:
                         self._pending_popup_tids.discard(tid)
                         self._controlled_target_ids.discard(tid)
+                        self._controlled_frame_ids.discard(tid)
+
+                def is_controlled_frame(frame_id: str | None) -> bool:
+                    if not frame_id:
+                        return bool(self._pending_popup_tids)
+                    if (
+                        frame_id in self._controlled_frame_ids
+                        or frame_id in self._controlled_target_ids
+                    ):
+                        return True
+                    if self._controlled_target_ids or self._controlled_frame_ids:
+                        try:
+                            targets = target_session.send("Target.getTargets").get(
+                                "targetInfos", []
+                            )
+                        except Exception:
+                            targets = []
+                        for info in targets:
+                            tid = info.get("targetId")
+                            opener_id = info.get("openerId")
+                            opener_frame = info.get("openerFrameId")
+                            if tid == frame_id and (
+                                opener_id in self._controlled_target_ids
+                                or opener_frame in self._controlled_frame_ids
+                            ):
+                                self._controlled_target_ids.add(tid)
+                                self._controlled_frame_ids.add(tid)
+                                self._pending_popup_tids.discard(tid)
+                                return True
+                    return False
+
+                allow_fake_ip = bool(self.config.allow_fake_ip)
+                blocked_urls = self._blocked_unsafe_urls
+
+                def on_browser_request_paused(event) -> None:
+                    request_id = event.get("requestId")
+                    if not request_id:
+                        return
+                    frame_id = event.get("frameId")
+                    if not is_controlled_frame(frame_id):
+                        try:
+                            target_session.send(
+                                "Fetch.continueRequest", {"requestId": request_id}
+                            )
+                        except Exception:
+                            pass
+                        return
+                    req = event.get("request") or {}
+                    req_url = str(req.get("url") or "")
+                    if _is_allowed_browser_url(req_url, allow_fake_ip=allow_fake_ip):
+                        try:
+                            target_session.send(
+                                "Fetch.continueRequest", {"requestId": request_id}
+                            )
+                        except Exception:
+                            pass
+                    else:
+                        safe_url = redact_url_for_record(req_url) or ""
+                        if safe_url not in blocked_urls:
+                            blocked_urls.append(safe_url)
+                        try:
+                            target_session.send(
+                                "Fetch.failRequest",
+                                {
+                                    "requestId": request_id,
+                                    "errorReason": "BlockedByClient",
+                                },
+                            )
+                        except Exception:
+                            pass
 
                 target_session.on("Target.targetCreated", on_target_created)
                 target_session.on("Target.targetDestroyed", on_target_destroyed)
                 target_session.send("Target.setDiscoverTargets", {"discover": True})
-                self._browser_target_session = target_session
-                self._browser_target_handlers = [
+                handlers: list[tuple[str, object]] = [
                     ("Target.targetCreated", on_target_created),
                     ("Target.targetDestroyed", on_target_destroyed),
                 ]
+                try:
+                    target_session.on("Fetch.requestPaused", on_browser_request_paused)
+                    target_session.send(
+                        "Fetch.enable",
+                        {"patterns": [{"urlPattern": "*", "requestStage": "Request"}]},
+                    )
+                    self._browser_fetch_enabled = True
+                    handlers.append(("Fetch.requestPaused", on_browser_request_paused))
+                except Exception:
+                    self._browser_fetch_enabled = False
+                    remove = getattr(target_session, "remove_listener", None)
+                    if callable(remove):
+                        try:
+                            remove("Fetch.requestPaused", on_browser_request_paused)
+                        except Exception:
+                            pass
+                self._browser_target_session = target_session
+                self._browser_target_handlers = handlers
             except Exception:
                 if target_session is not None:
                     try:
@@ -1154,6 +1296,8 @@ class BrowserSession:
 
         target_session = self._browser_target_session
         self._browser_target_session = None
+        browser_fetch_enabled = self._browser_fetch_enabled
+        self._browser_fetch_enabled = False
         handlers = list(self._browser_target_handlers)
         self._browser_target_handlers.clear()
         if target_session is not None:
@@ -1164,6 +1308,11 @@ class BrowserSession:
                         remove(event_name, callback)
                     except Exception:
                         pass
+            if browser_fetch_enabled:
+                try:
+                    target_session.send("Fetch.disable")
+                except Exception:
+                    pass
             try:
                 target_session.send("Target.setDiscoverTargets", {"discover": False})
             except Exception:
@@ -1176,6 +1325,7 @@ class BrowserSession:
         self._controlled_pages.clear()
         self._adopted_pages.clear()
         self._controlled_target_ids.clear()
+        self._controlled_frame_ids.clear()
         self._pending_popup_tids.clear()
 
     def new_background_page(self):
@@ -1281,6 +1431,7 @@ class BrowserSession:
                     is_controlled_request=self._is_controlled_request,
                     max_redirects=self.config.max_request_redirects,
                     page_fetch_sessions=self._page_fetch_sessions,
+                    is_browser_fetch_enabled=lambda: self._browser_fetch_enabled,
                     _guard_holder=guard_holder,
                 )
                 self._guard_handler = guard_holder[0] if guard_holder else None

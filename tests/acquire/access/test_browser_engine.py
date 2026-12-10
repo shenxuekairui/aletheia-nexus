@@ -624,3 +624,188 @@ def test_external_cdp_guard_scopes_to_owned_adopted_and_popup_pages_real_chromiu
         forbidden_srv.server_close()
         pub_srv.shutdown()
         pub_srv.server_close()
+
+
+@pytest.mark.browser_live
+def test_external_cdp_host_resolver_popup_3xx_redirect_to_loopback_blocked_without_monkeypatch(
+    tmp_path,
+):
+    import socket
+    import subprocess
+    import threading
+    import time
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    from playwright.sync_api import sync_playwright
+
+    from aletheia_nexus.acquire.access.browser_engine.downloads import (
+        CdpDownloadCapture,
+    )
+    from aletheia_nexus.acquire.access.browser_engine.runtime import (
+        fixed_portable_browser,
+    )
+    from aletheia_nexus.cli import _cdp_ready
+
+    secret_hits = []
+    attachment_bytes = b"%PDF-1.4\nHOST_RESOLVER_ATTACHMENT"
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/app":
+                body = b"<title>Local App</title><body>Unrelated App</body>"
+                ctype = "text/html"
+            elif self.path == "/opener":
+                body = (
+                    b"<html><head><title>Mapped Public Host</title></head><body>"
+                    b'<a id="link_bad" target="_blank" href="/redir-private">link</a>'
+                    b'<button id="win_bad" onclick="window.open(\'/redir-private\')">win</button>'
+                    b"</body></html>"
+                )
+                ctype = "text/html"
+            elif self.path == "/redir-private":
+                self.send_response(302)
+                self.send_header(
+                    "Location", f"http://127.0.0.1:{srv.server_port}/secret"
+                )
+                self.end_headers()
+                return
+            elif self.path == "/secret":
+                secret_hits.append(self.path)
+                body = b"PRIVATE_SECRET_REACHED"
+                ctype = "text/plain"
+            elif self.path == "/owned-attachment.pdf":
+                self.send_response(200)
+                self.send_header("Content-Type", "application/pdf")
+                self.send_header(
+                    "Content-Disposition", 'attachment; filename="owned.pdf"'
+                )
+                self.send_header("Content-Length", str(len(attachment_bytes)))
+                self.end_headers()
+                self.wfile.write(attachment_bytes)
+                return
+            else:
+                body = b"ok"
+                ctype = "text/plain"
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_):
+            pass
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    port_srv = srv.server_port
+
+    executable = fixed_portable_browser()
+    if executable is None:
+        with sync_playwright() as p:
+            executable = Path(p.chromium.executable_path)
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        cdp_port = sock.getsockname()[1]
+    endpoint = f"http://127.0.0.1:{cdp_port}"
+    proc = subprocess.Popen(
+        [
+            str(executable),
+            "--headless=new",
+            "--remote-debugging-address=127.0.0.1",
+            f"--remote-debugging-port={cdp_port}",
+            f"--user-data-dir={tmp_path / 'cdp-host-map'}",
+            "--host-resolver-rules=MAP an-probe.example 127.0.0.1",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--no-proxy-server",
+            "about:blank",
+        ],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    try:
+        deadline = time.monotonic() + 15
+        while not _cdp_ready(endpoint):
+            if time.monotonic() > deadline:
+                raise RuntimeError("Isolated Chromium CDP failed to start")
+            time.sleep(0.1)
+
+        route_hits = []
+        session = browser.BrowserSession(
+            BrowserAccessConfig(
+                profile_root=tmp_path / "an-config",
+                profile_name="host-map-probe",
+                cdp_endpoint=endpoint,
+                navigation_timeout=5,
+            )
+        )
+        try:
+            context = session._ensure_started()
+            user_tab = context.pages[0]
+            user_tab.route(
+                "**/unrelated-route",
+                lambda route: (
+                    route_hits.append(route.request.url),
+                    route.fulfill(status=200, content_type="text/plain", body="USER_ROUTE_OK"),
+                ),
+            )
+            assert user_tab.goto(f"http://127.0.0.1:{port_srv}/app").status == 200
+            assert (
+                user_tab.goto(f"http://127.0.0.1:{port_srv}/unrelated-route").text()
+                == "USER_ROUTE_OK"
+            )
+            assert route_hits
+
+            owned = session.new_background_page()
+            assert (
+                owned.goto(f"http://an-probe.example:{port_srv}/opener").status == 200
+            )
+
+            with context.expect_page() as link_pop_info:
+                owned.click("#link_bad")
+            link_pop = link_pop_info.value
+            link_pop.wait_for_timeout(250)
+            assert "PRIVATE_SECRET_REACHED" not in link_pop.content()
+
+            with context.expect_page() as win_pop_info:
+                owned.click("#win_bad")
+            win_pop = win_pop_info.value
+            win_pop.wait_for_timeout(250)
+            assert "PRIVATE_SECRET_REACHED" not in win_pop.content()
+
+            assert secret_hits == []
+
+            capture = CdpDownloadCapture(context, tmp_path / "dl", page=owned)
+            try:
+                assert capture.active is True
+                try:
+                    owned.goto(f"http://an-probe.example:{port_srv}/owned-attachment.pdf")
+                except Exception:
+                    pass
+                saved = capture.wait(owned, 2)
+                assert saved is not None
+                assert saved[0].read_bytes() == attachment_bytes
+            finally:
+                capture.close()
+        finally:
+            session.close()
+
+        with sync_playwright() as p:
+            reattached = p.chromium.connect_over_cdp(endpoint)
+            assert (
+                reattached.contexts[0].pages[0]
+                .goto(f"http://127.0.0.1:{port_srv}/app")
+                .status
+                == 200
+            )
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
+        srv.shutdown()
+        srv.server_close()
