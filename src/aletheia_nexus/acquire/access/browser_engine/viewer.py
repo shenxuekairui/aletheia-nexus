@@ -565,7 +565,11 @@ def trigger_pdf_viewer_save(
     if (
         session is None
         or staging_dir is None
-        or not getattr(capture, "uses_browser_download_behavior", True)
+        or not getattr(
+            capture,
+            "supports_native_viewer_save",
+            getattr(capture, "uses_browser_download_behavior", True),
+        )
     ):
         if owns_capture:
             capture.close()
@@ -746,6 +750,12 @@ def trigger_pdf_viewer_save(
             )
         )
         if captured is None:
+            if getattr(capture, "too_large_detected", False):
+                if owned_page_only:
+                    raise NativeViewerDownloadError(
+                        "NativeDownloadSizeLimit", str(page.url)
+                    )
+                return unavailable("NativePdfViewerDownloadSizeLimit")
             if owned_page_only:
                 raise NativeViewerDownloadError(
                     "OwnedNativeDownloadIncomplete", str(page.url)

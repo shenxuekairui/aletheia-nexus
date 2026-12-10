@@ -55,8 +55,7 @@ def test_cdp_download_capture_uses_completed_browser_domain_file(tmp_path):
     capture.close()
     assert session.commands == [behavior]
     assert not any(
-        method == "Browser.setDownloadBehavior"
-        and params.get("behavior") == "default"
+        method == "Browser.setDownloadBehavior" and params.get("behavior") == "default"
         for method, params in session.commands
     )
     assert session.detached is True
@@ -80,8 +79,7 @@ def test_cdp_download_capture_close_preserve_files_for_promotion(tmp_path):
     assert session.detached is True
     assert saved.is_file()
     assert not any(
-        method == "Browser.setDownloadBehavior"
-        and params.get("behavior") == "default"
+        method == "Browser.setDownloadBehavior" and params.get("behavior") == "default"
         for method, params in session.commands
     )
 
@@ -228,8 +226,7 @@ def test_native_download_behavior_and_cleanup_are_context_scoped(tmp_path):
     capture.close()
     assert session.detached is True
     assert not any(
-        method == "Browser.setDownloadBehavior"
-        and params.get("behavior") == "default"
+        method == "Browser.setDownloadBehavior" and params.get("behavior") == "default"
         for method, params in session.commands
     )
 
@@ -638,6 +635,7 @@ def test_real_context_without_page_stays_inactive_and_exposes_behavior_flag():
     assert capture.active is False
     assert capture.staging_dir is None
     assert capture.uses_browser_download_behavior is False
+    assert capture.supports_native_viewer_save is False
     capture.close()
 
     # Attachment vs inline MIME classification checks.
@@ -647,7 +645,10 @@ def test_real_context_without_page_stays_inactive_and_exposes_behavior_flag():
             "resourceType": "Document",
             "responseHeaders": [
                 {"name": "Content-Type", "value": "application/pdf"},
-                {"name": "Content-Disposition", "value": 'attachment; filename="a.pdf"'},
+                {
+                    "name": "Content-Disposition",
+                    "value": 'attachment; filename="a.pdf"',
+                },
             ],
         }
     )
@@ -667,10 +668,204 @@ def test_real_context_without_page_stays_inactive_and_exposes_behavior_flag():
             "resourceType": "Fetch",
             "responseHeaders": [
                 {"name": "Content-Type", "value": "application/octet-stream"},
-                {"name": "Content-Disposition", "value": 'attachment; filename="a.bin"'},
+                {
+                    "name": "Content-Disposition",
+                    "value": 'attachment; filename="a.bin"',
+                },
             ],
         }
     )
+
+
+def test_supports_playwright_page_downloads_distinguishes_managed_and_shared_cdp():
+    from aletheia_nexus.acquire.access.browser_engine.downloads import (
+        _supports_playwright_page_downloads,
+    )
+
+    def _ctx(ctx_opts, browser_opts):
+        return SimpleNamespace(
+            _impl_obj=SimpleNamespace(
+                _options=ctx_opts,
+                _browser=SimpleNamespace(_options=browser_opts),
+            )
+        )
+
+    assert _supports_playwright_page_downloads(
+        _ctx({"acceptDownloads": "accept", "selectorEngines": []}, {"headless": True}),
+        is_incognito=True,
+    )
+    assert _supports_playwright_page_downloads(
+        _ctx({"acceptDownloads": "accept", "selectorEngines": []}, {"headless": True}),
+        is_incognito=False,
+    )
+    assert _supports_playwright_page_downloads(
+        _ctx({"acceptDownloads": "accept", "selectorEngines": []}, {}),
+        is_incognito=True,
+    )
+    assert not _supports_playwright_page_downloads(
+        _ctx({"acceptDownloads": "deny", "selectorEngines": []}, {"headless": True}),
+        is_incognito=True,
+    )
+    # Preexisting default context attached over connect_over_cdp has no launch options
+    # and no selectorEngines key; native viewer save must remain unavailable there.
+    assert not _supports_playwright_page_downloads(
+        _ctx({"noDefaultViewport": True, "acceptDownloads": "accept"}, {}),
+        is_incognito=False,
+    )
+    assert not _supports_playwright_page_downloads(SimpleNamespace(), is_incognito=True)
+
+
+@pytest.mark.browser_live
+def test_real_chromium_native_pdf_viewer_save_works_in_isolated_and_persistent_contexts(
+    tmp_path,
+):
+    import hashlib
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from pathlib import Path
+
+    from playwright.sync_api import sync_playwright
+
+    from aletheia_nexus.acquire.access.browser_engine import viewer
+    from aletheia_nexus.acquire.access.browser_engine.runtime import (
+        fixed_portable_browser,
+    )
+
+    repo_root = Path(__file__).resolve().parents[3]
+    pdf_bytes = (repo_root / "benchmarks/v07_fixtures/native_article.pdf").read_bytes()
+    pdf_sha = hashlib.sha256(pdf_bytes).hexdigest()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "application/pdf")
+            self.send_header("Content-Disposition", 'inline; filename="article.pdf"')
+            self.send_header("Content-Length", str(len(pdf_bytes)))
+            self.end_headers()
+            self.wfile.write(pdf_bytes)
+
+        def log_message(self, *_):
+            pass
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{srv.server_port}/article.pdf"
+    executable = fixed_portable_browser()
+    launch_kwargs = {"headless": True}
+    if executable is not None:
+        launch_kwargs["executable_path"] = str(executable)
+
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch(**launch_kwargs)
+            try:
+                # 1. Isolated accept_downloads=True context saves exact PDF bytes.
+                ctx = browser.new_context(accept_downloads=True)
+                try:
+                    page = ctx.new_page()
+                    try:
+                        page.goto(url, wait_until="domcontentloaded", timeout=5000)
+                    except Exception:
+                        pass
+                    page.wait_for_timeout(400)
+                    diags: list[str] = []
+                    saved = viewer.trigger_pdf_viewer_save(
+                        ctx,
+                        page,
+                        doi="10.5555/an.v07.native",
+                        output_dir=tmp_path / "isolated-ok",
+                        expected_title="A Self-Authored Study of Traceable Parsing",
+                        timeout=3,
+                        max_bytes=1024 * 1024,
+                        diagnostics=diags,
+                    )
+                    assert saved is not None, diags
+                    saved_path, staging_dir = saved
+                    assert saved_path.read_bytes() == pdf_bytes
+                    assert (
+                        hashlib.sha256(saved_path.read_bytes()).hexdigest() == pdf_sha
+                    )
+                    assert staging_dir.exists()
+
+                    # Oversized cap reports NativePdfViewerDownloadSizeLimit cleanly.
+                    small_diags: list[str] = []
+                    rejected = viewer.trigger_pdf_viewer_save(
+                        ctx,
+                        page,
+                        doi="10.5555/an.v07.native",
+                        output_dir=tmp_path / "isolated-small",
+                        expected_title="A Self-Authored Study of Traceable Parsing",
+                        timeout=3,
+                        max_bytes=64,
+                        diagnostics=small_diags,
+                    )
+                    assert rejected is None
+                    assert small_diags == ["NativePdfViewerDownloadSizeLimit"]
+                finally:
+                    ctx.close()
+
+                # 2. accept_downloads=False context reports unavailable without saving.
+                denied_ctx = browser.new_context(accept_downloads=False)
+                try:
+                    denied_page = denied_ctx.new_page()
+                    try:
+                        denied_page.goto(
+                            url, wait_until="domcontentloaded", timeout=5000
+                        )
+                    except Exception:
+                        pass
+                    denied_page.wait_for_timeout(300)
+                    denied_diags: list[str] = []
+                    assert (
+                        viewer.trigger_pdf_viewer_save(
+                            denied_ctx,
+                            denied_page,
+                            doi="10.5555/an.v07.native",
+                            output_dir=tmp_path / "denied",
+                            expected_title=None,
+                            timeout=2,
+                            max_bytes=1024 * 1024,
+                            diagnostics=denied_diags,
+                        )
+                        is None
+                    )
+                    assert denied_diags == ["NativePdfViewerCaptureUnavailable"]
+                finally:
+                    denied_ctx.close()
+            finally:
+                browser.close()
+
+            # 3. Managed persistent context (accept_downloads=True) also saves exact bytes.
+            pers = p.chromium.launch_persistent_context(
+                tmp_path / "persistent-profile",
+                accept_downloads=True,
+                **launch_kwargs,
+            )
+            try:
+                pers_page = pers.new_page()
+                try:
+                    pers_page.goto(url, wait_until="domcontentloaded", timeout=5000)
+                except Exception:
+                    pass
+                pers_page.wait_for_timeout(400)
+                pers_diags: list[str] = []
+                pers_saved = viewer.trigger_pdf_viewer_save(
+                    pers,
+                    pers_page,
+                    doi="10.5555/an.v07.native",
+                    output_dir=tmp_path / "persistent-ok",
+                    expected_title="A Self-Authored Study of Traceable Parsing",
+                    timeout=3,
+                    max_bytes=1024 * 1024,
+                    diagnostics=pers_diags,
+                )
+                assert pers_saved is not None, pers_diags
+                assert pers_saved[0].read_bytes() == pdf_bytes
+            finally:
+                pers.close()
+    finally:
+        srv.shutdown()
+        srv.server_close()
 
 
 @pytest.mark.browser_live

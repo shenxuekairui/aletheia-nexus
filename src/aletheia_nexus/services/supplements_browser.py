@@ -1112,7 +1112,9 @@ class SupplementBrowserTransport:
                 request_url = str(route.request.url)
                 lowered = request_url.lower()
                 if not lowered.startswith(("http://", "https://")):
-                    if lowered.startswith(("about:", "blob:", "data:", "chrome-extension:")):
+                    if lowered.startswith(
+                        ("about:", "blob:", "data:", "chrome-extension:")
+                    ):
                         route.fallback()
                         return
                     blocked.append(True)
@@ -1238,7 +1240,9 @@ class SupplementBrowserTransport:
             value = str(route.request.url)
             lowered = value.lower()
             if not lowered.startswith(("http://", "https://")):
-                if lowered.startswith(("about:", "blob:", "data:", "chrome-extension:")):
+                if lowered.startswith(
+                    ("about:", "blob:", "data:", "chrome-extension:")
+                ):
                     route.fallback()
                     return
                 blocked.append(True)
@@ -1331,7 +1335,9 @@ class SupplementBrowserTransport:
             value = str(route.request.url)
             lowered = value.lower()
             if not lowered.startswith(("http://", "https://")):
-                if lowered.startswith(("about:", "blob:", "data:", "chrome-extension:")):
+                if lowered.startswith(
+                    ("about:", "blob:", "data:", "chrome-extension:")
+                ):
                     route.fallback()
                     return
                 blocked.append(True)
@@ -1437,7 +1443,9 @@ class SupplementBrowserTransport:
             request_url = str(route.request.url)
             lowered = request_url.lower()
             if not lowered.startswith(("http://", "https://")):
-                if lowered.startswith(("about:", "blob:", "data:", "chrome-extension:")):
+                if lowered.startswith(
+                    ("about:", "blob:", "data:", "chrome-extension:")
+                ):
                     route.fallback()
                     return
                 blocked.append(True)
@@ -1689,6 +1697,9 @@ class SupplementBrowserTransport:
             while time.monotonic() < min(
                 hard_deadline, max(deadline, progressed_at[0] + timeout)
             ):
+                poll = getattr(capture, "poll", None)
+                if callable(poll):
+                    poll()
                 if blocked:
                     raise SupplementBrowserError("unsafe_attachment_redirect")
                 if too_large or getattr(capture, "too_large_detected", False):
@@ -1831,7 +1842,9 @@ class SupplementBrowserTransport:
         finally:
             # Restore browser defaults, but do not delete unrelated transfers the
             # user may have initiated in another tab of this owned AN context.
-            if capture.active and getattr(capture, "uses_browser_download_behavior", True):
+            if capture.active and getattr(
+                capture, "uses_browser_download_behavior", True
+            ):
                 for guid in owned_guids.keys() - completed - cancelled:
                     try:
                         capture.session.send(
@@ -2038,6 +2051,9 @@ class SupplementBrowserTransport:
         def wait_owned_pdf(owner, seconds):
             end = time.monotonic() + seconds
             while time.monotonic() < end:
+                poll = getattr(capture, "poll", None)
+                if callable(poll):
+                    poll()
                 if blocked:
                     raise SupplementBrowserError("unsafe_attachment_redirect")
                 if too_large or getattr(capture, "too_large_detected", False):
@@ -2193,6 +2209,7 @@ class SupplementBrowserTransport:
             }
         )
         return resource
+
 
 __all__ = [
     "SupplementBrowserError",

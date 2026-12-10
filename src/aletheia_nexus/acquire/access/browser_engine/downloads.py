@@ -264,6 +264,31 @@ def create_download_capture(
     return capture_cls(context, output_dir, **kwargs)
 
 
+def _supports_playwright_page_downloads(context, *, is_incognito: bool = False) -> bool:
+    """Return True when Playwright owns this context's download behavior cleanly.
+
+    Isolated contexts (incognito ``browser.new_context(accept_downloads=True)``)
+    and Playwright-launched persistent contexts already route native PDF viewer
+    saves through ``page.on("download")`` without calling ``Browser.setDownloadBehavior``.
+    Preexisting default contexts attached over ``connect_over_cdp`` must NOT be
+    treated as native-save-ready because clicking Save cannot be captured without
+    mutating the shared browser's download directory.
+    """
+    impl = getattr(context, "_impl_obj", None)
+    if impl is None:
+        return False
+    opts = getattr(impl, "_options", None)
+    if not isinstance(opts, dict):
+        return False
+    if opts.get("acceptDownloads") == "deny":
+        return False
+    if is_incognito:
+        return True
+    browser_impl = getattr(impl, "_browser", None)
+    browser_opts = getattr(browser_impl, "_options", None)
+    return bool(browser_opts) or "selectorEngines" in opts
+
+
 class CdpDownloadCapture:
     """Capture native Chromium downloads without corrupting shared context settings.
 
@@ -289,6 +314,7 @@ class CdpDownloadCapture:
         self._transfers: dict[str, _NativeTransfer] = {}
         self._context_params: dict[str, str] = {}
         self._uses_browser_download_behavior = False
+        self._supports_native_viewer_save = False
         self._page = page
         self._max_bytes = max_bytes
         self._too_large_guids: set[str] = set()
@@ -340,6 +366,20 @@ class CdpDownloadCapture:
                     raw_observer = browser.new_browser_cdp_session()
                 except Exception:
                     raw_observer = None
+            is_incognito = False
+            if raw_observer is not None:
+                try:
+                    ctx_ids = raw_observer.send("Target.getBrowserContexts").get(
+                        "browserContextIds", ()
+                    )
+                    if ctx_ids:
+                        target_info = fetch_session.send("Target.getTargetInfo").get(
+                            "targetInfo", {}
+                        )
+                        context_id = target_info.get("browserContextId")
+                        is_incognito = bool(context_id and context_id in ctx_ids)
+                except Exception:
+                    is_incognito = False
             self._session = (
                 _ObserverSessionProxy(raw_observer, self._listeners)
                 if raw_observer is not None
@@ -351,6 +391,12 @@ class CdpDownloadCapture:
                     page.on("download", self._page_download_handler)
                 except Exception:
                     self._page_download_handler = None
+            self._supports_native_viewer_save = bool(
+                self._page_download_handler is not None
+                and _supports_playwright_page_downloads(
+                    context, is_incognito=is_incognito
+                )
+            )
             return
 
         browser = getattr(context, "browser", None)
@@ -399,6 +445,7 @@ class CdpDownloadCapture:
         self._session = session
         self._staging_dir = staging_dir
         self._uses_browser_download_behavior = True
+        self._supports_native_viewer_save = True
 
     @property
     def active(self) -> bool:
@@ -407,6 +454,20 @@ class CdpDownloadCapture:
     @property
     def uses_browser_download_behavior(self) -> bool:
         return bool(getattr(self, "_uses_browser_download_behavior", False))
+
+    @property
+    def supports_native_viewer_save(self) -> bool:
+        return bool(
+            getattr(
+                self,
+                "_supports_native_viewer_save",
+                self.uses_browser_download_behavior,
+            )
+        )
+
+    def poll(self) -> None:
+        """Drain pending Playwright page downloads into transfers/events."""
+        self._drain_page_downloads()
 
     @property
     def too_large_detected(self) -> bool:
@@ -528,7 +589,9 @@ class CdpDownloadCapture:
                 stream_resp = session.send(
                     "Fetch.takeResponseBodyAsStream", {"requestId": request_id}
                 )
-                stream_handle = stream_resp.get("stream") if isinstance(stream_resp, dict) else None
+                stream_handle = (
+                    stream_resp.get("stream") if isinstance(stream_resp, dict) else None
+                )
             except Exception:
                 stream_handle = None
 
@@ -539,7 +602,9 @@ class CdpDownloadCapture:
                             part = session.send(
                                 "IO.read", {"handle": stream_handle, "size": 262144}
                             )
-                            data = part.get("data", "") if isinstance(part, dict) else ""
+                            data = (
+                                part.get("data", "") if isinstance(part, dict) else ""
+                            )
                             if data:
                                 chunk = (
                                     base64.b64decode(data)
@@ -641,7 +706,11 @@ class CdpDownloadCapture:
             self._emit_listener_event("Browser.downloadWillBegin", begin_payload)
             dest = self._staging_dir / guid
             try:
-                failure = download.failure() if callable(getattr(download, "failure", None)) else None
+                failure = (
+                    download.failure()
+                    if callable(getattr(download, "failure", None))
+                    else None
+                )
                 if failure:
                     raise RuntimeError(str(failure))
                 save_browser_download(download, dest)
