@@ -76,7 +76,14 @@ from aletheia_nexus.acquire.metadata.titles import page_validation_title
 from aletheia_nexus.core.identifiers.doi import normalize_doi
 
 _BROWSER_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
-_SAFE_INTERNAL_SCHEMES = ("about:", "blob:", "data:", "chrome-extension:")
+_SAFE_INTERNAL_SCHEMES = (
+    "about:",
+    "blob:",
+    "data:",
+    "chrome-extension:",
+    "chrome://resources/",
+    "chrome://pdf/",
+)
 _CURRENT_TARGET_DOI: ContextVar[str | None] = ContextVar(
     "_CURRENT_TARGET_DOI", default=None
 )
@@ -2340,6 +2347,30 @@ def _run_institution_handoff_core(
         for popup in context.pages
         if id(popup) not in existing_page_ids and popup is not page
     ][:4]
+    if (
+        clicked_institution
+        and not new_pages
+        and not origin_pdf_control
+        and str(page.url) == origin_url
+        and _report_for_page(page).kind == ChallengeKind.NONE
+        and (
+            _click_reader_login_link(page, allow_fake_ip=True)
+            if config.allow_fake_ip
+            else _click_reader_login_link(page)
+        )
+    ):
+        # A no-op institution widget must not hide the publisher's explicit
+        # visible login link. Never retry an IdP, a rendered auth chooser, or
+        # an article whose PDF control is already available.
+        try:
+            page.wait_for_timeout(1000)
+        except Exception:
+            pass
+        new_pages = [
+            popup
+            for popup in context.pages
+            if id(popup) not in existing_page_ids and popup is not page
+        ][:4]
     if ieee_selected_institution and not new_pages:
         try:
             current_host = (urlsplit(page.url).hostname or "").lower()
@@ -2677,6 +2708,7 @@ def _attempt_browser_route(
     verified_during_wait: BrowserFileAttempt | None = None
     downloads: list[object] = []
     processed_downloads: set[int] = set()
+    processed_native_downloads: set[tuple[str, str]] = set()
     browser_response_attempt_count = 0
     interaction_used = False
     requested_http_urls: set[str] = set()
@@ -2967,6 +2999,33 @@ def _attempt_browser_route(
 
     def process_pending_downloads() -> BrowserFileAttempt | None:
         sync_session_events()
+        # Response-stage capture can finish an owned attachment without emitting
+        # Playwright's page download event. Consume that file through the same
+        # PDF/identity gates before considering the event queue empty.
+        if control_capture is not None and getattr(control_capture, "started", False):
+            saved = control_capture.wait(page, config.request_timeout)
+            if saved is not None:
+                path, url = saved
+                marker = (str(path), url)
+                if marker not in processed_native_downloads:
+                    processed_native_downloads.add(marker)
+                    current_url = str(getattr(page, "url", "") or "")
+                    attempt = _download_to_file_attempt(
+                        _LocalBrowserDownload(path, url or source.url),
+                        parent=source,
+                        source_page_url=current_url
+                        if current_url.startswith(("http://", "https://"))
+                        else source.url,
+                        output_dir=output_dir,
+                        expected_title=expected_title,
+                        config=config,
+                    )
+                    file_attempts.append(attempt)
+                    if (
+                        attempt.result is not None
+                        and attempt.result.status == AcquisitionStatus.VERIFIED
+                    ):
+                        return attempt
         for download in downloads:
             marker = id(download)
             if marker in processed_downloads:
@@ -3755,16 +3814,17 @@ def _attempt_browser_route(
     # Last bounded generic fallback: explicit visible article-PDF control whose
     # JavaScript action was not represented by an href in the rendered HTML.
     existing_page_ids = {id(open_page) for open_page in context.pages}
-    # A viewer-specific save may have temporarily replaced download behavior.
-    # Re-arm for this click, retaining earlier staging until the route exits.
-    control_capture = _create_download_capture(
-        _CdpDownloadCapture,
-        context,
-        output_dir,
-        page=page,
-        max_bytes=config.max_bytes,
-    )
-    _capture_scope.callback(control_capture.close)
+    # Keep one response-stage capture per owned page: a second Fetch session
+    # would race the first for the same response. Re-arm only a closed capture.
+    if control_capture is None or not getattr(control_capture, "active", False):
+        control_capture = _create_download_capture(
+            _CdpDownloadCapture,
+            context,
+            output_dir,
+            page=page,
+            max_bytes=config.max_bytes,
+        )
+        _capture_scope.callback(control_capture.close)
     doi_token = _CURRENT_TARGET_DOI.set(source.doi)
     try:
         clicked = _click_semantic_pdf_control(page)

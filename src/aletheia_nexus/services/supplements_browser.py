@@ -34,6 +34,7 @@ from aletheia_nexus.acquire.access.browser_engine.viewer import (
     trigger_pdf_viewer_save,
 )
 from aletheia_nexus.acquire.access.browser_route import (
+    _SAFE_INTERNAL_SCHEMES,
     _report_for_page,
     _resolve_page_challenge,
     _resource_from_bytes,
@@ -1112,9 +1113,7 @@ class SupplementBrowserTransport:
                 request_url = str(route.request.url)
                 lowered = request_url.lower()
                 if not lowered.startswith(("http://", "https://")):
-                    if lowered.startswith(
-                        ("about:", "blob:", "data:", "chrome-extension:")
-                    ):
+                    if lowered.startswith(_SAFE_INTERNAL_SCHEMES):
                         route.fallback()
                         return
                     blocked.append(True)
@@ -1240,9 +1239,7 @@ class SupplementBrowserTransport:
             value = str(route.request.url)
             lowered = value.lower()
             if not lowered.startswith(("http://", "https://")):
-                if lowered.startswith(
-                    ("about:", "blob:", "data:", "chrome-extension:")
-                ):
+                if lowered.startswith(_SAFE_INTERNAL_SCHEMES):
                     route.fallback()
                     return
                 blocked.append(True)
@@ -1335,9 +1332,7 @@ class SupplementBrowserTransport:
             value = str(route.request.url)
             lowered = value.lower()
             if not lowered.startswith(("http://", "https://")):
-                if lowered.startswith(
-                    ("about:", "blob:", "data:", "chrome-extension:")
-                ):
+                if lowered.startswith(_SAFE_INTERNAL_SCHEMES):
                     route.fallback()
                     return
                 blocked.append(True)
@@ -1448,9 +1443,7 @@ class SupplementBrowserTransport:
             request_url = str(route.request.url)
             lowered = request_url.lower()
             if not lowered.startswith(("http://", "https://")):
-                if lowered.startswith(
-                    ("about:", "blob:", "data:", "chrome-extension:")
-                ):
+                if lowered.startswith(_SAFE_INTERNAL_SCHEMES):
                     route.fallback()
                     return
                 blocked.append(True)

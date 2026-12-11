@@ -213,7 +213,14 @@ def browser_profile_dir(config: BrowserAccessConfig) -> Path:
     return root / config.profile_name
 
 
-_SAFE_INTERNAL_SCHEMES = ("about:", "blob:", "data:", "chrome-extension:")
+_SAFE_INTERNAL_SCHEMES = (
+    "about:",
+    "blob:",
+    "data:",
+    "chrome-extension:",
+    "chrome://resources/",
+    "chrome://pdf/",
+)
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 
 

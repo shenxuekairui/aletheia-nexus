@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from test_research import research as research_fixture
+from an_testkit.workbench import research as research_fixture
 
 from aletheia_nexus.processing.engine import write_json
 from aletheia_nexus.processing.materials import build_package
@@ -92,6 +92,8 @@ def test_default_export_does_not_read_source_images(native_result, monkeypatch):
     assert path.read_bytes() == before
 
 
+@pytest.mark.browser_live
+@pytest.mark.slow
 def test_visual_download_browser(native_result, tmp_path):
     """Use the actual SPA, file server, local renderer and browser download events."""
     from playwright.sync_api import sync_playwright

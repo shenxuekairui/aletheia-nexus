@@ -125,6 +125,9 @@ def test_external_cdp_context_installs_ssrf_and_file_guard(monkeypatch, tmp_path
         guard = routed_callbacks[0]
         for bad in (
             "file:///etc/passwd",
+            "chrome://settings/",
+            "chrome://version/",
+            "chrome://resources.attacker.test/script.js",
             "http://127.0.0.1/secret",
             "http://169.254.169.254/latest/meta-data",
             "http://10.0.0.1/internal",
@@ -138,6 +141,8 @@ def test_external_cdp_context_installs_ssrf_and_file_guard(monkeypatch, tmp_path
         for safe in (
             "about:blank",
             "chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/index.html",
+            "chrome://resources/js/load_time_data.js",
+            "chrome://pdf/index.html",
             "https://publisher.example/article",
         ):
             r = Route(safe)
@@ -178,6 +183,14 @@ def test_external_cdp_context_installs_ssrf_and_file_guard(monkeypatch, tmp_path
     page_routes[0](r_file)
     assert r_file.aborted == "blockedbyclient"
     assert blocked == ["file:///etc/shadow"]
+    for internal in ("chrome://resources/css/text_defaults_md.css", "chrome://pdf/"):
+        route = Route(internal)
+        page_routes[0](route)
+        assert route.continued and route.aborted is None
+    for forbidden in ("chrome://settings/", "chrome://resources.attacker.test/x"):
+        route = Route(forbidden)
+        page_routes[0](route)
+        assert route.aborted == "blockedbyclient" and not route.continued
     r_http_fake = Route("http://198.18.0.9/a")
     page_routes[0](r_http_fake)
     assert r_http_fake.aborted == "blockedbyclient"
