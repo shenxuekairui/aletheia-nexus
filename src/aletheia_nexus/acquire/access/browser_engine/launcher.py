@@ -7,6 +7,7 @@ is released on disconnect; cookies, browser windows and history are untouched.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import shutil
@@ -15,6 +16,7 @@ import subprocess
 import sys
 import time
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, build_opener
@@ -30,37 +32,141 @@ class NormalBrowserError(RuntimeError):
     """An actionable launcher error without credentials or raw browser output."""
 
 
+def _read_lease_holder(pid_path: Path) -> int | None:
+    try:
+        if not pid_path.is_file() or pid_path.stat().st_size > 4096:
+            return None
+        payload = json.loads(pid_path.read_text(encoding="utf-8"))
+        if isinstance(payload, dict):
+            pid = payload.get("pid")
+            if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0:
+                return pid
+    except (OSError, ValueError, TypeError):
+        return None
+    return None
+
+
+def _write_lease_holder(pid_path: Path, profile: Path) -> None:
+    temp_path = pid_path.with_name(f".an-acquisition.pid.{uuid.uuid4().hex}.tmp")
+    payload = json.dumps(
+        {
+            "pid": os.getpid(),
+            "profile": str(profile),
+            "acquired_at": time.time(),
+        }
+    )
+    try:
+        temp_path.write_text(payload, encoding="utf-8")
+        os.replace(temp_path, pid_path)
+    except OSError:
+        temp_path.unlink(missing_ok=True)
+        try:
+            pid_path.write_text(payload, encoding="utf-8")
+        except OSError:
+            pass
+
+
 class ProfileLease:
     """An OS-released lock: two AN clients must not acquire in one profile."""
 
-    def __init__(self, profile: Path):
+    def __init__(
+        self,
+        profile: Path,
+        wait_timeout: float = 0.0,
+        should_abort: Callable[[], bool] | None = None,
+    ):
+        if (
+            isinstance(wait_timeout, bool)
+            or not math.isfinite(wait_timeout)
+            or wait_timeout < 0
+        ):
+            raise ValueError("wait_timeout must be a finite non-negative number")
+        if should_abort is not None and not callable(should_abort):
+            raise TypeError("should_abort must be callable or None")
+
+        profile = Path(profile)
+        profile.mkdir(parents=True, exist_ok=True)
         self._handle = None
-        handle = (profile / ".an-acquisition.lock").open("a+b")
+        self._pid_path: Path | None = None
+        lock_path = profile / ".an-acquisition.lock"
+        pid_path = profile / ".an-acquisition.pid"
+        handle = lock_path.open("a+b")
+        deadline = time.monotonic() + float(wait_timeout)
+
         try:
             handle.seek(0, 2)
             if handle.tell() == 0:
                 handle.write(b"0")
                 handle.flush()
-            handle.seek(0)
-            if os.name == "nt":
-                import msvcrt
 
-                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
+            while True:
+                try:
+                    handle.seek(0)
+                    if os.name == "nt":
+                        import msvcrt
 
-                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError as exc:
+                        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                    else:
+                        import fcntl
+
+                        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except OSError as exc:
+                    if should_abort is not None and should_abort():
+                        holder_pid = _read_lease_holder(pid_path)
+                        holder_note = (
+                            f" (holder PID {holder_pid})"
+                            if holder_pid is not None
+                            else ""
+                        )
+                        raise NormalBrowserError(
+                            f"Wait for AN profile {profile} was aborted while in use "
+                            f"by another acquisition task{holder_note}. "
+                            "Wait for it to finish or select a different --profile."
+                        ) from exc
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        holder_pid = _read_lease_holder(pid_path)
+                        holder_note = (
+                            f" (holder PID {holder_pid})"
+                            if holder_pid is not None
+                            else ""
+                        )
+                        raise NormalBrowserError(
+                            f"This AN profile ({profile}) is already in use by another "
+                            f"acquisition task{holder_note}. "
+                            "Wait for it to finish or select a different --profile."
+                        ) from exc
+                    time.sleep(min(0.1, remaining))
+                    if should_abort is not None and should_abort():
+                        holder_pid = _read_lease_holder(pid_path)
+                        holder_note = (
+                            f" (holder PID {holder_pid})"
+                            if holder_pid is not None
+                            else ""
+                        )
+                        raise NormalBrowserError(
+                            f"Wait for AN profile {profile} was aborted while in use "
+                            f"by another acquisition task{holder_note}. "
+                            "Wait for it to finish or select a different --profile."
+                        ) from exc
+        except BaseException:
             handle.close()
-            raise NormalBrowserError(
-                "This AN profile is already in use by another acquisition task. "
-                "Wait for it to finish or select a different --profile."
-            ) from exc
+            raise
+
         self._handle = handle
+        self._pid_path = pid_path
+        _write_lease_holder(pid_path, profile)
 
     def close(self):
         handle, self._handle = self._handle, None
+        pid_path, self._pid_path = self._pid_path, None
         if handle is not None:
+            if pid_path is not None:
+                try:
+                    pid_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
             # Closing releases both Windows byte locks and POSIX flock locks,
             # including after a failed launch. Do not delete the lock inode.
             handle.close()

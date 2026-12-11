@@ -1978,6 +1978,30 @@ class LibraryService:
                                     "role": "LABELS",
                                 }
                             )
+                        if role == "ARTICLE":
+                            si_inventory = (
+                                original.parent
+                                / "SI"
+                                / "json"
+                                / f"{original.stem}.si-inventory.json"
+                            )
+                            if si_inventory.exists() or si_inventory.is_symlink():
+                                self.path(si_inventory, existing=True)
+                                new_si_inventory = (
+                                    final.parent
+                                    / "SI"
+                                    / "json"
+                                    / f"{final.stem}.si-inventory.json"
+                                )
+                                self.path(new_si_inventory)
+                                item["moves"].append(
+                                    {
+                                        "source": str(si_inventory),
+                                        "target": str(new_si_inventory),
+                                        "sha256": sha256_file(si_inventory),
+                                        "role": "SI_INVENTORY",
+                                    }
+                                )
                     if len(str(final)) > 240:
                         item["errors"].append(
                             "target path exceeds the portable 240-character limit"

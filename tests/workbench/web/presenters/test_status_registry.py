@@ -101,3 +101,25 @@ def test_parse_dimension_covers_task_and_review_statuses_and_dynamic_dimension()
     assert job_status_dimension("si_acquisition", "PARTIAL") == "supplement"
     assert job_status_dimension("acquisition", "INTERACTION_REQUIRED") == "human"
     assert job_status_dimension("acquisition", "COMPLETED") == "acquisition"
+
+
+def test_supplement_reconciliation_status_badges_are_explicit_and_registered():
+    from aletheia_nexus.workbench.web.status_registry import is_registered
+
+    expected = {
+        "NOT_REQUESTED": "SI · 未请求",
+        "INTERACTION_REQUIRED": "SI · 待人工验证",
+        "PAUSED": "SI · 已暂停",
+        "PAUSE_REQUESTED": "SI · 等待安全暂停",
+        "RUNNING": "SI · 获取中",
+        "QUEUED": "SI · 待调度",
+        "FAILED": "SI · 获取失败",
+        "PARTIAL": "SI · 部分完成",
+        "SI_NOT_FOUND": "SI · 已查路线未见",
+        "MAIN_LINKED": "SI · 已关联正文",
+        "NOT_ATTEMPTED": "SI · 尚未尝试",
+    }
+    for code, expected_badge in expected.items():
+        assert is_registered("supplement", code), f"Missing supplement status: {code}"
+        spec = status_spec("supplement", code)
+        assert spec.badge_text == expected_badge

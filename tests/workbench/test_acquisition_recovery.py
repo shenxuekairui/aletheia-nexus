@@ -530,3 +530,172 @@ def test_recovery_preview_accepts_valid_legacy_non_pdf_and_pdf_si_as_complete(se
     assert row["selected"] is False
     for name, raw in files.items():
         assert (si_dir / name).read_bytes() == raw
+
+
+def test_recovery_preview_extracts_flat_top_level_options_and_lineage_with_cycle_guard(
+    service,
+):
+    request = PaperRequest(doi="10.1000/flat-opts", folder="分类")
+    pdf, record = verified(service, request)
+    ckpt = service.state_dir / "checkpoints" / "flat.checkpoint.json"
+    ckpt.parent.mkdir(parents=True, exist_ok=True)
+    ckpt.write_text(
+        json.dumps(
+            {
+                "schema": "aletheia-nexus/access-batch-checkpoint/v1",
+                "records": {request.batch_key: record},
+            }
+        ),
+        encoding="utf-8",
+    )
+    job_root = {
+        "id": "job-root",
+        "kind": "acquisition",
+        "status": "CANCELLED",
+        "resume_of": None,
+        "parameters": {
+            "library": str(service.root),
+            "requests": [asdict(request)],
+            "include_si": False,
+            "bulk_interval": 0.0,
+            "allow_fake_ip": True,
+            "browser_enabled": True,
+            "public_only": False,
+            "checkpoint": str(ckpt),
+        },
+        "records": [
+            {"item_id": request.key, "status": "VERIFIED", "request": asdict(request)}
+        ],
+        "result": None,
+    }
+    job_hop2 = {
+        "id": "job-hop2",
+        "kind": "acquisition",
+        "status": "FAILED",
+        "resume_of": "job-root",
+        "parameters": job_root["parameters"],
+        "records": [],
+        "result": None,
+    }
+    job_hop3 = {
+        "id": "job-hop3",
+        "kind": "acquisition",
+        "status": "CANCELLED",
+        "resume_of": "job-hop2",
+        "parameters": job_root["parameters"],
+        "records": [],
+        "result": None,
+    }
+    store = {"job-root": job_root, "job-hop2": job_hop2, "job-hop3": job_hop3}
+
+    preview = recovery_preview(job_hop3, service, job_lookup=store.get)
+    assert preview["options"]["include_si"] is False
+    assert preview["options"]["allow_fake_ip"] is True
+    assert preview["options"]["browser_enabled"] is True
+    assert preview["source_job_id"] == "job-hop3"
+    assert preview["lineage_root_id"] == "job-root"
+    assert preview["checkpoint"] == str(ckpt.resolve())
+    assert preview["rows"][0]["main_verified"] is True
+    assert preview["rows"][0]["category"] == "COMPLETE"
+    assert pdf.is_file()
+
+    # Cycle guard on malformed resume_of chains
+    cyc_a = {**job_hop2, "id": "cyc-a", "resume_of": "cyc-b"}
+    cyc_b = {**job_hop2, "id": "cyc-b", "resume_of": "cyc-a"}
+    cyc_store = {"cyc-a": cyc_a, "cyc-b": cyc_b}
+    cyc_preview = recovery_preview(cyc_a, service, job_lookup=cyc_store.get)
+    assert cyc_preview["lineage_root_id"] in {"cyc-a", "cyc-b"}
+
+
+def test_recovery_preview_rejects_tampered_unverified_out_of_root_and_doi_mismatch(
+    service, monkeypatch, tmp_path
+):
+    from an_testkit.pdf import write_pdf
+
+    # 1. Tampered PDF bytes
+    req_tamper = PaperRequest(doi="10.1000/tamper", folder="分类")
+    pdf_t, rec_t = verified(service, req_tamper)
+    pdf_t.write_bytes(b"%PDF-1.4\ntampered")
+
+    # 2. Local-declared (not acquisition_verified)
+    req_local = PaperRequest(doi="10.1000/local-only", folder="分类")
+    pdf_l, rec_l = verified(service, req_local)
+    sidecar_l = acquisition_sidecar_path(pdf_l)
+    payload_l = json.loads(sidecar_l.read_text(encoding="utf-8"))
+    payload_l["schema"] = "aletheia-nexus/local-document/v1"
+    payload_l["status"] = "REGISTERED"
+    payload_l["identity_validation"]["status"] = "DECLARED"
+    sidecar_l.write_text(json.dumps(payload_l), encoding="utf-8")
+    rec_l["sidecar_sha256"] = sha256_file(sidecar_l)
+
+    # 3. Out-of-root path in checkpoint
+    req_outside = PaperRequest(doi="10.1000/outside", folder="分类")
+    outside_pdf = tmp_path / "outside.pdf"
+    write_pdf(outside_pdf)
+    rec_o = {
+        "doi": req_outside.doi,
+        "status": "VERIFIED",
+        "verified_path": str(outside_pdf),
+        "sha256": sha256_file(outside_pdf),
+        "sidecar_sha256": "0" * 64,
+    }
+
+    # 4. DOI mismatch between request and sidecar
+    req_doi = PaperRequest(doi="10.1000/expected-doi", folder="分类")
+    pdf_d, rec_d = verified(
+        service, PaperRequest(doi="10.1000/actual-other-doi", folder="分类")
+    )
+    assert pdf_d.is_file()
+
+    # 5. Symlink inside root pointing outside root
+    req_sym = PaperRequest(doi="10.1000/symlink", folder="分类")
+    sym_target = service.root / "分类" / "symlink.pdf"
+    sym_target.parent.mkdir(parents=True, exist_ok=True)
+    sym_target.write_bytes(b"%PDF-1.4\nplaceholder")
+    rec_sym = {
+        "doi": req_sym.doi,
+        "status": "VERIFIED",
+        "verified_path": str(sym_target),
+        "sha256": sha256_file(sym_target),
+        "sidecar_sha256": "0" * 64,
+    }
+    orig_is_symlink = Path.is_symlink
+    monkeypatch.setattr(
+        Path,
+        "is_symlink",
+        lambda p: p == sym_target or orig_is_symlink(p),
+    )
+
+    reqs = [req_tamper, req_local, req_outside, req_doi, req_sym]
+    records = {
+        req_tamper.batch_key: rec_t,
+        req_local.batch_key: rec_l,
+        req_outside.batch_key: rec_o,
+        req_doi.batch_key: rec_d,
+        req_sym.batch_key: rec_sym,
+    }
+    items = [{"request": asdict(r), "status": "VERIFIED"} for r in reqs]
+    job = original_job(service, reqs, records, items, include_si=False)
+    preview = recovery_preview(job, service)
+    assert all(row["main_verified"] is False for row in preview["rows"])
+
+
+def test_recovery_checkpoint_custom_path_and_containment(service):
+    request = PaperRequest(doi="10.1000/custom-ckpt", folder="分类")
+    _, record = verified(service, request)
+    job = original_job(
+        service,
+        [request],
+        {request.batch_key: record},
+        [{"request": asdict(request), "status": "VERIFIED", "si_status": "FAILED"}],
+    )
+    preview = recovery_preview(job, service)
+    target = service.state_dir / "checkpoints" / "child-123.checkpoint.json"
+    out = recovery_checkpoint(preview, service, checkpoint_path=target)
+    assert Path(out) == target.resolve()
+    assert target.is_file()
+
+    with pytest.raises(ValueError, match="获取工作区"):
+        recovery_checkpoint(
+            preview, service, checkpoint_path=service.state_dir.parent / "escape.json"
+        )

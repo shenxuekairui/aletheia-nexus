@@ -110,9 +110,17 @@ class TaskContext:
                     waiting = (
                         manager._receipts[self.job_id].get("interaction") is not None
                     )
+                    queued_for_resource = (
+                        manager._receipts[self.job_id].get("waiting_reason")
+                        == "materials_lock"
+                    )
                     manager._update(
                         self.job_id,
-                        status="INTERACTION_REQUIRED" if waiting else "RUNNING",
+                        status=(
+                            "INTERACTION_REQUIRED"
+                            if waiting
+                            else ("QUEUED" if queued_for_resource else "RUNNING")
+                        ),
                         stage=control.pop("stage_before_pause", previous_stage),
                     )
                     return
@@ -414,16 +422,43 @@ class TaskManager:
             self._save(receipt)
 
     def submit(
-        self, kind, label, items, worker, *, parameters=None, resume_of=None
+        self,
+        kind,
+        label,
+        items,
+        worker,
+        *,
+        parameters=None,
+        resume_of=None,
+        job_id: str | None = None,
     ) -> dict:
         with self._condition:
             if self.storage_blocked:
                 raise ValueError("存储位置正在切换，请完成后重新启动工作台")
             if self._closed:
                 raise RuntimeError("task manager is closed")
+            if resume_of is not None and resume_of == job_id:
+                raise ValueError("resume_of cannot reference self")
             if resume_of is not None and resume_of not in self._receipts:
                 raise ValueError("unknown previous task")
-            job_id = uuid4().hex
+            if job_id is None:
+                job_id = uuid4().hex
+            else:
+                if (
+                    not isinstance(job_id, str)
+                    or not job_id.strip()
+                    or job_id in {".", ".."}
+                    or any(c in job_id for c in ("/", "\\", "\x00"))
+                    or any(ord(c) < 32 for c in job_id)
+                ):
+                    raise ValueError("invalid job_id")
+                if (
+                    (self.directory / (job_id + ".json")).resolve().parent
+                    != self.directory.resolve()
+                ):
+                    raise ValueError("invalid job_id")
+                if job_id in self._receipts:
+                    raise ValueError("duplicate job_id")
             receipt = {
                 "schema": "aletheia-nexus/workbench-task/v1",
                 "id": job_id,
@@ -466,11 +501,25 @@ class TaskManager:
                 "organize",
                 "rollback",
             }:
-                while not self._materials.acquire(timeout=0.25):
-                    context.checkpoint()
+                if not self._materials.acquire(blocking=False):
+                    with self._condition:
+                        control = self._controls[job_id]
+                        if not control["pause"] and not control["cancel"]:
+                            self._update(
+                                job_id,
+                                stage="排队等待文献库与浏览器资源空闲（不会抢占正在运行的任务）",
+                                waiting_reason="materials_lock",
+                            )
+                    while not self._materials.acquire(timeout=0.25):
+                        context.checkpoint()
                 owns_materials = True
                 context.checkpoint()
-            self._update(job_id, status="RUNNING")
+            running_updates = {"status": "RUNNING"}
+            with self._condition:
+                if self._receipts[job_id].get("waiting_reason") == "materials_lock":
+                    running_updates["waiting_reason"] = None
+                    running_updates["stage"] = None
+            self._update(job_id, **running_updates)
             result = worker(context)
             if callable(result):
                 error = {

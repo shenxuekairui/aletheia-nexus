@@ -542,7 +542,17 @@ def test_service_exposes_parent_gate_as_si_interaction_without_changing_main(tmp
     assert result["status"] == "INTERACTION_REQUIRED" and not result["items"]
     assert result["errors"][-1]["status"] == "INTERACTION_REQUIRED"
     assert not current._context.created[0].closed
-    assert not (tmp_path / "SI").exists()
+    # P2-04: Zero SI attachment files delivered, while SI/json/*.si-inventory.json
+    # explicitly records the unresolved discovery gate instead of leaving no record.
+    si_dir = tmp_path / "SI"
+    assert [p.relative_to(si_dir).as_posix() for p in si_dir.rglob("*") if p.is_file()] == [
+        "json/main.si-inventory.json"
+    ]
+    inv_payload = json.loads((si_dir / "json" / "main.si-inventory.json").read_text("utf-8"))
+    assert inv_payload["schema"] == "aletheia-nexus/supplement-inventory/v1"
+    assert inv_payload["article_completeness"] == "UNCONFIRMED"
+    assert inv_payload["discovery"]["status"] == "INCOMPLETE"
+    assert inv_payload["counts"]["delivered_candidates"] == 0
     assert (
         main.read_bytes(),
         validate_parser_input(main).sidecar_path.read_bytes(),

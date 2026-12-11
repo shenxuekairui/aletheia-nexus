@@ -3,6 +3,19 @@
 from dataclasses import replace
 
 
+def _browser_session_label(session) -> str:
+    config = getattr(session, "config", None)
+    if config is None:
+        return "AN 默认浏览器会话"
+    profile_name = getattr(config, "profile_name", None) or "default"
+    if getattr(config, "cdp_endpoint", None):
+        return f"cdp:{profile_name}"
+    if getattr(config, "headless", False):
+        return f"headless:{profile_name}"
+    launch_mode = getattr(config, "launch_mode", None) or "normal"
+    return f"{launch_mode}:{profile_name}"
+
+
 class SIWaitStopped(BaseException):
     """Pass cooperative controls through legacy Exception-as-retry handlers."""
 
@@ -31,6 +44,7 @@ class SIInteraction:
                         "challenge": report.kind.value,
                         "stage": stage,
                         "auto_monitoring": True,
+                        "browser_session": _browser_session_label(session),
                     }
                 )
                 self.active = True

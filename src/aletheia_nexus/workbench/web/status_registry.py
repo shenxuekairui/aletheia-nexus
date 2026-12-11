@@ -156,7 +156,7 @@ for _code, _label, _tone, _icon, _exp in (
 # --- 3. Supplement / Inventory reconciliation dimension (tone: supplement / warn / danger / neutral) ---
 for _code, _label, _tone, _icon, _exp in (
     ("DOI_ONLY", "仅 DOI 关联", "supplement", "link", "独立 SI 池中按 DOI 保存，尚未关联入库正文（不伪造正文 VERIFIED）"),
-    ("MAIN_LINKED", "已关联正文", "supplement", "dataset_linked", "已核对父文身份并放入所属分类共享 SI/ 目录"),
+    ("MAIN_LINKED", "已关联正文", "supplement", "dataset_linked", "已核对父文身份并放入所属分类共享 SI/ 目录（仍不代表整篇论文全部潜在 SI 已穷尽）"),
     ("COMPLETED", "SI 已完成", "supplement", "attachment", "本次检查路线下的 SI 已保存"),
     ("PARTIAL", "SI 部分完成", "warn", "donut_large", "部分补充材料未能取得或超限跳过"),
     ("FAILED", "SI 获取失败", "danger", "error_outline", "补充材料发现或获取失败"),
@@ -169,9 +169,9 @@ for _code, _label, _tone, _icon, _exp in (
     ("INTERRUPTED", "SI 已中断", "warn", "warning_amber", "进程提前结束，可通过检查点核对与恢复"),
     ("DEFERRED", "SI 待调度", "neutral", "hourglass_empty", "尚未开始 SI 阶段"),
     ("SKIPPED", "SI 已跳过", "neutral", "skip_next", "已跳过补充材料获取"),
-    ("NOT_REQUESTED", "未请求 SI", "neutral", "remove_circle_outline", "本次未请求补充材料"),
-    ("NOT_ATTEMPTED", "SI 尚未尝试", "neutral", "hourglass_disabled", "因上限或停止未尝试"),
-    ("SI_NOT_FOUND", "未发现 SI", "neutral", "find_in_page", "所有路线干净检查完毕且未截断，未发现补充材料"),
+    ("NOT_REQUESTED", "未请求", "neutral", "remove_circle_outline", "尚未请求补充材料获取"),
+    ("NOT_ATTEMPTED", "SI 尚未尝试", "neutral", "hourglass_disabled", "已请求但因上限或停止未尝试"),
+    ("SI_NOT_FOUND", "已查路线未见", "neutral", "find_in_page", "已检查适用来源路线且未发现可交付 SI（不代表整篇论文绝对不存在补充材料）"),
     ("NOT_FOUND", "未发现 SI", "neutral", "find_in_page", "当前路线未发现补充材料"),
     ("SAVED", "SI 已保存", "supplement", "download_done", "补充材料字节已核验落盘"),
     ("REUSED", "SI 已复用", "supplement", "recycling", "复用已校验补充材料与来源回执"),
@@ -198,7 +198,7 @@ for _code, _label, _tone, _icon, _exp in (
     ("MISMATCH", "官方清单不匹配", "warn", "rule", "官方声明文件数与可处理/交付候选数存在差异"),
     ("CONFLICT", "元数据冲突", "danger", "report", "多来源清单元数据存在冲突，原始冲突保留未覆盖"),
     ("NOT_DELIVERED", "候选未交付", "warn", "file_download_off", "已选择候选中尚无文件成功交付"),
-    ("INTERACTION_REQUIRED", "等待人工验证", "human", "pan_tool", "SI 获取遇到登录或验证码，需人工完成"),
+    ("INTERACTION_REQUIRED", "待人工验证", "human", "pan_tool", "SI 获取遇到登录或验证码，需人工完成"),
 ):
     _reg("supplement", _code, _label, _tone, _icon, _exp)
 

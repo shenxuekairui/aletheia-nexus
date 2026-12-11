@@ -19,6 +19,9 @@ from aletheia_nexus.workbench.web.components.organization_drawer import (
 )
 from aletheia_nexus.workbench.web.components.parse_dialog import open_parse_dialog
 from aletheia_nexus.workbench.web.components.rename_drawer import open_rename_dialog
+from aletheia_nexus.workbench.web.components.si_inventory_panel import (
+    render_si_inventory_panel,
+)
 from aletheia_nexus.workbench.web.components.status_chip import status_chip
 from aletheia_nexus.workbench.web.components.translation_dialog import (
     open_translation_dialog,
@@ -118,9 +121,12 @@ def render_library_page(app_ctx, query_params=None) -> None:
                 status_chip(
                     "supplement",
                     details["si_spec"].code,
-                    custom_label=f"{len(details.get('attachments', []))} 份"
-                    if details.get("attachments")
-                    else "暂无",
+                    custom_label=details.get("si_custom_label")
+                    or details["si_spec"].label,
+                )
+            if details.get("si_completeness_notice"):
+                ui.label(str(details["si_completeness_notice"])).classes(
+                    "an-info-banner w-full text-xs"
                 )
             with ui.element("div").classes("an-inset-panel w-full flex flex-col gap-1"):
                 ui.label(f"原题：{details.get('title_original') or '—'}").classes(
@@ -282,6 +288,8 @@ def render_library_page(app_ctx, query_params=None) -> None:
                             ui.link("打开文件", href, new_tab=True).classes("text-xs")
                         except ValueError:
                             ui.label("文件待核对").classes("text-xs an-muted")
+            if details.get("si_inventory"):
+                render_si_inventory_panel(details["si_inventory"])
             with ui.row().classes("w-full justify-between items-center mt-2"):
                 with ui.row().classes("gap-2"):
                     ui.button(
@@ -674,11 +682,14 @@ def render_library_page(app_ctx, query_params=None) -> None:
                 status_chip(
                     "supplement",
                     details["si_spec"].code,
-                    custom_label=f"{len(details.get('attachments', []))} 份"
-                    if details.get("attachments")
-                    else "暂无",
+                    custom_label=details.get("si_custom_label")
+                    or details["si_spec"].label,
                 )
                 status_chip("parse", details["parse_spec"].code, show_dimension=False)
+            if details.get("si_completeness_notice"):
+                ui.label(str(details["si_completeness_notice"])).classes(
+                    "text-[11px] an-muted leading-snug"
+                )
 
             with ui.column().classes(
                 "w-full gap-1.5 text-xs pt-1 p-3 rounded-xl bg-[var(--an-bg-subtle)] border border-[var(--an-border-hairline)]"
@@ -734,6 +745,9 @@ def render_library_page(app_ctx, query_params=None) -> None:
                             )
                         except ValueError:
                             pass
+
+            if details.get("si_inventory"):
+                render_si_inventory_panel(details["si_inventory"])
 
             with ui.column().classes(
                 "w-full gap-2 pt-2 border-t border-[var(--an-border-hairline)]"

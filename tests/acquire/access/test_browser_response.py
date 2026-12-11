@@ -1202,3 +1202,214 @@ def test_real_chromium_download_isolation_preserves_user_dir_and_captures_owned_
             proc.wait(timeout=5)
         srv.shutdown()
         srv.server_close()
+
+
+def test_normal_mode_fetch_paused_captures_inline_pdf_and_fulfills_without_set_download_behavior(
+    tmp_path,
+):
+    import base64
+    import hashlib
+
+    pdf_bytes = _pdf_bytes()
+    expected_sha = hashlib.sha256(pdf_bytes).hexdigest()
+    sent_calls: list[tuple[str, dict | None]] = []
+
+    def send_fn(method, params=None):
+        sent_calls.append((method, params))
+        if method == "Browser.setDownloadBehavior":
+            pytest.fail("Must never call Browser.setDownloadBehavior in normal mode")
+        if method == "Fetch.getResponseBody":
+            pytest.fail("Must never call Fetch.getResponseBody inside Fetch handler")
+        if method == "Page.getFrameTree":
+            return {"frameTree": {"frame": {"id": "owned-frame"}}}
+        if method == "Target.getTargetInfo":
+            return {"targetInfo": {"browserContextId": "default-ctx"}}
+        if method == "Target.getBrowserContexts":
+            return {"browserContextIds": ["incognito-only"]}
+        if method == "Fetch.takeResponseBodyAsStream":
+            return {"stream": "inline-stream-1"}
+        if method == "IO.read":
+            return {
+                "data": base64.b64encode(pdf_bytes).decode("ascii"),
+                "base64Encoded": True,
+                "eof": True,
+            }
+        return {}
+
+    fetch_session = SimpleNamespace(
+        send=send_fn,
+        on=lambda *a: None,
+        remove_listener=lambda *a: None,
+        detach=lambda: None,
+    )
+    page = SimpleNamespace(
+        url="https://publisher.example/article.pdf",
+        on=lambda *a: None,
+        remove_listener=lambda *a: None,
+        wait_for_timeout=lambda *a: None,
+    )
+    ctx = SimpleNamespace(
+        _impl_obj=SimpleNamespace(
+            _options={"noDefaultViewport": True},
+            _browser=SimpleNamespace(_options={}),
+        ),
+        new_cdp_session=lambda _p: fetch_session,
+        browser=SimpleNamespace(new_browser_cdp_session=lambda: fetch_session),
+    )
+
+    cap = _CdpDownloadCapture(ctx, tmp_path / "cap", page=page, max_bytes=1024 * 1024)
+    try:
+        assert cap.supports_native_viewer_save is False
+        assert cap.uses_browser_download_behavior is False
+
+        cap._on_fetch_paused(
+            {
+                "requestId": "req-inline-1",
+                "resourceType": "Document",
+                "responseStatusCode": 200,
+                "frameId": "owned-frame",
+                "request": {"url": "https://publisher.example/article.pdf"},
+                "responseHeaders": [
+                    {"name": "Content-Type", "value": "application/pdf"},
+                    {
+                        "name": "Content-Disposition",
+                        "value": 'inline; filename="article.pdf"',
+                    },
+                    {"name": "Content-Length", "value": str(len(pdf_bytes))},
+                ],
+            }
+        )
+        assert cap.inline_pdf_started is True
+        saved = cap.wait_inline_pdf(page, 0.0, expected_frame_ids={"owned-frame"})
+        assert saved is not None
+        path, url = saved
+        assert url == "https://publisher.example/article.pdf"
+        assert path.read_bytes() == pdf_bytes
+        assert cap.inline_pdf_sha256(path) == expected_sha
+        assert any(m == "Fetch.fulfillRequest" for m, _ in sent_calls)
+        assert not any(m == "Browser.setDownloadBehavior" for m, _ in sent_calls)
+    finally:
+        cap.close()
+
+
+def test_normal_mode_fetch_paused_rejects_oversized_and_non_pdf_inline_responses(
+    tmp_path,
+):
+    import base64
+
+    def _run_inline(body_bytes: bytes, *, max_bytes: int, declared: int | None = None):
+        calls: list[tuple[str, dict | None]] = []
+
+        def send_fn(method, params=None):
+            calls.append((method, params))
+            if method == "Fetch.takeResponseBodyAsStream":
+                return {"stream": "s-1"}
+            if method == "IO.read":
+                return {
+                    "data": base64.b64encode(body_bytes).decode("ascii"),
+                    "base64Encoded": True,
+                    "eof": True,
+                }
+            return {}
+
+        fetch_session = SimpleNamespace(
+            send=send_fn,
+            on=lambda *a: None,
+            remove_listener=lambda *a: None,
+            detach=lambda: None,
+        )
+        page = SimpleNamespace(
+            url="https://publisher.example/article.pdf",
+            on=lambda *a: None,
+            remove_listener=lambda *a: None,
+            wait_for_timeout=lambda *a: None,
+        )
+        ctx = SimpleNamespace(
+            _impl_obj=SimpleNamespace(
+                _options={},
+                _browser=SimpleNamespace(_options={}),
+            ),
+            new_cdp_session=lambda _p: fetch_session,
+            browser=None,
+        )
+        cap = _CdpDownloadCapture(ctx, tmp_path / "cap", page=page, max_bytes=max_bytes)
+        headers = [{"name": "Content-Type", "value": "application/pdf"}]
+        if declared is not None:
+            headers.append({"name": "Content-Length", "value": str(declared)})
+        try:
+            cap._on_fetch_paused(
+                {
+                    "requestId": "req-1",
+                    "resourceType": "Document",
+                    "responseStatusCode": 200,
+                    "request": {"url": page.url},
+                    "responseHeaders": headers,
+                }
+            )
+            return (
+                cap.too_large_detected,
+                cap.wait_inline_pdf(page, 0.0),
+                calls,
+            )
+        finally:
+            cap.close()
+
+    too_large, saved_big, calls_big = _run_inline(
+        b"%PDF-1.4\n" + b"X" * 100, max_bytes=32, declared=109
+    )
+    assert too_large is True
+    assert saved_big is None
+    assert any(m == "Fetch.failRequest" for m, _ in calls_big)
+
+    too_large_html, saved_html, calls_html = _run_inline(
+        b"<html><body>Login required</body></html>", max_bytes=4096
+    )
+    assert too_large_html is False
+    assert saved_html is None
+    assert any(m == "Fetch.fulfillRequest" for m, _ in calls_html)
+
+
+def test_capture_inline_pdf_from_network_validates_pdf_size_and_sha256(tmp_path):
+    import base64
+    import hashlib
+
+    from aletheia_nexus.acquire.access.browser_engine.downloads import (
+        capture_inline_pdf_from_network,
+    )
+
+    pdf_bytes = _pdf_bytes()
+    expected_sha = hashlib.sha256(pdf_bytes).hexdigest()
+    sess = SimpleNamespace(
+        send=lambda method, params: (
+            {
+                "body": base64.b64encode(pdf_bytes).decode("ascii"),
+                "base64Encoded": True,
+            }
+            if method == "Network.getResponseBody"
+            else {}
+        )
+    )
+    captured = capture_inline_pdf_from_network(
+        sess,
+        "req-net-1",
+        "https://publisher.example/inline.pdf",
+        tmp_path,
+        max_bytes=1024 * 1024,
+        declared_bytes=len(pdf_bytes),
+    )
+    assert captured is not None
+    dest, staging_dir, url, sha = captured
+    assert url == "https://publisher.example/inline.pdf"
+    assert sha == expected_sha
+    assert dest.read_bytes() == pdf_bytes
+    assert staging_dir.exists()
+
+    with pytest.raises(ValueError, match="max_bytes"):
+        capture_inline_pdf_from_network(
+            sess,
+            "req-net-1",
+            "https://publisher.example/inline.pdf",
+            tmp_path,
+            max_bytes=16,
+            declared_bytes=None,
+        )

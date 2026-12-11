@@ -43,6 +43,47 @@ from aletheia_nexus.core.urls import redact_url_for_record
 from aletheia_nexus.services.acquisition_input import (
     normalize_request as normalize_request,
 )
+from aletheia_nexus.services.supplement_interaction import _browser_session_label
+
+
+def _call_checkpoint(context, pump=None):
+    fn = context.checkpoint
+    if pump is not None:
+        try:
+            sig = inspect.signature(fn)
+            accepts_pump = "pump" in sig.parameters or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD
+                for p in sig.parameters.values()
+            )
+        except (TypeError, ValueError):
+            accepts_pump = True
+        if accepts_pump:
+            return fn(pump=pump)
+    return fn()
+
+
+class _PumpBoundContext:
+    """Bind a live BrowserSession.pump_events callback to cooperative checkpoints."""
+
+    def __init__(self, context, pump):
+        self.context = context
+        self._pump = pump
+
+    def __getattr__(self, name):
+        return getattr(self.context, name)
+
+    def checkpoint(self, *, pump=None):
+        return _call_checkpoint(self.context, self._pump if pump is None else pump)
+
+
+def _accepts_kwarg(fn, name: str) -> bool:
+    try:
+        sig = inspect.signature(fn)
+        return name in sig.parameters or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+        )
+    except (TypeError, ValueError):
+        return False
 
 _PRIVATE_OPTIONS = {
     "doi",
@@ -857,13 +898,14 @@ class AcquisitionService:
             interaction_route = _diagnostic_url(url)
             try:
                 if automatic_wait:
-                    context.checkpoint(pump=session.pump_events)
+                    _call_checkpoint(context, session.pump_events)
                     context.begin_interaction(
                         {
                             "paper": asdict(current),
                             "source": interaction_route,
                             "challenge": challenge.kind.value,
                             "stage": "browser_interaction",
+                            "browser_session": _browser_session_label(session),
                             "auto_monitoring": True,
                         }
                     )
@@ -875,12 +917,13 @@ class AcquisitionService:
                         "source": interaction_route,
                         "challenge": challenge.kind.value,
                         "stage": "browser_interaction",
+                        "browser_session": _browser_session_label(session),
                     },
                     timeout=options["interaction_timeout"] or None,
                     pump=session.pump_events,
                 )
                 # Cancellation wins even if it arrived with a skip/continue.
-                context.checkpoint(pump=session.pump_events)
+                _call_checkpoint(context, session.pump_events)
             except TaskCancelled as exc:
                 raise _CancelAcquisition(exc) from exc
             except Exception as exc:
@@ -1125,9 +1168,16 @@ class AcquisitionService:
                                 max_files=options["max_si_files"],
                                 max_bytes=options["si_max_bytes"],
                                 timeout=options["timeout"],
-                                context=context,
+                                context=_PumpBoundContext(context, session.pump_events)
+                                if context is not None
+                                else None,
                                 auto_resume_interaction=automatic_wait,
                                 interaction_timeout=options["interaction_timeout"],
+                                **(
+                                    {"allow_fake_ip": True}
+                                    if options["allow_fake_ip"]
+                                    else {}
+                                ),
                             )
                             row.update(si_status=si["status"], supplements=si)
                         except Exception as exc:
@@ -1165,14 +1215,20 @@ class AcquisitionService:
                             reason_code=connection["code"],
                         )
                 if on_item is not None:
-                    updated = on_item(row)
+                    if context is not None and _accepts_kwarg(on_item, "context"):
+                        updated = on_item(
+                            row,
+                            context=_PumpBoundContext(context, session.pump_events),
+                        )
+                    else:
+                        updated = on_item(row)
                     if updated is not None:
                         row = updated
                 return row, item
 
             for index, current in enumerate(prepared, 1):
                 if context:
-                    context.checkpoint()
+                    _call_checkpoint(context, session.pump_events)
                     if context.should_skip(current.key):
                         row = {
                             "id": current.key,
@@ -1210,10 +1266,19 @@ class AcquisitionService:
                     )
                 if index > 1 and options["bulk_interval"]:
                     deadline = time.monotonic() + options["bulk_interval"]
-                    while time.monotonic() < deadline:
+                    pump = getattr(session, "pump_events", None)
+                    while True:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            break
                         if context:
-                            context.checkpoint()
-                        time.sleep(min(0.2, max(0.0, deadline - time.monotonic())))
+                            _call_checkpoint(context, pump)
+                        slice_seconds = min(0.2, max(0.0, deadline - time.monotonic()))
+                        if slice_seconds > 0:
+                            if callable(pump):
+                                pump(slice_seconds)
+                            else:
+                                time.sleep(slice_seconds)
                 row, item = execute_paper(index, current)
                 slot_index = len(items)
                 items.append(row)
@@ -1236,7 +1301,7 @@ class AcquisitionService:
                     context.progress(
                         index, len(prepared), item=row, stage="acquisition"
                     )
-                    context.checkpoint()
+                    _call_checkpoint(context, session.pump_events)
                 if (
                     row["status"]
                     in {
@@ -1247,13 +1312,18 @@ class AcquisitionService:
                     and not automatic_wait
                 ):
                     if context:
+                        boundary_details = {
+                            "paper": asdict(current),
+                            "stage": "paper_boundary",
+                            "status": row["status"],
+                            "resume_instruction": "当前论文未获取，继续只调度后续；可使用相同检查点重试当前项。",
+                        }
+                        if options["browser_enabled"] and not options["public_only"]:
+                            boundary_details["browser_session"] = (
+                                _browser_session_label(session)
+                            )
                         context.wait_interaction(
-                            {
-                                "paper": asdict(current),
-                                "stage": "paper_boundary",
-                                "status": row["status"],
-                                "resume_instruction": "当前论文未获取，继续只调度后续；可使用相同检查点重试当前项。",
-                            },
+                            boundary_details,
                             timeout=options["interaction_timeout"] or None,
                             pump=session.pump_events,
                         )
@@ -1286,7 +1356,7 @@ class AcquisitionService:
                     continue
                 revisited_keys.add(deferred_request.key)
                 if context:
-                    context.checkpoint()
+                    _call_checkpoint(context, session.pump_events)
                     context.progress(
                         slot_index,
                         len(prepared),
@@ -1314,7 +1384,7 @@ class AcquisitionService:
                         item=fresh_row,
                         stage="acquisition",
                     )
-                    context.checkpoint()
+                    _call_checkpoint(context, session.pump_events)
         successes = sum(i["status"] == "VERIFIED" for i in items)
         incomplete_si = [
             row["id"]

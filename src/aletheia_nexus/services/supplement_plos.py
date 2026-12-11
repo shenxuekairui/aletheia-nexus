@@ -28,10 +28,14 @@ def storage_url_allowed(source_url, target_url):
         or target.port not in {None, 443}
     ):
         return False
-    if not re.fullmatch(
-        r"corpus-prod\.[a-f0-9]{32}\.r2\.cloudflarestorage\.com",
-        target.hostname or "",
-        re.I,
+    hostname = target.hostname or ""
+    if not (
+        re.fullmatch(
+            r"corpus-prod\.[a-f0-9]{32}\.r2\.cloudflarestorage\.com",
+            hostname,
+            re.I,
+        )
+        or hostname.casefold() == "plos-corpus-prod.storage.googleapis.com"
     ):
         return False
     from .supplements import _SUFFIXES

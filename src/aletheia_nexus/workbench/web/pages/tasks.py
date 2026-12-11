@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
@@ -20,7 +21,11 @@ from aletheia_nexus.workbench.web.components.si_inventory_panel import (
 from aletheia_nexus.workbench.web.components.stage_progress import render_stage_progress
 from aletheia_nexus.workbench.web.components.status_chip import status_chip
 from aletheia_nexus.workbench.web.presenters.acquire_presenter import AcquirePresenter
-from aletheia_nexus.workbench.web.presenters.tasks_presenter import TasksPresenter
+from aletheia_nexus.workbench.web.presenters.tasks_presenter import (
+    ATTENTION_STATUSES,
+    TasksPresenter,
+    group_tasks_for_queue,
+)
 
 
 def render_tasks_page(app_ctx, query_params=None) -> None:
@@ -33,7 +38,15 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
     init_filter = str(qp.get("filter") or "all")
     if init_filter == "interaction":
         init_filter = "attention"
-    if init_filter not in {"all", "running", "attention", "done"}:
+    if init_filter not in {
+        "all",
+        "running",
+        "paused",
+        "attention",
+        "completed",
+        "cancelled",
+        "done",
+    }:
         init_filter = "all"
 
     state: dict[str, Any] = {
@@ -281,10 +294,7 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
             state["selected_id"] = str(selected_job.get("id"))
 
         attention_count = sum(
-            1
-            for j in jobs
-            if j.get("status")
-            in {"INTERACTION_REQUIRED", "FAILED", "PARTIAL", "INTERRUPTED"}
+            1 for j in jobs if j.get("status") in ATTENTION_STATUSES
         )
 
         container.clear()
@@ -302,7 +312,9 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                         for key, label in (
                             ("all", "全部"),
                             ("running", "运行中"),
+                            ("paused", "已暂停"),
                             ("attention", "需处理"),
+                            ("completed", "已完成"),
                             ("done", "历史"),
                         ):
                             seg_cls = "an-seg-btn" + (" is-active" if state["filter"] == key else "")
@@ -361,15 +373,12 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                             "research": "研究",
                             "research_plan": "规划",
                             "rename": "重命名",
+                            "organization_rename": "重命名",
+                            "organize": "整理",
                             "rollback": "回滚",
                             "input_normalization": "输入整理",
                         }
-                        buckets = [
-                            ("需人工处理", [j for j in filtered if j.get("status") in {"INTERACTION_REQUIRED", "FAILED", "PARTIAL", "INTERRUPTED"}]),
-                            ("运行中", [j for j in filtered if j.get("status") in {"RUNNING", "QUEUED"}]),
-                            ("已完成", [j for j in filtered if j.get("status") not in {"INTERACTION_REQUIRED", "FAILED", "PARTIAL", "INTERRUPTED", "RUNNING", "QUEUED"}]),
-                        ]
-                        non_empty_buckets = [(g, rows) for g, rows in buckets if rows]
+                        non_empty_buckets = group_tasks_for_queue(filtered)
                         show_group_headers = len(non_empty_buckets) > 1 or len(filtered) > 2
                         for group_title, group_rows in non_empty_buckets:
                             if show_group_headers:
@@ -382,14 +391,12 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                                 cls = "an-queue-card" + (" is-selected" if sel else "")
                                 st = str(card["status"] or "")
                                 kind_lbl = kind_labels.get(str(j.get("kind") or ""), "任务")
-                                progress = j.get("progress") or {}
-                                pct = 100 if st in {"COMPLETED", "DONE"} else (
-                                    int(max(12, min(92, round(100 * int(progress.get("index") or 1) / max(1, int(progress.get("total") or 1))))))
-                                    if progress.get("total")
-                                    else (48 if st == "INTERACTION_REQUIRED" else 28)
-                                )
+                                prog = card["progress"]
+                                pct = int(prog["pct"])
                                 bar_cls = "an-queue-mini-bar" + (
-                                    " is-human" if st == "INTERACTION_REQUIRED" else (" is-done" if st in {"COMPLETED", "DONE"} else "")
+                                    " is-human"
+                                    if st in {"INTERACTION_REQUIRED", "PAUSED", "PAUSE_REQUESTED", "CANCEL_REQUESTED"}
+                                    else (" is-done" if st in {"COMPLETED", "DONE"} else "")
                                 )
                                 with ui.element("button").classes(cls).on(
                                     "click",
@@ -413,9 +420,17 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                                     ui.label(card["label"]).classes(
                                         "text-[13px] font-semibold leading-snug text-left line-clamp-2 w-full"
                                     )
-                                    ui.label(card["stage_text"]).classes(
-                                        "an-muted text-[11px] line-clamp-1 leading-snug w-full text-left"
-                                    )
+                                    with ui.row().classes("w-full items-center justify-between gap-1.5 flex-nowrap"):
+                                        ui.label(card["stage_text"]).classes(
+                                            "an-muted text-[11px] line-clamp-1 leading-snug grow min-w-0 text-left"
+                                        )
+                                        ui.label(f"{prog['text']} · {pct}%").classes(
+                                            "an-muted text-[11px] an-tabular shrink-0"
+                                        )
+                                    if card.get("resume_of"):
+                                        ui.label(
+                                            f"恢复自 #{str(card['resume_of'])[:8]}"
+                                        ).classes("an-muted text-[10px] an-mono text-left w-full")
                                     with ui.element("div").classes(bar_cls):
                                         ui.element("span").style(f"width: {pct}%")
 
@@ -461,11 +476,65 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                                         ):
                                             ui.icon("content_copy", size="12px").props("aria-hidden=true")
                                             ui.label(f"#{jid[:8]}")
+                                        ui.label(
+                                            f"进度 {details['progress']['text']}（{details['progress']['pct']}%）"
+                                        ).classes("an-count-pill an-tabular")
                                         ui.label(details["stage_text"]).classes("an-muted text-xs")
                                 status_chip(
                                     details["status_spec"].dimension,
                                     details["status_spec"].code,
                                 )
+
+                            lineage = details["lineage"]
+                            if lineage.get("has_lineage"):
+                                with ui.element("div").classes(
+                                    "an-inset-panel w-full flex flex-wrap items-center gap-2 text-xs"
+                                ):
+                                    ui.label("恢复谱系").classes("font-semibold shrink-0")
+                                    if lineage.get("resume_of"):
+                                        parent_id = str(lineage["resume_of"])
+                                        has_parent = any(
+                                            str(item.get("id") or "") == parent_id
+                                            for item in jobs
+                                        )
+                                        if has_parent:
+                                            ui.button(
+                                                f"父任务 #{parent_id[:8]}",
+                                                icon="call_split",
+                                                on_click=lambda pid=parent_id: (
+                                                    state.update(
+                                                        selected_id=pid,
+                                                        filter="all",
+                                                        rows_page=1,
+                                                        rows_show_all=False,
+                                                        att_page=1,
+                                                        att_show_all=False,
+                                                    ),
+                                                    render_body(),
+                                                ),
+                                            ).props("flat dense size=sm color=primary").tooltip(
+                                                f"点击跳转到父任务：{parent_id}"
+                                            )
+                                        else:
+                                            ui.label(f"父任务：#{parent_id[:8]}").classes(
+                                                "an-meta-pill an-mono"
+                                            ).tooltip(parent_id)
+                                    if lineage.get("lineage_root_id"):
+                                        root_id = str(lineage["lineage_root_id"])
+                                        ui.label(f"谱系根任务：#{root_id[:8]}").classes(
+                                            "an-meta-pill an-mono"
+                                        ).tooltip(root_id)
+                                    if lineage.get("recovery_scope_label"):
+                                        ui.label(
+                                            f"恢复范围：{lineage['recovery_scope_label']}"
+                                        ).classes("an-meta-pill").tooltip(
+                                            str(lineage.get("recovery_scope") or "")
+                                        )
+                                    if lineage.get("checkpoint_source"):
+                                        ckpt_src = str(lineage["checkpoint_source"])
+                                        ui.label(
+                                            f"检查点来源：{Path(ckpt_src).name}"
+                                        ).classes("an-meta-pill an-mono").tooltip(ckpt_src)
 
                             render_stage_progress(job_obj)
 
@@ -529,6 +598,7 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                         render_interaction_console(
                             ctx,
                             job_obj,
+                            controls=controls,
                             on_control=lambda _: (
                                 state.update(jobs=ctx.jobs.list()),
                                 render_body(),

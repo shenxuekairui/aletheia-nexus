@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import html
+import inspect
 import json
 import math
 import re
@@ -24,7 +25,11 @@ from aletheia_nexus.core.urls import redact_url_for_record
 
 from .settings import atomic_json
 from .supplement_figshare import PUBLISHERS
-from .supplement_interaction import SIInteraction, SIWaitStopped
+from .supplement_interaction import (
+    SIInteraction,
+    SIWaitStopped,
+    _browser_session_label,
+)
 from .supplement_inventory import (
     DELIVERED,
     candidate_id,
@@ -53,6 +58,22 @@ ROLES = {"SUPPLEMENT", "SOURCE_DATA", "REPORTING_SUMMARY", "PEER_REVIEW"}
 
 def _now():
     return datetime.now(timezone.utc).isoformat()
+
+
+def _call_checkpoint(context, pump=None):
+    fn = context.checkpoint
+    if pump is not None:
+        try:
+            sig = inspect.signature(fn)
+            accepts_pump = "pump" in sig.parameters or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD
+                for p in sig.parameters.values()
+            )
+        except (TypeError, ValueError):
+            accepts_pump = True
+        if accepts_pump:
+            return fn(pump=pump)
+    return fn()
 
 
 def _id(doi, role, source_hash, digest):
@@ -196,6 +217,7 @@ class StandaloneSupplementService:
         browser_session=None,
         interaction_timeout=None,
         auto_resume_interaction=False,
+        allow_fake_ip=False,
         **options,
     ):
         """Use only an explicitly selected session; public HTTP remains default.
@@ -214,6 +236,8 @@ class StandaloneSupplementService:
         interaction = None
         if type(auto_resume_interaction) is not bool:
             raise ValueError("auto_resume_interaction must be boolean")
+        if type(allow_fake_ip) is not bool:
+            raise ValueError("allow_fake_ip must be boolean")
         if browser_session is not None:
             from .supplements_browser import SupplementBrowserTransport
 
@@ -226,6 +250,7 @@ class StandaloneSupplementService:
                 doi=normalize_doi(doi),
                 title=options.get("title"),
                 **({"interaction": interaction} if interaction is not None else {}),
+                **({"allow_fake_ip": True} if allow_fake_ip else {}),
             )
         result = None
         try:
@@ -235,6 +260,7 @@ class StandaloneSupplementService:
                 interaction_timeout=None
                 if auto_resume_interaction
                 else interaction_timeout,
+                **({"allow_fake_ip": True} if allow_fake_ip else {}),
                 **options,
             )
             return result
@@ -282,6 +308,7 @@ class StandaloneSupplementService:
                 "stage": stage,
                 "source": gate.get("page") or gate.get("url"),
                 "challenge": gate.get("challenge"),
+                "browser_session": _browser_session_label(browser.session),
                 "auto_monitoring": False,
                 "resume_instruction": "请在所选 AN 浏览器完成登录或验证，然后在任务中点击继续；系统将重新核验附件。",
             },
@@ -307,6 +334,7 @@ class StandaloneSupplementService:
         pmc_lookup=None,
         browser=None,
         interaction_timeout=None,
+        allow_fake_ip=False,
     ):
         doi = normalize_doi(doi)
         self.library.path(ROOT)
@@ -381,6 +409,7 @@ class StandaloneSupplementService:
             max_bytes=max_bytes,
             page_fetch=page_fetch,
             browser=browser,
+            **({"allow_fake_ip": True} if allow_fake_ip else {}),
         )
         interaction_skipped = False
         while any(
@@ -404,6 +433,7 @@ class StandaloneSupplementService:
                 page_urls=[],
                 timeout=timeout,
                 browser=browser,
+                **({"allow_fake_ip": True} if allow_fake_ip else {}),
             )
             previous_sources = previous_discovery["inventory"]["sources"]
             checked = {
@@ -460,7 +490,12 @@ class StandaloneSupplementService:
         deliveries = []
         for attachment in candidates[:max_files]:
             if context is not None:
-                context.checkpoint()
+                _call_checkpoint(
+                    context,
+                    getattr(getattr(browser, "session", None), "pump_events", None)
+                    if browser is not None
+                    else None,
+                )
             if attachment.get("expected_size", 0) > max_bytes:
                 items.append(_oversized_attachment(attachment, max_bytes=max_bytes))
                 record_delivery(deliveries, attachment, items[-1])
@@ -531,6 +566,11 @@ class StandaloneSupplementService:
                                     source_page=attachment["page"],
                                     attachment=attachment,
                                     diagnostics=file_diagnostics,
+                                    **(
+                                        {"allow_fake_ip": True}
+                                        if allow_fake_ip
+                                        else {}
+                                    ),
                                 )
                             resource = (file_fetch or _retrieve_official_file)(
                                 attachment["url"], **kwargs
@@ -739,9 +779,19 @@ class StandaloneSupplementService:
             ),
         }
 
-    def acquire_many(self, requests, *, context=None, browser_config=None, **options):
+    def acquire_many(
+        self,
+        requests,
+        *,
+        context=None,
+        browser_config=None,
+        allow_fake_ip=False,
+        **options,
+    ):
         from .acquisition_input import normalize_request
 
+        if type(allow_fake_ip) is not bool:
+            raise ValueError("allow_fake_ip must be boolean")
         prepared = list(dict.fromkeys(normalize_request(value) for value in requests))
         if not prepared or any(not request.doi for request in prepared):
             raise ValueError("独立获取 SI 需要每篇论文的 DOI；请先核对输入。")
@@ -753,12 +803,20 @@ class StandaloneSupplementService:
             # BrowserSession starts lazily, only if public acquisition needs it.
             with BrowserSession(browser_config) as session:
                 return self.acquire_many(
-                    prepared, context=context, browser_session=session, **options
+                    prepared,
+                    context=context,
+                    browser_session=session,
+                    allow_fake_ip=allow_fake_ip,
+                    **options,
                 )
         items = []
+        session = options.get("browser_session")
+        session_pump = (
+            getattr(session, "pump_events", None) if session is not None else None
+        )
         for index, request in enumerate(prepared, 1):
             if context is not None:
-                context.checkpoint()
+                _call_checkpoint(context, session_pump)
                 context.progress(
                     index - 1,
                     len(prepared),
@@ -767,7 +825,11 @@ class StandaloneSupplementService:
                 )
             try:
                 result = self.acquire(
-                    request.doi, title=request.title, context=context, **options
+                    request.doi,
+                    title=request.title,
+                    context=context,
+                    **({"allow_fake_ip": True} if allow_fake_ip else {}),
+                    **options,
                 )
             except Exception as exc:
                 from aletheia_nexus.workbench.jobs import TaskCancelled

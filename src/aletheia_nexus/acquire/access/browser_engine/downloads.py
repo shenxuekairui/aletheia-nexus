@@ -68,6 +68,15 @@ class _NativeTransfer:
     frame_id: str | None = None
 
 
+@dataclass
+class _InlinePdfCapture:
+    url: str
+    path: Path
+    size_bytes: int
+    sha256: str
+    frame_id: str | None = None
+
+
 class LocalBrowserDownload:
     def __init__(self, path: Path, url: str, suggested_filename: str = "") -> None:
         self._path = path
@@ -185,6 +194,65 @@ def _is_attachment_download_response(event: dict) -> bool:
     ):
         return True
     return False
+
+
+def _is_inline_pdf_response(event: dict) -> bool:
+    """Return True for an inline application/pdf response (not an attachment)."""
+    status = int(event.get("responseStatusCode") or 0)
+    if status < 200 or status >= 300:
+        return False
+    resource_type = str(event.get("resourceType") or "")
+    if resource_type not in ("", "Document", "Other", "SubFrame"):
+        return False
+    if _is_attachment_download_response(event):
+        return False
+    headers = _response_header_map(event)
+    content_type = headers.get("content-type", "").split(";", 1)[0].strip().casefold()
+    return content_type in {"application/pdf", "application/x-pdf"}
+
+
+def capture_inline_pdf_from_network(
+    cdp_session,
+    request_id: str,
+    url: str,
+    output_dir: str | Path,
+    *,
+    max_bytes: int,
+    declared_bytes: int | None = None,
+) -> tuple[Path, Path, str, str] | None:
+    """Capture an already-received inline PDF on one owned page via Network.getResponseBody."""
+    if not request_id or cdp_session is None:
+        return None
+    if declared_bytes is not None and declared_bytes > max_bytes:
+        raise ValueError("Inline PDF response exceeds max_bytes")
+    payload = cdp_session.send("Network.getResponseBody", {"requestId": request_id})
+    if not isinstance(payload, dict):
+        return None
+    data = payload.get("body")
+    if not isinstance(data, str) or not data:
+        return None
+    raw = (
+        base64.b64decode(data, validate=True)
+        if payload.get("base64Encoded")
+        else data.encode("utf-8")
+    )
+    if not raw or len(raw) > max_bytes:
+        if len(raw) > max_bytes:
+            raise ValueError("Inline PDF response exceeds max_bytes")
+        return None
+    if b"%PDF-" not in raw[:1024]:
+        return None
+    digest = hashlib.sha256(raw).hexdigest()
+    staging_dir = Path(output_dir) / "_browser-downloads" / uuid4().hex
+    staging_dir.mkdir(parents=True, exist_ok=True)
+    dest = staging_dir / f"inline-{uuid4().hex}.pdf"
+    try:
+        dest.write_bytes(raw)
+    except BaseException:
+        dest.unlink(missing_ok=True)
+        shutil.rmtree(staging_dir, ignore_errors=True)
+        raise
+    return dest, staging_dir, url, digest
 
 
 class _LocalObserverSession:
@@ -327,6 +395,7 @@ class CdpDownloadCapture:
         self._too_large_guids: set[str] = set()
         self._timed_out_guids: set[str] = set()
         self._stream_unavailable_guids: set[str] = set()
+        self._inline_pdf_captures: dict[str, _InlinePdfCapture] = {}
         self._listeners: dict[str, list] = {}
         self._owned_frame_id: str | None = None
         self._pending_page_downloads: list[object] = []
@@ -553,6 +622,9 @@ class CdpDownloadCapture:
         if not request_id:
             return
         if not _is_attachment_download_response(event):
+            if not self._supports_native_viewer_save and _is_inline_pdf_response(event):
+                self._capture_inline_pdf_response(session, event)
+                return
             try:
                 session.send("Fetch.continueResponse", {"requestId": request_id})
             except Exception:
@@ -773,6 +845,221 @@ class CdpDownloadCapture:
             except Exception:
                 pass
 
+    def _capture_inline_pdf_response(self, session, event: dict) -> None:
+        """Capture inline application/pdf on an owned page in normal mode via CDP Fetch."""
+        request_id = event.get("requestId")
+        if not request_id:
+            return
+        req = event.get("request") or {}
+        req_url = str(req.get("url") or "")
+        frame_id = str(event.get("frameId") or "") or self._owned_frame_id
+        guid = uuid4().hex
+        headers = _response_header_map(event)
+        declared_bytes = 0
+        try:
+            declared_bytes = max(0, int(headers.get("content-length") or 0))
+        except ValueError:
+            declared_bytes = 0
+
+        max_bytes = self._max_bytes
+        if max_bytes is not None and declared_bytes > max_bytes:
+            self._too_large_guids.add(guid)
+            try:
+                self._cdp_send(
+                    session,
+                    "Fetch.failRequest",
+                    {"requestId": request_id, "errorReason": "BlockedByClient"},
+                    timeout=0.2,
+                )
+            except Exception:
+                pass
+            return
+
+        staging_dir = self._staging_dir
+        if staging_dir is None:
+            try:
+                session.send("Fetch.continueResponse", {"requestId": request_id})
+            except Exception:
+                pass
+            return
+
+        dest = staging_dir / f"inline-{guid}.pdf"
+        received = 0
+        oversized = False
+        timed_out = False
+        stream_taken = False
+        stream_handle = None
+        stream_timeout = getattr(self, "_timeout", None)
+        stream_deadline = (
+            (time.monotonic() + stream_timeout) if stream_timeout is not None else None
+        )
+        digest = hashlib.sha256()
+        try:
+            try:
+                remaining = (
+                    (stream_deadline - time.monotonic())
+                    if stream_deadline is not None
+                    else None
+                )
+                if remaining is not None and remaining <= 0:
+                    timed_out = True
+                    raise TimeoutError("Inline PDF stream exceeded timeout")
+                stream_resp = self._cdp_send(
+                    session,
+                    "Fetch.takeResponseBodyAsStream",
+                    {"requestId": request_id},
+                    timeout=remaining,
+                )
+                stream_handle = (
+                    stream_resp.get("stream") if isinstance(stream_resp, dict) else None
+                )
+                stream_taken = bool(stream_handle)
+            except TimeoutError:
+                timed_out = True
+                raise
+            except Exception:
+                stream_handle = None
+
+            if not stream_handle:
+                self._stream_unavailable_guids.add(guid)
+                try:
+                    session.send("Fetch.continueResponse", {"requestId": request_id})
+                except Exception:
+                    pass
+                return
+
+            try:
+                with dest.open("xb") as handle:
+                    while True:
+                        remaining = (
+                            (stream_deadline - time.monotonic())
+                            if stream_deadline is not None
+                            else None
+                        )
+                        if remaining is not None and remaining <= 0:
+                            timed_out = True
+                            raise TimeoutError("Inline PDF read exceeded timeout")
+                        read_size = (
+                            min(262144, max(1, (max_bytes - received) + 1))
+                            if max_bytes is not None
+                            else 262144
+                        )
+                        try:
+                            part = self._cdp_send(
+                                session,
+                                "IO.read",
+                                {"handle": stream_handle, "size": read_size},
+                                timeout=remaining,
+                            )
+                        except TimeoutError:
+                            timed_out = True
+                            raise
+                        data = part.get("data", "") if isinstance(part, dict) else ""
+                        if data:
+                            chunk = (
+                                base64.b64decode(data)
+                                if part.get("base64Encoded")
+                                else data.encode("utf-8")
+                            )
+                            received += len(chunk)
+                            if max_bytes is not None and received > max_bytes:
+                                oversized = True
+                                break
+                            digest.update(chunk)
+                            handle.write(chunk)
+                        if not isinstance(part, dict) or part.get("eof"):
+                            break
+            finally:
+                try:
+                    self._cdp_send(
+                        session,
+                        "IO.close",
+                        {"handle": stream_handle},
+                        timeout=0.2,
+                    )
+                except Exception:
+                    pass
+
+            if oversized or received <= 0:
+                dest.unlink(missing_ok=True)
+                if oversized:
+                    self._too_large_guids.add(guid)
+                try:
+                    self._cdp_send(
+                        session,
+                        "Fetch.failRequest",
+                        {"requestId": request_id, "errorReason": "BlockedByClient"},
+                        timeout=0.2,
+                    )
+                except Exception:
+                    pass
+                return
+
+            raw_bytes = dest.read_bytes()
+            is_pdf = b"%PDF-" in raw_bytes[:1024]
+            if is_pdf:
+                self._inline_pdf_captures[guid] = _InlinePdfCapture(
+                    url=req_url,
+                    path=dest,
+                    size_bytes=received,
+                    sha256=digest.hexdigest(),
+                    frame_id=frame_id,
+                )
+            else:
+                dest.unlink(missing_ok=True)
+
+            forward_headers = [
+                item
+                for item in (event.get("responseHeaders") or ())
+                if isinstance(item, dict)
+                and isinstance(item.get("name"), str)
+                and item.get("value") is not None
+                and item.get("name", "").casefold()
+                not in {"content-encoding", "content-length"}
+            ]
+            forward_headers.append(
+                {"name": "Content-Length", "value": str(len(raw_bytes))}
+            )
+            try:
+                self._cdp_send(
+                    session,
+                    "Fetch.fulfillRequest",
+                    {
+                        "requestId": request_id,
+                        "responseCode": int(event.get("responseStatusCode") or 200),
+                        "responseHeaders": forward_headers,
+                        "body": base64.b64encode(raw_bytes).decode("ascii"),
+                    },
+                    timeout=2.0,
+                )
+            except Exception:
+                try:
+                    self._cdp_send(
+                        session,
+                        "Fetch.failRequest",
+                        {"requestId": request_id, "errorReason": "BlockedByClient"},
+                        timeout=0.2,
+                    )
+                except Exception:
+                    pass
+        except Exception:
+            dest.unlink(missing_ok=True)
+            if timed_out:
+                self._timed_out_guids.add(guid)
+            try:
+                method = "Fetch.failRequest" if stream_taken else "Fetch.continueResponse"
+                params = (
+                    {
+                        "requestId": request_id,
+                        "errorReason": "TimedOut" if timed_out else "BlockedByClient",
+                    }
+                    if stream_taken
+                    else {"requestId": request_id}
+                )
+                self._cdp_send(session, method, params, timeout=0.2)
+            except Exception:
+                pass
+
     def _drain_page_downloads(self) -> None:
         pending_list = getattr(self, "_pending_page_downloads", None)
         if self._staging_dir is None or not pending_list:
@@ -919,6 +1206,68 @@ class CdpDownloadCapture:
             ):
                 return None
             page.wait_for_timeout(100)
+
+    @property
+    def inline_pdf_started(self) -> bool:
+        return bool(getattr(self, "_inline_pdf_captures", None))
+
+    def wait_inline_pdf(
+        self,
+        page,
+        timeout: float = 0.0,
+        *,
+        expected_url: str | None = None,
+        expected_frame_ids: set[str] | None = None,
+    ) -> tuple[Path, str] | None:
+        """Return a captured inline application/pdf file for this owned page."""
+        captures = getattr(self, "_inline_pdf_captures", None)
+        if not self.active or captures is None:
+            return None
+        deadline = time.monotonic() + max(0.0, timeout)
+        while True:
+            for item in captures.values():
+                if expected_url is not None and item.url != expected_url:
+                    continue
+                if (
+                    expected_frame_ids is not None
+                    and item.frame_id not in expected_frame_ids
+                ):
+                    continue
+                if self._staging_dir is None:
+                    continue
+                try:
+                    if (
+                        not item.path.resolve().is_relative_to(
+                            self._staging_dir.resolve()
+                        )
+                        or not item.path.is_file()
+                        or item.path.stat().st_size == 0
+                    ):
+                        continue
+                    if (
+                        self._max_bytes is not None
+                        and item.path.stat().st_size > self._max_bytes
+                    ):
+                        continue
+                    with item.path.open("rb") as handle:
+                        if b"%PDF-" not in handle.read(1024):
+                            continue
+                except OSError:
+                    continue
+                return item.path, item.url or str(getattr(page, "url", "") or "")
+            if time.monotonic() >= deadline:
+                return None
+            page.wait_for_timeout(100)
+
+    def inline_pdf_sha256(self, path: Path) -> str | None:
+        captures = getattr(self, "_inline_pdf_captures", None)
+        if not captures:
+            return None
+        resolved = Path(path).resolve()
+        for item in captures.values():
+            if item.path.resolve() == resolved:
+                return item.sha256
+        return None
 
     @staticmethod
     def _cdp_detach(session, *, timeout: float = 0.2) -> None:

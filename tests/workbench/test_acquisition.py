@@ -519,3 +519,180 @@ def test_same_domain_deferred_gate_is_revisited_once_at_end_of_batch(
         assert res_loop_free["result"]["items"][0]["status"] == "INTERACTION_REQUIRED"
     finally:
         manager2.close(wait=True)
+
+
+def test_run_forwards_allow_fake_ip_to_acquire_supplements_and_emits_browser_session(
+    tmp_path, monkeypatch
+):
+    from an_testkit.pdf import write_pdf
+
+    from aletheia_nexus.acquire.access.models import (
+        ChallengeKind,
+        ChallengeReport,
+    )
+    from aletheia_nexus.core.artifact_paths import acquisition_sidecar_path
+    from aletheia_nexus.workbench import supplements as sup_mod
+
+    lib = tmp_path / "library"
+    lib.mkdir()
+    pdf_path = lib / "verified.pdf"
+    write_pdf(pdf_path, [[(50, 720, 12, "Verified 10.1000/fakeip")]], title="Fake IP Paper")
+    sidecar = acquisition_sidecar_path(pdf_path)
+    sidecar.parent.mkdir(parents=True, exist_ok=True)
+    sidecar.write_text(
+        __import__("json").dumps(
+            {
+                "schema": "aletheia-nexus/acquisition-record/v1",
+                "status": "VERIFIED",
+                "target": {"doi": "10.1000/fakeip", "expected_title": "Fake IP Paper"},
+                "candidate": {"url": "https://www.nature.com/articles/fakeip"},
+                "retrieval": {"sha256": sha256_file(pdf_path)},
+                "pdf_validation": {"valid_pdf": True, "page_count": 1},
+                "identity_validation": {"status": "MATCH", "document_role": "ARTICLE"},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    supplements_kwargs = []
+    interactions = []
+
+    def fake_acquire_supplements(*args, **kwargs):
+        supplements_kwargs.append(kwargs)
+        return {"status": "SI_NOT_FOUND", "items": [], "errors": [], "diagnostics": []}
+
+    class FakeSession:
+        def __init__(self, config):
+            self.config = config
+            self.connection_diagnostic = None
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+        def pump_events(self, *_):
+            return None
+
+    def batch(papers, *, browser_session, **kwargs):
+        browser_session.config.interaction_callback(
+            ChallengeReport(ChallengeKind.CAPTCHA),
+            "https://publisher.example/check?token=secret",
+        )
+        return SimpleNamespace(
+            items=[
+                BatchAcquisitionItem(
+                    papers[0],
+                    papers[0].doi,
+                    BatchItemStatus.VERIFIED,
+                    verified_path=pdf_path,
+                )
+            ]
+        )
+
+    class RecordingContext:
+        def checkpoint(self, *, pump=None):
+            pass
+
+        def should_skip(self, key):
+            return False
+
+        def progress(self, *args, **kwargs):
+            pass
+
+        def record(self, *args, **kwargs):
+            pass
+
+        def begin_interaction(self, details):
+            interactions.append(details)
+
+        def wait_interaction(self, details, **kwargs):
+            interactions.append(details)
+            return "continue"
+
+    monkeypatch.setattr(acquisition, "BrowserSession", FakeSession)
+    monkeypatch.setattr(acquisition, "acquire_full_text_batch_maximized", batch)
+    monkeypatch.setattr(sup_mod, "acquire_supplements", fake_acquire_supplements)
+
+    service = AcquisitionService(lib)
+    res = service.run(
+        ["10.1000/fakeip"],
+        {
+            "public_only": False,
+            "browser_enabled": True,
+            "allow_fake_ip": True,
+            "include_si": True,
+            "browser": {"profile_name": "audit-prof", "launch_mode": "normal"},
+        },
+        RecordingContext(),
+    )
+    assert res["status"] == "COMPLETED"
+    assert supplements_kwargs and supplements_kwargs[0]["allow_fake_ip"] is True
+    assert interactions and interactions[0]["browser_session"] == "normal:audit-prof"
+
+
+def test_run_passes_pump_events_to_all_checkpoints_bulk_interval_and_on_item(
+    tmp_path, monkeypatch
+):
+    checkpoint_pumps = []
+    pump_calls = []
+    on_item_pumps = []
+
+    class FakeSession:
+        def __init__(self, config):
+            self.config = config
+            self.connection_diagnostic = None
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+        def pump_events(self, seconds=0.25):
+            pump_calls.append(seconds)
+
+    def batch(papers, **kwargs):
+        return SimpleNamespace(
+            items=[
+                BatchAcquisitionItem(
+                    papers[0], papers[0].doi, BatchItemStatus.EXHAUSTED
+                )
+            ]
+        )
+
+    class PumpCheckingContext:
+        def checkpoint(self, *, pump=None):
+            checkpoint_pumps.append(pump)
+
+        def should_skip(self, key):
+            return False
+
+        def progress(self, *args, **kwargs):
+            pass
+
+        def record(self, *args, **kwargs):
+            pass
+
+    monkeypatch.setattr(acquisition, "BrowserSession", FakeSession)
+    monkeypatch.setattr(acquisition, "acquire_full_text_batch_maximized", batch)
+
+    def on_item(row, *, context=None):
+        assert context is not None
+        context.checkpoint()
+        on_item_pumps.append(True)
+        return row
+
+    res = AcquisitionService(tmp_path).run(
+        ["10.1000/one", "10.1000/two"],
+        {"include_si": False, "bulk_interval": 0.05},
+        PumpCheckingContext(),
+        on_item=on_item,
+    )
+    assert res["status"] == "FAILED"
+    # Pre-paper, bulk_interval, post-paper (x2) + 2 on_item checkpoints all received pump_events
+    assert len(checkpoint_pumps) >= 6
+    assert all(p is not None and p.__name__ == "pump_events" for p in checkpoint_pumps)
+    assert on_item_pumps == [True, True]
+    assert pump_calls and all(0 < s <= 0.2 for s in pump_calls)

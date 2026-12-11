@@ -1434,8 +1434,14 @@ def task_state_text(job):
 
 def task_stage_text(job):
     """Describe cancellation from actual task scope, including old receipts."""
-    if job.get("status") != "CANCEL_REQUESTED":
-        return value_label(job.get("stage") or job.get("kind") or "")
+    st = str(job.get("status") or "")
+    if st != "CANCEL_REQUESTED":
+        stage = job.get("stage")
+        if stage:
+            return value_label(stage)
+        if st in {"QUEUED", "PAUSE_REQUESTED", "PAUSED", "CANCELLED"}:
+            return status_label(st)
+        return value_label(job.get("kind") or "")
     kind = job.get("kind")
     unit = {
         "acquisition": "论文",
@@ -1480,3 +1486,49 @@ def acquisition_retry_label(label, count):
     """Collapse only the generated retry prefix, retaining the base display name."""
     base = re.sub(r"^(?:重试\s*[0-9]+\s*篇\s*·\s*)+", "", label)
     return f"重试 {count} 篇 · {base or label}"
+
+
+_RECOVERY_SCOPE_LABELS = {
+    "si_only": "仅补取 SI",
+    "main_failed": "仅重试失败正文",
+    "selected_subset": "所选子集恢复",
+    "all": "全部可重试项",
+}
+
+
+def task_lineage(job: dict) -> dict:
+    """Extract normalized parent-child recovery lineage metadata from a job receipt."""
+    if not isinstance(job, dict):
+        return {
+            "has_lineage": False,
+            "resume_of": None,
+            "lineage_root_id": None,
+            "recovery_scope": None,
+            "recovery_scope_label": None,
+            "checkpoint_source": None,
+        }
+    params = job.get("parameters")
+    params = params if isinstance(params, dict) else {}
+    raw_resume_of = job.get("resume_of") or params.get("source_job_id")
+    resume_of = str(raw_resume_of).strip() if raw_resume_of else None
+    raw_root = job.get("lineage_root_id") or params.get("lineage_root_id")
+    lineage_root_id = str(raw_root).strip() if raw_root else None
+    raw_scope = job.get("recovery_scope") or params.get("recovery_scope")
+    recovery_scope = str(raw_scope).strip() if raw_scope else None
+    raw_ckpt = job.get("checkpoint_source") or params.get("checkpoint_source")
+    checkpoint_source = str(raw_ckpt).strip() if raw_ckpt else None
+    has_lineage = bool(
+        resume_of or lineage_root_id or recovery_scope or checkpoint_source
+    )
+    return {
+        "has_lineage": has_lineage,
+        "resume_of": resume_of,
+        "lineage_root_id": lineage_root_id,
+        "recovery_scope": recovery_scope,
+        "recovery_scope_label": (
+            _RECOVERY_SCOPE_LABELS.get(recovery_scope, recovery_scope)
+            if recovery_scope
+            else None
+        ),
+        "checkpoint_source": checkpoint_source,
+    }

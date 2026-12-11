@@ -953,6 +953,7 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                     render_interaction_console(
                         ctx,
                         job,
+                        controls=controls,
                         on_control=lambda _: (
                             state.update(jobs=ctx.jobs.list()),
                             render_live_panel(),
