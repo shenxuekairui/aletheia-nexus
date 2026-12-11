@@ -186,7 +186,7 @@ def extract_pdf_dois(text: str) -> list[str]:
     if not isinstance(text, str):
         raise TypeError("Text must be a string")
     searchable = unicodedata.normalize("NFKC", text)
-    searchable = searchable.translate(str.maketrans({char: "-" for char in "‐‑‒–—−⁃"}))
+    searchable = searchable.translate(str.maketrans("‐‑‒–—−⁃", "-------"))
     # Chinese journal suffixes have a documented j.cnki.<journal> hierarchy.
     # Do not join arbitrary prose after a sentence-ending period.
     searchable = re.sub(

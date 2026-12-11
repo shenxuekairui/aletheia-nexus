@@ -432,8 +432,8 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(stream=sys.stderr, level=logging.WARNING)
     app = None
     try:
+        from .services.library import LibraryService
         from .storage_paths import PathPreferences
-        from .workbench.library import LibraryService
 
         preferences = PathPreferences()
         paths = preferences.resolve(

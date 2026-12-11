@@ -97,10 +97,10 @@ def compute_task_stages(job: dict[str, Any]) -> list[dict[str, Any]]:
             },
         ]
 
-    if kind in {"rename", "rollback", "translate"}:
+    if kind in {"rename", "rollback", "translate", "translation"}:
         done_name = (
             "已翻译"
-            if kind == "translate"
+            if kind in {"translate", "translation"}
             else ("已回滚" if kind == "rollback" else "已命名")
         )
         name_pct, name_state, name_tone = _single_stage_state(

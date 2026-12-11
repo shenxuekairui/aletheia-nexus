@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 from aletheia_nexus.acquire.access.browser_engine.downloads import (
     CdpDownloadCapture,
     LocalBrowserDownload,
+    create_download_capture,
 )
 from aletheia_nexus.acquire.access.browser_engine.observation import (
     bounded_read,
@@ -444,7 +445,15 @@ class CNKIFileCapture:
         self.context_closed = False
         self._rate_limited_page = None
         self._native = (
-            CdpDownloadCapture(context, output_dir) if output_dir is not None else None
+            create_download_capture(
+                CdpDownloadCapture,
+                context,
+                output_dir,
+                page=page,
+                max_bytes=max_bytes,
+            )
+            if output_dir is not None
+            else None
         )
         self._subscriptions: list[tuple[object, str, object]] = []
         self._listen(page, "download", self._on_download)
@@ -534,14 +543,55 @@ class CNKIFileCapture:
                     kind=ChallengeKind.ACCESS_DENIED, evidence=(CNKI_RATE_LIMITED,)
                 ),
             )
+        if (
+            self._native is not None
+            and self._native.active
+            and not getattr(self._native, "uses_browser_download_behavior", True)
+            and self._native.started
+        ):
+            page = next((p for p in self.pages if not p.is_closed()), None)
+            if page is not None:
+                saved = self._native.wait(page, 0)
+                if saved is not None:
+                    path, url = saved
+                    matched_dl = next((d for d in self.downloads if d.url == url), None)
+                    if matched_dl is not None:
+                        self.downloads.remove(matched_dl)
+                    return LocalBrowserDownload(
+                        path,
+                        url,
+                        getattr(matched_dl, "suggested_filename", "")
+                        if matched_dl is not None
+                        else "",
+                    )
         if self.downloads:
-            if self._native is not None and self._native.active:
+            uses_behavior = (
+                self._native is not None
+                and self._native.active
+                and getattr(self._native, "uses_browser_download_behavior", True)
+            )
+            tracks_url = getattr(self._native, "tracks_url", None)
+            tracked_downloads = (
+                [
+                    download
+                    for download in self.downloads
+                    if callable(tracks_url) and tracks_url(download.url)
+                ]
+                if (
+                    self._native is not None
+                    and self._native.active
+                    and not uses_behavior
+                )
+                else []
+            )
+            if uses_behavior or tracked_downloads:
                 # Browser-domain completion is authoritative after a generic
                 # route has changed Chromium's download behavior, or when the
                 # browser is attached over CDP. save_as can otherwise copy an
                 # empty Playwright placeholder without raising an exception.
                 page = next((p for p in self.pages if not p.is_closed()), None)
-                for download in self.downloads:
+                candidates = self.downloads if uses_behavior else tracked_downloads
+                for download in candidates:
                     saved = (
                         self._native.wait(page, 0, expected_url=download.url)
                         if page is not None
@@ -553,6 +603,16 @@ class CNKIFileCapture:
                         return LocalBrowserDownload(
                             path, url, getattr(download, "suggested_filename", "")
                         )
+                # Unrelated popup downloads not intercepted by page-scoped Fetch
+                # remain directly claimable via Playwright's download handle.
+                if not uses_behavior:
+                    untracked = next(
+                        (d for d in self.downloads if d not in tracked_downloads),
+                        None,
+                    )
+                    if untracked is not None:
+                        self.downloads.remove(untracked)
+                        return untracked
                 # A canceled/incomplete native event must not suppress a complete
                 # PDF response already received by the owned detail page.
             else:
@@ -599,9 +659,22 @@ class CNKIFileCapture:
     def transfer_pending(self):
         pending_downloads = bool(self.downloads)
         if self._native is not None and self._native.active:
-            pending_downloads = any(
-                self._native.pending_for(download.url) for download in self.downloads
+            uses_behavior = getattr(
+                self._native, "uses_browser_download_behavior", True
             )
+            tracks_url = getattr(self._native, "tracks_url", None)
+            if uses_behavior:
+                pending_downloads = any(
+                    self._native.pending_for(download.url)
+                    for download in self.downloads
+                )
+            elif self._native.started:
+                pending_downloads = any(
+                    self._native.pending_for(download.url)
+                    if (callable(tracks_url) and tracks_url(download.url))
+                    else True
+                    for download in self.downloads
+                )
         return (
             pending_downloads
             or bool(

@@ -40,6 +40,20 @@ def cnki_route_reason(
     def chinese(text):
         return bool(text and re.search(r"[\u3400-\u9fff]", text))
 
+    if (
+        request is not None
+        and request.publication_type == "thesis"
+        and (
+            chinese(expected_title)
+            or chinese(request.title)
+            or chinese(request.journal)
+            or chinese(metadata.title if metadata else None)
+            or chinese(metadata.journal if metadata else None)
+            or ".cnki." in normalized
+        )
+    ):
+        return "cnki_thesis"
+
     journal = (metadata.journal if metadata else None) or (
         request.journal if request else None
     )

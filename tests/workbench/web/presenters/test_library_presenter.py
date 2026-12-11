@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import pytest
+from an_testkit.pdf import write_pdf
+from an_testkit.workbench import workbench_app_context
 
-from aletheia_nexus.ui_cli import create_context
 from aletheia_nexus.workbench.web.presenters.library_presenter import (
     LibraryPresenter,
     marked_library_ids,
@@ -44,6 +45,75 @@ def test_query_param_roundtrip():
     assert "source_view=1" in qs
 
 
+def test_folder_tree_includes_parent_categories_with_descendant_counts(tmp_path):
+    with workbench_app_context(tmp_path) as app_ctx:
+        tree = LibraryPresenter(app_ctx.lease).filter_tree(
+            [
+                {"folder": "催化/电还原/论文甲"},
+                {"folder": "催化/电还原/论文乙"},
+                {"folder": "催化/电还原"},
+                {"folder": "催化/电还原旁支/论文丙"},
+                {"folder": "光谱/论文丁"},
+                {"folder": ""},
+            ]
+        )
+    assert tree["all_count"] == 6
+    assert [(node["value"], node["count"]) for node in tree["folders"]] == [
+        ("", 1),
+        ("催化", 4),
+        ("光谱", 1),
+    ]
+    catalysis = tree["folders"][1]
+    assert [(node["name"], node["count"]) for node in catalysis["children"]] == [
+        ("电还原", 3),
+        ("电还原旁支", 1),
+    ]
+    reduction = catalysis["children"][0]
+    assert reduction["value"] == "催化/电还原"
+    assert [node["value"] for node in reduction["children"]] == [
+        "催化/电还原/论文乙",
+        "催化/电还原/论文甲",
+    ]
+
+
+def test_parent_folder_filter_includes_descendants_without_prefix_siblings(tmp_path):
+    with workbench_app_context(tmp_path) as app_ctx:
+        for name, folder in (
+            ("Reduction", "催化/电还原/论文甲"),
+            ("Other", "催化/电还原旁支/论文乙"),
+        ):
+            pdf = tmp_path / f"{name}.pdf"
+            write_pdf(pdf, title=name)
+            app_ctx.lease.library.import_pdf(pdf, title=name, folder=folder)
+        presenter = LibraryPresenter(app_ctx.lease)
+        result = presenter.query({"folder": "催化/电还原"})
+        assert result["counts"]["matched_sources"] == 1
+        assert result["matched_rows"][0]["title_original"] == "Reduction"
+        assert presenter.query({"folder": "催化"})["counts"]["matched_sources"] == 2
+
+
+def test_folder_tree_normalizes_slashes_and_whitespace(tmp_path):
+    with workbench_app_context(tmp_path) as app_ctx:
+        tree = LibraryPresenter(app_ctx.lease).filter_tree(
+            [
+                {"folder": "/催化//电还原/"},
+                {"folder": "\\催化\\电还原\\论文甲"},
+                {"folder": "   "},
+            ]
+        )
+    assert tree["all_count"] == 3
+    assert [(node["value"], node["count"]) for node in tree["folders"]] == [
+        ("", 1),
+        ("催化", 2),
+    ]
+    catalysis = tree["folders"][1]
+    assert [(node["name"], node["count"]) for node in catalysis["children"]] == [
+        ("电还原", 2),
+    ]
+    reduction = catalysis["children"][0]
+    assert [node["value"] for node in reduction["children"]] == ["催化/电还原/论文甲"]
+
+
 def test_marked_library_ids_rejects_client_spoofed_ids():
     visible = [{"id": "d1", "member_ids": ["d1", "d2"]}]
     assert marked_library_ids([{"id": "d1"}], visible) == ["d1", "d2"]
@@ -54,19 +124,11 @@ def test_marked_library_ids_rejects_client_spoofed_ids():
 
 
 def test_library_presenter_query_and_six_dim_badges(tmp_path):
-    from pypdf import PdfWriter
-
-    lib = tmp_path / "lib"
-    ws = tmp_path / "ws"
-    lib.mkdir()
     p1 = tmp_path / "a.pdf"
-    writer = PdfWriter()
-    writer.add_blank_page(width=200, height=200)
-    with p1.open("wb") as handle:
-        writer.write(handle)
+    write_pdf(p1)
 
-    ctx = create_context(lib, ws)
-    try:
+    with workbench_app_context(tmp_path) as app_ctx:
+        ctx = app_ctx.raw_context
         item = ctx.library.import_pdf(
             p1,
             title="High Entropy Catalyst",
@@ -76,7 +138,7 @@ def test_library_presenter_query_and_six_dim_badges(tmp_path):
         ctx.library.update_metadata(item["id"], year=2025, journal="Nat. Catal.")
         ctx.library.save_collection("催化", [item["id"]])
 
-        presenter = LibraryPresenter(ctx.lease())
+        presenter = LibraryPresenter(app_ctx.lease)
         res = presenter.query({"query": "", "folder": None, "tags": []})
         assert res["counts"]["matched_papers"] == 1
         row = res["grid_rows"][0]
@@ -113,8 +175,6 @@ def test_library_presenter_query_and_six_dim_badges(tmp_path):
             )
             == 3
         )
-    finally:
-        ctx.jobs.close(wait=True)
 
 
 def test_selection_column_locked_and_view_title_modes():
@@ -149,3 +209,278 @@ def test_selection_column_locked_and_view_title_modes():
     assert view_title(row, {"title_mode": "custom"}) == "短名"
     assert view_title(row, {"title_mode": "zh"}) == "中文"
     assert view_title(row, {"title_mode": "original"}) == "Orig"
+
+
+@pytest.mark.slow
+def test_paper_query_param_locate_and_cross_page_merged_untranslated_candidates(
+    tmp_path,
+):
+    params = LibraryPresenter.parse_query_params({"paper": "paper_abc", "q": "test"})
+    assert params["paper"] == "paper_abc"
+    qs = LibraryPresenter.serialize_query_params(params, paper=params["paper"])
+    assert "paper=paper_abc" in qs
+
+    with workbench_app_context(tmp_path) as app_ctx:
+        ctx = app_ctx.raw_context
+        from aletheia_nexus.workbench.web.presenters.translation_presenter import (
+            TranslationPresenter,
+        )
+
+        # Create >50 papers spanning 2 AG Grid pages, plus Chinese original, manual, and translated
+        expected_needing: list[str] = []
+        for idx in range(55):
+            p = tmp_path / f"paper_{idx}.pdf"
+            write_pdf(p, width=200 + idx, height=300)
+            if idx == 0:
+                item = ctx.library.import_pdf(
+                    p, title="中文原题无需翻译", folder="催化"
+                )
+            elif idx == 1:
+                item = ctx.library.import_pdf(
+                    p, title="Manual English Protected", folder="催化"
+                )
+                ctx.translation.edit(item["id"], "Manual-EN", confirmed=True)
+            elif idx == 2:
+                item = ctx.library.import_pdf(
+                    p, title="Already Translated Study", folder="催化"
+                )
+                ctx.library.update_metadata(
+                    item["id"],
+                    title_zh="已有机器译名研究",
+                    translation={"source": "model", "confirmed": False},
+                )
+            else:
+                item = ctx.library.import_pdf(
+                    p, title=f"Untranslated Catalyst {idx}", folder="电化学"
+                )
+                expected_needing.append(item["id"])
+
+        presenter = LibraryPresenter(app_ctx.lease)
+        res = presenter.query({})
+        cand = res["untranslated_candidates"]
+        assert cand["paper_count"] == 52
+        assert cand["source_count"] == 52
+        assert set(cand["member_ids"]) == set(expected_needing)
+
+        # Candidate set matches TranslationPresenter default estimate 1:1
+        tp = TranslationPresenter(app_ctx.lease)
+        est = tp.estimate_batch(cand["member_ids"])
+        assert set(est["eligible_ids"]) == set(expected_needing)
+
+        # Locate paper in current filter, filtered-out, and missing
+        target_id = expected_needing[-1]
+        loc_hit = presenter.locate_paper_in_result(target_id, res)
+        assert loc_hit["found"] is True and loc_hit["in_current_filter"] is True
+        assert loc_hit["group_index"] >= 50  # On page 2!
+
+        filtered_res = presenter.query({"folder": "催化"})
+        loc_hidden = presenter.locate_paper_in_result(target_id, filtered_res)
+        assert loc_hidden["found"] is True and loc_hidden["in_current_filter"] is False
+
+        loc_missing = presenter.locate_paper_in_result("paper_nonexistent", res)
+        assert loc_missing["found"] is False
+
+    # Merged catalog group with 2 sources (1 needing translation, 1 already translated)
+    merged_groups = [
+        {
+            "id": "s1",
+            "catalog_key": "catalog_merged_1",
+            "member_ids": ["s1", "s2"],
+            "matched_variants": [
+                {"id": "s1", "title_original": "Catalyst A", "title_zh": ""},
+                {
+                    "id": "s2",
+                    "title_original": "Catalyst A",
+                    "title_zh": "催化剂甲",
+                    "translation": {"source": "model", "confirmed": False},
+                },
+            ],
+        },
+        {
+            "id": "s3",
+            "catalog_key": "catalog_merged_2",
+            "member_ids": ["s3", "s4"],
+            "matched_variants": [
+                {"id": "s3", "title_original": "Catalyst B", "title_zh": ""},
+                {"id": "s4", "title_original": "Catalyst B", "title_zh": ""},
+            ],
+        },
+    ]
+    merged_cand = LibraryPresenter.untranslated_candidates(merged_groups)
+    assert merged_cand["paper_count"] == 2
+    assert merged_cand["source_count"] == 3
+    assert merged_cand["member_ids"] == ["s1", "s3", "s4"]
+
+
+def test_locate_paper_distinguishes_filtered_out_sibling_and_mixed_group_candidates():
+    # Merged group where s1 matched current filter (member_ids=["s1"]),
+    # while sibling s2 was excluded by active filter (only in all_member_ids).
+    result = {
+        "visible_groups": [
+            {
+                "id": "s1",
+                "catalog_key": "cat_1",
+                "member_ids": ["s1"],
+                "all_member_ids": ["s1", "s2"],
+                "matched_variants": [
+                    {"id": "s1", "title_original": "Catalyst A", "title_zh": ""},
+                ],
+            }
+        ],
+        "grid_rows": [{"id": "s1", "_view_row_key": '["cat_1",["s1"]]'}],
+        "all_rows": [
+            {"id": "s1", "title_original": "Catalyst A", "title_zh": ""},
+            {
+                "id": "s2",
+                "title_original": "Catalyst A",
+                "title_zh": "人工译名",
+                "translation": {"source": "manual", "confirmed": True},
+            },
+        ],
+    }
+
+    loc_s1 = LibraryPresenter.locate_paper_in_result("s1", result)
+    assert loc_s1["found"] is True and loc_s1["in_current_filter"] is True
+
+    # s2 is in same catalog group as s1, but filtered out -> MUST report in_current_filter=False
+    loc_s2 = LibraryPresenter.locate_paper_in_result("s2", result)
+    assert loc_s2["found"] is True
+    assert loc_s2["in_current_filter"] is False
+    assert loc_s2["same_group_visible"] is True
+
+    # Mixed group with s1 (untranslated) + s2 (manual) both in current filter:
+    # candidate set must contain ONLY s1 so dialog never drags s2 into scope
+    mixed_groups = [
+        {
+            "id": "s1",
+            "catalog_key": "cat_1",
+            "member_ids": ["s1", "s2"],
+            "all_member_ids": ["s1", "s2"],
+            "matched_variants": [
+                {"id": "s1", "title_original": "Catalyst A", "title_zh": ""},
+                {
+                    "id": "s2",
+                    "title_original": "Catalyst A",
+                    "title_zh": "人工译名",
+                    "translation": {"source": "manual", "confirmed": True},
+                },
+            ],
+        }
+    ]
+    cand = LibraryPresenter.untranslated_candidates(mixed_groups)
+    assert cand["paper_count"] == 1
+    assert cand["source_count"] == 1
+    assert cand["member_ids"] == ["s1"]
+
+
+def test_scoped_untranslated_selection_preserved_across_reopen_and_cleared_on_uncheck():
+    from aletheia_nexus.workbench.web.presenters.library_presenter import (
+        resolve_selected_member_ids,
+        resolve_selected_rows,
+    )
+
+    visible_groups = [
+        {
+            "id": "s1",
+            "catalog_key": "cat_mixed",
+            "member_ids": ["s1", "s2"],
+            "all_member_ids": ["s1", "s2"],
+            "is_catalog_group": True,
+            "matched_variants": [
+                {"id": "s1", "title_original": "Catalyst A", "title_zh": ""},
+                {
+                    "id": "s2",
+                    "title_original": "Catalyst A",
+                    "title_zh": "人工译名",
+                    "translation": {"source": "manual", "confirmed": True},
+                },
+            ],
+        },
+        {
+            "id": "s3",
+            "catalog_key": "cat_plain",
+            "member_ids": ["s3", "s4"],
+            "all_member_ids": ["s3", "s4"],
+            "is_catalog_group": True,
+            "matched_variants": [
+                {
+                    "id": "s3",
+                    "title_original": "Catalyst B",
+                    "title_zh": "机器译名",
+                    "translation": {"source": "model", "confirmed": False},
+                },
+                {
+                    "id": "s4",
+                    "title_original": "Catalyst B",
+                    "title_zh": "人工译名二",
+                    "translation": {"source": "manual", "confirmed": True},
+                },
+            ],
+        },
+    ]
+
+    cand = LibraryPresenter.untranslated_candidates(visible_groups)
+    assert cand["paper_count"] == 1
+    assert cand["source_count"] == 1
+    assert cand["member_ids"] == ["s1"]
+    row_key = cand["row_keys"][0]
+    assert cand["member_ids_by_row_key"] == {row_key: ["s1"]}
+
+    selected_rows = [{"id": "s1", "_view_row_key": row_key, "member_ids": ["s1", "s2"]}]
+    # Reopening from selection dock keeps exact narrowed scope ["s1"], excluding manual sibling "s2"
+    assert resolve_selected_member_ids(
+        selected_rows,
+        visible_groups,
+        scoped_member_ids_by_row_key=cand["member_ids_by_row_key"],
+    ) == ["s1"]
+    narrowed_rows = resolve_selected_rows(
+        selected_rows,
+        visible_groups,
+        scoped_member_ids_by_row_key=cand["member_ids_by_row_key"],
+    )
+    assert narrowed_rows[0]["member_ids"] == ["s1"]
+    assert narrowed_rows[0]["is_catalog_group"] is False
+
+    # Adding another manually checked row resolves row 1 narrowly and row 2 at full group scope
+    combined = selected_rows + [{"id": "s3", "member_ids": ["s3", "s4"]}]
+    assert resolve_selected_member_ids(
+        combined,
+        visible_groups,
+        scoped_member_ids_by_row_key=cand["member_ids_by_row_key"],
+    ) == ["s1", "s3", "s4"]
+
+    # Once row 1's scope is cleared (e.g. unchecked and manually re-checked), full group applies
+    assert resolve_selected_member_ids(
+        selected_rows, visible_groups, scoped_member_ids_by_row_key={}
+    ) == ["s1", "s2"]
+
+
+def test_prune_scoped_selection_for_current_page_preserves_other_pages():
+    from aletheia_nexus.workbench.web.presenters.library_presenter import (
+        prune_scoped_selection_for_keys,
+        resolve_selected_member_ids,
+    )
+
+    page1_key = '["cat_p1",["s1","s2"]]'
+    page2_key = '["cat_p2",["s51"]]'
+    scoped = {page1_key: ["s1"], page2_key: ["s51"]}
+
+    # Selecting all on page 2 only clears page 2's keys; page 1's narrowed scope stays intact
+    after_p2 = prune_scoped_selection_for_keys(scoped, [page2_key])
+    assert after_p2 == {page1_key: ["s1"]}
+
+    visible_groups = [
+        {"id": "s1", "catalog_key": "cat_p1", "member_ids": ["s1", "s2"]},
+        {"id": "s51", "catalog_key": "cat_p2", "member_ids": ["s51"]},
+    ]
+    selected_rows = [
+        {"id": "s1", "_view_row_key": page1_key},
+        {"id": "s51", "_view_row_key": page2_key},
+    ]
+    assert resolve_selected_member_ids(
+        selected_rows, visible_groups, scoped_member_ids_by_row_key=after_p2
+    ) == ["s1", "s51"]
+
+    # Selecting all on page 1 clears page 1's key while preserving page 2's key
+    after_p1 = prune_scoped_selection_for_keys(scoped, [page1_key])
+    assert after_p1 == {page2_key: ["s51"]}

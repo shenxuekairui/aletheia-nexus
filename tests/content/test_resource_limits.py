@@ -1,8 +1,8 @@
 """Compressed drawing limits fail per page without losing other evidence."""
 
+from an_testkit.pdf_objects import dictionary, regular_font, stream
 from pypdf import PdfWriter, apply_configuration, get_configuration
 from pypdf.generic import DecodedStreamObject, NameObject
-from test_display_and_tables import dictionary, regular_font, stream
 
 from aletheia_nexus.content.gate import sha256_file
 from aletheia_nexus.content.local import register_local_pdf

@@ -10,9 +10,8 @@ from copy import deepcopy
 from pathlib import Path
 
 import pytest
-from test_research_app import task_for, write_pdf
-from test_research_history import planning_history
-from test_research_revision_app import save_fixture_result
+from an_testkit.pdf import write_pdf
+from an_testkit.research import planning_history, save_fixture_result, task_for
 
 from aletheia_nexus.content.gate import sha256_file
 from aletheia_nexus.processing.engine import write_json
@@ -21,6 +20,8 @@ from aletheia_nexus.research_app import ResearchApplication
 pytest.importorskip("mcp")
 from mcp import Client, StdioServerParameters
 from mcp.types import Implementation
+
+pytestmark = pytest.mark.mcp
 
 
 def test_stdio_history_optional_directory_read_and_reexport_without_key(

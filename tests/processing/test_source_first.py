@@ -8,8 +8,14 @@ from threading import Barrier
 
 import httpx
 import pytest
-from test_workflow import MockProvider, response_for, task_for
-from test_workflow import papers as papers
+from an_testkit.processing import (
+    MockProvider,
+    generate,
+    inventory_for,
+    source_task,
+    task_for,
+)
+from an_testkit.processing import papers as papers
 
 from aletheia_nexus.processing import source_first
 from aletheia_nexus.processing.contracts import (
@@ -28,24 +34,6 @@ from aletheia_nexus.processing.provider import (
 from aletheia_nexus.research_app import ResearchApplication
 
 
-def inventory_for(request):
-    document = request["material"]["documents"][0]
-    block = next(b for b in document["blocks"] if "Synthesis lasted" in b["text"])
-    return {
-        "items": [
-            {
-                "observation": block["text"],
-                "subject_stage": "sample synthesis",
-                "evidence_type": "experimental",
-                "page": block["page"],
-                "quote": block["text"],
-                "field_ids": [f["id"] for f in request["fields"]],
-                "source_id": document["id"],
-            }
-        ]
-    }
-
-
 def read(path):
     return json.loads(Path(path).read_text("utf-8"))
 
@@ -58,19 +46,6 @@ def run(task, output, provider):
         allow_remote=True,
         provider=provider,
     )
-
-
-def source_task(papers):
-    task = task_for(papers[:1])
-    task["extraction_strategy"] = "source_first"
-    task["budget"].update(max_repair_rounds=0, max_supplement_rounds=0)
-    return task
-
-
-def generate(request):
-    if request["phase"] == source_first.INVENTORY_PHASE:
-        return inventory_for(request)
-    return response_for(request)
 
 
 @pytest.mark.parametrize("include_claims", [True, False])

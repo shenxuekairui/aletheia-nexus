@@ -10,6 +10,7 @@ class AcquisitionStatus(StrEnum):
 
     VERIFIED = "VERIFIED"
     RETRIEVED_UNVERIFIED = "RETRIEVED_UNVERIFIED"
+    NEEDS_HUMAN_VERIFICATION = "NEEDS_HUMAN_VERIFICATION"
     SUPPLEMENT = "SUPPLEMENT"
     MISMATCH = "MISMATCH"
     INVALID_PDF = "INVALID_PDF"
@@ -45,6 +46,8 @@ class DocumentRole(StrEnum):
 def classify_retrieved(
     identity_status: IdentityStatus,
     role: DocumentRole,
+    *,
+    verification_reasons: tuple[str, ...] = (),
 ) -> AcquisitionStatus:
     if role == DocumentRole.SUPPLEMENT:
         return AcquisitionStatus.SUPPLEMENT
@@ -52,6 +55,8 @@ def classify_retrieved(
         return AcquisitionStatus.VERIFIED
     if identity_status == IdentityStatus.MISMATCH:
         return AcquisitionStatus.MISMATCH
+    if verification_reasons:
+        return AcquisitionStatus.NEEDS_HUMAN_VERIFICATION
     return AcquisitionStatus.RETRIEVED_UNVERIFIED
 
 
@@ -107,6 +112,7 @@ class IdentityValidationReport:
     evidence: tuple[str, ...] = ()
     policy: str = "pdf_front_matter/v2"
     declared_dois: tuple[str, ...] = ()
+    verification_reasons: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

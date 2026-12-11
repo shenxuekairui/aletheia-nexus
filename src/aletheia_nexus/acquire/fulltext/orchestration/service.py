@@ -17,6 +17,10 @@ from aletheia_nexus.acquire.discovery.models import (
 )
 from aletheia_nexus.acquire.discovery.ranking import canonicalize_candidate_url
 from aletheia_nexus.acquire.discovery.service import discover_full_text
+from aletheia_nexus.acquire.fulltext.exceptions import (
+    AcquisitionNetworkError,
+    AcquisitionUnsafeUrlError,
+)
 from aletheia_nexus.acquire.fulltext.models import (
     AcquisitionResult,
     AcquisitionStatus,
@@ -41,10 +45,13 @@ from aletheia_nexus.acquire.fulltext.pmc_cloud import (
 )
 from aletheia_nexus.acquire.fulltext.resolution.models import (
     DerivedFullTextCandidate,
+    PageType,
     ResolutionStatus,
+    RouteResolutionResult,
 )
 from aletheia_nexus.acquire.fulltext.resolution.service import resolve_full_text_route
 from aletheia_nexus.acquire.fulltext.retry import validate_retry_config
+from aletheia_nexus.acquire.fulltext.safety import validate_safe_url
 from aletheia_nexus.acquire.fulltext.service import acquire_direct_pdf
 from aletheia_nexus.acquire.fulltext.storage import output_metadata
 from aletheia_nexus.acquire.fulltext.urls import derive_https_url
@@ -132,6 +139,84 @@ def _url_key(url: str) -> str:
         return canonicalize_candidate_url(url)
     except (TypeError, ValueError):
         return url.strip()
+
+
+def _prepare_seed_candidates(
+    doi: str,
+    seed_urls: tuple[str, ...],
+    *,
+    allow_fake_ip: bool = False,
+) -> tuple[list[FullTextCandidate], list[RouteAttempt]]:
+    safe_candidates: list[FullTextCandidate] = []
+    blocked_attempts: list[RouteAttempt] = []
+    seen: set[str] = set()
+    for raw_url in seed_urls:
+        cleaned = raw_url.strip() if isinstance(raw_url, str) else str(raw_url)
+        if not cleaned or cleaned in seen:
+            continue
+        seen.add(cleaned)
+        try:
+            is_pdf = urlsplit(cleaned).path.lower().endswith(".pdf")
+        except ValueError:
+            is_pdf = False
+        candidate = FullTextCandidate(
+            doi=doi,
+            url=cleaned,
+            provenance=(),
+            url_type=CandidateUrlType.PDF if is_pdf else CandidateUrlType.LANDING_PAGE,
+            host_type=HostType.UNKNOWN,
+            source_name="User seed URL",
+            is_best=True,
+        )
+        try:
+            safe_url = (
+                validate_safe_url(cleaned, allow_fake_ip=True)
+                if allow_fake_ip
+                else validate_safe_url(cleaned)
+            )
+        except AcquisitionUnsafeUrlError as exc:
+            blocked_attempts.append(
+                RouteAttempt(
+                    candidate=candidate,
+                    origin=RouteCandidateOrigin.DISCOVERY,
+                    result=RouteResolutionResult(
+                        source_candidate=candidate,
+                        status=ResolutionStatus.UNSAFE_URL,
+                        error=str(exc),
+                        attempts=0,
+                    ),
+                    evidence=("Seed URL rejected by SSRF validation before transport",),
+                )
+            )
+            continue
+        except AcquisitionNetworkError as exc:
+            blocked_attempts.append(
+                RouteAttempt(
+                    candidate=candidate,
+                    origin=RouteCandidateOrigin.DISCOVERY,
+                    result=RouteResolutionResult(
+                        source_candidate=candidate,
+                        status=ResolutionStatus.NETWORK_ERROR,
+                        error=str(exc),
+                        attempts=0,
+                    ),
+                    evidence=("Seed URL failed network validation before transport",),
+                )
+            )
+            continue
+        safe_is_pdf = urlsplit(safe_url).path.lower().endswith(".pdf")
+        safe_candidates.append(
+            replace(
+                candidate,
+                url=safe_url,
+                url_type=(
+                    CandidateUrlType.PDF
+                    if safe_is_pdf
+                    else CandidateUrlType.LANDING_PAGE
+                ),
+            )
+        )
+    return safe_candidates, blocked_attempts
 
 
 def _discovery_failed_without_candidates(discovery: DiscoveryResult) -> bool:
@@ -240,17 +325,49 @@ def _exclusive_access_outcome(
         if attempt.result.status != AcquisitionStatus.VERIFIED:
             terminal_statuses.append(attempt.result.status.value)
 
+    if not terminal_statuses:
+        return None
+    if all(status == ResolutionStatus.NOT_FOUND.value for status in terminal_statuses):
+        return FullTextAcquisitionStatus.NOT_FOUND
+
     barriers = {
         ResolutionStatus.ACCESS_BLOCKED.value,
         ResolutionStatus.AUTH_REQUIRED.value,
     }
-    if not terminal_statuses or any(
-        status not in barriers for status in terminal_statuses
-    ):
+    if any(status not in barriers for status in terminal_statuses):
         return None
     if ResolutionStatus.AUTH_REQUIRED.value in terminal_statuses:
         return FullTextAcquisitionStatus.AUTH_REQUIRED
     return FullTextAcquisitionStatus.ACCESS_BLOCKED
+
+
+def _has_ambiguous_403(
+    *,
+    route_attempts: list[RouteAttempt],
+    file_attempts: list[FileAttempt],
+) -> bool:
+    for attempt in route_attempts:
+        if attempt.result.status != ResolutionStatus.ACCESS_BLOCKED:
+            continue
+        if (
+            attempt.result.page is None
+            and "access was blocked" in (attempt.result.error or "").lower()
+        ):
+            return True
+        if (
+            attempt.result.page is not None
+            and attempt.result.page.http_status == 403
+            and attempt.result.page_type != PageType.CHALLENGE
+        ):
+            return True
+    for attempt in file_attempts:
+        if attempt.result.status != AcquisitionStatus.ACCESS_BLOCKED:
+            continue
+        if "access was blocked" in (attempt.result.error or "").lower() or "403" in (
+            attempt.result.error or ""
+        ):
+            return True
+    return False
 
 
 def _queue_expansions(
@@ -324,6 +441,8 @@ def acquire_from_discovery(
     keep_unverified: bool = False,
     skip_supplement_hints: bool = True,
     use_doi_resolver_fallback: bool = True,
+    seed_urls: tuple[str, ...] = (),
+    allow_fake_ip: bool = False,
 ) -> MultiRouteAcquisitionResult:
     """Orchestrate Discovery, route resolution, fallback, and validation.
 
@@ -345,6 +464,8 @@ def acquire_from_discovery(
         raise TypeError("skip_supplement_hints must be a boolean")
     if not isinstance(use_doi_resolver_fallback, bool):
         raise TypeError("use_doi_resolver_fallback must be a boolean")
+    if not isinstance(allow_fake_ip, bool):
+        raise TypeError("allow_fake_ip must be a boolean")
     _validate_optional_limit(max_route_attempts, name="max_route_attempts")
     _validate_optional_limit(max_file_attempts, name="max_file_attempts")
     _validate_depth(max_route_depth, name="max_route_depth")
@@ -361,6 +482,11 @@ def acquire_from_discovery(
 
     started_at = time.perf_counter()
     doi = normalize_doi(discovery.doi)
+    safe_seed_candidates, unsafe_seed_attempts = _prepare_seed_candidates(
+        doi,
+        seed_urls,
+        **({"allow_fake_ip": True} if allow_fake_ip else {}),
+    )
     discovery = augment_with_pmc_cloud(
         discovery,
         timeout=timeout,
@@ -368,7 +494,7 @@ def acquire_from_discovery(
         backoff_base=backoff_base,
     )
     discovery_failed = _discovery_failed_without_candidates(discovery)
-    route_attempts: list[RouteAttempt] = []
+    route_attempts: list[RouteAttempt] = list(unsafe_seed_attempts)
     file_attempts: list[FileAttempt] = []
     seen_file_urls: set[str] = set()
     seen_route_urls: set[str] = set()
@@ -383,7 +509,11 @@ def acquire_from_discovery(
     verified_result: AcquisitionResult | None = None
     fallback_routes: list[FullTextCandidate] = []
 
-    if not discovery.candidates and not use_doi_resolver_fallback:
+    if (
+        not discovery.candidates
+        and not safe_seed_candidates
+        and not use_doi_resolver_fallback
+    ):
         status = (
             FullTextAcquisitionStatus.DISCOVERY_FAILED
             if discovery_failed
@@ -398,6 +528,7 @@ def acquire_from_discovery(
             doi=doi,
             status=status,
             discovery=discovery,
+            route_attempts=tuple(route_attempts),
             expected_title=expected_title,
             title_source=TitleSource.USER if expected_title else TitleSource.NONE,
             elapsed_seconds=time.perf_counter() - started_at,
@@ -441,6 +572,7 @@ def acquire_from_discovery(
             backoff_base=backoff_base,
             timeout=timeout,
             keep_unverified=keep_unverified,
+            **({"allow_fake_ip": True} if allow_fake_ip else {}),
         )
         file_attempts.append(
             FileAttempt(
@@ -462,6 +594,194 @@ def acquire_from_discovery(
             return result, None
 
         return result, _fallback_route_from_invalid_pdf(result)
+
+    def _attempt_direct_candidate(
+        candidate: FullTextCandidate,
+    ) -> list[FullTextCandidate]:
+        local_fallbacks: list[FullTextCandidate] = []
+        if candidate.url.lower().startswith("http://"):
+            transform = resolve_full_text_route(
+                candidate,
+                expected_title=expected_title,
+                max_attempts=max_attempts_per_route,
+                backoff_base=backoff_base,
+                timeout=timeout,
+                **({"allow_fake_ip": True} if allow_fake_ip else {}),
+            )
+            route_attempts.append(
+                RouteAttempt(
+                    candidate=candidate,
+                    origin=RouteCandidateOrigin.PDF_TRANSFORM,
+                    result=transform,
+                )
+            )
+            if transform.status == ResolutionStatus.RESOLVED:
+                for derived in transform.candidates:
+                    _, fallback = attempt_file(
+                        derived.candidate,
+                        origin=FileCandidateOrigin.DERIVED,
+                        derived=derived,
+                    )
+                    if fallback is not None:
+                        local_fallbacks.append(fallback)
+                    if verified_result is not None or file_limit_hit:
+                        break
+
+        if verified_result is not None or file_limit_hit:
+            return local_fallbacks
+
+        _, fallback = attempt_file(
+            candidate,
+            origin=FileCandidateOrigin.DISCOVERY,
+        )
+        if fallback is not None:
+            local_fallbacks.append(fallback)
+        return local_fallbacks
+
+    def _drain_route_queue(
+        queue: deque[_QueuedRoute],
+        *,
+        allow_doi_fallback: bool,
+    ) -> None:
+        nonlocal duplicate_route_candidates_skipped
+        nonlocal page_route_attempts
+        nonlocal route_limit_hit
+        nonlocal max_route_depth_reached
+        nonlocal route_expansions_enqueued
+        nonlocal expected_title
+        nonlocal title_source
+
+        doi_fallback_pending = allow_doi_fallback
+        while (
+            (queue or doi_fallback_pending)
+            and verified_result is None
+            and not file_limit_hit
+        ):
+            if not queue:
+                queue.append(
+                    _QueuedRoute(
+                        candidate=_doi_resolver_candidate(doi),
+                        origin=RouteCandidateOrigin.DOI_RESOLVER_FALLBACK,
+                    )
+                )
+                doi_fallback_pending = False
+
+            entry = queue.popleft()
+            candidate = entry.candidate
+            key = _url_key(candidate.url)
+            if key in seen_route_urls:
+                duplicate_route_candidates_skipped += 1
+                continue
+
+            if (
+                max_route_attempts is not None
+                and page_route_attempts >= max_route_attempts
+            ):
+                route_limit_hit = True
+                break
+
+            seen_route_urls.add(key)
+            max_route_depth_reached = max(max_route_depth_reached, entry.depth)
+            route_timeout = (
+                min(timeout, DEFAULT_HTTPS_PROBE_TIMEOUT)
+                if entry.origin == RouteCandidateOrigin.URL_TRANSFORM
+                else timeout
+            )
+            resolution = resolve_full_text_route(
+                candidate,
+                expected_title=expected_title,
+                max_attempts=max_attempts_per_route,
+                backoff_base=backoff_base,
+                timeout=route_timeout,
+                **({"allow_fake_ip": True} if allow_fake_ip else {}),
+            )
+            page_route_attempts += 1
+            route_attempts.append(
+                RouteAttempt(
+                    candidate=candidate,
+                    origin=entry.origin,
+                    result=resolution,
+                    depth=entry.depth,
+                    parent_url=entry.parent_url,
+                    expansion_method=entry.expansion_method,
+                    evidence=entry.evidence,
+                )
+            )
+
+            if resolution.page is not None:
+                seen_route_urls.add(_url_key(resolution.page.final_url))
+
+            original_title = page_validation_title(
+                doi, expected_title, resolution.identity
+            )
+            if original_title != expected_title:
+                expected_title = original_title
+                title_source = TitleSource.PAGE_METADATA
+
+            if (
+                entry.origin == RouteCandidateOrigin.URL_TRANSFORM
+                and entry.parent_url is not None
+                and resolution.status not in _HTTPS_PROBE_FALLBACK_STATUSES
+            ):
+                seen_route_urls.add(_url_key(entry.parent_url))
+
+            if resolution.status == ResolutionStatus.RESOLVED:
+                for derived in resolution.candidates:
+                    _, fallback = attempt_file(
+                        derived.candidate,
+                        origin=FileCandidateOrigin.DERIVED,
+                        derived=derived,
+                    )
+                    if fallback is not None and entry.depth < max_route_depth:
+                        queue.append(
+                            _QueuedRoute(
+                                candidate=fallback,
+                                origin=RouteCandidateOrigin.INVALID_PDF_FALLBACK,
+                                depth=entry.depth + 1,
+                                parent_url=candidate.url,
+                                evidence=("Derived PDF returned page-like content",),
+                            )
+                        )
+                    if verified_result is not None or file_limit_hit:
+                        break
+
+            if verified_result is not None or file_limit_hit:
+                break
+
+            if entry.depth < max_route_depth and resolution.page is not None:
+                expansions = derive_route_expansions(
+                    parent=candidate,
+                    resolution=resolution,
+                    max_candidates=max_route_expansions_per_page,
+                )
+                route_expansions_enqueued += _queue_expansions(
+                    queue,
+                    expansions,
+                    depth=entry.depth + 1,
+                )
+
+    # Phase 1: Always attempt ALL user-supplied safe seed URLs (both direct PDFs
+    # and landing routes) before ordinary discovered candidates, sharing the
+    # exact same global file/route attempt budgets and deduplication state.
+    for seed_candidate in safe_seed_candidates:
+        if verified_result is not None or file_limit_hit:
+            break
+        if seed_candidate.url_type == CandidateUrlType.PDF:
+            seed_fallbacks = _attempt_direct_candidate(seed_candidate)
+            if seed_fallbacks and verified_result is None and not file_limit_hit:
+                seed_fallback_queue: deque[_QueuedRoute] = deque(
+                    _QueuedRoute(
+                        candidate=fb,
+                        origin=RouteCandidateOrigin.INVALID_PDF_FALLBACK,
+                    )
+                    for fb in seed_fallbacks
+                )
+                _drain_route_queue(seed_fallback_queue, allow_doi_fallback=False)
+        else:
+            seed_queue: deque[_QueuedRoute] = deque(
+                _initial_route_entries([seed_candidate])
+            )
+            _drain_route_queue(seed_queue, allow_doi_fallback=False)
 
     direct_candidates = sorted(
         (
@@ -485,45 +805,11 @@ def acquire_from_discovery(
         reverse=True,
     )
 
-    for candidate in direct_candidates:
-        if candidate.url.lower().startswith("http://"):
-            transform = resolve_full_text_route(
-                candidate,
-                expected_title=expected_title,
-                max_attempts=max_attempts_per_route,
-                backoff_base=backoff_base,
-                timeout=timeout,
-            )
-            route_attempts.append(
-                RouteAttempt(
-                    candidate=candidate,
-                    origin=RouteCandidateOrigin.PDF_TRANSFORM,
-                    result=transform,
-                )
-            )
-            if transform.status == ResolutionStatus.RESOLVED:
-                for derived in transform.candidates:
-                    _, fallback = attempt_file(
-                        derived.candidate,
-                        origin=FileCandidateOrigin.DERIVED,
-                        derived=derived,
-                    )
-                    if fallback is not None:
-                        fallback_routes.append(fallback)
-                    if verified_result is not None or file_limit_hit:
-                        break
-
-        if verified_result is not None or file_limit_hit:
-            break
-
-        _, fallback = attempt_file(
-            candidate,
-            origin=FileCandidateOrigin.DISCOVERY,
-        )
-        if fallback is not None:
-            fallback_routes.append(fallback)
-        if verified_result is not None or file_limit_hit:
-            break
+    if verified_result is None and not file_limit_hit:
+        for candidate in direct_candidates:
+            fallback_routes.extend(_attempt_direct_candidate(candidate))
+            if verified_result is not None or file_limit_hit:
+                break
 
     route_queue: deque[_QueuedRoute] = deque(_initial_route_entries(discovered_routes))
     route_queue.extend(
@@ -533,112 +819,12 @@ def acquire_from_discovery(
         )
         for candidate in fallback_routes
     )
-    doi_fallback_pending = use_doi_resolver_fallback
 
     if max_file_attempts is not None and len(file_attempts) >= max_file_attempts:
         file_limit_hit = verified_result is None
 
-    while (
-        (route_queue or doi_fallback_pending)
-        and verified_result is None
-        and not file_limit_hit
-    ):
-        if not route_queue:
-            route_queue.append(
-                _QueuedRoute(
-                    candidate=_doi_resolver_candidate(doi),
-                    origin=RouteCandidateOrigin.DOI_RESOLVER_FALLBACK,
-                )
-            )
-            doi_fallback_pending = False
-
-        entry = route_queue.popleft()
-        candidate = entry.candidate
-        key = _url_key(candidate.url)
-        if key in seen_route_urls:
-            duplicate_route_candidates_skipped += 1
-            continue
-
-        if max_route_attempts is not None and page_route_attempts >= max_route_attempts:
-            route_limit_hit = True
-            break
-
-        seen_route_urls.add(key)
-        max_route_depth_reached = max(max_route_depth_reached, entry.depth)
-        route_timeout = (
-            min(timeout, DEFAULT_HTTPS_PROBE_TIMEOUT)
-            if entry.origin == RouteCandidateOrigin.URL_TRANSFORM
-            else timeout
-        )
-        resolution = resolve_full_text_route(
-            candidate,
-            expected_title=expected_title,
-            max_attempts=max_attempts_per_route,
-            backoff_base=backoff_base,
-            timeout=route_timeout,
-        )
-        page_route_attempts += 1
-        route_attempts.append(
-            RouteAttempt(
-                candidate=candidate,
-                origin=entry.origin,
-                result=resolution,
-                depth=entry.depth,
-                parent_url=entry.parent_url,
-                expansion_method=entry.expansion_method,
-                evidence=entry.evidence,
-            )
-        )
-
-        if resolution.page is not None:
-            seen_route_urls.add(_url_key(resolution.page.final_url))
-
-        original_title = page_validation_title(doi, expected_title, resolution.identity)
-        if original_title != expected_title:
-            expected_title = original_title
-            title_source = TitleSource.PAGE_METADATA
-
-        if (
-            entry.origin == RouteCandidateOrigin.URL_TRANSFORM
-            and entry.parent_url is not None
-            and resolution.status not in _HTTPS_PROBE_FALLBACK_STATUSES
-        ):
-            seen_route_urls.add(_url_key(entry.parent_url))
-
-        if resolution.status == ResolutionStatus.RESOLVED:
-            for derived in resolution.candidates:
-                _, fallback = attempt_file(
-                    derived.candidate,
-                    origin=FileCandidateOrigin.DERIVED,
-                    derived=derived,
-                )
-                if fallback is not None and entry.depth < max_route_depth:
-                    route_queue.append(
-                        _QueuedRoute(
-                            candidate=fallback,
-                            origin=RouteCandidateOrigin.INVALID_PDF_FALLBACK,
-                            depth=entry.depth + 1,
-                            parent_url=candidate.url,
-                            evidence=("Derived PDF returned page-like content",),
-                        )
-                    )
-                if verified_result is not None or file_limit_hit:
-                    break
-
-        if verified_result is not None or file_limit_hit:
-            break
-
-        if entry.depth < max_route_depth and resolution.page is not None:
-            expansions = derive_route_expansions(
-                parent=candidate,
-                resolution=resolution,
-                max_candidates=max_route_expansions_per_page,
-            )
-            route_expansions_enqueued += _queue_expansions(
-                route_queue,
-                expansions,
-                depth=entry.depth + 1,
-            )
+    if verified_result is None and not file_limit_hit:
+        _drain_route_queue(route_queue, allow_doi_fallback=use_doi_resolver_fallback)
 
     exclusive_access = _exclusive_access_outcome(
         route_attempts=route_attempts,
@@ -646,9 +832,21 @@ def acquire_from_discovery(
         discovery_failed=discovery_failed,
     )
 
+    has_human_verification = any(
+        attempt.result.status == AcquisitionStatus.NEEDS_HUMAN_VERIFICATION
+        and attempt.result.file_path is not None
+        for attempt in file_attempts
+    )
+
     if verified_result is not None:
         status = FullTextAcquisitionStatus.VERIFIED
         message = "Verified article acquired; remaining routes were not attempted"
+    elif has_human_verification:
+        status = FullTextAcquisitionStatus.NEEDS_HUMAN_VERIFICATION
+        message = (
+            "A candidate PDF was retrieved and queued for human verification; "
+            "no verified main article was confirmed"
+        )
     elif file_limit_hit or route_limit_hit:
         status = FullTextAcquisitionStatus.LIMIT_REACHED
         reasons = []
@@ -659,12 +857,26 @@ def acquire_from_discovery(
         message = "Stopped after reaching " + " and ".join(reasons)
     elif exclusive_access == FullTextAcquisitionStatus.ACCESS_BLOCKED:
         status = exclusive_access
-        message = "All terminal route and file attempts were explicitly access blocked"
+        if _has_ambiguous_403(
+            route_attempts=route_attempts,
+            file_attempts=file_attempts,
+        ):
+            message = (
+                "All terminal route and file attempts were explicitly access blocked "
+                "(ACCESS_RESTRICTED_403)"
+            )
+        else:
+            message = (
+                "All terminal route and file attempts were explicitly access blocked"
+            )
     elif exclusive_access == FullTextAcquisitionStatus.AUTH_REQUIRED:
         status = exclusive_access
         message = (
             "All terminal route and file attempts ended at an access/auth boundary"
         )
+    elif exclusive_access == FullTextAcquisitionStatus.NOT_FOUND:
+        status = exclusive_access
+        message = "All checked route and file attempts returned HTTP 404 (not found)"
     elif not file_attempts:
         status = FullTextAcquisitionStatus.NO_CANDIDATES
         if discovery_failed:
@@ -721,6 +933,8 @@ def acquire_full_text(
     keep_unverified: bool = False,
     skip_supplement_hints: bool = True,
     use_doi_resolver_fallback: bool = True,
+    seed_urls: tuple[str, ...] = (),
+    allow_fake_ip: bool = False,
 ) -> MultiRouteAcquisitionResult:
     """Acquire a verified main article from a DOI using the complete v0.5 pipeline."""
 
@@ -730,6 +944,8 @@ def acquire_full_text(
         raise TypeError("auto_metadata must be a boolean")
     if not isinstance(use_doi_resolver_fallback, bool):
         raise TypeError("use_doi_resolver_fallback must be a boolean")
+    if not isinstance(allow_fake_ip, bool):
+        raise TypeError("allow_fake_ip must be a boolean")
 
     normalized_doi = normalize_doi(doi)
     started_at = time.perf_counter()
@@ -791,6 +1007,8 @@ def acquire_full_text(
             keep_unverified=keep_unverified,
             skip_supplement_hints=skip_supplement_hints,
             use_doi_resolver_fallback=use_doi_resolver_fallback,
+            seed_urls=seed_urls,
+            **({"allow_fake_ip": True} if allow_fake_ip else {}),
         )
 
     return replace(

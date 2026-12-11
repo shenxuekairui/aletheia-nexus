@@ -216,9 +216,9 @@ def test_no_session_never_starts_browser_on_blocked_public_sources(
     )
 
 
-def test_same_origin_pdf_fetch_reuses_bounded_core_script_without_navigation(
-    tmp_path, monkeypatch
-):
+def test_same_origin_pdf_fetch_streams_chunks_without_navigation(tmp_path, monkeypatch):
+    from aletheia_nexus.acquire.access.browser_engine import streaming
+
     source = page()
     routes, removed = [], []
     source.route = lambda pattern, handler: routes.append((pattern, handler))
@@ -228,17 +228,34 @@ def test_same_origin_pdf_fetch_reuses_bounded_core_script_without_navigation(
     )
     transport.pages[PAGE] = source
     body = b"%PDF-fixture bytes"
+    chunks = iter([body[:6], body[6:], None])
+    closed = []
 
     def read(p, operation, script, params, **kwargs):
         assert p is source and operation == "evaluate"
-        assert script is supplements_browser._PDF_FETCH_SCRIPT
-        assert params["maxBytes"] == 100 and params["returnBody"] is True
-        return {"url": FILE, "bodyBase64": base64.b64encode(body).decode()}
+        if script is streaming._START:
+            assert params["maxBytes"] == 100
+            return {
+                "url": FILE,
+                "status": 200,
+                "declaredBytes": len(body),
+                "contentType": "application/pdf",
+            }
+        if script is streaming._CLOSE:
+            closed.append(True)
+            return None
+        assert script is streaming._PULL
+        part = next(chunks)
+        return (
+            {"done": True}
+            if part is None
+            else {"done": False, "bodyBase64": base64.b64encode(part).decode()}
+        )
 
     monkeypatch.setattr(
         supplements_browser, "validate_browser_network_url", lambda url: url
     )
-    monkeypatch.setattr(supplements_browser, "bounded_read", read)
+    monkeypatch.setattr(streaming, "bounded_read", read)
     resource = transport.file_fetch(
         FILE,
         source_page=PAGE,
@@ -248,13 +265,17 @@ def test_same_origin_pdf_fetch_reuses_bounded_core_script_without_navigation(
         timeout=2,
     )
     assert resource.local_path.read_bytes() == body
-    assert (
-        resource.http_status is None
-    )  # No fabricated network status from a DOM fetch.
+    assert resource.http_status == 200
+    assert closed == [True]
     assert routes == removed and not hasattr(source, "goto")
+    assert any(
+        d["status"] == "BROWSER_PDF_STREAM_COMPLETED" for d in transport.diagnostics
+    )
 
 
 def test_fetch_redirect_to_other_host_cannot_be_accepted(tmp_path, monkeypatch):
+    from aletheia_nexus.acquire.access.browser_engine import streaming
+
     source = page()
     source.route = lambda *a: None
     source.unroute = lambda *a: None
@@ -265,14 +286,18 @@ def test_fetch_redirect_to_other_host_cannot_be_accepted(tmp_path, monkeypatch):
     monkeypatch.setattr(
         supplements_browser, "validate_browser_network_url", lambda url: url
     )
-    monkeypatch.setattr(
-        supplements_browser,
-        "bounded_read",
-        lambda *a, **k: {
-            "url": "https://foreign.example/unrelated.pdf",
-            "bodyBase64": base64.b64encode(b"%PDF-fake").decode(),
-        },
-    )
+
+    def read(p, operation, script, params, **kwargs):
+        if script is streaming._START:
+            return {
+                "url": "https://foreign.example/unrelated.pdf",
+                "status": 200,
+                "declaredBytes": 9,
+                "contentType": "application/pdf",
+            }
+        return None
+
+    monkeypatch.setattr(streaming, "bounded_read", read)
     with pytest.raises(
         supplements_browser.SupplementBrowserError,
         match="attachment_redirect_host_not_covered",
@@ -291,6 +316,8 @@ def test_fetch_redirect_to_other_host_cannot_be_accepted(tmp_path, monkeypatch):
 def test_browser_network_url_normalization_keeps_redirect_guard_bound_before_http(
     tmp_path, monkeypatch
 ):
+    from aletheia_nexus.acquire.access.browser_engine import streaming
+
     source = page()
     handlers, actions = [], []
     source.route = lambda pattern, handler: handlers.append(handler)
@@ -300,7 +327,9 @@ def test_browser_network_url_normalization_keeps_redirect_guard_bound_before_htt
     )
     transport.pages[PAGE] = source
 
-    def read(*args, **kwargs):
+    def read(_page, _operation, script, _params, *args, **kwargs):
+        if script is not streaming._START:
+            return None
         # Browser-internal viewer requests retain the original guard behavior.
         internal = SimpleNamespace(
             url="chrome-extension://fixture/internal", redirected_from=None
@@ -323,7 +352,7 @@ def test_browser_network_url_normalization_keeps_redirect_guard_bound_before_htt
         )
         return None
 
-    monkeypatch.setattr(supplements_browser, "bounded_read", read)
+    monkeypatch.setattr(streaming, "bounded_read", read)
     with pytest.raises(
         supplements_browser.SupplementBrowserError, match="unsafe_attachment_redirect"
     ):
@@ -336,6 +365,151 @@ def test_browser_network_url_normalization_keeps_redirect_guard_bound_before_htt
             timeout=1,
         )
     assert actions == ["internal_allowed", "redirect_blocked"]
+
+
+def test_cors_stream_blocked_pdf_falls_back_to_native_download(tmp_path, monkeypatch):
+    from aletheia_nexus.acquire.access.browser_engine import streaming
+
+    source = page()
+    source.route = lambda *a: None
+    source.unroute = lambda *a: None
+    transport = supplements_browser.SupplementBrowserTransport(
+        fake_session(source), doi=DOI
+    )
+    transport.pages[PAGE] = source
+    expected_bytes = b"%PDF-cors-native-fallback"
+    native_called = []
+
+    def cors_blocked_read(p, operation, script, params, **kwargs):
+        if script is streaming._START:
+            return {
+                "ok": False,
+                "reason": "CORS_STREAM_BLOCKED",
+                "errorType": "TypeError",
+                "message": "Failed to fetch",
+            }
+        return None
+
+    def fake_native(
+        url, *, source_page, output_dir, max_bytes, timeout, attachment=None
+    ):
+        native_called.append(url)
+        target = Path(output_dir) / "native-fallback.part"
+        target.write_bytes(expected_bytes)
+        return SimpleNamespace(
+            requested_url=url,
+            final_url=url,
+            http_status=None,
+            content_type="application/pdf",
+            local_path=target,
+            size_bytes=len(expected_bytes),
+            sha256=hashlib.sha256(expected_bytes).hexdigest(),
+        )
+
+    monkeypatch.setattr(
+        supplements_browser, "validate_browser_network_url", lambda url: url
+    )
+    monkeypatch.setattr(streaming, "bounded_read", cors_blocked_read)
+    monkeypatch.setattr(
+        transport,
+        "_origin_pdf_fetch",
+        lambda *a, **k: pytest.fail(
+            "CORS_STREAM_BLOCKED must fall back directly to native capture"
+        ),
+    )
+    monkeypatch.setattr(transport, "_native_file", fake_native)
+
+    resource = transport.file_fetch(
+        FILE,
+        source_page=PAGE,
+        extension=".pdf",
+        output_dir=tmp_path,
+        max_bytes=1024,
+        timeout=2,
+    )
+    assert native_called == [FILE]
+    assert resource.local_path.read_bytes() == expected_bytes
+    assert any(d.get("reason") == "CORS_STREAM_BLOCKED" for d in transport.diagnostics)
+    assert not list(tmp_path.glob(".an-browser-*"))
+
+
+def test_cors_stream_blocked_media_closes_probe_and_falls_back_to_native(
+    tmp_path, monkeypatch
+):
+    from aletheia_nexus.acquire.access.browser_engine import streaming
+
+    media_url = "https://cdn.example/video.mp4"
+    cdn_probe = SimpleNamespace(
+        url="about:blank",
+        closed=False,
+        route=lambda *a: None,
+        is_closed=lambda: cdn_probe.closed,
+        close=lambda: setattr(cdn_probe, "closed", True),
+        goto=lambda url, **_: setattr(cdn_probe, "url", url),
+    )
+    source = page()
+    session = fake_session(source)
+    session.new_background_page = lambda: cdn_probe
+    transport = supplements_browser.SupplementBrowserTransport(session, doi=DOI)
+    transport.pages[PAGE] = source
+    expected_bytes = b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isommp41mdat"
+
+    def cors_blocked_read(p, operation, script, params, **kwargs):
+        if script is streaming._START:
+            return {
+                "ok": False,
+                "reason": "CORS_STREAM_BLOCKED",
+                "errorType": "TypeError",
+                "message": "Failed to fetch",
+            }
+        return None
+
+    def fake_native(
+        url, *, source_page, output_dir, max_bytes, timeout, attachment=None
+    ):
+        assert max_bytes == 1024
+        target = Path(output_dir) / "media-native.part"
+        target.write_bytes(expected_bytes)
+        return SimpleNamespace(
+            requested_url=url,
+            final_url=url,
+            http_status=None,
+            content_type="video/mp4",
+            local_path=target,
+            size_bytes=len(expected_bytes),
+            sha256=hashlib.sha256(expected_bytes).hexdigest(),
+        )
+
+    monkeypatch.setattr(
+        supplements_browser, "validate_browser_network_url", lambda url: url
+    )
+    monkeypatch.setattr(
+        "aletheia_nexus.services.supplements._attachment_url_allowed",
+        lambda *a, **k: True,
+    )
+    monkeypatch.setattr(streaming, "bounded_read", cors_blocked_read)
+    monkeypatch.setattr(transport, "_native_file", fake_native)
+
+    resource = transport.file_fetch(
+        media_url,
+        source_page=PAGE,
+        extension=".mp4",
+        output_dir=tmp_path,
+        max_bytes=1024,
+        timeout=2,
+    )
+    assert cdn_probe.closed is True
+    assert resource.local_path.read_bytes() == expected_bytes
+    assert not any(
+        d.get("status") == "BROWSER_MEDIA_STREAM_UNAVAILABLE"
+        for d in transport.diagnostics
+    )
+    assert any(
+        d.get("status") == "BROWSER_MEDIA_STREAM_CORS_BLOCKED"
+        and d.get("reason") == "CORS_STREAM_BLOCKED"
+        for d in transport.diagnostics
+    )
+    assert not list(tmp_path.glob(".an-browser-*"))
 
 
 @pytest.mark.parametrize(
@@ -596,3 +770,239 @@ def test_dom_discovery_tries_public_file_before_browser_and_preserves_real_attac
         main.read_bytes(),
         validate_parser_input(main).sidecar_path.read_bytes(),
     ) == original
+
+
+def test_supplements_browser_registers_controlled_pages_and_supports_per_page_capture(
+    tmp_path, monkeypatch
+):
+    from aletheia_nexus.acquire.access.models import (
+        BrowserAccessConfig,
+        ChallengeKind,
+        ChallengeReport,
+    )
+    from aletheia_nexus.acquire.fulltext.exceptions import AcquisitionTooLargeError
+
+    registered = []
+    unregistered = []
+
+    class PerPageCapture:
+        active = True
+        uses_browser_download_behavior = False
+        _context_params = {}
+
+        def __init__(self, context, directory, *, page=None, max_bytes=None):
+            assert page is not None
+            assert max_bytes == 50
+            self.handlers = {}
+            self.too_large_detected = False
+            self.staging_dir = Path(directory) / "per-page"
+            self.staging_dir.mkdir(parents=True, exist_ok=True)
+            self.file = self.staging_dir / "owned-guid"
+            self.file.write_bytes(b"PER_PAGE_SUPPLEMENT_BYTES")
+            self.session = SimpleNamespace(
+                on=lambda ev, cb: self.handlers.setdefault(ev, []).append(cb),
+                send=lambda method, *_a: pytest.fail(
+                    f"Per-page mode must not call {method}"
+                ),
+            )
+            captures.append(self)
+
+        def wait(self, page, timeout, *, expected_url=None, expected_guid=None):
+            if self.too_large_detected:
+                return None
+            return self.file, FILE
+
+        def close(self, *, remove_files=True):
+            pass
+
+    captures = []
+    closed_pages = []
+
+    class Page:
+        url = FILE
+        main_frame = object()
+
+        def __init__(self):
+            self.closed = False
+            self.handlers = {}
+
+        def on(self, ev, cb):
+            self.handlers[ev] = cb
+
+        def route(self, pattern, fn):
+            pass
+
+        def goto(self, url, **kwargs):
+            cap = captures[-1]
+            for cb in cap.handlers.get("Browser.downloadWillBegin", ()):
+                cb({"guid": "owned-guid", "url": url, "frameId": "owned-frame"})
+            for cb in cap.handlers.get("Browser.downloadProgress", ()):
+                cb(
+                    {
+                        "guid": "owned-guid",
+                        "state": "completed",
+                        "receivedBytes": 25,
+                        "totalBytes": 25,
+                    }
+                )
+            raise RuntimeError("Page.goto: net::ERR_BLOCKED_BY_CLIENT")
+
+        def wait_for_timeout(self, ms):
+            pass
+
+        def is_closed(self):
+            return self.closed
+
+        def close(self):
+            self.closed = True
+            closed_pages.append(self)
+
+    context = SimpleNamespace(
+        pages=[],
+        new_page=Page,
+        new_cdp_session=lambda p: SimpleNamespace(
+            send=lambda m: {"frameTree": {"frame": {"id": "owned-frame"}}},
+            on=lambda *a: None,
+            detach=lambda: None,
+        ),
+    )
+    session = SimpleNamespace(
+        _context=context,
+        config=BrowserAccessConfig(auto_challenge_grace=0),
+        _register_controlled_page=lambda p, **kw: registered.append((p, kw)),
+        _unregister_controlled_page=lambda p: unregistered.append(p),
+    )
+    monkeypatch.setattr(supplements_browser, "CdpDownloadCapture", PerPageCapture)
+    monkeypatch.setattr(
+        supplements_browser, "validate_browser_network_url", lambda url: url
+    )
+    monkeypatch.setattr(
+        supplements_browser,
+        "_resolve_page_challenge",
+        lambda *a, **kw: (ChallengeReport(ChallengeKind.NONE), (), False),
+    )
+
+    transport = supplements_browser.SupplementBrowserTransport(session, doi=DOI)
+    adopted = Page()
+    adopted.url = PAGE
+    transport._remember_page(adopted, PAGE, HTML, transport="browser_existing_DOM")
+    assert registered[0] == (adopted, {"adopted": True})
+
+    res = transport._native_file(
+        FILE, source_page=PAGE, output_dir=tmp_path, max_bytes=50, timeout=1
+    )
+    assert res.local_path.read_bytes() == b"PER_PAGE_SUPPLEMENT_BYTES"
+    assert len(registered) == 2
+    assert len(unregistered) == 1
+    assert not captures[0].staging_dir.exists()
+
+    # Oversized per-page transfer surfaces AcquisitionTooLargeError cleanly.
+    def fail_oversized(url, **kwargs):
+        captures[-1].too_large_detected = True
+        raise RuntimeError("Page.goto: net::ERR_BLOCKED_BY_CLIENT")
+
+    context.new_page = lambda: SimpleNamespace(
+        url=FILE,
+        main_frame=object(),
+        on=lambda *a: None,
+        route=lambda *a: None,
+        goto=fail_oversized,
+        wait_for_timeout=lambda *a: None,
+        is_closed=lambda: False,
+        close=lambda: None,
+    )
+    with pytest.raises(AcquisitionTooLargeError):
+        transport._native_file(
+            FILE, source_page=PAGE, output_dir=tmp_path, max_bytes=50, timeout=1
+        )
+
+
+def test_native_file_passes_timeout_and_skips_challenge_probe_after_blank_timeout(
+    monkeypatch, tmp_path
+):
+    import time as _time
+
+    from aletheia_nexus.acquire.access.models import (
+        BrowserAccessConfig,
+        ChallengeKind,
+        ChallengeReport,
+    )
+
+    captured_timeouts: list[float | None] = []
+    challenge_calls: list[bool] = []
+
+    class RecordingCapture:
+        active = True
+        uses_browser_download_behavior = False
+        too_large_detected = False
+
+        def __init__(
+            self, context, output_dir, *, page=None, max_bytes=None, timeout=None
+        ):
+            captured_timeouts.append(timeout)
+            self.staging_dir = tmp_path / "timeout-staging"
+            self.staging_dir.mkdir(exist_ok=True)
+            self.session = SimpleNamespace(on=lambda *a: None)
+
+        def poll(self):
+            pass
+
+        def wait(self, *args, **kwargs):
+            return None
+
+        def close(self, *, remove_files=True):
+            pass
+
+    def timed_out_goto(url, **kwargs):
+        _time.sleep(0.06)
+        raise TimeoutError("Page.goto: Timeout 50ms exceeded.")
+
+    page = SimpleNamespace(
+        url="about:blank",
+        main_frame=object(),
+        on=lambda *a: None,
+        route=lambda *a: None,
+        goto=timed_out_goto,
+        wait_for_timeout=lambda *a: None,
+        is_closed=lambda: False,
+        close=lambda: None,
+    )
+    context = SimpleNamespace(
+        pages=[],
+        new_page=lambda: page,
+        new_cdp_session=lambda p: SimpleNamespace(
+            send=lambda m: {"frameTree": {"frame": {"id": "owned-frame"}}},
+            on=lambda *a: None,
+            detach=lambda: None,
+        ),
+    )
+    session = SimpleNamespace(
+        _context=context,
+        config=BrowserAccessConfig(auto_challenge_grace=0),
+    )
+    monkeypatch.setattr(supplements_browser, "CdpDownloadCapture", RecordingCapture)
+    monkeypatch.setattr(
+        supplements_browser, "validate_browser_network_url", lambda url: url
+    )
+    monkeypatch.setattr(
+        supplements_browser,
+        "_resolve_page_challenge",
+        lambda *a, **kw: (
+            challenge_calls.append(True),
+            (ChallengeReport(ChallengeKind.NONE), (), False),
+        )[1],
+    )
+
+    transport = supplements_browser.SupplementBrowserTransport(session, doi=DOI)
+    out = tmp_path / "stalled-out"
+    out.mkdir()
+    with pytest.raises(
+        supplements_browser.SupplementBrowserError,
+        match="browser_attachment_delivery_not_completed",
+    ):
+        transport._native_file(
+            FILE, source_page=PAGE, output_dir=out, max_bytes=1024, timeout=0.05
+        )
+    assert captured_timeouts == [0.05]
+    assert challenge_calls == []
+    assert list(out.rglob("*")) == []

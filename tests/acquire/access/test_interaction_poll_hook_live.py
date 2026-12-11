@@ -10,10 +10,7 @@ from aletheia_nexus.acquire.access.browser_engine.runtime import fixed_portable_
 from aletheia_nexus.acquire.access.browser_route import _resolve_page_challenge
 from aletheia_nexus.acquire.access.models import ChallengeKind
 
-pytestmark = pytest.mark.skipif(
-    os.environ.get("AN_RUN_BROWSER_SMOKE") != "1",
-    reason="local Chromium observer smoke uses a fresh test-owned profile",
-)
+pytestmark = pytest.mark.browser_live
 
 
 def test_real_local_dom_clearance_resumes_without_manual_continue(tmp_path):

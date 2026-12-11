@@ -17,10 +17,7 @@ from aletheia_nexus.acquire.access.models import BrowserFileAttempt
 from aletheia_nexus.acquire.discovery.models import FullTextCandidate
 from aletheia_nexus.acquire.fulltext.models import AcquisitionStatus
 
-pytestmark = pytest.mark.skipif(
-    os.environ.get("AN_RUN_VISIBLE_BROWSER_SMOKE") != "1",
-    reason="ordinary-launch test opens a visible, isolated AN browser",
-)
+pytestmark = pytest.mark.browser_visible
 
 
 @pytest.mark.parametrize("direct", [False, True])

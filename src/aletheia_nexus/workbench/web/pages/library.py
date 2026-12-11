@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import uuid
 from pathlib import Path
 from urllib.parse import quote
@@ -26,6 +27,9 @@ from aletheia_nexus.workbench.web.copy import LIBRARY_COPY
 from aletheia_nexus.workbench.web.presenters.library_presenter import (
     LibraryPresenter,
     marked_library_ids,
+    prune_scoped_selection_for_keys,
+    resolve_selected_member_ids,
+    resolve_selected_rows,
 )
 
 
@@ -48,8 +52,30 @@ def render_library_page(app_ctx, query_params=None) -> None:
         "view_name": initial["view"],
         "source_view": initial["source_view"],
         "tree_open": True,
+        "expanded_folders": (
+            {
+                "/".join(parts[:depth])
+                for parts in (
+                    [
+                        p.strip()
+                        for p in str(initial["folder"] or "")
+                        .replace("\\", "/")
+                        .split("/")
+                        if p.strip()
+                    ],
+                )
+                for depth in range(1, len(parts))
+            }
+            if initial["folder"]
+            else set()
+        ),
         "inspected_id": None,
+        "pending_paper_id": initial.get("paper"),
+        "paper_cleared_once": False,
+        "locate_row_key": None,
         "selected_rows": [],
+        "scoped_member_ids_by_row_key": {},
+        "applying_scoped_selection": False,
         "result": None,
         "grid": None,
         "grid_rows": [],
@@ -67,6 +93,7 @@ def render_library_page(app_ctx, query_params=None) -> None:
             state["filters"],
             view=state["view_name"],
             source_view=state["source_view"],
+            paper=state["inspected_id"],
         )
         ui.run_javascript(f"history.replaceState(null, '', '/library{qs}');")
 
@@ -295,7 +322,54 @@ def render_library_page(app_ctx, query_params=None) -> None:
         state["grid_rows"] = result["grid_rows"]
         state["visible_groups"] = result["visible_groups"]
         state["selected_rows"] = []
+        state["scoped_member_ids_by_row_key"] = {}
         render_selection_dock()
+
+        # Handle /library?paper=<paper_id> single-paper deep-link positioning
+        pending_pid = state.get("pending_paper_id")
+        if pending_pid:
+            loc = presenter.locate_paper_in_result(pending_pid, result)
+            if loc["found"] and loc["in_current_filter"]:
+                state["pending_paper_id"] = None
+                state["inspected_id"] = pending_pid
+                state["locate_row_key"] = loc.get("row_key")
+                ui.notify("已定位目标文献并在右侧展开速览", type="positive")
+            elif loc["found"] and not loc["in_current_filter"]:
+                if not state["paper_cleared_once"]:
+                    state["paper_cleared_once"] = True
+                    state["filters"] = {
+                        "query": "",
+                        "folder": None,
+                        "tags": [],
+                        "tag_mode": "AND",
+                        "collection": None,
+                        "parsed": None,
+                        "untranslated": False,
+                    }
+                    ui.notify(
+                        "目标文献不在当前筛选范围内，已自动清空冲突筛选并定位",
+                        type="info",
+                    )
+                    ui.timer(
+                        0.01,
+                        action_guard(lambda: refresh_data(update_url=True)),
+                        once=True,
+                    )
+                    return
+                state["pending_paper_id"] = None
+                state["inspected_id"] = pending_pid
+                open_details_drawer(pending_pid)
+            else:
+                state["pending_paper_id"] = None
+                if presenter.paper_details(pending_pid):
+                    state["inspected_id"] = pending_pid
+                    open_details_drawer(pending_pid)
+                else:
+                    ui.notify(
+                        "未在当前文献库找到指定文献（可能已被移除或不在当前文库）",
+                        type="warning",
+                    )
+
         if update_url:
             sync_url()
         render_shell()
@@ -320,7 +394,11 @@ def render_library_page(app_ctx, query_params=None) -> None:
         if state["grid"] is None:
             raise ValueError("当前文献表格尚未就绪。")
         rows = await state["grid"].get_selected_rows()
-        return marked_library_ids(rows, state["visible_groups"])
+        return resolve_selected_member_ids(
+            rows,
+            state["visible_groups"],
+            scoped_member_ids_by_row_key=state["scoped_member_ids_by_row_key"],
+        )
 
     async def add_checked_to_basket():
         ids = await selected_member_ids()
@@ -345,14 +423,121 @@ def render_library_page(app_ctx, query_params=None) -> None:
         )
 
     async def select_current_page():
-        if state["grid"] is not None:
-            await state["grid"].run_grid_method("selectAll", "currentPage")
+        if state["grid"] is None:
+            return
+        grid_id = state["grid"].id
+        state["applying_scoped_selection"] = True
+        try:
+            page_keys = await ui.run_javascript(
+                f"""(() => {{
+                    const el = getElement({grid_id});
+                    if (!el || !el.api) return [];
+                    const page = el.api.paginationGetCurrentPage() || 0;
+                    const pageSize = el.api.paginationGetPageSize() || 50;
+                    const total = el.api.getDisplayedRowCount() || 0;
+                    const start = page * pageSize;
+                    const end = Math.min(start + pageSize, total);
+                    const keys = [];
+                    for (let i = start; i < end; i++) {{
+                        const node = el.api.getDisplayedRowAtIndex(i);
+                        if (node && node.id != null) keys.push(String(node.id));
+                    }}
+                    el.api.selectAll('currentPage');
+                    return keys;
+                }})();"""
+            )
+            if isinstance(page_keys, list) and page_keys:
+                state["scoped_member_ids_by_row_key"] = prune_scoped_selection_for_keys(
+                    state["scoped_member_ids_by_row_key"], page_keys
+                )
+        finally:
+            state["applying_scoped_selection"] = False
+        await sync_selection_dock()
 
     async def deselect_all():
+        state["scoped_member_ids_by_row_key"] = {}
         if state["grid"] is not None:
             await state["grid"].run_grid_method("deselectAll")
         state["selected_rows"] = []
         render_selection_dock()
+
+    async def select_untranslated_rows(*, open_dialog: bool):
+        result = state.get("result")
+        if not result:
+            raise ValueError("当前文献表格尚未就绪。")
+        cand = result.get("untranslated_candidates") or {
+            "paper_count": 0,
+            "source_count": 0,
+            "groups": [],
+            "row_keys": [],
+            "member_ids": [],
+            "member_ids_by_row_key": {},
+        }
+        if cand["paper_count"] == 0:
+            ui.notify(
+                "当前筛选范围内暂无待补中文标题的文献（中文原题与受保护人工译名已排除）",
+                type="info",
+            )
+            return
+        row_keys = list(cand["row_keys"])
+        row_key_set = set(row_keys)
+        scoped_map = {
+            rk: list(mids)
+            for rk, mids in (cand.get("member_ids_by_row_key") or {}).items()
+        }
+        state["applying_scoped_selection"] = True
+        state["scoped_member_ids_by_row_key"] = dict(scoped_map)
+        try:
+            if state["grid"] is not None:
+                grid_id = state["grid"].id
+                keys_js = json.dumps(row_keys, ensure_ascii=False)
+                await ui.run_javascript(
+                    f"""(() => {{
+                        const el = getElement({grid_id});
+                        if (!el || !el.api) return;
+                        const wanted = new Set({keys_js});
+                        const toSelect = [];
+                        const toDeselect = [];
+                        el.api.forEachNode((node) => {{
+                            if (wanted.has(node.id)) {{
+                                if (!node.isSelected()) toSelect.push(node);
+                            }} else if (node.isSelected()) {{
+                                toDeselect.push(node);
+                            }}
+                        }});
+                        if (toDeselect.length) el.api.setNodesSelected({{ nodes: toDeselect, newValue: false }});
+                        if (toSelect.length) el.api.setNodesSelected({{ nodes: toSelect, newValue: true }});
+                    }})();"""
+                )
+        finally:
+            state["scoped_member_ids_by_row_key"] = dict(scoped_map)
+            state["applying_scoped_selection"] = False
+        state["selected_rows"] = [
+            row for row in state["grid_rows"] if row.get("_view_row_key") in row_key_set
+        ]
+        render_selection_dock()
+        scope_text = (
+            f"{cand['paper_count']} 篇（共 {cand['source_count']} 条来源）"
+            if cand["source_count"] != cand["paper_count"]
+            else f"{cand['paper_count']} 篇"
+        )
+        ui.notify(f"已跨页勾选 {scope_text}待补中文标题", type="positive")
+        if open_dialog:
+            target_ids = resolve_selected_member_ids(
+                state["selected_rows"],
+                state["visible_groups"],
+                scoped_member_ids_by_row_key=state["scoped_member_ids_by_row_key"],
+            )
+            open_translation_dialog(
+                app_ctx.lease,
+                target_ids,
+                selected_paper_count=cand["paper_count"],
+                on_done=lambda: ui.timer(
+                    0.01,
+                    action_guard(lambda: refresh_data(update_url=False)),
+                    once=True,
+                ),
+            )
 
     def render_selection_dock():
         if getattr(dock_container, "is_deleted", False):
@@ -363,8 +548,29 @@ def render_library_page(app_ctx, query_params=None) -> None:
             dock_container.set_visibility(False)
             return
         dock_container.set_visibility(True)
+        dock_label = f"已勾选 {len(rows)} 篇"
+        scoped_map = state.get("scoped_member_ids_by_row_key") or {}
+        if scoped_map:
+            try:
+                scoped_ids = resolve_selected_member_ids(
+                    rows,
+                    state["visible_groups"],
+                    scoped_member_ids_by_row_key=scoped_map,
+                )
+                full_ids = marked_library_ids(rows, state["visible_groups"])
+                if len(scoped_ids) < len(full_ids):
+                    all_rows_scoped = all(
+                        row.get("_view_row_key") in scoped_map for row in rows
+                    )
+                    dock_label = (
+                        f"已勾选 {len(rows)} 篇（{len(scoped_ids)} 条待译来源）"
+                        if all_rows_scoped
+                        else f"已勾选 {len(rows)} 篇（已限定 {len(scoped_ids)} 条来源）"
+                    )
+            except ValueError:
+                pass
         with dock_container:
-            ui.label(f"已勾选 {len(rows)} 篇").classes(
+            ui.label(dock_label).classes(
                 "text-xs font-semibold px-1.5 tabular-nums whitespace-nowrap"
             )
             ui.button(
@@ -407,7 +613,17 @@ def render_library_page(app_ctx, query_params=None) -> None:
     async def sync_selection_dock():
         if state["grid"] is None:
             return
-        state["selected_rows"] = await state["grid"].get_selected_rows()
+        rows = await state["grid"].get_selected_rows()
+        state["selected_rows"] = rows
+        if not state.get("applying_scoped_selection"):
+            active_keys = {
+                r.get("_view_row_key") for r in rows if r.get("_view_row_key")
+            }
+            scoped = state.get("scoped_member_ids_by_row_key") or {}
+            if scoped:
+                state["scoped_member_ids_by_row_key"] = {
+                    rk: mids for rk, mids in scoped.items() if rk in active_keys
+                }
         render_selection_dock()
 
     def render_inspector():
@@ -437,6 +653,7 @@ def render_library_page(app_ctx, query_params=None) -> None:
                     icon="close",
                     on_click=lambda: (
                         state.update(inspected_id=None),
+                        sync_url(),
                         render_inspector(),
                     ),
                 ).props("flat round dense size=xs")
@@ -559,6 +776,59 @@ def render_library_page(app_ctx, query_params=None) -> None:
         if col_state:
             presenter.save_view_columns(state["result"]["view_name"], col_state)
 
+    def toggle_folder(value: str):
+        expanded = state["expanded_folders"]
+        if value in expanded:
+            expanded.remove(value)
+        else:
+            expanded.add(value)
+        render_shell()
+
+    def render_folder(folder):
+        value = folder["value"]
+        selected = state["filters"]["folder"] == value and value != ""
+        expanded = value in state["expanded_folders"]
+        with ui.element("div").classes("an-folder-node"):
+            with ui.element("div").classes("an-folder-row"):
+                if folder["children"]:
+                    safe_name = str(folder["name"]).replace('"', "'")
+                    with (
+                        ui.element("button")
+                        .props(
+                            f'type=button aria-label="{"收起" if expanded else "展开"}分类：{safe_name}" '
+                            f"aria-expanded={str(expanded).lower()}"
+                        )
+                        .classes("an-folder-toggle")
+                        .on("click", action_guard(lambda v=value: toggle_folder(v)))
+                    ):
+                        ui.icon(
+                            "expand_more" if expanded else "chevron_right", size="16px"
+                        )
+                else:
+                    ui.element("span").classes("an-folder-toggle-spacer")
+                cls = "an-filter-item an-folder-item" + (
+                    " is-selected" if selected else ""
+                )
+                with (
+                    ui.element("button")
+                    .props("type=button")
+                    .classes(cls)
+                    .on(
+                        "click",
+                        action_guard(
+                            lambda v=value: apply_filter(
+                                folder=v or None, collection=None
+                            )
+                        ),
+                    )
+                ):
+                    ui.label(folder["name"]).classes("an-folder-name")
+                    ui.label(str(folder["count"])).classes("an-count-pill shrink-0")
+            if expanded and folder["children"]:
+                with ui.element("div").classes("an-folder-children"):
+                    for child in folder["children"]:
+                        render_folder(child)
+
     def render_shell():
         result = state["result"]
         if result is None:
@@ -623,25 +893,7 @@ def render_library_page(app_ctx, query_params=None) -> None:
 
                     ui.label(LIBRARY_COPY["tree_folders"]).classes("an-tree-heading")
                     for folder in tree["folders"]:
-                        sel = (
-                            state["filters"]["folder"] == folder["value"]
-                            and folder["value"] != ""
-                        )
-                        cls = "an-filter-item" + (" is-selected" if sel else "")
-                        with (
-                            ui.element("button")
-                            .classes(cls)
-                            .on(
-                                "click",
-                                action_guard(
-                                    lambda v=folder["value"]: apply_filter(
-                                        folder=None if not v else v, collection=None
-                                    )
-                                ),
-                            )
-                        ):
-                            ui.label(folder["name"]).classes("truncate")
-                            ui.label(str(folder["count"])).classes("an-count-pill")
+                        render_folder(folder)
 
                     if tree["collections"]:
                         ui.label(LIBRARY_COPY["tree_collections"]).classes(
@@ -790,12 +1042,58 @@ def render_library_page(app_ctx, query_params=None) -> None:
                         ).props("dense").classes("shrink-0").tooltip(
                             "按物理来源逐条显示"
                         )
+                        cand = result.get("untranslated_candidates") or {
+                            "paper_count": 0,
+                            "source_count": 0,
+                        }
+                        untrans_label = (
+                            f"待补中文标题 ({cand['paper_count']})"
+                            if cand["paper_count"] > 0
+                            else "检测待补中文标题"
+                        )
+                        untrans_tip = (
+                            f"当前筛选范围内有 {cand['paper_count']} 篇待补中文标题"
+                            + (
+                                f"（合并视图下共 {cand['source_count']} 条来源）"
+                                if cand["source_count"] != cand["paper_count"]
+                                else ""
+                            )
+                            + "；点击跨页勾选并直接打开批译弹窗"
+                            if cand["paper_count"] > 0
+                            else "检测当前筛选范围内待补中文标题的文献（自动排除中文原题与受保护人工译名）"
+                        )
+                        ui.button(
+                            untrans_label,
+                            icon="translate",
+                            on_click=action_guard(
+                                lambda: select_untranslated_rows(open_dialog=True)
+                            ),
+                        ).props(
+                            "outline dense color=primary"
+                            if cand["paper_count"] > 0
+                            else "outline dense"
+                        ).classes("shrink-0").tooltip(untrans_tip)
                         with (
                             ui.button("更多", icon="more_horiz")
                             .props("outline dense")
                             .classes("shrink-0")
                         ):
                             with ui.menu():
+                                ui.menu_item(
+                                    "仅勾选待补中文标题",
+                                    on_click=action_guard(
+                                        lambda: select_untranslated_rows(
+                                            open_dialog=False
+                                        )
+                                    ),
+                                )
+                                ui.menu_item(
+                                    "仅筛选待补中文标题",
+                                    on_click=action_guard(
+                                        lambda: apply_filter(untranslated=True)
+                                    ),
+                                )
+                                ui.separator()
                                 ui.menu_item(
                                     "全选当前页",
                                     on_click=action_guard(select_current_page),
@@ -917,8 +1215,32 @@ def render_library_page(app_ctx, query_params=None) -> None:
                                 data = args.get("data")
                                 if data and data.get("id"):
                                     state["inspected_id"] = str(data["id"])
+                                    sync_url()
                                     render_inspector()
 
+                            async def on_grid_ready(_e=None):
+                                row_key = state.get("locate_row_key")
+                                if not row_key or state["grid"] is None:
+                                    return
+                                state["locate_row_key"] = None
+                                grid_id = state["grid"].id
+                                key_js = json.dumps(row_key, ensure_ascii=False)
+                                await ui.run_javascript(
+                                    f"""(() => {{
+                                        const el = getElement({grid_id});
+                                        if (!el || !el.api) return;
+                                        const node = el.api.getRowNode({key_js});
+                                        if (!node) return;
+                                        const pageSize = el.api.paginationGetPageSize() || 50;
+                                        if (typeof node.rowIndex === 'number' && node.rowIndex >= 0) {{
+                                            el.api.paginationGoToPage(Math.floor(node.rowIndex / pageSize));
+                                        }}
+                                        el.api.ensureNodeVisible(node, 'middle');
+                                        el.api.flashCells({{ rowNodes: [node] }});
+                                    }})();"""
+                                )
+
+                            grid.on("gridReady", action_guard(on_grid_ready))
                             grid.on("cellClicked", action_guard(on_cell_click))
                             grid.on(
                                 "selectionChanged", action_guard(sync_selection_dock)
@@ -949,10 +1271,18 @@ def render_library_page(app_ctx, query_params=None) -> None:
         ui.navigate.to("/search?scope=handoff&ids=" + quote(",".join(ids)))
 
     async def _open_batch_translation():
-        ids = await selected_member_ids()
+        if state["grid"] is None:
+            raise ValueError("当前文献表格尚未就绪。")
+        rows = await state["grid"].get_selected_rows()
+        ids = resolve_selected_member_ids(
+            rows,
+            state["visible_groups"],
+            scoped_member_ids_by_row_key=state["scoped_member_ids_by_row_key"],
+        )
         open_translation_dialog(
             app_ctx.lease,
             ids,
+            selected_paper_count=len(rows),
             on_done=lambda: ui.timer(
                 0.01, action_guard(lambda: refresh_data(update_url=False)), once=True
             ),
@@ -972,9 +1302,14 @@ def render_library_page(app_ctx, query_params=None) -> None:
         rows = await state["grid"].get_selected_rows()
         if not rows:
             raise ValueError("请先在文献列表左侧勾选要解析的论文。")
+        scoped_rows = resolve_selected_rows(
+            rows,
+            state["visible_groups"],
+            scoped_member_ids_by_row_key=state["scoped_member_ids_by_row_key"],
+        )
         open_parse_dialog(
             app_ctx.lease,
-            rows,
+            scoped_rows,
             on_submitted=lambda _: ui.navigate.to("/tasks"),
         )
 
@@ -983,7 +1318,11 @@ def render_library_page(app_ctx, query_params=None) -> None:
         if state["grid"] is not None:
             rows = await state["grid"].get_selected_rows()
             if rows:
-                ids = marked_library_ids(rows, state["visible_groups"])
+                ids = resolve_selected_member_ids(
+                    rows,
+                    state["visible_groups"],
+                    scoped_member_ids_by_row_key=state["scoped_member_ids_by_row_key"],
+                )
         open_organization_dialog(
             app_ctx.lease,
             selected_ids=ids,

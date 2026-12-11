@@ -1,5 +1,4 @@
 import asyncio
-import os
 import time
 
 import pytest
@@ -105,6 +104,7 @@ def test_unreadable_page_never_requests_human_login(monkeypatch):
     )
 
 
+@pytest.mark.browser_live
 @pytest.mark.parametrize("pdf", [True, False])
 def test_browser_mime_distinguishes_native_pdf_from_html_gate(
     browser_page, monkeypatch, pdf
@@ -153,6 +153,7 @@ def test_browser_mime_distinguishes_native_pdf_from_html_gate(
     assert browser_route._NATIVE_PDF in report.evidence
 
 
+@pytest.mark.browser_live
 def test_native_pdf_is_not_blocked_by_stale_child_frame(browser_page, monkeypatch):
     from io import BytesIO
 
@@ -283,7 +284,9 @@ def test_failed_clearance_snapshot_can_still_be_cancelled_by_user(monkeypatch):
 
 
 @pytest.mark.parametrize("external", [False, True])
-def test_persistent_read_failure_ends_an_existing_human_wait(monkeypatch, external):
+def test_transient_observation_unavailable_survives_over_three_misses_and_recovers(
+    monkeypatch, external
+):
     from aletheia_nexus.acquire.access import BrowserAccessConfig
 
     class Page:
@@ -295,7 +298,82 @@ def test_persistent_read_failure_ends_an_existing_human_wait(monkeypatch, extern
 
         def wait_for_timeout(self, ms):
             self.polls += 1
-            assert self.polls < 8, "technical failure must not wait indefinitely"
+            assert self.polls < 15, "wait loop must terminate once page stabilizes"
+
+    page = Page()
+    unavailable = ChallengeReport(
+        ChallengeKind.UNKNOWN, (browser_route._OBSERVATION_UNAVAILABLE,)
+    )
+    initial = ChallengeReport(ChallengeKind.SSO)
+    # 5 consecutive _OBSERVATION_UNAVAILABLE misses (>3) followed by clearance.
+    monkeypatch.setattr(
+        browser_route,
+        "_report_for_page",
+        lambda p: (
+            initial
+            if p.polls == 0
+            else unavailable
+            if p.polls <= 5
+            else ChallengeReport(ChallengeKind.NONE)
+        ),
+    )
+    monkeypatch.setattr(
+        browser_route,
+        "_page_snapshot",
+        lambda p: ("Article", p.url, "Article abstract", ""),
+    )
+    poll_states = []
+    if external:
+        report, history, used = browser_route._resolve_external_auth_page(
+            page,
+            source_host="publisher.example",
+            config=BrowserAccessConfig(
+                interactive=True,
+                wait_for_interaction=True,
+                poll_interval=0.005,
+                interaction_poll_callback=lambda event, r, _url: poll_states.append(
+                    (event, r.kind)
+                ),
+            ),
+        )
+        assert used
+    else:
+        history = []
+        report = browser_route._wait_until_challenge_changes(
+            page,
+            initial=initial,
+            seconds=None,
+            poll_interval=0.005,
+            history=history,
+            interaction_poll_callback=lambda event, r, _url: poll_states.append(
+                (event, r.kind)
+            ),
+        )
+    assert report.kind == ChallengeKind.NONE
+    assert page.polls > 5
+    assert unavailable in history
+    assert not any(kind == ChallengeKind.UNKNOWN for _, kind in poll_states)
+    assert any(
+        event == "poll" and kind == ChallengeKind.SSO for event, kind in poll_states
+    )
+
+
+@pytest.mark.parametrize("external", [False, True])
+def test_persistent_observation_unavailable_exits_at_deadline_or_close_preserving_challenge(
+    monkeypatch, external
+):
+    from aletheia_nexus.acquire.access import BrowserAccessConfig
+
+    class Page:
+        url = "https://publisher.example/article"
+        polls = 0
+
+        def is_closed(self):
+            return False
+
+        def wait_for_timeout(self, ms):
+            self.polls += 1
+            time.sleep(ms / 1000)
 
     page = Page()
     unavailable = ChallengeReport(
@@ -311,21 +389,42 @@ def test_persistent_read_failure_ends_an_existing_human_wait(monkeypatch, extern
         report, _, used = browser_route._resolve_external_auth_page(
             page,
             source_host="publisher.example",
-            config=BrowserAccessConfig(interactive=True, wait_for_interaction=True),
+            config=BrowserAccessConfig(
+                interactive=True,
+                wait_for_interaction=False,
+                interaction_timeout=0.025,
+                poll_interval=0.005,
+            ),
         )
         assert used
     else:
         report = browser_route._wait_until_challenge_changes(
             page,
             initial=initial,
-            seconds=None,
-            poll_interval=0.01,
+            seconds=0.025,
+            poll_interval=0.005,
             history=[],
         )
-    assert report == unavailable
-    assert page.polls == 3
+    assert report == initial
+    assert page.polls >= 1
+
+    class ClosedAfterFourPage(Page):
+        def is_closed(self):
+            return self.polls >= 4
+
+    closed_page = ClosedAfterFourPage()
+    closed_report = browser_route._wait_until_challenge_changes(
+        closed_page,
+        initial=initial,
+        seconds=None,
+        poll_interval=0.001,
+        history=[],
+    )
+    assert closed_report == initial
+    assert closed_page.polls == 4
 
 
+@pytest.mark.browser_live
 def test_embedded_native_pdf_with_unreadable_js_does_not_block_article(
     browser_page, monkeypatch
 ):
@@ -372,17 +471,16 @@ def test_embedded_native_pdf_with_unreadable_js_does_not_block_article(
 
 @pytest.fixture
 def browser_page():
-    if os.environ.get("AN_RUN_BROWSER_SMOKE") != "1":
-        pytest.skip("requires real Chromium")
-    from playwright.sync_api import sync_playwright
+    pw_sync = pytest.importorskip("playwright.sync_api")
 
-    with sync_playwright() as pw:
+    with pw_sync.sync_playwright() as pw:
         browser = pw.chromium.launch(headless=True, channel="chromium")
         page = browser.new_page()
         yield page
         browser.close()
 
 
+@pytest.mark.browser_live
 def test_real_browser_never_resolving_read_times_out_and_connection_recovers(
     browser_page, monkeypatch
 ):
@@ -398,6 +496,7 @@ def test_real_browser_never_resolving_read_times_out_and_connection_recovers(
     assert page.title() == "Article"
 
 
+@pytest.mark.browser_live
 @pytest.mark.parametrize("stalled_step", ["evaluate", "frame_element"])
 def test_real_visible_frame_read_failure_is_bounded_and_does_not_clear_login(
     browser_page, monkeypatch, stalled_step
@@ -423,6 +522,7 @@ def test_real_visible_frame_read_failure_is_bounded_and_does_not_clear_login(
     assert not page.is_closed()
 
 
+@pytest.mark.browser_live
 def test_multiple_stalled_frames_share_one_scan_budget(browser_page, monkeypatch):
     page = browser_page
     page.set_content(
@@ -441,3 +541,203 @@ def test_multiple_stalled_frames_share_one_scan_budget(browser_page, monkeypatch
     start = time.monotonic()
     assert browser_route._report_for_page(page).kind == ChallengeKind.UNKNOWN
     assert time.monotonic() - start < 1.5
+
+
+def test_bounded_read_preserves_fakes_cancellation_and_sync_defaults():
+    from aletheia_nexus.acquire.access.browser_engine.observation import bounded_read
+
+    class FakePlain:
+        def evaluate(self, expression, arg=None):
+            return (expression, arg)
+
+    assert bounded_read(FakePlain(), "evaluate", "1+1") == ("1+1", None)
+
+    class FakeSyncWrapper:
+        def __init__(self):
+            self.calls = []
+            self._impl_obj = self
+
+        def evaluate(self, expression: str, arg=None):
+            return expression, arg
+
+        def _sync(self, awaitable):
+            return asyncio.run(awaitable)
+
+    wrapper = FakeSyncWrapper()
+
+    async def fake_impl_eval(expression, arg):
+        wrapper.calls.append((expression, arg))
+        return f"{expression}:{arg}"
+
+    wrapper._impl_obj = type("Impl", (), {"evaluate": staticmethod(fake_impl_eval)})()
+    assert (
+        bounded_read(wrapper, "evaluate", "() => document.title")
+        == "() => document.title:None"
+    )
+    assert wrapper.calls == [("() => document.title", None)]
+
+    class CancelError(BaseException):
+        pass
+
+    async def cancelled_impl(*args, **kwargs):
+        raise CancelError("user cancel")
+
+    wrapper._impl_obj = type("Impl", (), {"evaluate": staticmethod(cancelled_impl)})()
+    with pytest.raises(CancelError):
+        bounded_read(wrapper, "evaluate", "() => 1", timeout=0.5)
+
+
+@pytest.mark.browser_live
+def test_real_browser_observation_ordinary_challenge_cleared_and_css_visibility(
+    tmp_path,
+):
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    from aletheia_nexus.acquire.access import BrowserAccessConfig, cnki_runtime
+    from aletheia_nexus.acquire.access.browser_engine.observation import bounded_read
+
+    pw_sync = pytest.importorskip("playwright.sync_api")
+
+    pages = {
+        "/article": (
+            "text/html",
+            "<title>Electrocatalysis Results</title>"
+            "<article><p>Accessible scholarly article text.</p></article>",
+        ),
+        "/dormant-css": (
+            "text/html",
+            '<head><link rel="stylesheet" href="/site.css">'
+            "<style>.inline-style-hidden{display:none}</style></head>"
+            "<body><article>Loaded scholarly article.</article>"
+            '<div class="dormant"><iframe src="about:blank#recaptcha/api2/anchor" width="250" height="100"></iframe></div>'
+            '<div class="inline-style-hidden"><iframe src="about:blank#recaptcha/api2/anchor" width="250" height="100"></iframe></div>'
+            '<div style="opacity:0"><iframe src="about:blank#recaptcha/api2/anchor" width="250" height="100"></iframe></div>'
+            "</body>",
+        ),
+        "/site.css": ("text/css", ".dormant { display: none; }"),
+        "/vis-override": (
+            "text/html",
+            "<title>Article</title><article>Loaded scholarly article.</article>"
+            '<div style="visibility:hidden">'
+            '<iframe style="visibility:visible" src="about:blank#recaptcha/api2/anchor" width="250" height="100"></iframe>'
+            "</div>",
+        ),
+        "/challenge": (
+            "text/html",
+            "<title>Publisher Challenge</title>"
+            "<body><main>"
+            '<iframe src="https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/g/turnstile/v0/abc" width="250" height="100"></iframe>'
+            "</main></body>",
+        ),
+        "/auth-gate": (
+            "text/html",
+            "<title>Verify you are human</title>"
+            '<p>Verify you are human</p><div class="g-recaptcha"></div>',
+        ),
+    }
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            ctype, body = pages.get(self.path, ("text/html", "<p>Not found</p>"))
+            raw = body.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_port}"
+    profile_dir = tmp_path / "profile"
+    profile_dir.mkdir()
+    caller_thread = threading.get_ident()
+    try:
+        with pw_sync.sync_playwright() as pw:
+            context = pw.chromium.launch_persistent_context(
+                user_data_dir=str(profile_dir),
+                headless=True,
+                channel="chromium",
+            )
+            try:
+                page = context.pages[0] if context.pages else context.new_page()
+                page.goto(f"{base}/article", wait_until="domcontentloaded")
+                title, url, visible_text, html = browser_route._page_snapshot(page)
+                assert title == "Electrocatalysis Results"
+                assert "/article" in url
+                assert "Accessible scholarly article text." in visible_text
+                assert "<article>" in html
+                assert browser_route._report_for_page(page).kind == ChallengeKind.NONE
+                assert bounded_read(page, "evaluate", "() => document.title") == title
+                assert (
+                    bounded_read(page, "evaluate", "() => document.title", None)
+                    == title
+                )
+                assert title in bounded_read(page, "content")
+                assert bounded_read(page.locator("article"), "is_visible") is True
+                assert "Accessible scholarly article text." in bounded_read(
+                    page.locator("article"), "inner_text"
+                )
+                handle = bounded_read(page, "evaluate_handle", "() => document.body")
+                handle.dispose()
+                assert cnki_runtime._resume_ready(page) is True
+                assert threading.get_ident() == caller_thread
+
+                page.goto(f"{base}/dormant-css", wait_until="domcontentloaded")
+                assert page.locator("iframe").first.is_visible() is False
+                assert browser_route._report_for_page(page).kind == ChallengeKind.NONE
+
+                page.goto(f"{base}/vis-override", wait_until="domcontentloaded")
+                assert page.locator("iframe").is_visible() is True
+                assert (
+                    browser_route._report_for_page(page).kind == ChallengeKind.CAPTCHA
+                )
+
+                page.goto(f"{base}/challenge", wait_until="domcontentloaded")
+                assert (
+                    browser_route._report_for_page(page).kind == ChallengeKind.CAPTCHA
+                )
+
+                page.goto(f"{base}/auth-gate", wait_until="domcontentloaded")
+                assert (
+                    browser_route._report_for_page(page).kind == ChallengeKind.CAPTCHA
+                )
+                # Simulate post-auth clearance back to the article after initial gate.
+                cleared_once = [False]
+
+                def navigate_to_cleared():
+                    if not cleared_once[0]:
+                        cleared_once[0] = True
+                        page.goto(f"{base}/article", wait_until="domcontentloaded")
+                    return False
+
+                report, _, used = browser_route._resolve_page_challenge(
+                    page,
+                    config=BrowserAccessConfig(
+                        interactive=True,
+                        wait_for_interaction=False,
+                        auto_challenge_grace=0.5,
+                        interaction_timeout=1.5,
+                        poll_interval=0.01,
+                    ),
+                    completion_check=navigate_to_cleared,
+                )
+                assert report.kind == ChallengeKind.NONE
+                assert used is False
+
+                # Thread-affinity and timeout enforcement on bounded_read.
+                with pytest.raises(TimeoutError):
+                    bounded_read(
+                        page, "evaluate", "() => new Promise(() => {})", timeout=0.15
+                    )
+                assert bounded_read(page, "evaluate", "() => 40 + 2") == 42
+            finally:
+                context.close()
+    finally:
+        server.shutdown()
+        server.server_close()

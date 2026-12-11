@@ -4,7 +4,7 @@ import json
 from copy import deepcopy
 
 import pytest
-from test_provider import metadata_example
+from an_testkit.processing import metadata_example
 
 from aletheia_nexus.processing.contracts import CLAIM, array, obj, response_schema
 from aletheia_nexus.processing.provider import ProjectedResponse, project_response

@@ -5,10 +5,9 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from pypdf import PdfWriter
+from an_testkit.pdf import write_pdf
+from an_testkit.workbench import workbench_app_context
 
-from aletheia_nexus.ui_cli import create_context
-from aletheia_nexus.workbench.file_delivery import FileRegistry
 from aletheia_nexus.workbench.web.components.catalog_source_picker import (
     group_rows_by_source,
 )
@@ -139,24 +138,66 @@ def test_group_rows_by_source_groups_duplicate_sha256():
     assert [r["id"] for r in groups[0]] == ["d1", "d2"]
 
 
-def test_source_reader_verifies_real_pdf_attachment(tmp_path):
-    lib = tmp_path / "lib"
-    ws = tmp_path / "ws"
-    lib.mkdir()
-    pdf = tmp_path / "doc.pdf"
-    writer = PdfWriter()
-    writer.add_blank_page(width=200, height=200)
-    with pdf.open("wb") as handle:
-        writer.write(handle)
+def test_expand_catalog_source_rows_triggers_disambiguation_for_merged_row():
+    from types import SimpleNamespace
 
-    ctx = create_context(lib, ws)
-    try:
-        item = ctx.library.import_pdf(pdf, title="Reader Test", doi="10.1000/r1")
-        doc = ctx.research.pdf_document(item["id"])
+    from aletheia_nexus.workbench.web.components.catalog_source_picker import (
+        expand_catalog_source_rows,
+    )
+
+    records = {
+        "s1": {
+            "id": "s1",
+            "pdf_sha256": "f" * 64,
+            "folder": "催化/来源甲",
+            "doi": "10.1000/merged",
+            "identity_basis": "acquisition_verified",
+            "attachments": [],
+        },
+        "s2": {
+            "id": "s2",
+            "pdf_sha256": "f" * 64,
+            "folder": "催化/来源乙",
+            "doi": "10.1000/merged",
+            "identity_basis": "acquisition_verified",
+            "attachments": [{"role": "SUPPLEMENT", "path": "/si/s2_si.pdf"}],
+        },
+    }
+    ctx = SimpleNamespace(library=SimpleNamespace(get=lambda pid: records.get(pid)))
+
+    # 1 merged catalog grid row carrying 2 member_ids MUST expand to 2 records -> ambiguous!
+    merged_row = {
+        "id": "s1",
+        "pdf_sha256": "f" * 64,
+        "member_ids": ["s1", "s2"],
+        "is_catalog_group": True,
+    }
+    expanded = expand_catalog_source_rows(ctx, [merged_row])
+    assert [r["id"] for r in expanded] == ["s1", "s2"]
+    assert len(expanded[1]["attachments"]) == 1
+    groups = group_rows_by_source(expanded)
+    assert len(groups) == 1
+    assert [r["id"] for r in groups[0]] == ["s1", "s2"]
+
+    # A narrowed single-member row expands to 1 record -> no ambiguity
+    narrowed_row = {"id": "s1", "pdf_sha256": "f" * 64, "member_ids": ["s1"]}
+    narrowed_groups = group_rows_by_source(
+        expand_catalog_source_rows(ctx, [narrowed_row])
+    )
+    assert len(narrowed_groups) == 1
+    assert [r["id"] for r in narrowed_groups[0]] == ["s1"]
+
+
+def test_source_reader_verifies_real_pdf_attachment(tmp_path):
+    pdf = tmp_path / "doc.pdf"
+    write_pdf(pdf)
+
+    with workbench_app_context(tmp_path) as app_ctx:
+        item = app_ctx.lease.library.import_pdf(
+            pdf, title="Reader Test", doi="10.1000/r1"
+        )
+        doc = app_ctx.lease.research.pdf_document(item["id"])
         assert doc["id"] == item["id"]
-        files = FileRegistry([ctx.library.root, ws])
-        url = files.register(doc["pdf"])
+        url = app_ctx.files.register(doc["pdf"])
         token = url.rsplit("/", 1)[-1]
-        assert files.resolve(token) == Path(doc["pdf"]).resolve()
-    finally:
-        ctx.jobs.close(wait=True)
+        assert app_ctx.files.resolve(token) == Path(doc["pdf"]).resolve()

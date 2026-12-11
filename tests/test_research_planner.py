@@ -6,64 +6,12 @@ from pathlib import Path
 
 import httpx
 import pytest
-from test_research_app import app as application_fixture
+from an_testkit.research import app as app
+from an_testkit.research import draft_for, envelope, setup_request
 
 from aletheia_nexus.processing.contracts import TASK_SCHEMA
 from aletheia_nexus.processing.provider import ProcessingError
-from aletheia_nexus.research_planner import bind_draft, draft_task, planning_request
-
-app = application_fixture
-
-
-def draft_for(request):
-    return {
-        "schema": TASK_SCHEMA,
-        "id": "intent",
-        "type": "extract",
-        "objective": request["goal"],
-        "documents": [{"id": d["id"]} for d in request["documents"]],
-        "fields": [
-            {
-                "id": "method",
-                "label": "方法",
-                "description": "主实验和对照分别整理",
-                "type": "string_list",
-                "unit": None,
-                "scope": "本论文的主实验和对照",
-            }
-        ],
-        "rules": ["不补写缺失条件"],
-        "include_steps": False,
-        "include_claims": True,
-        "synthesize": False,
-        "export_formats": ["markdown", "csv", "jsonl"],
-    }
-
-
-def setup_request(app):
-    service, pdf = app
-    documents = service.prepare_documents([str(pdf)])["documents"]
-    return service, planning_request(
-        service, "提取主实验和对照的方法，生成中文表格", documents
-    )
-
-
-def envelope(draft):
-    return {
-        "status": "completed",
-        "usage": {"input_tokens": 1000, "output_tokens": 1000},
-        "output": [
-            {
-                "type": "message",
-                "content": [
-                    {
-                        "type": "output_text",
-                        "text": json.dumps(draft, ensure_ascii=False),
-                    }
-                ],
-            }
-        ],
-    }
+from aletheia_nexus.research_planner import bind_draft, draft_task
 
 
 def test_planning_metadata_only_separate_account_and_no_code_execution(

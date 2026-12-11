@@ -211,8 +211,8 @@ def _resume_checkpoint(app, plan: dict, directory: Path) -> Path:
 
 def acquire_public_documents(app, plan: dict, directory: Path, progress) -> dict:
     if plan["payload"].get("si_only"):
-        from .workbench.library import LibraryService
-        from .workbench.standalone_supplements import StandaloneSupplementService
+        from .services.library import LibraryService
+        from .services.standalone_supplements import StandaloneSupplementService
 
         service = StandaloneSupplementService(
             LibraryService(app.path(directory / "downloads", write=True))

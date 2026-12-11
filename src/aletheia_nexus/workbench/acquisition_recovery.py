@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import zipfile
 from copy import deepcopy
 from dataclasses import asdict
 from hashlib import sha256
@@ -11,6 +12,7 @@ from uuid import uuid4
 
 from aletheia_nexus.content.gate import sha256_file, validate_parser_input
 from aletheia_nexus.core.artifact_paths import acquisition_sidecar_path
+from aletheia_nexus.services.supplements import _SUFFIXES, _validate_attachment
 
 from .acquisition import _options, normalize_request
 from .settings import atomic_json
@@ -18,8 +20,48 @@ from .settings import atomic_json
 CHECKPOINT_SCHEMA = "aletheia-nexus/access-batch-checkpoint/v1"
 
 
-def recovery_preview(job, service):
+def _valid_saved_si_item(item: dict, root: Path) -> bool:
+    if not isinstance(item, dict) or item.get("status") not in {"SAVED", "REUSED"}:
+        return False
+    raw_path = item.get("path")
+    if not isinstance(raw_path, str):
+        return False
+    path = Path(raw_path)
+    if path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction()):
+        return False
+    try:
+        resolved = path.resolve()
+        if not resolved.is_relative_to(root):
+            return False
+        if path.is_relative_to(root):
+            cur = root
+            for part in path.relative_to(root).parts[:-1]:
+                cur = cur / part
+                if cur.is_symlink() or (
+                    hasattr(cur, "is_junction") and cur.is_junction()
+                ):
+                    return False
+        elif path.parent.is_symlink() or (
+            hasattr(path.parent, "is_junction") and path.parent.is_junction()
+        ):
+            return False
+        if not path.is_file():
+            return False
+        if sha256_file(path) != item.get("sha256"):
+            return False
+        suffix = path.suffix.lower()
+        if suffix not in _SUFFIXES:
+            return False
+        _validate_attachment(path, suffix)
+    except (OSError, ValueError, KeyError, zipfile.BadZipFile):
+        return False
+    return True
+
+
+def recovery_preview(job, service, *, force_recheck_si: bool = False):
     """Read current bytes, never trust a previous VERIFIED display by itself."""
+    if type(force_recheck_si) is not bool:
+        raise ValueError("force_recheck_si must be boolean")
     if job.get("kind") not in {"acquisition", "acquire"}:
         raise ValueError("此入口只重试论文获取任务。")
     if job.get("status") not in {
@@ -123,31 +165,47 @@ def recovery_preview(job, service):
         main_status = item.get("main_status") or item.get("status") or "NOT_ATTEMPTED"
         si_status = item.get("si_status") or "NOT_ATTEMPTED"
         if source:
+            supplements_data = item.get("supplements") or {}
+            discovery_status = (
+                (supplements_data.get("inventory") or {}).get("discovery") or {}
+            ).get("status")
+            checked_zero_si = (
+                si_status == "SI_NOT_FOUND"
+                and discovery_status == "CHECKED"
+                and not supplements_data.get("truncated")
+            )
             complete_si = not options["include_si"] or (
-                si_status == "COMPLETED"
-                and not (item.get("supplements") or {}).get("truncated")
+                si_status == "COMPLETED" and not supplements_data.get("truncated")
             )
             if complete_si and options["include_si"]:
-                saved = (item.get("supplements") or {}).get("items") or []
+                saved = supplements_data.get("items") or []
                 complete_si = bool(saved) and all(
-                    a.get("status") in {"SAVED", "REUSED"}
-                    and isinstance(a.get("path"), str)
-                    and Path(a["path"]).resolve().is_relative_to(root)
-                    and Path(a["path"]).is_file()
-                    and sha256_file(Path(a["path"])) == a.get("sha256")
-                    for a in saved
+                    _valid_saved_si_item(a, root) for a in saved
                 )
-            category = "COMPLETE" if complete_si else "SI_INCOMPLETE"
-            reason = (
-                "正文来源与检查点当前有效，完整完成项不重复调度。"
-                if complete_si
-                else "复用已验证正文，仅继续发现或获取未完整取得的 SI；已有附件仍由原服务检查后复用。"
-            )
-            can_retry = not complete_si
+            if complete_si:
+                category = "COMPLETE"
+                can_retry = False
+                selected = False
+                reason = "正文来源与检查点当前有效，完整完成项不重复调度。"
+            elif checked_zero_si:
+                category = "COMPLETE"
+                can_retry = force_recheck_si
+                selected = False
+                reason = (
+                    "正文来源有效且已完成 SI 路线检查（未发现 SI）；已启用手动强制重查。"
+                    if force_recheck_si
+                    else "正文来源有效且已完成 SI 路线检查（未发现 SI），默认不重复调度。"
+                )
+            else:
+                category = "SI_INCOMPLETE"
+                can_retry = True
+                selected = True
+                reason = "复用已验证正文，仅继续发现或获取未完整取得的 SI；已有附件仍由原服务检查后复用。"
             folder = source.pdf_path.parent.relative_to(root).as_posix()
             main_status = "VERIFIED"
         elif main_status == "VERIFIED":
             category, can_retry = "NEEDS_REVIEW", False
+            selected = False
             reason = "旧记录称正文成功，但当前缺少唯一、有效的检查点与来源绑定；请先检查文件和原任务，避免重复下载。"
             folder = request.folder or ""
         else:
@@ -157,6 +215,7 @@ def recovery_preview(job, service):
                 else "MAIN_FAILED"
             )
             can_retry = True
+            selected = True
             folder = request.folder or ""
             reason = (
                 "此前尚未完成获取，将按保留的逐篇参数开始。"
@@ -176,7 +235,7 @@ def recovery_preview(job, service):
                 "tags": list(request.tags),
                 "pdf": str(source.pdf_path) if source else None,
                 "can_retry": can_retry,
-                "selected": can_retry,
+                "selected": selected,
                 "reason": reason,
             }
         )

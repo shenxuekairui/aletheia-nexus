@@ -23,10 +23,7 @@ from aletheia_nexus.acquire.access.models import BrowserFileAttempt
 from aletheia_nexus.acquire.discovery.models import FullTextCandidate
 from aletheia_nexus.acquire.fulltext.models import AcquisitionStatus
 
-pytestmark = pytest.mark.skipif(
-    os.environ.get("AN_RUN_BROWSER_SMOKE") != "1",
-    reason="main viewer recovery opens only isolated browsers and a test-owned loopback server",
-)
+pytestmark = pytest.mark.browser_live
 
 
 @pytest.mark.parametrize("channel", [None, "msedge"])

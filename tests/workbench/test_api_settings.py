@@ -5,6 +5,7 @@ import json
 
 import httpx
 import pytest
+from an_testkit.workbench import FakeStore
 
 from aletheia_nexus.workbench.api_settings import (
     _CREDENTIALW,
@@ -17,19 +18,6 @@ from aletheia_nexus.workbench.settings import SettingsStore
 
 OLD = "fixture-existing-secret-never-log"
 NEW = "fixture-replacement-secret-never-log"
-
-
-class FakeStore:
-    def __init__(self):
-        self.values, self.reads, self.writes = {}, [], []
-
-    def read(self, target):
-        self.reads.append(target)
-        return self.values.get(target)
-
-    def write(self, target, value):
-        self.writes.append(target)
-        self.values[target] = value
 
 
 def service(tmp_path, *, allowed=True, backend=None, environ=None):

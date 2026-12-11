@@ -49,6 +49,69 @@ _NON_MAIN_TEXT_LEAD_CHARS = 400
 _TITLE_TEXT_LEAD_TOKENS = 200
 _TITLE_TEXT_WINDOW_THRESHOLD = 0.85
 _TITLE_TEXT_MIN_TOKENS = 8
+_CJK_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
+_SI_SEQUENCE_MARKER = re.compile(
+    r"\b(?:Table|Figure|Fig\.?|Scheme|Section)\s+(S(\d+))\b",
+    re.IGNORECASE,
+)
+_SI_PREFIXED_LINE_RE = re.compile(
+    r"(?i)^\s*(?:section\s+s\d+\b|s\d+\s*[.:]|si\b|supporting\b|supplementary\b|supplemental\b)"
+)
+_STANDALONE_SECTION_HEADING_RE = re.compile(
+    r"(?i)^\s*(?:(?:\d+(?:\.\d+)?|[IVX]+)\.?\s+)?(?:abstract|introduction|摘\s*要|引\s*言)\s*[:：.]?\s*$"
+)
+_RUNIN_SECTION_HEADING_RE = re.compile(
+    r"(?i)^\s*(?:(?:(?:\d+(?:\.\d+)?|[IVX]+)\.?\s+)?(?:introduction|引\s*言)|(?:abstract|摘\s*要))\s*[:：.—–-]\s+\S"
+)
+_NUMBERED_RUNIN_INTRO_RE = re.compile(
+    r"^\s*(?:\d+(?:\.\d+)?|[IVX]+)\.?\s+(?:Introduction|INTRODUCTION|引\s*言)\s+[A-Z\u4e00-\u9fff]"
+)
+_ALLCAPS_SECTION_HEADING_RE = re.compile(
+    r"(?:^|\s)(?:ABSTRACT|INTRODUCTION)(?:\s*[:：.—–-]|\s+[A-Z])"
+)
+_CJK_COLON_SECTION_HEADING_RE = re.compile(r"(?:^|\s)(?:摘\s*要|引\s*言)\s*[:：]")
+_WATERMARK_OR_STAMP_LINE_RE = re.compile(
+    r"(?i)(?:"
+    r"\b(?:downloaded\s+(?:from|by|on)|digitized\s+by|scanned\s+by|"
+    r"accessed\s+(?:on|from|via)|provided\s+by|brought\s+to\s+you\s+by|"
+    r"courtesy\s+of|copy\s+made\s+by|for\s+personal\s+use\s+only|"
+    r"all\s+rights\s+reserved|terms\s+(?:and|&)\s+conditions|"
+    r"open\s+access\s+repository|institutional\s+repository|"
+    r"electronic\s+copy\s+available\s+at|authenticated\s+download|"
+    r"this\s+content\s+downloaded\s+from|watermark)\b|"
+    r"(?:下载自|仅供个人|中国知网|版权所有|数字图书馆|扫描件)|"
+    r"^\s*https?://\S+\s*$|"
+    r"^\s*(?:page\s*)?\d+(?:\s*(?:/|of)\s*\d+)?\s*$"
+    r")"
+)
+_COVER_PAGE_MARKERS = (
+    "researchgate",
+    "see discussions, stats, and author profiles for this publication",
+    "archives-ouvertes.fr",
+    "hal.science",
+    "to cite this version",
+    "ssrn.com",
+    "electronic copy available at",
+    "institutional repository",
+    "downloaded from",
+    "open access repository",
+    "cover page",
+    "deposited in",
+)
+_STRONG_COLLECTION_INDICATORS = (
+    "entire issue",
+    "论文集",
+    "合订本",
+    "期目录",
+)
+_PROCEEDINGS_INDICATORS = (
+    "proceedings of",
+    "conference proceedings",
+)
+_TOC_INDICATOR_RE = re.compile(
+    r"\btable of contents\b(?!\s*(?:graphic|entry|image))",
+    re.IGNORECASE,
+)
 _CORRECTION_HEADING = re.compile(
     r"^\s*(?:corrigendum|erratum|correction)\s+to\b",
     re.IGNORECASE | re.MULTILINE,
@@ -83,6 +146,61 @@ def _semantic_context(value: str) -> str:
     return " ".join(value.split())
 
 
+def _contains_cjk(value: str) -> bool:
+    return bool(_CJK_RE.search(value))
+
+
+def _is_repository_cover_page(first_page_text: str) -> bool:
+    if not first_page_text:
+        return False
+    lowered = " ".join(unicodedata.normalize("NFKC", first_page_text).lower().split())
+    return any(marker in lowered for marker in _COVER_PAGE_MARKERS) or bool(
+        re.search(r"\bhal-", lowered)
+    )
+
+
+def _match_title_on_page(
+    expected_title: str,
+    page_text: str,
+    *,
+    location_label: str,
+) -> tuple[float, str, bool] | None:
+    expected = _normalize_title(expected_title)
+    if not expected or not page_text:
+        return None
+    normalized_page = _normalize_title(page_text)
+    observed_tokens = normalized_page.split()[:_TITLE_TEXT_LEAD_TOKENS]
+    text_lead = " ".join(observed_tokens)
+    if expected in text_lead or expected in normalized_page:
+        return 1.0, f"Expected title found on {location_label}", True
+
+    compact_expected = _compact_title(expected_title)
+    cjk_characters = len(re.findall(r"[\u3400-\u4dbf\u4e00-\u9fff]", compact_expected))
+    specific_compact_title = len(compact_expected) >= 40 or (
+        len(compact_expected) >= 12 and cjk_characters >= 8
+    )
+    if specific_compact_title and compact_expected in _compact_title(page_text):
+        return 1.0, f"Expected title found on {location_label}", True
+
+    expected_tokens = expected.split()
+    if len(expected_tokens) >= _TITLE_TEXT_MIN_TOKENS:
+        best = 0.0
+        for length in range(
+            max(1, len(expected_tokens) - 4),
+            len(expected_tokens) + 7,
+        ):
+            for start in range(max(0, len(observed_tokens) - length + 1)):
+                window = " ".join(observed_tokens[start : start + length])
+                best = max(best, SequenceMatcher(None, expected, window).ratio())
+        if best >= _TITLE_TEXT_WINDOW_THRESHOLD:
+            return (
+                best,
+                f"Expected title closely matched {location_label} text lead (similarity={best:.3f})",
+                True,
+            )
+    return None
+
+
 def _title_score(
     expected_title: str, inspection: PdfInspection
 ) -> tuple[float, str | None, bool]:
@@ -96,6 +214,31 @@ def _title_score(
 
     expected = _normalize_title(expected_title)
     if not expected:
+        return 0.0, None, False
+
+    if inspection.page_texts:
+        page1_text = inspection.page_texts[0] or inspection.first_page_text
+        page1_match = _match_title_on_page(
+            expected_title,
+            page1_text,
+            location_label="PDF first page",
+        )
+        if page1_match is not None:
+            return page1_match
+
+        if _is_repository_cover_page(page1_text) and len(inspection.page_texts) >= 2:
+            page2_match = _match_title_on_page(
+                expected_title,
+                inspection.page_texts[1],
+                location_label="PDF page 2 after repository cover page",
+            )
+            if page2_match is not None:
+                return page2_match
+
+        if inspection.metadata_title:
+            metadata_title = _normalize_title(inspection.metadata_title)
+            score = SequenceMatcher(None, expected, metadata_title).ratio()
+            return score, f"PDF metadata title similarity={score:.3f}", False
         return 0.0, None, False
 
     text = _normalize_title(inspection.extracted_text)
@@ -158,6 +301,101 @@ def _title_score(
     return 0.0, None, False
 
 
+def _has_main_article_front_matter(text: str) -> bool:
+    """Detect genuine main-article Abstract/Introduction section headings, not prose words."""
+    if not text:
+        return False
+    normalized = unicodedata.normalize("NFKC", text)
+    for raw_line in normalized.splitlines():
+        line = raw_line.strip()
+        if not line or _SI_PREFIXED_LINE_RE.match(line):
+            continue
+        if (
+            _STANDALONE_SECTION_HEADING_RE.match(line)
+            or _RUNIN_SECTION_HEADING_RE.match(line)
+            or _NUMBERED_RUNIN_INTRO_RE.match(line)
+            or _ALLCAPS_SECTION_HEADING_RE.search(line)
+            or _CJK_COLON_SECTION_HEADING_RE.search(line)
+        ):
+            return True
+    return False
+
+
+def _extract_body_text(inspection: PdfInspection) -> str:
+    """Exclude positioned margin headers/footers and archive/download watermark lines."""
+    margin_lines: set[str] = set()
+    for margin in inspection.page_margins:
+        for block in (margin.header, margin.footer):
+            for raw_line in block.splitlines():
+                collapsed = " ".join(
+                    unicodedata.normalize("NFKC", raw_line).split()
+                ).casefold()
+                if collapsed:
+                    margin_lines.add(collapsed)
+
+    source_blocks = (
+        inspection.page_texts if inspection.page_texts else (inspection.extracted_text,)
+    )
+    body_lines: list[str] = []
+    for block in source_blocks:
+        for raw_line in block.splitlines():
+            stripped = raw_line.strip()
+            if not stripped:
+                continue
+            collapsed = " ".join(
+                unicodedata.normalize("NFKC", stripped).split()
+            ).casefold()
+            if collapsed in margin_lines:
+                continue
+            if (
+                len(stripped) <= 200
+                and _WATERMARK_OR_STAMP_LINE_RE.search(stripped)
+                and not _has_main_article_front_matter(stripped)
+                and not re.search(r"(?i)\bdoi\s*:\s*10\.", stripped)
+            ):
+                continue
+            body_lines.append(stripped)
+    return "\n".join(body_lines)
+
+
+def _headerless_multipages_si_evidence(inspection: PdfInspection) -> str | None:
+    if (inspection.report.page_count or 0) < 2:
+        return None
+    if inspection.page_texts:
+        lead_pages = [p for p in inspection.page_texts[:3] if p and p.strip()]
+    else:
+        lead_pages = [
+            p
+            for p in dict.fromkeys(
+                (inspection.first_page_text, inspection.extracted_text)
+            )
+            if p and p.strip()
+        ]
+    if not lead_pages:
+        return None
+    combined = "\n".join(lead_pages)
+    if _has_main_article_front_matter(combined):
+        return None
+    pages_with_markers = 0
+    has_s1_anchor = False
+    distinct_labels: set[str] = set()
+    for page_text in lead_pages:
+        matches = list(_SI_SEQUENCE_MARKER.finditer(page_text))
+        if matches:
+            pages_with_markers += 1
+        for match in matches:
+            label = re.sub(r"\s+", " ", match.group(0).lower()).replace("fig.", "fig")
+            distinct_labels.add(label)
+            if match.group(2) == "1":
+                has_s1_anchor = True
+    if pages_with_markers >= 2 or (has_s1_anchor and len(distinct_labels) >= 2):
+        return (
+            "SUPPLEMENT_DETECTED: Headerless multi-page SI markers "
+            "(Table/Figure/Fig./Scheme/Section S1+) without main-article abstract/introduction"
+        )
+    return None
+
+
 def _non_main_evidence(
     source_url: str,
     inspection: PdfInspection,
@@ -206,7 +444,7 @@ def _non_main_evidence(
     if any(term in text_lead for term in _AUXILIARY_TEXT_LEAD_TERMS):
         return "Auxiliary-document marker found at the beginning of the PDF"
 
-    return None
+    return _headerless_multipages_si_evidence(inspection)
 
 
 def _correction_to_target_evidence(
@@ -279,6 +517,7 @@ def validate_paper_identity(
 
     title_similarity: float | None = None
     title_match = False
+    title_from_text = False
     if expected_title is not None:
         if not isinstance(expected_title, str):
             raise TypeError("expected_title must be a string or None")
@@ -338,6 +577,114 @@ def validate_paper_identity(
     if correction_evidence:
         identity_status = IdentityStatus.MISMATCH
 
+    verification_reasons: list[str] = []
+    if (
+        not locked_encrypted
+        and not non_main_evidence
+        and identity_status != IdentityStatus.MISMATCH
+    ):
+        compact_text = "".join(inspection.extracted_text.split())
+        compact_body = "".join(_extract_body_text(inspection).split())
+        no_verifiable_body_text = bool(
+            inspection.report.valid_pdf
+            and (inspection.report.page_count or 0) >= 1
+            and not first_page_doi_match
+            and not title_from_text
+            and len(compact_body) < 80
+        )
+        is_image_only_no_text = bool(no_verifiable_body_text and inspection.has_images)
+        is_incomplete_image_scan_no_text = bool(
+            no_verifiable_body_text
+            and not inspection.has_images
+            and inspection.image_scan_incomplete
+        )
+        is_multipage_no_text = bool(
+            inspection.report.valid_pdf
+            and (inspection.report.page_count or 0) >= 2
+            and len(compact_text) < 20
+        )
+        if is_image_only_no_text or (
+            identity_status == IdentityStatus.UNKNOWN and is_multipage_no_text
+        ):
+            verification_reasons.append("scanned_no_text_layer")
+            if is_image_only_no_text and identity_status == IdentityStatus.MATCH:
+                identity_status = IdentityStatus.UNKNOWN
+                evidence.append(
+                    "Image-only or watermark-only scanned PDF without body text layer "
+                    "requires human verification; metadata title alone cannot verify identity"
+                )
+        elif is_incomplete_image_scan_no_text:
+            verification_reasons.append("image_scan_incomplete")
+            if identity_status == IdentityStatus.MATCH:
+                identity_status = IdentityStatus.UNKNOWN
+                evidence.append(
+                    "PDF image inspection hit XObject traversal limit without verifiable "
+                    "body text; metadata title alone cannot verify identity"
+                )
+
+        if expected_title and expected_title.strip() and not doi_match:
+            prose_text = re.sub(
+                r"https?://\S+", " ", inspection.extracted_text, flags=re.IGNORECASE
+            )
+            prose_text = re.sub(r"\b10\s*\.\s*\d{4,9}\s*/\S+", " ", prose_text)
+            title_is_cjk = _contains_cjk(expected_title)
+            prose_is_cjk = _contains_cjk(prose_text)
+            if title_is_cjk != prose_is_cjk:
+                opposite_count = (
+                    len(re.findall(r"[A-Za-z]", prose_text))
+                    if title_is_cjk
+                    else len(_CJK_RE.findall(prose_text))
+                )
+                if opposite_count >= 20 and (
+                    identity_status == IdentityStatus.UNKNOWN
+                    or (not first_page_doi_match and not title_from_text)
+                ):
+                    verification_reasons.append("cross_language_title")
+                    if identity_status == IdentityStatus.MATCH:
+                        identity_status = IdentityStatus.UNKNOWN
+                        evidence.append(
+                            "Cross-language body text without matching text title "
+                            "or DOI requires human verification"
+                        )
+
+        front_text = (
+            inspection.first_page_text
+            or (inspection.page_texts[0] if inspection.page_texts else "")
+            or inspection.extracted_text[:4000]
+        )
+        front_lower = " ".join(
+            unicodedata.normalize("NFKC", front_text).lower().split()
+        )
+        has_strong_collection = any(
+            term in front_lower for term in _STRONG_COLLECTION_INDICATORS
+        ) or bool(_TOC_INDICATOR_RE.search(front_lower))
+        has_proceedings_heading = any(
+            term in front_lower for term in _PROCEEDINGS_INDICATORS
+        )
+        has_multi_doi_collection = len(declared_dois) >= 3 or (
+            len(declared_dois) > 1 and (inspection.report.page_count or 0) >= 3
+        )
+        if (
+            has_strong_collection
+            or has_multi_doi_collection
+            or (
+                has_proceedings_heading
+                and (
+                    identity_status == IdentityStatus.UNKNOWN
+                    or (
+                        not first_page_doi_match
+                        and not _has_main_article_front_matter(front_text)
+                    )
+                )
+            )
+        ):
+            verification_reasons.append("collection_or_proceedings")
+            if identity_status == IdentityStatus.MATCH:
+                identity_status = IdentityStatus.UNKNOWN
+                evidence.append(
+                    "Table of contents or proceedings compilation requires human verification"
+                )
+
     if non_main_evidence:
         # DocumentRole.SUPPLEMENT is the existing v0.5 umbrella for a valid
         # scholarly PDF that is clearly not the main article. This includes
@@ -356,4 +703,5 @@ def validate_paper_identity(
         title_similarity=title_similarity,
         evidence=tuple(evidence),
         declared_dois=tuple(sorted(declared_dois)),
+        verification_reasons=tuple(verification_reasons),
     )

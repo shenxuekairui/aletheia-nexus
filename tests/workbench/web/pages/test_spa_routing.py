@@ -35,6 +35,7 @@ def test_route_normalization_and_density_zones():
 
 
 def test_sub_pages_route_handlers_preserve_real_page_arguments_annotations():
+    pytest.importorskip("nicegui")
     from nicegui import PageArguments
     from nicegui.elements.sub_pages import builder_annotations
 
@@ -45,7 +46,9 @@ def test_sub_pages_route_handlers_preserve_real_page_arguments_annotations():
         assert builder_annotations(routes[route_key]).get("args") is PageArguments
 
 
+@pytest.mark.slow
 def test_explicit_spa_routes_render_and_never_swallow_404_prefixes(tmp_path):
+    pytest.importorskip("nicegui")
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
@@ -131,6 +134,7 @@ def test_explicit_spa_routes_render_and_never_swallow_404_prefixes(tmp_path):
 
 
 def test_storage_lock_page_renders_without_crash(tmp_path):
+    pytest.importorskip("nicegui")
     from nicegui import ui
 
     from aletheia_nexus.workbench.web.shell import render_storage_lock_page

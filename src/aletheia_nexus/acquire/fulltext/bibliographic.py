@@ -85,7 +85,16 @@ def validate_bibliographic_identity(
     # fields never become positive evidence. Never silently replace the query.
     conflicts = []
     if observed:
-        for field in ("doi", "journal", "year", "volume", "issue", "pages", "cnki_id"):
+        for field in (
+            "doi",
+            "journal",
+            "year",
+            "volume",
+            "issue",
+            "pages",
+            "cnki_id",
+            "publication_type",
+        ):
             wanted, actual = getattr(target, field), getattr(observed, field)
             if (
                 wanted
@@ -140,7 +149,12 @@ def validate_bibliographic_identity(
     if len(report.declared_dois) > 1:
         status = IdentityStatus.UNKNOWN
     missing = []
-    for field in ("journal", "year", "volume", "issue", "pages", "cnki_id"):
+    required_fields = (
+        ("journal", "year", "pages", "cnki_id")
+        if target.publication_type == "thesis"
+        else ("journal", "year", "volume", "issue", "pages", "cnki_id")
+    )
+    for field in required_fields:
         wanted = getattr(target, field)
         if not wanted:
             continue
@@ -163,6 +177,16 @@ def validate_bibliographic_identity(
         evidence.append(
             "Unconfirmed requested bibliographic fields: " + ", ".join(missing)
         )
+    if status != IdentityStatus.MISMATCH and any(
+        reason
+        in {
+            "scanned_no_text_layer",
+            "image_scan_incomplete",
+            "collection_or_proceedings",
+        }
+        for reason in report.verification_reasons
+    ):
+        status = IdentityStatus.UNKNOWN
     role = (
         report.document_role
         if report.document_role == DocumentRole.SUPPLEMENT
@@ -178,4 +202,9 @@ def validate_bibliographic_identity(
         document_role=role,
         policy=BIBLIOGRAPHIC_POLICY,
         evidence=tuple(evidence),
+        verification_reasons=(
+            report.verification_reasons
+            if status == IdentityStatus.UNKNOWN and role != DocumentRole.SUPPLEMENT
+            else ()
+        ),
     )

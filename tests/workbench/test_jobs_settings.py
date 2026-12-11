@@ -1,9 +1,18 @@
 import json
 import time
+from pathlib import Path
 from threading import Event
 
+import httpx
 import pytest
+from an_testkit.workbench import wait_job
 
+from aletheia_nexus.core.logging_utils import (
+    EVENT_LOG_SCHEMA,
+    WorkspaceEventLogger,
+    redact_sensitive,
+    summarize_exception,
+)
 from aletheia_nexus.workbench.jobs import TaskManager
 from aletheia_nexus.workbench.settings import SettingsStore, atomic_json
 
@@ -222,3 +231,764 @@ def test_interrupted_ingestion_keeps_translation_billing_uncertainty(
     manager = TaskManager(tmp_path)
     assert manager.get("old")["billing_uncertain"]
     manager.close(wait=True)
+
+
+def test_worker_returning_callable_fails_immediately_and_logs_event(tmp_path):
+    manager = TaskManager(tmp_path)
+    try:
+        job = manager.submit(
+            "acquisition",
+            "double-lambda",
+            ["10.1000/test"],
+            lambda c: lambda: {"status": "COMPLETED"},
+        )
+        receipt = wait_job(manager, job["id"])
+        assert receipt["status"] == "FAILED"
+        assert receipt["error"]["code"] == "worker_returned_callable"
+        assert receipt["error"]["type"] == "ValueError"
+        assert receipt["error"]["cause_type"] == "ValueError"
+        assert receipt["error"]["http_status"] is None
+        assert receipt["error"]["errno"] is None
+    finally:
+        manager.close(wait=True)
+
+    log_path = tmp_path / "logs" / "an-events.jsonl"
+    assert log_path.is_file()
+    entries = [
+        json.loads(line)
+        for line in log_path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert len(entries) == 1
+    entry = entries[0]
+    assert entry["schema"] == EVENT_LOG_SCHEMA
+    assert entry["event"] == "job_failed"
+    assert entry["job_id"] == job["id"]
+    assert entry["error_code"] == "worker_returned_callable"
+    assert entry["root_cause"]["code"] == "worker_returned_callable"
+
+
+def test_successful_task_does_not_create_logs_directory_lazily(tmp_path):
+    manager = TaskManager(tmp_path)
+    try:
+        assert not (tmp_path / "logs").exists()
+        job = manager.submit("parse", "ok", ["one"], lambda c: {"status": "COMPLETED"})
+        receipt = wait_job(manager, job["id"])
+        assert receipt["status"] == "COMPLETED"
+        assert not (tmp_path / "logs").exists()
+    finally:
+        manager.close(wait=True)
+
+
+def test_task_manager_preserves_redacted_httpx_and_winerror_root_causes(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("AN_TEST_SECRET_TOKEN", "env-secret-value-12345")
+    manager = TaskManager(tmp_path)
+    try:
+
+        def http_fail(_ctx):
+            req = httpx.Request(
+                "GET",
+                "https://user:pass@publisher.example/pdf?X-Amz-Signature=sigsecret&token=toksecret&api_key=keysecret",
+            )
+            resp = httpx.Response(
+                502,
+                request=httpx.Request(
+                    "GET",
+                    "https://cdn.example/doc?sig=respsig&key=respkey",
+                ),
+            )
+            raise httpx.HTTPStatusError(
+                "Bad Gateway Authorization: Bearer bearersecret %PDF-1.7\nrawpdfbytes",
+                request=req,
+                response=resp,
+            )
+
+        def win_fail(_ctx):
+            err = ConnectionResetError(104, "Connection reset env-secret-value-12345")
+            err.winerror = 10054
+            try:
+                raise err
+            except ConnectionResetError as cause:
+                raise RuntimeError("outer wrapper") from cause
+
+        http_job = manager.submit("acquire", "http-fail", ["10.1000/http"], http_fail)
+        http_receipt = wait_job(manager, http_job["id"])
+        assert http_receipt["status"] == "FAILED"
+        http_err = http_receipt["error"]
+        assert http_err["http_status"] == 502
+        assert http_err["cause_type"] == "HTTPStatusError"
+        assert "sigsecret" not in json.dumps(http_err)
+        assert "toksecret" not in json.dumps(http_err)
+        assert "keysecret" not in json.dumps(http_err)
+        assert "bearersecret" not in json.dumps(http_err)
+        assert "respsig" not in json.dumps(http_err)
+        assert "respkey" not in json.dumps(http_err)
+        assert "user:pass" not in json.dumps(http_err)
+        assert "%PDF-" not in json.dumps(http_err)
+        assert "publisher.example/pdf" in http_err["request_url"]
+        assert "cdn.example/doc" in http_err["response_url"]
+
+        win_job = manager.submit("acquire", "win-fail", ["10.1000/win"], win_fail)
+        win_receipt = wait_job(manager, win_job["id"])
+        assert win_receipt["status"] == "FAILED"
+        win_err = win_receipt["error"]
+        assert win_err["errno"] == 10054
+        assert win_err["winerror"] == 10054
+        assert win_err["cause_type"] == "ConnectionResetError"
+        assert "env-secret-value-12345" not in json.dumps(win_err)
+    finally:
+        manager.close(wait=True)
+
+    log_text = (tmp_path / "logs" / "an-events.jsonl").read_text(encoding="utf-8")
+    for forbidden in (
+        "sigsecret",
+        "toksecret",
+        "keysecret",
+        "bearersecret",
+        "respsig",
+        "respkey",
+        "user:pass",
+        "%PDF-",
+        "env-secret-value-12345",
+    ):
+        assert forbidden not in log_text
+
+
+def test_redact_sensitive_preserves_benign_keys_and_redacts_before_truncation(
+    monkeypatch,
+):
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "super-env-secret-xyz")
+    payload = {
+        "original_batch_key": "batch-orig-1",
+        "effective_batch_key": "batch-eff-1",
+        "paper_key": "paper-1",
+        "cache_key": "cache-1",
+        "request_key": "req-1",
+        "batch_key": "batch-1",
+        "key_hint": "doi_title",
+        "Authorization": "Bearer auth-secret-1",
+        "Cookie": "sid=cookie-secret-1",
+        "Set-Cookie": "sid=set-cookie-secret-1; HttpOnly",
+        "api_key": "api-secret-1",
+        "X-AN-Preview-Token": "preview-secret-1",
+        "X-Amz-Signature": "amz-secret-1",
+        "token": "tok-secret-1",
+        "sig": "sig-secret-1",
+        "key": "exact-key-secret-1",
+        "raw_bytes": b"%PDF-1.7\nsecret-pdf-stream",
+        "nested": [
+            (
+                "https://alice:pw@example.org/file?X-Amz-Signature=urlsig&token=urltok&sig=usig&key=ukey&api_key=uak",
+                {
+                    "text": (
+                        "Header Authorization: Bearer inline-auth\n"
+                        "Cookie: inline-cookie=abc\n"
+                        "X-AN-Preview-Token: inline-preview\n"
+                        "paper_key=keep-me token=inline-tok sig=inline-sig key=inline-key\n"
+                        "env=super-env-secret-xyz\n"
+                        "%PDF-1.4\nbinary"
+                    )
+                },
+            )
+        ],
+        "tail_secret": ("a" * 4085) + " token=tailsecret999",
+    }
+    redacted = redact_sensitive(payload)
+    assert redacted["original_batch_key"] == "batch-orig-1"
+    assert redacted["effective_batch_key"] == "batch-eff-1"
+    assert redacted["paper_key"] == "paper-1"
+    assert redacted["cache_key"] == "cache-1"
+    assert redacted["request_key"] == "req-1"
+    assert redacted["batch_key"] == "batch-1"
+    assert redacted["key_hint"] == "doi_title"
+    for secret_key in (
+        "Authorization",
+        "Cookie",
+        "Set-Cookie",
+        "api_key",
+        "X-AN-Preview-Token",
+        "X-Amz-Signature",
+        "token",
+        "sig",
+        "key",
+    ):
+        assert redacted[secret_key] == "[REDACTED]"
+    assert redacted["raw_bytes"].startswith("<bytes len=")
+    assert len(redacted["tail_secret"]) <= 4096
+    assert "tailsecret999" not in redacted["tail_secret"]
+    serialized = json.dumps(redacted)
+    assert "paper_key=keep-me" in serialized
+    for leaked in (
+        "auth-secret-1",
+        "cookie-secret-1",
+        "set-cookie-secret-1",
+        "api-secret-1",
+        "preview-secret-1",
+        "amz-secret-1",
+        "tok-secret-1",
+        "sig-secret-1",
+        "exact-key-secret-1",
+        "secret-pdf-stream",
+        "%PDF-",
+        "alice:pw",
+        "urlsig",
+        "urltok",
+        "usig",
+        "ukey",
+        "uak",
+        "inline-auth",
+        "inline-cookie",
+        "inline-preview",
+        "inline-tok",
+        "inline-sig",
+        "inline-key",
+        "super-env-secret-xyz",
+    ):
+        assert leaked not in serialized
+
+    exc_summary = summarize_exception(
+        ValueError(("x" * 1190) + " Authorization: Bearer longtailsecret")
+    )
+    assert len(exc_summary["message"]) <= 1200
+    assert "longtailsecret" not in exc_summary["message"]
+
+
+@pytest.mark.parametrize("kind", ["symlink", "junction"])
+def test_workspace_event_logger_rotation_and_link_guards(tmp_path, monkeypatch, kind):
+    default_logger = WorkspaceEventLogger(tmp_path / "default_ws")
+    assert default_logger.max_bytes == 10 * 1024 * 1024
+    assert not (tmp_path / "default_ws" / "logs").exists()
+
+    rot_ws = tmp_path / "rot_ws"
+    logger = WorkspaceEventLogger(rot_ws, max_bytes=450, backup_count=2)
+    for idx in range(6):
+        logger.log_event("step", details={"index": idx, "payload": "z" * 180})
+    assert logger.log_path.is_file()
+    assert (rot_ws / "logs" / "an-events.jsonl.1").is_file()
+    for line in logger.log_path.read_text(encoding="utf-8").splitlines():
+        assert json.loads(line)["schema"] == EVENT_LOG_SCHEMA
+
+    linked_ws = tmp_path / "linked_ws"
+    (linked_ws / "logs").mkdir(parents=True)
+    attribute = "is_symlink" if kind == "symlink" else "is_junction"
+    original = getattr(Path, attribute, lambda _p: False)
+    monkeypatch.setattr(
+        Path,
+        attribute,
+        lambda path: path == (linked_ws / "logs") or original(path),
+        raising=False,
+    )
+    bad_logger = WorkspaceEventLogger(linked_ws)
+    with pytest.raises(ValueError, match="symbolic links or junctions"):
+        bad_logger.log_event("blocked")
+
+
+def test_redact_sensitive_scrubs_uppercase_url_schemes():
+    redacted = redact_sensitive(
+        "HTTPS://user_sec:pass_sec@example.com/dl?foo=SECRET_QUERY_VAL&X-Amz-Signature=SIG_123"
+    )
+    assert "user_sec" not in redacted
+    assert "pass_sec" not in redacted
+    assert "SECRET_QUERY_VAL" not in redacted
+    assert "SIG_123" not in redacted
+    assert "example.com/dl" in redacted
+
+
+def test_redaction_strips_json_strings_pem_keys_and_cookie_containers_end_to_end(
+    tmp_path,
+):
+    import zipfile
+    from http.cookiejar import Cookie, CookieJar
+
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.hazmat.primitives.serialization import (
+        Encoding,
+        NoEncryption,
+        PrivateFormat,
+    )
+
+    from aletheia_nexus.core.diagnostics import export_diagnostic_bundle
+
+    api = "SYNTHETIC_API_KEY_REPRO_99"
+    cookie_val = "SYNTHETIC_COOKIE_REPRO_99"
+    pem = (
+        ec.generate_private_key(ec.SECP256R1())
+        .private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption())
+        .decode("utf-8")
+    )
+    private_line = pem.splitlines()[1]
+
+    cookies = httpx.Cookies()
+    cookies.set("session_token", "COOKIE_JAR_SECRET_123")
+    assert redact_sensitive(cookies) == "[REDACTED_COOKIES]"
+    jar = CookieJar()
+    jar.set_cookie(
+        Cookie(
+            version=0,
+            name="sid",
+            value="JAR_SECRET_456",
+            port=None,
+            port_specified=False,
+            domain="example.com",
+            domain_specified=False,
+            domain_initial_dot=False,
+            path="/",
+            path_specified=True,
+            secure=False,
+            expires=None,
+            discard=True,
+            comment=None,
+            comment_url=None,
+            rest={},
+            rfc2109=False,
+        )
+    )
+    assert redact_sensitive(jar) == "[REDACTED_COOKIES]"
+
+    ws = tmp_path / "ws"
+    jobs = TaskManager(ws)
+    try:
+
+        def leaking_worker(_ctx):
+            raise ValueError(
+                json.dumps({"api_key": api, "Cookie": cookie_val, "step": "parse"})
+                + "\n"
+                + pem
+            )
+
+        job = jobs.submit("parse", "redaction-e2e", [], leaking_worker)
+        receipt = wait_job(jobs, job["id"])
+        assert receipt["status"] == "FAILED"
+        receipt_text = json.dumps(receipt, ensure_ascii=False)
+        for secret in (api, cookie_val, private_line):
+            assert secret not in receipt_text
+        assert "parse" in receipt_text
+
+        archive = export_diagnostic_bundle(
+            tmp_path / "diag.zip",
+            workspace=ws,
+            find_spec=lambda _: None,
+            which=lambda _: None,
+            fixed_installed=lambda: None,
+            fixed_portable=lambda: None,
+        )
+        with zipfile.ZipFile(archive) as zf:
+            bundle_text = "\n".join(
+                zf.read(name).decode("utf-8", errors="replace")
+                for name in zf.namelist()
+            )
+        for secret in (api, cookie_val, private_line):
+            assert secret not in bundle_text
+        assert "[REDACTED]" in bundle_text
+    finally:
+        jobs.close(wait=True)
+
+
+def test_requestless_httpx_error_and_broken_summary_always_fail_job(
+    tmp_path, monkeypatch
+):
+    from aletheia_nexus.workbench import jobs as jobs_mod
+
+    err = httpx.ConnectError("synthetic error without request")
+    summary = summarize_exception(err)
+    assert summary["type"] == "ConnectError"
+    assert summary["cause_type"] == "ConnectError"
+    assert summary["http_status"] is None
+    assert "synthetic error without request" in summary["message"]
+
+    ws = tmp_path / "net_ws"
+    jobs = TaskManager(ws)
+    try:
+        job = jobs.submit(
+            "parse",
+            "requestless-httpx",
+            [],
+            lambda _ctx: (_ for _ in ()).throw(
+                httpx.ConnectError("synthetic error without request")
+            ),
+        )
+        receipt = wait_job(jobs, job["id"])
+        assert receipt["status"] == "FAILED"
+        assert receipt["error"]["type"] == "ConnectError"
+        assert receipt["error"]["cause_type"] == "ConnectError"
+    finally:
+        jobs.close(wait=True)
+
+    ws2 = tmp_path / "fallback_ws"
+    jobs2 = TaskManager(ws2)
+    monkeypatch.setattr(
+        jobs_mod,
+        "summarize_exception",
+        lambda _exc: (_ for _ in ()).throw(RuntimeError("summary failure")),
+    )
+    try:
+        job2 = jobs2.submit(
+            "parse",
+            "summary-crash-fallback",
+            [],
+            lambda _ctx: (_ for _ in ()).throw(ValueError("original boom")),
+        )
+        receipt2 = wait_job(jobs2, job2["id"])
+        assert receipt2["status"] == "FAILED"
+        assert receipt2["error"]["type"] == "ValueError"
+    finally:
+        jobs2.close(wait=True)
+
+
+def test_workspace_event_logger_bounds_single_oversized_event_within_max_bytes(
+    tmp_path,
+):
+    fresh_ws = tmp_path / "fresh_oversized"
+    default_logger = WorkspaceEventLogger(fresh_ws)
+    rec = default_logger.log_event(
+        "oversized",
+        job_id="job-oversized-1",
+        details={"chunks": ["x" * 4096] * 2600},
+    )
+    assert default_logger.log_path.stat().st_size <= default_logger.max_bytes
+    assert rec.get("truncated") is True
+    lines = default_logger.log_path.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 1
+    parsed = json.loads(lines[0])
+    assert parsed["schema"] == EVENT_LOG_SCHEMA
+    assert parsed["event"] == "oversized"
+    assert parsed["job_id"] == "job-oversized-1"
+    assert parsed["truncated"] is True
+
+    existing_ws = tmp_path / "existing_oversized"
+    small_logger = WorkspaceEventLogger(existing_ws, max_bytes=512, backup_count=2)
+    small_logger.log_event("small", details={"ok": True})
+    small_logger.log_event("huge", details={"blob": "y" * 4096})
+    assert small_logger.log_path.stat().st_size <= 512
+    assert (existing_ws / "logs" / "an-events.jsonl.1").is_file()
+    for line in small_logger.log_path.read_text(encoding="utf-8").splitlines():
+        row = json.loads(line)
+        assert row["schema"] == EVENT_LOG_SCHEMA
+        assert row["event"] == "huge"
+        assert row["truncated"] is True
+
+
+def test_redaction_covers_cookie_arrays_nested_json_and_quoted_secrets_across_artifacts(
+    tmp_path,
+):
+    import zipfile
+
+    from aletheia_nexus.core.diagnostics import export_diagnostic_bundle
+
+    cookie_val = "SYNTHETIC_COOKIE_ARR_93B7"
+    apostrophe_key = "AUDIT_KEY_it's_synthetic_77"
+    nested_cookie = "NESTED_ESCAPED_COOKIE_88"
+    playwright_cookie = "PW_COOKIE_VALUE_55"
+
+    # 1. Equivalent representations: direct dict, JSON string, nested JSON string,
+    #    Python repr, unwrapped Playwright cookie dict, and apostrophe-bearing secret.
+    direct = redact_sensitive({"cookies": [{"name": "session", "value": cookie_val}]})
+    assert cookie_val not in json.dumps(direct)
+
+    unwrapped = redact_sensitive(
+        {
+            "state": [
+                {
+                    "name": "cf_clearance",
+                    "value": playwright_cookie,
+                    "domain": ".example.org",
+                    "httpOnly": True,
+                }
+            ]
+        }
+    )
+    assert playwright_cookie not in json.dumps(unwrapped)
+
+    json_str = redact_sensitive(json.dumps({"api_key": apostrophe_key}))
+    assert apostrophe_key not in json_str
+    assert "[REDACTED]" in json_str
+
+    truncated_json = redact_sensitive(f'{{"api_key": "{apostrophe_key}", "tail": ')
+    assert apostrophe_key not in truncated_json
+
+    truncated_cookies = redact_sensitive(
+        f'{{"cookies": [{{"name": "session", "value": "{cookie_val}"'
+    )
+    assert cookie_val not in truncated_cookies
+
+    nested_str = redact_sensitive(
+        json.dumps(
+            {
+                "outer": json.dumps(
+                    {"cookies": [{"name": "sid", "value": nested_cookie}]}
+                )
+            }
+        )
+    )
+    assert nested_cookie not in nested_str
+
+    py_repr = redact_sensitive(
+        repr({"cookies": [{"name": "session", "value": cookie_val}]})
+    )
+    assert cookie_val not in py_repr
+
+    # 2. End-to-end TaskManager -> receipt + an-events.jsonl + diagnostics.zip
+    ws = tmp_path / "cookie_ws"
+    jobs = TaskManager(ws)
+    try:
+        payload = json.dumps(
+            {
+                "cookies": [{"name": "session", "value": cookie_val}],
+                "api_key": apostrophe_key,
+                "nested": json.dumps(
+                    {"cookies": [{"name": "sid", "value": nested_cookie}]}
+                ),
+            }
+        )
+        job = jobs.submit(
+            "parse",
+            "cookie-array-e2e",
+            [],
+            lambda _ctx: (_ for _ in ()).throw(ValueError(payload)),
+        )
+        receipt = wait_job(jobs, job["id"])
+        assert receipt["status"] == "FAILED"
+        receipt_text = json.dumps(receipt, ensure_ascii=False)
+        log_text = (ws / "logs" / "an-events.jsonl").read_text(encoding="utf-8")
+        archive = export_diagnostic_bundle(
+            tmp_path / "cookie_bundle.zip",
+            workspace=ws,
+            find_spec=lambda _: None,
+            which=lambda _: None,
+            fixed_installed=lambda: None,
+            fixed_portable=lambda: None,
+        )
+        with zipfile.ZipFile(archive) as zf:
+            bundle_text = "\n".join(
+                zf.read(name).decode("utf-8", errors="replace")
+                for name in zf.namelist()
+            )
+        for artifact in (receipt_text, log_text, bundle_text):
+            for secret in (cookie_val, apostrophe_key, nested_cookie):
+                assert secret not in artifact
+    finally:
+        jobs.close(wait=True)
+
+
+def test_benign_scientific_titles_survive_while_real_basic_and_bearer_credentials_redact(
+    tmp_path,
+):
+    import base64
+
+    benign_titles = [
+        "Basic principles of electrocatalysis",
+        "basic principles of electrocatalysis",
+        "BASIC properties of high-entropy alloys",
+        "Basic kinetics of interfacial water splitting",
+        "Basic properties of high-entropy alloys",
+        "Bearer particles in electrochemical transport",
+        "bearer particles in electrochemical transport",
+    ]
+    for title in benign_titles:
+        assert redact_sensitive(title) == title
+
+    # Real RFC 7617 Basic auth and Bearer tokens MUST redact across all scheme casings.
+    basic_b64 = base64.b64encode(b"researcher:supersecret").decode("ascii")
+    for scheme in ("Basic", "basic", "bAsIc", "BASIC"):
+        out = redact_sensitive(f"{scheme} {basic_b64}")
+        assert basic_b64 not in out
+        assert f"{scheme} [REDACTED]" in out
+
+    jwt_tok = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyMSJ9.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
+    prefixed_tok = "sk_live_synthetic1234567890"
+    for scheme in ("Bearer", "bearer", "bEaReR", "BEARER"):
+        assert jwt_tok not in redact_sensitive(f"{scheme} {jwt_tok}")
+        assert prefixed_tok not in redact_sensitive(f"{scheme} {prefixed_tok}")
+        assert f"{scheme} [REDACTED]" in redact_sensitive(f"{scheme} {prefixed_tok}")
+
+    assert "Authorization: [REDACTED]" in redact_sensitive(
+        "Authorization: basic shortval"
+    )
+    assert "Authorization: [REDACTED]" in redact_sensitive(
+        "Authorization: bearer shortval"
+    )
+
+    # End-to-end failed job with lowercase standalone basic/bearer -> zero leak in receipt, log, ZIP.
+    import zipfile
+
+    from aletheia_nexus.core.diagnostics import export_diagnostic_bundle
+
+    case_ws = tmp_path / "scheme_case_ws"
+    case_jobs = TaskManager(case_ws)
+    try:
+        case_job = case_jobs.submit(
+            "parse",
+            "scheme-case-e2e",
+            [],
+            lambda _ctx: (_ for _ in ()).throw(
+                ValueError(f"basic {basic_b64}\nbearer {prefixed_tok}")
+            ),
+        )
+        case_receipt = wait_job(case_jobs, case_job["id"])
+        assert case_receipt["status"] == "FAILED"
+        case_archive = export_diagnostic_bundle(
+            tmp_path / "case_bundle.zip",
+            workspace=case_ws,
+            find_spec=lambda _: None,
+            which=lambda _: None,
+            fixed_installed=lambda: None,
+            fixed_portable=lambda: None,
+        )
+        with zipfile.ZipFile(case_archive) as zf:
+            case_bundle = "\n".join(
+                zf.read(n).decode("utf-8", errors="replace") for n in zf.namelist()
+            )
+        case_log = (case_ws / "logs" / "an-events.jsonl").read_text(encoding="utf-8")
+        for artifact in (json.dumps(case_receipt), case_log, case_bundle):
+            assert basic_b64 not in artifact
+            assert prefixed_tok not in artifact
+    finally:
+        case_jobs.close(wait=True)
+
+    # Full TaskManager roundtrip: memory, disk JSON, and reload in a new TaskManager.
+    benign = "Basic principles of electrocatalysis"
+    ws = tmp_path / "benign_ws"
+    jobs = TaskManager(ws)
+    try:
+        job = jobs.submit(
+            "parse",
+            benign,
+            [],
+            lambda _ctx: {"title": benign, "quote": "Bearer particles in solution"},
+            parameters={"expected_title": benign},
+        )
+        receipt = wait_job(jobs, job["id"])
+        assert receipt["status"] == "COMPLETED"
+        assert receipt["label"] == benign
+        assert receipt["parameters"]["expected_title"] == benign
+        assert receipt["result"]["title"] == benign
+        assert receipt["result"]["quote"] == "Bearer particles in solution"
+
+        saved = json.loads((ws / "tasks" / f"{job['id']}.json").read_text("utf-8"))
+        assert saved["label"] == benign
+        assert saved["parameters"]["expected_title"] == benign
+        assert saved["result"]["title"] == benign
+    finally:
+        jobs.close(wait=True)
+
+    reloaded = TaskManager(ws)
+    try:
+        loaded = reloaded.get(job["id"])
+        assert loaded["label"] == benign
+        assert loaded["parameters"]["expected_title"] == benign
+        assert loaded["result"]["title"] == benign
+    finally:
+        reloaded.close(wait=True)
+
+
+@pytest.mark.parametrize(
+    ("failure_mode", "expected_code"),
+    [
+        ("exception", "RuntimeError"),
+        ("callable_result", "worker_returned_callable"),
+    ],
+)
+def test_failed_job_flushes_event_log_before_publishing_terminal_status(
+    tmp_path, failure_mode, expected_code
+):
+    ws = tmp_path / f"ordered_log_{failure_mode}"
+    jobs = TaskManager(ws)
+    log_entered = Event()
+    allow_log_finish = Event()
+    try:
+        orig_log_event = jobs._event_logger.log_event
+
+        def gated_log_event(*args, **kwargs):
+            log_entered.set()
+            assert allow_log_finish.wait(timeout=5.0), (
+                "timed out waiting to unblock log"
+            )
+            return orig_log_event(*args, **kwargs)
+
+        jobs._event_logger.log_event = gated_log_event
+
+        def worker(_ctx):
+            if failure_mode == "exception":
+                raise RuntimeError("boom-order-check")
+            return lambda: None
+
+        job = jobs.submit("parse", f"ordered-log-{failure_mode}", [], worker)
+        assert log_entered.wait(timeout=5.0), "job_failed logging was not entered"
+
+        # While blocked inside log_event, terminal FAILED must NOT be published yet
+        in_flight = jobs.get(job["id"])
+        assert in_flight["status"] != "FAILED"
+        assert in_flight["status"] == "RUNNING"
+        disk_receipt = json.loads(
+            (ws / "tasks" / f"{job['id']}.json").read_text(encoding="utf-8")
+        )
+        assert disk_receipt["status"] != "FAILED"
+
+        allow_log_finish.set()
+        receipt = wait_job(jobs, job["id"], timeout=5.0)
+        assert receipt["status"] == "FAILED"
+        assert receipt["error"]["code"] == expected_code
+
+        # Event log MUST already exist and hold matching job_id job_failed event
+        log_path = ws / "logs" / "an-events.jsonl"
+        assert log_path.is_file()
+        events = [
+            json.loads(line)
+            for line in log_path.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        matched = [
+            ev
+            for ev in events
+            if ev.get("event") == "job_failed"
+            and ev.get("job_id") == job["id"]
+            and ev.get("error_code") == expected_code
+        ]
+        assert len(matched) == 1
+    finally:
+        allow_log_finish.set()
+        jobs.close(wait=True)
+
+
+@pytest.mark.parametrize(
+    ("failure_mode", "expected_code", "expected_msg"),
+    [
+        ("exception", "ValueError", "original-boom-preserved"),
+        ("callable_result", "worker_returned_callable", "Worker returned a callable"),
+    ],
+)
+def test_failed_job_still_reaches_failed_and_preserves_cause_when_logger_raises(
+    tmp_path, failure_mode, expected_code, expected_msg
+):
+    ws = tmp_path / f"broken_log_{failure_mode}"
+    jobs = TaskManager(ws)
+    log_attempted = Event()
+    try:
+
+        def failing_log_event(*args, **kwargs):
+            log_attempted.set()
+            raise RuntimeError("simulated logger crash")
+
+        jobs._event_logger.log_event = failing_log_event
+
+        def worker(_ctx):
+            if failure_mode == "exception":
+                raise ValueError("original-boom-preserved")
+            return lambda: None
+
+        job = jobs.submit("parse", f"broken-log-{failure_mode}", [], worker)
+        assert log_attempted.wait(timeout=5.0), "job_failed logger was not called"
+        receipt = wait_job(jobs, job["id"], timeout=5.0)
+        assert receipt["status"] == "FAILED"
+        assert (
+            receipt["error"]["type"] == expected_code
+            if failure_mode == "exception"
+            else True
+        )
+        assert receipt["error"]["code"] == expected_code
+        assert expected_msg in receipt["error"]["message"]
+        assert "simulated logger crash" not in json.dumps(receipt, ensure_ascii=False)
+    finally:
+        jobs.close(wait=True)

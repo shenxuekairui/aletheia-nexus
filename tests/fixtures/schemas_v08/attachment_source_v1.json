@@ -1,0 +1,21 @@
+{
+  "schema": "aletheia-nexus/attachment-source/v1",
+  "status": "SAVED",
+  "association_status": "MAIN_LINKED",
+  "identity_status": "DECLARED",
+  "bound_at": "2026-09-28T00:00:00+00:00",
+  "role": "SUPPLEMENT",
+  "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+  "parent": {
+    "paper_id": "paper_dddddddddddddddddddddddd",
+    "article_id": "doi:10.1000/v08.sample",
+    "pdf_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "sidecar_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "doi": "10.1000/v08.sample"
+  },
+  "binding_basis": "same_DOI_and_title_to_selected_main",
+  "validation": {
+    "valid": true,
+    "parseable": true
+  }
+}

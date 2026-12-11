@@ -353,3 +353,230 @@ def test_live_sciencedirect_turnstile_challenge_is_classified():
     )
 
     assert report.kind == ChallengeKind.CAPTCHA
+
+
+def test_dormant_captcha_scripts_preloads_and_hidden_containers_are_ignored():
+    html = (
+        "<head>"
+        '<link rel="preload" href="https://challenges.cloudflare.com/turnstile/v0/api.js">'
+        '<script src="https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/g/turnstile/v0/api.js"></script>'
+        '<script src="https://www.google.com/recaptcha/api2/anchor?k=test"></script>'
+        "</head>"
+        "<body>"
+        "<main>Full text of the open-access article.</main>"
+        '<div style="display: none"><iframe src="https://www.google.com/recaptcha/api2/anchor"></iframe></div>'
+        '<div class="cf-turnstile" aria-hidden="true"></div>'
+        '<div class="geetest_panel" style="visibility: hidden"></div>'
+        '<template><div class="h-captcha"></div></template>'
+        "<!-- https://hcaptcha.com/captcha -->"
+        "</body>"
+    )
+    report = classify_access_challenge(
+        title="Electrocatalytic CO2 Reduction",
+        url="https://publisher.example/article/123",
+        visible_text="Full text of the open-access article.",
+        html=html,
+    )
+    assert report.kind == ChallengeKind.NONE
+
+
+def test_visible_turnstile_iframe_without_script_is_still_detected():
+    report = classify_access_challenge(
+        title="Publisher Article",
+        url="https://publisher.example/article/123",
+        visible_text="",
+        html='<main><iframe src="https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/g/turnstile/v0/abc"></iframe></main>',
+    )
+    assert report.kind == ChallengeKind.CAPTCHA
+
+
+def test_bilingual_entitlement_phrases_classify_as_entitlement():
+    for phrase in (
+        "贵校未订购该数据库，无权下载全文",
+        "您所在机构未订阅，无全文访问权限，需购买本文",
+        "订阅后查看全文",
+        "Your institution does not subscribe to this journal.",
+        "Institutional access required. Purchase PDF.",
+    ):
+        report = classify_access_challenge(
+            title="Article Access",
+            url="https://publisher.example/article/123",
+            visible_text=phrase,
+        )
+        assert report.kind == ChallengeKind.ENTITLEMENT, phrase
+
+
+def test_shibboleth_and_carsi_attribute_release_consent_is_sso_not_cookie_banner():
+    shib_consent = classify_access_challenge(
+        title="Information to be Provided",
+        url="https://idp.university.edu/idp/profile/SAML2/Redirect/SSO?execution=e1s2",
+        visible_text="Information to be provided to publisher. Attribute release. I agree.",
+    )
+    assert shib_consent.kind == ChallengeKind.SSO
+
+    carsi_consent = classify_access_challenge(
+        title="CARSI 统一身份认证",
+        url="https://idp.example.edu.cn/consent",
+        visible_text="即将向以下服务提供您的属性信息，同意并继续授权访问",
+    )
+    assert carsi_consent.kind == ChallengeKind.SSO
+
+    cookie_banner = classify_access_challenge(
+        title="Target Article",
+        url="https://publisher.example/article/123",
+        visible_text="We use cookies to improve your experience. Accept cookies. I agree.",
+    )
+    assert cookie_banner.kind == ChallengeKind.NONE
+
+
+def test_stylesheet_hidden_captcha_iframe_is_ignored_in_pure_html():
+    article = (
+        "<article>Normal scholarly article with accessible results and "
+        "supplementary information.</article>"
+    )
+    for style_rule, attrs in [
+        ("<style>.dormant { display: none; }</style>", 'class="dormant"'),
+        ("<style>#gate { display: none; }</style>", 'id="gate"'),
+        ("<style>div.dormant { opacity: 0; }</style>", 'class="dormant"'),
+        ('<style>[data-hidden="1"] { display: none; }</style>', 'data-hidden="1"'),
+    ]:
+        html = (
+            f"<head>{style_rule}</head><body>{article}"
+            f'<div {attrs}><iframe src="https://www.google.com/recaptcha/api2/anchor"></iframe></div>'
+            "</body>"
+        )
+        report = classify_access_challenge(
+            title="Electrocatalysis results",
+            url="https://publisher.example/article/123",
+            visible_text="Normal scholarly article with accessible results and supplementary information.",
+            html=html,
+        )
+        assert report.kind == ChallengeKind.NONE, style_rule
+
+    print_only = (
+        "<head><style>@media print { .no-print { display: none; } }</style></head>"
+        '<body><div class="no-print"><iframe src="https://www.google.com/recaptcha/api2/anchor"></iframe></div></body>'
+    )
+    assert (
+        classify_access_challenge(
+            title="Publisher Challenge",
+            url="https://publisher.example/article/123",
+            visible_text="",
+            html=print_only,
+        ).kind
+        == ChallengeKind.CAPTCHA
+    )
+
+
+def test_visibility_hidden_parent_with_visible_child_and_hidden_false_are_detected():
+    article = "Normal scholarly article with accessible results."
+    inline_override = (
+        f"<article>{article}</article>"
+        '<div style="visibility: hidden">'
+        '<iframe style="visibility: visible" src="https://www.google.com/recaptcha/api2/anchor"></iframe>'
+        "</div>"
+    )
+    assert (
+        classify_access_challenge(
+            title="Article",
+            url="https://publisher.example/article/123",
+            visible_text=article,
+            html=inline_override,
+        ).kind
+        == ChallengeKind.CAPTCHA
+    )
+
+    css_override = (
+        "<style>.p { visibility: hidden; } .c { visibility: visible; }</style>"
+        f"<article>{article}</article>"
+        '<div class="p"><iframe class="c" src="https://www.google.com/recaptcha/api2/anchor"></iframe></div>'
+    )
+    assert (
+        classify_access_challenge(
+            title="Article",
+            url="https://publisher.example/article/123",
+            visible_text=article,
+            html=css_override,
+        ).kind
+        == ChallengeKind.CAPTCHA
+    )
+
+    display_none_non_overridable = (
+        f"<article>{article}</article>"
+        '<div style="display: none">'
+        '<iframe style="visibility: visible" src="https://www.google.com/recaptcha/api2/anchor"></iframe>'
+        "</div>"
+    )
+    assert (
+        classify_access_challenge(
+            title="Article",
+            url="https://publisher.example/article/123",
+            visible_text=article,
+            html=display_none_non_overridable,
+        ).kind
+        == ChallengeKind.NONE
+    )
+
+    hidden_false = (
+        '<div hidden="false">'
+        '<iframe src="https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/g/turnstile/v0/abc"></iframe>'
+        "</div>"
+    )
+    assert (
+        classify_access_challenge(
+            title="Article",
+            url="https://publisher.example/article/123",
+            visible_text=article,
+            html=hidden_false,
+        ).kind
+        == ChallengeKind.CAPTCHA
+    )
+
+
+def test_pure_html_unknown_external_css_vs_verified_browser_and_minimal_surface():
+    ext_css_article = (
+        '<head><link rel="stylesheet" href="/site.css"></head>'
+        "<body><article>Full text of the open-access article.</article>"
+        '<div class="dormant"><iframe src="https://www.google.com/recaptcha/api2/anchor"></iframe></div>'
+        "</body>"
+    )
+    # Pure HTML without browser computed styles must not treat unknown external CSS as proven-visible.
+    assert (
+        classify_access_challenge(
+            title="Open-access article",
+            url="https://publisher.example/article/123",
+            visible_text="Full text of the open-access article.",
+            html=ext_css_article,
+        ).kind
+        == ChallengeKind.NONE
+    )
+    # Once browser DOM visibility is verified, surviving DOM hits remain CAPTCHA.
+    assert (
+        classify_access_challenge(
+            title="Open-access article",
+            url="https://publisher.example/article/123",
+            visible_text="Full text of the open-access article.",
+            html=ext_css_article,
+            dom_visibility_verified=True,
+        ).kind
+        == ChallengeKind.CAPTCHA
+    )
+    # Empty/minimal body or explicit CAPTCHA surface still classifies as CAPTCHA.
+    assert (
+        classify_access_challenge(
+            title="Publisher Article",
+            url="https://publisher.example/article/123",
+            visible_text="",
+            html=ext_css_article,
+        ).kind
+        == ChallengeKind.CAPTCHA
+    )
+    assert (
+        classify_access_challenge(
+            title="Security Check",
+            url="https://publisher.example/article/123",
+            visible_text="Full text of the open-access article.",
+            html=ext_css_article,
+        ).kind
+        == ChallengeKind.CAPTCHA
+    )

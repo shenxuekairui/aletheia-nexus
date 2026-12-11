@@ -93,3 +93,35 @@ def test_keep_awake_refuses_nonowned_endpoint_shape(endpoint):
     pytest.importorskip("websockets.sync.client")
     with pytest.raises(ValueError):
         module.keep_awake(endpoint)
+
+
+def test_awake_state_file_uses_unique_random_suffix_and_cleans_on_failure(
+    tmp_path, monkeypatch
+):
+    state = tmp_path / "awake-state.json"
+    observed_temps = []
+    real_replace = module.os.replace
+
+    def spy_replace(src, dst):
+        observed_temps.append(module.Path(src))
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(module.os, "replace", spy_replace)
+    monkeypatch.setattr(module, "_active_endpoint", lambda *_: None)
+    assert module.main(["--profile", "not-running", "--state-file", str(state)]) == 1
+    assert len(observed_temps) == 1
+    assert observed_temps[0].name != state.with_suffix(".pending.json").name
+    assert observed_temps[0].name.startswith(f".{state.name}.")
+    assert observed_temps[0].parent == state.parent
+    assert state.is_file()
+    assert not list(tmp_path.glob("*.tmp"))
+
+    def failing_replace(src, dst):
+        raise OSError("simulated atomic replace failure")
+
+    monkeypatch.setattr(module.os, "replace", failing_replace)
+    try:
+        module.main(["--profile", "not-running", "--state-file", str(state)])
+    except OSError:
+        pass
+    assert not list(tmp_path.glob("*.tmp"))

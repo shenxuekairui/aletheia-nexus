@@ -1,10 +1,8 @@
 """Nested script geometry must not create extra experimental rows or columns."""
 
-from types import SimpleNamespace
-
+from an_testkit.pdf_objects import dictionary, glyph, regular_font, stream
 from pypdf import PdfWriter
 from pypdf.generic import NameObject
-from test_display_and_tables import dictionary, regular_font, stream
 
 from aletheia_nexus.content.backends import LayoutPdfBackend
 from aletheia_nexus.content.backends.layout import (
@@ -12,19 +10,6 @@ from aletheia_nexus.content.backends.layout import (
     _attach_nested_scripts,
     _ordered_glyphs,
 )
-
-
-def glyph(text, x, y, size, width=3, height=None, origin=None):
-    return SimpleNamespace(
-        x0=x,
-        x1=x + width,
-        y0=y,
-        y1=y + (height if height is not None else size),
-        size=size,
-        matrix=(1, 0, 0, 1, x, y),
-        an_text_origin=(x, y if origin is None else origin),
-        get_text=lambda: text,
-    )
 
 
 def test_nested_numeric_scripts_join_one_local_label_and_keep_charge_order():

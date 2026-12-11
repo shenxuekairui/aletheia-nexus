@@ -2,6 +2,7 @@ import hashlib
 import re
 import time
 from contextlib import ExitStack
+from contextvars import ContextVar
 from dataclasses import replace
 from pathlib import Path
 from urllib.parse import unquote, urlsplit, urlunsplit
@@ -13,6 +14,9 @@ from aletheia_nexus.acquire.access.browser_engine.downloads import (
 )
 from aletheia_nexus.acquire.access.browser_engine.downloads import (
     LocalBrowserDownload as _LocalBrowserDownload,
+)
+from aletheia_nexus.acquire.access.browser_engine.downloads import (
+    create_download_capture as _create_download_capture,
 )
 from aletheia_nexus.acquire.access.browser_engine.downloads import (
     save_browser_download,
@@ -69,8 +73,25 @@ from aletheia_nexus.acquire.fulltext.urls import (
     normalize_derived_url,
 )
 from aletheia_nexus.acquire.metadata.titles import page_validation_title
+from aletheia_nexus.core.identifiers.doi import normalize_doi
 
 _BROWSER_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+_SAFE_INTERNAL_SCHEMES = ("about:", "blob:", "data:", "chrome-extension:")
+_CURRENT_TARGET_DOI: ContextVar[str | None] = ContextVar(
+    "_CURRENT_TARGET_DOI", default=None
+)
+_DOI_IN_CONTROL_RE = re.compile(r"10\.\d{4,9}/[^\s?#&\"'<>]+", re.IGNORECASE)
+_DOI_CONTROL_TRAILING_RE = re.compile(
+    r"(?:\.(?:pdf|html?|xml)|/(?:e?pdf|full|abstract))+$",
+    re.IGNORECASE,
+)
+_REFERENCE_LINK_MARKERS = (
+    "cited by",
+    "citing",
+    "reference pdf",
+    "cited pdf",
+    "bibliography",
+)
 _SEMANTIC_PDF_CONTROL = re.compile(
     r"(?:download|view|read|open)?\s*(?:full[- ]?text\s*)?(?:article\s*)?pdf",
     re.IGNORECASE,
@@ -160,18 +181,129 @@ _SOFT_PURCHASE_SIGNALS = frozenset(
     )
 )
 _SNAPSHOT_SCRIPT = """() => {
+    const MAX_HTML = 500000;
+    const SKIP_TAGS = new Set([
+      'SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'LINK', 'META', 'BASE'
+    ]);
+    const VOID_TAGS = new Set([
+      'AREA', 'BASE', 'BR', 'COL', 'EMBED', 'HR', 'IMG', 'INPUT',
+      'LINK', 'META', 'PARAM', 'SOURCE', 'TRACK', 'WBR'
+    ]);
+    const isHiddenAttr = (el) => {
+      if (el.hasAttribute('hidden')) {
+        const val = (el.getAttribute('hidden') || '').trim().toLowerCase();
+        if (val !== 'false') return true;
+      }
+      return (el.getAttribute('aria-hidden') || '').trim().toLowerCase() === 'true';
+    };
+    const isHardHidden = (el, style) => {
+      if (isHiddenAttr(el)) return true;
+      if (style.display === 'none') return true;
+      if (parseFloat(style.opacity) === 0) return true;
+      return false;
+    };
+    const escAttr = (v) => String(v)
+      .replace(/&/g, '&amp;')
+      .replace(/"/g, '&quot;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+    const escText = (v) => String(v)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+
+    const serialize = (el, budget) => {
+      if (!el || el.nodeType !== 1 || budget.used >= MAX_HTML) {
+        return { html: '', hasVisibleEl: false };
+      }
+      const tag = (el.tagName || '').toUpperCase();
+      if (!tag || SKIP_TAGS.has(tag)) return { html: '', hasVisibleEl: false };
+      const style = getComputedStyle(el);
+      if (isHardHidden(el, style)) return { html: '', hasVisibleEl: false };
+
+      const visHidden = style.visibility === 'hidden' || style.visibility === 'collapse';
+      const lowerTag = tag.toLowerCase();
+      const isVoid = VOID_TAGS.has(tag);
+
+      let attrs = '';
+      if (!visHidden) {
+        for (const attr of el.attributes) {
+          attrs += attr.value === ''
+            ? ` ${attr.name}`
+            : ` ${attr.name}="${escAttr(attr.value)}"`;
+        }
+      }
+
+      if (isVoid) {
+        if (visHidden) return { html: '', hasVisibleEl: false };
+        if (el.getClientRects().length === 0 && style.display !== 'contents') {
+          return { html: '', hasVisibleEl: false };
+        }
+        const out = `<${lowerTag}${attrs}/>`;
+        budget.used += out.length;
+        return { html: out, hasVisibleEl: true };
+      }
+
+      const openTag = visHidden ? '' : `<${lowerTag}${attrs}>`;
+      const closeTag = visHidden ? '' : `</${lowerTag}>`;
+      budget.used += openTag.length + closeTag.length;
+
+      let childrenHtml = '';
+      let hasVisibleChildEl = false;
+      for (const child of el.childNodes) {
+        if (budget.used >= MAX_HTML) break;
+        if (child.nodeType === 1) {
+          const res = serialize(child, budget);
+          if (res.html) {
+            childrenHtml += res.html;
+            if (res.hasVisibleEl) hasVisibleChildEl = true;
+          }
+        } else if (child.nodeType === 3 && !visHidden) {
+          const text = escText(child.nodeValue || '');
+          if (text) {
+            childrenHtml += text;
+            budget.used += text.length;
+          }
+        }
+      }
+
+      if (visHidden) {
+        return { html: childrenHtml, hasVisibleEl: hasVisibleChildEl };
+      }
+
+      const boxless = el.getClientRects().length === 0
+        && style.display !== 'contents'
+        && tag !== 'HTML'
+        && tag !== 'BODY';
+      if (boxless && !hasVisibleChildEl) {
+        return { html: '', hasVisibleEl: false };
+      }
+      return { html: `${openTag}${childrenHtml}${closeTag}`, hasVisibleEl: true };
+    };
+
+    const hasZeroOpacityAncestor = (el) => {
+      for (let cur = el; cur; cur = cur.parentElement) {
+        if (parseFloat(getComputedStyle(cur).opacity) === 0) return true;
+      }
+      return false;
+    };
+
     const labels = Array.from(document.querySelectorAll(
       'a, button, [role="button"], [role="link"]'
     )).filter(el => el.getClientRects().length
-      && !el.closest('[hidden], [aria-hidden="true"]')
+      && !el.closest('[hidden]:not([hidden="false"]), [aria-hidden="true"]')
       && !['hidden', 'collapse'].includes(getComputedStyle(el).visibility)
+      && !hasZeroOpacityAncestor(el)
     ).slice(0, 200).flatMap(el => [
       el.innerText || '', el.getAttribute('title') || '',
       el.getAttribute('aria-label') || ''
     ]).filter(Boolean).join(' ');
+
+    const root = document.documentElement;
+    const serialized = root ? serialize(root, { used: 0 }).html : '';
     return [document.title.slice(0, 4096), location.href,
       ((document.body?.innerText || '') + '\\n' + labels).slice(0, 100000),
-      (document.documentElement?.outerHTML || '').slice(0, 500000)];
+      serialized.slice(0, MAX_HTML)];
 }"""
 
 
@@ -184,6 +316,7 @@ def _page_snapshot(page, *, timeout=None) -> tuple[str, str, str, str]:
                 page,
                 "evaluate",
                 _SNAPSHOT_SCRIPT,
+                None,
                 timeout=_OBSERVATION_TIMEOUT if timeout is None else timeout,
             )
         )
@@ -250,6 +383,7 @@ def _report_for_page(page) -> ChallengeReport:
         url=url,
         visible_text=visible_text,
         html=html,
+        dom_visibility_verified=getattr(page, "_impl_obj", None) is not None,
     )
     report = adapter_for_url(url).refine_page_challenge(page, report)
     if (
@@ -290,6 +424,7 @@ def _report_for_page(page) -> ChallengeReport:
                 url=frame_url,
                 visible_text=frame_text,
                 html=frame_html,
+                dom_visibility_verified=getattr(frame, "_impl_obj", None) is not None,
             )
             if embedded.kind in _AUTH_KINDS:
                 return embedded
@@ -446,11 +581,18 @@ def _observe_challenge_changes(
         _notify_interaction_poll(interaction_poll_callback, "poll", report, page)
         try:
             if page.is_closed():
-                return report
-            wait_seconds = poll_interval
+                return last_challenge if report.kind == ChallengeKind.NONE else report
+            wait_seconds = (
+                min(
+                    poll_interval * (2 ** min(failed_observations, 3)),
+                    max(poll_interval * 4.0, 4.0),
+                )
+                if failed_observations > 0
+                else poll_interval
+            )
             if deadline is not None:
                 wait_seconds = min(
-                    poll_interval,
+                    wait_seconds,
                     max(deadline - time.monotonic(), 0.01),
                 )
             page.wait_for_timeout(wait_seconds * 1000)
@@ -484,13 +626,11 @@ def _observe_challenge_changes(
             report.kind == ChallengeKind.UNKNOWN
             and _OBSERVATION_UNAVAILABLE in report.evidence
         ):
-            # Brief navigation races preserve the last gate. Persistent read
-            # failures must return a technical failure, not wait for a user
-            # who may already have completed authentication.
+            # Cross-origin SSO redirects and frame transitions can cause repeated
+            # transient observation misses. Keep waiting with bounded backoff
+            # while the target page remains open and within the active deadline.
             _append_report(history, report)
             failed_observations += 1
-            if failed_observations >= 3:
-                return report
             report = last_challenge
             clear_observations = 0
             clear_url = None
@@ -508,12 +648,10 @@ def _observe_challenge_changes(
                     title, url, visible_text, _ = _page_snapshot(page)
             except Exception:
                 failed_observations += 1
-                if failed_observations >= 3:
-                    report = ChallengeReport(
-                        ChallengeKind.UNKNOWN, (_OBSERVATION_UNAVAILABLE,)
-                    )
-                    _append_report(history, report)
-                    return report
+                _append_report(
+                    history,
+                    ChallengeReport(ChallengeKind.UNKNOWN, (_OBSERVATION_UNAVAILABLE,)),
+                )
                 report = last_challenge
                 clear_observations = 0
                 clear_url = None
@@ -666,11 +804,24 @@ def _resolve_page_challenge(
     return report, tuple(history), True
 
 
-def _candidate_for_url(parent: FullTextCandidate, url: str) -> FullTextCandidate:
+def _validate_url(url: str, *, allow_fake_ip: bool = False) -> str:
+    return (
+        validate_browser_network_url(url, allow_fake_ip=True)
+        if allow_fake_ip
+        else validate_browser_network_url(url)
+    )
+
+
+def _candidate_for_url(
+    parent: FullTextCandidate,
+    url: str,
+    *,
+    allow_fake_ip: bool = False,
+) -> FullTextCandidate:
     normalized = normalize_derived_url(url, base_url=parent.url)
     if normalized is None:
         raise ValueError(f"Browser exposed an unusable HTTP(S) URL: {url!r}")
-    safe_url = validate_browser_network_url(normalized)
+    safe_url = _validate_url(normalized, allow_fake_ip=allow_fake_ip)
     return replace(
         parent,
         url=safe_url,
@@ -731,10 +882,11 @@ def _safe_context_get(
     url: str,
     request_kwargs: dict[str, object],
     max_redirects: int = 10,
+    allow_fake_ip: bool = False,
 ) -> tuple[object, tuple[RedirectHop, ...]]:
     """GET through the shared browser cookie jar with safe manual redirects."""
 
-    current = validate_browser_network_url(url)
+    current = _validate_url(url, allow_fake_ip=allow_fake_ip)
     redirects: list[RedirectHop] = []
 
     for _ in range(max_redirects + 1):
@@ -755,7 +907,7 @@ def _safe_context_get(
             response.dispose()
             raise ValueError(f"Redirect exposed an unusable URL: {location!r}")
         try:
-            safe_next = validate_browser_network_url(next_url)
+            safe_next = _validate_url(next_url, allow_fake_ip=allow_fake_ip)
         except Exception:
             response.dispose()
             raise
@@ -776,8 +928,22 @@ def _safe_context_get(
 
 
 def _challenge_from_non_pdf_response(response, body: bytes) -> ChallengeReport:
+    status_code = getattr(response, "status", None)
     content_type = (response.headers.get("content-type") or "").lower()
     if "html" not in content_type and b"<html" not in body[:4096].lower():
+        if status_code == 403:
+            return ChallengeReport(
+                kind=ChallengeKind.ACCESS_DENIED,
+                evidence=(
+                    "ACCESS_RESTRICTED_403",
+                    "HTTP 403 non-HTML access restricted",
+                ),
+            )
+        if status_code == 404:
+            return ChallengeReport(
+                kind=ChallengeKind.NONE,
+                evidence=("HTTP_NOT_FOUND_404",),
+            )
         return ChallengeReport(kind=ChallengeKind.NONE)
     text = body[:500_000].decode("utf-8", errors="ignore")
     parsed = parse_html(text)
@@ -787,12 +953,36 @@ def _challenge_from_non_pdf_response(response, body: bytes) -> ChallengeReport:
         visible_text=parsed.visible_text,
         html=text,
     )
-    return adapter_for_url(response.url).refine_non_pdf_challenge(
+    report = adapter_for_url(response.url).refine_non_pdf_challenge(
         urlsplit(response.url), parsed.visible_text, report
     )
+    if report.kind == ChallengeKind.ACCESS_DENIED and status_code == 403:
+        if "ACCESS_RESTRICTED_403" not in report.evidence:
+            return ChallengeReport(
+                kind=report.kind,
+                evidence=(*report.evidence, "ACCESS_RESTRICTED_403"),
+            )
+        return report
+    if report.kind == ChallengeKind.NONE:
+        if status_code == 403:
+            return ChallengeReport(
+                kind=ChallengeKind.ACCESS_DENIED,
+                evidence=("ACCESS_RESTRICTED_403", "HTTP 403 access restricted"),
+            )
+        if status_code == 404:
+            return ChallengeReport(
+                kind=ChallengeKind.NONE,
+                evidence=("HTTP_NOT_FOUND_404",),
+            )
+    return report
 
 
-def _safe_referer(source_page_url: str, target_url: str) -> str | None:
+def _safe_referer(
+    source_page_url: str,
+    target_url: str,
+    *,
+    allow_fake_ip: bool = False,
+) -> str | None:
     """Return a privacy-preserving Referer for an authenticated PDF request.
 
     Query strings on SSO/article URLs can contain short-lived credentials.
@@ -801,8 +991,8 @@ def _safe_referer(source_page_url: str, target_url: str) -> str | None:
     """
 
     try:
-        source = urlsplit(validate_browser_network_url(source_page_url))
-        target = urlsplit(validate_browser_network_url(target_url))
+        source = urlsplit(_validate_url(source_page_url, allow_fake_ip=allow_fake_ip))
+        target = urlsplit(_validate_url(target_url, allow_fake_ip=allow_fake_ip))
     except (TypeError, ValueError):
         return None
 
@@ -842,7 +1032,11 @@ def _request_pdf_candidate(
             "fail_on_status_code": False,
         }
         if source_page_url:
-            referer = _safe_referer(source_page_url, candidate.url)
+            referer = _safe_referer(
+                source_page_url,
+                candidate.url,
+                allow_fake_ip=config.allow_fake_ip,
+            )
             if referer is not None:
                 request_kwargs["headers"] = {"Referer": referer}
         response, redirects = _safe_context_get(
@@ -850,6 +1044,7 @@ def _request_pdf_candidate(
             url=candidate.url,
             request_kwargs=request_kwargs,
             max_redirects=config.max_request_redirects,
+            allow_fake_ip=config.allow_fake_ip,
         )
     except Exception as exc:
         return (
@@ -899,11 +1094,19 @@ def _request_pdf_candidate(
         pdf_like = b"%PDF-" in body[:1024] or "pdf" in (content_type or "").lower()
         if not pdf_like:
             challenge = _challenge_from_non_pdf_response(response, body)
+            status_code = getattr(response, "status", None)
+            error = (
+                "HTTP_NOT_FOUND_404"
+                if status_code == 404 and challenge.kind == ChallengeKind.NONE
+                else "ACCESS_RESTRICTED_403"
+                if status_code == 403 and challenge.kind == ChallengeKind.ACCESS_DENIED
+                else f"Authenticated route returned non-PDF HTTP {response.status}"
+            )
             return (
                 BrowserFileAttempt(
                     candidate=candidate,
                     source_page_url=source_page_url,
-                    error=f"Authenticated route returned non-PDF HTTP {response.status}",
+                    error=error,
                 ),
                 challenge if challenge.kind != ChallengeKind.NONE else None,
             )
@@ -969,7 +1172,9 @@ def _browser_response_to_file_attempt(
 
     resource: RetrievedResource | None = None
     try:
-        candidate = _candidate_for_url(parent, response.url)
+        candidate = _candidate_for_url(
+            parent, response.url, allow_fake_ip=config.allow_fake_ip
+        )
         content_length = response.headers.get("content-length")
         if content_length:
             try:
@@ -1059,7 +1264,9 @@ def _browser_response_to_file_attempt(
         if resource is not None and resource.local_path is not None:
             resource.local_path.unlink(missing_ok=True)
         try:
-            candidate = _candidate_for_url(parent, response.url)
+            candidate = _candidate_for_url(
+                parent, response.url, allow_fake_ip=config.allow_fake_ip
+            )
         except Exception:
             candidate = replace(
                 parent,
@@ -1089,7 +1296,9 @@ def _download_to_file_attempt(
     download_url = str(getattr(download, "url", "") or "")
     browser_local_url = False
     try:
-        candidate = _candidate_for_url(parent, download_url)
+        candidate = _candidate_for_url(
+            parent, download_url, allow_fake_ip=config.allow_fake_ip
+        )
         resource_url = download_url
     except ValueError:
         # Browser-generated downloads frequently use blob: URLs. The downloaded
@@ -1179,23 +1388,39 @@ def _download_to_file_attempt(
 
 
 def _trigger_pdf_viewer_same_origin_fetch(
-    page, *, max_bytes: int, timeout: float = 20.0
+    page,
+    *,
+    max_bytes: int,
+    timeout: float = 20.0,
+    allow_fake_ip: bool = False,
 ) -> bool:
     return trigger_pdf_viewer_same_origin_fetch(
         page,
         max_bytes=max_bytes,
-        validate_url=validate_browser_network_url,
+        validate_url=(
+            (lambda url: validate_browser_network_url(url, allow_fake_ip=True))
+            if allow_fake_ip
+            else validate_browser_network_url
+        ),
         timeout=timeout,
     )
 
 
 def _trigger_embedded_pdf_frame_fetch(
-    page, *, max_bytes: int, timeout: float = 20.0
+    page,
+    *,
+    max_bytes: int,
+    timeout: float = 20.0,
+    allow_fake_ip: bool = False,
 ) -> tuple[str, bytes] | None:
     return trigger_embedded_pdf_frame_fetch(
         page,
         max_bytes=max_bytes,
-        validate_url=validate_browser_network_url,
+        validate_url=(
+            (lambda url: validate_browser_network_url(url, allow_fake_ip=True))
+            if allow_fake_ip
+            else validate_browser_network_url
+        ),
         timeout=timeout,
     )
 
@@ -1222,6 +1447,8 @@ def _select_pdf_viewer_target(
 def _runtime_publisher_pdf_candidate(
     parent: FullTextCandidate,
     page_url: str,
+    *,
+    allow_fake_ip: bool = False,
 ) -> FullTextCandidate | None:
     """Derive a stable PDF route revealed only after browser navigation."""
 
@@ -1230,7 +1457,7 @@ def _runtime_publisher_pdf_candidate(
         return None
     url, source_name = route
     return replace(
-        _candidate_for_url(parent, url),
+        _candidate_for_url(parent, url, allow_fake_ip=allow_fake_ip),
         source_name=source_name,
     )
 
@@ -1300,7 +1527,58 @@ def _click_semantic_pdf_control_from_selector(page, selector: str) -> bool:
     return _click_semantic_pdf_control_from_locator(locator)
 
 
-def _click_semantic_pdf_control_from_locator(locator) -> bool:
+def _control_is_in_references(item) -> bool:
+    try:
+        return bool(
+            item.evaluate(
+                "el => Boolean(el.closest('"
+                'section[id*="reference" i], section[class*="reference" i], '
+                'div[id*="reference" i], div[class*="reference" i], '
+                "ol.references, ul.references, .ref-list, .references-list, "
+                ".bibliography, .c-article-references, #bibliography, #references, "
+                '[role="doc-bibliography"], [role="doc-endnotes"]'
+                "'))",
+                timeout=500,
+            )
+        )
+    except Exception:
+        return False
+
+
+def _control_points_to_other_doi(item, target_doi: str | None) -> bool:
+    if not target_doi:
+        return False
+    try:
+        normalized_target = normalize_doi(target_doi).casefold()
+    except (TypeError, ValueError):
+        return False
+    getter = getattr(item, "get_attribute", None)
+    if not callable(getter):
+        return False
+    values: list[str] = []
+    for attribute in ("href", "data-doi"):
+        try:
+            raw = getter(attribute, timeout=500)
+        except Exception:
+            raw = None
+        if raw:
+            values.append(unquote(str(raw)))
+    for value in values:
+        for match in _DOI_IN_CONTROL_RE.findall(value):
+            cleaned = _DOI_CONTROL_TRAILING_RE.sub("", match).rstrip(".,;:/)")
+            try:
+                found = normalize_doi(cleaned).casefold()
+            except (TypeError, ValueError):
+                continue
+            if found != normalized_target:
+                return True
+    return False
+
+
+def _click_semantic_pdf_control_from_locator(
+    locator, *, target_doi: str | None = None
+) -> bool:
+    effective_target_doi = target_doi or _CURRENT_TARGET_DOI.get()
     try:
         count = min(locator.count(), 120)
     except Exception:
@@ -1330,6 +1608,8 @@ def _click_semantic_pdf_control_from_locator(locator) -> bool:
         if (
             not text
             or _control_is_inside_modal(item)
+            or _control_is_in_references(item)
+            or _control_points_to_other_doi(item, effective_target_doi)
             or not _SEMANTIC_PDF_CONTROL.search(text)
             or _PURCHASE_CONTROL.search(text)
             or _AUXILIARY_PDF_PATH.search(href_path)
@@ -1341,6 +1621,7 @@ def _click_semantic_pdf_control_from_locator(locator) -> bool:
                     "source data",
                     "peer review",
                     "reporting summary",
+                    *_REFERENCE_LINK_MARKERS,
                 )
             )
         ):
@@ -1542,6 +1823,51 @@ def _click_semantic_institution_control(page) -> bool:
     return False
 
 
+def _is_page_closed(page) -> bool:
+    checker = getattr(page, "is_closed", None)
+    if not callable(checker):
+        return False
+    try:
+        return bool(checker())
+    except Exception:
+        return True
+
+
+def _wait_for_institution_control(
+    page,
+    *,
+    timeout: float = 2.0,
+    poll_interval: float = 0.25,
+) -> bool:
+    """Wait briefly for asynchronously rendered institutional login controls."""
+
+    if _click_semantic_institution_control(page):
+        return True
+    if timeout <= 0 or poll_interval <= 0:
+        return False
+    wait_fn = getattr(page, "wait_for_timeout", None)
+    if not callable(wait_fn):
+        return False
+    deadline = time.monotonic() + timeout
+    max_polls = max(1, int(timeout / poll_interval))
+    for _ in range(max_polls):
+        if _is_page_closed(page):
+            return False
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        wait_ms = min(poll_interval, remaining) * 1000
+        try:
+            wait_fn(wait_ms)
+        except Exception:
+            return False
+        if _is_page_closed(page):
+            return False
+        if _click_semantic_institution_control(page):
+            return True
+    return False
+
+
 def _ieee_selected_institution_available(page) -> bool:
     """Compatibility wrapper for the adapter's remembered-institution hook."""
 
@@ -1576,7 +1902,7 @@ def _has_visible_pdf_control(page) -> bool:
         return False
 
 
-def _reader_login_control(page):
+def _reader_login_control(page, *, allow_fake_ip: bool = False):
     """Find a visible login action, including branded labels, without buying."""
     pattern = re.compile(r"\b(?:log\s*in|sign\s*in|login)\b|登录", re.I)
     # Actual links precede header dropdowns when both are available.
@@ -1594,15 +1920,19 @@ def _reader_login_control(page):
                     target = normalize_derived_url(href or "", base_url=page.url)
                     if not target:
                         continue
-                    validate_browser_network_url(target)
+                    _validate_url(target, allow_fake_ip=allow_fake_ip)
                 return control
         except Exception:
             continue
     return None
 
 
-def _click_reader_login_link(page) -> bool:
-    control = _reader_login_control(page)
+def _click_reader_login_link(page, *, allow_fake_ip: bool = False) -> bool:
+    control = (
+        _reader_login_control(page, allow_fake_ip=True)
+        if allow_fake_ip
+        else _reader_login_control(page)
+    )
     if control is None:
         return False
     try:
@@ -1623,6 +1953,7 @@ def _resolve_external_auth_page(
     origin_pdf_control: bool = False,
     completion_check=None,
     returned_pages: list | None = None,
+    manual_takeover_report: ChallengeReport | None = None,
 ) -> tuple[ChallengeReport, tuple[ChallengeReport, ...], bool]:
     result = _observe_external_auth_page(
         page,
@@ -1634,6 +1965,11 @@ def _resolve_external_auth_page(
         origin_pdf_control=origin_pdf_control,
         completion_check=completion_check,
         returned_pages=returned_pages,
+        **(
+            {"manual_takeover_report": manual_takeover_report}
+            if manual_takeover_report is not None
+            else {}
+        ),
     )
     _notify_interaction_poll(
         config.interaction_poll_callback, "resolved", result[0], page
@@ -1652,6 +1988,7 @@ def _observe_external_auth_page(
     origin_pdf_control: bool = False,
     completion_check=None,
     returned_pages: list | None = None,
+    manual_takeover_report: ChallengeReport | None = None,
 ) -> tuple[ChallengeReport, tuple[ChallengeReport, ...], bool]:
     """Track an institutional handoff through a stable return to the publisher.
 
@@ -1661,7 +1998,7 @@ def _observe_external_auth_page(
     """
 
     history: list[ChallengeReport] = []
-    fallback = ChallengeReport(
+    fallback = manual_takeover_report or ChallengeReport(
         kind=ChallengeKind.SSO,
         evidence=("External institutional authentication page remains open",),
     )
@@ -1686,6 +2023,10 @@ def _observe_external_auth_page(
             and str(candidate.url) == origin_url
             and (origin_pdf_control or not _has_visible_pdf_control(candidate))
         )
+        if unchanged_article and manual_takeover_report is not None:
+            return_target = None
+            return_observations = 0
+            return fallback, False
         target = (id(candidate), str(candidate.url))
         if target != return_target:
             return_observations = 0
@@ -1807,7 +2148,11 @@ def _observe_external_auth_page(
         report, completed = observe()
         _append_report(history, report)
     if _OBSERVATION_UNAVAILABLE in report.evidence:
-        return report, tuple(history), False
+        if not config.interactive or (
+            not config.wait_for_interaction and config.interaction_timeout <= 0
+        ):
+            return report, tuple(history), False
+        report = fallback
     # A remembered institution may have activated without any user action.
     # Briefly confirm that already-clear return even in non-interactive mode;
     # this is page stabilization, not permission to wait through a new login.
@@ -1834,22 +2179,45 @@ def _observe_external_auth_page(
         callback_url = redact_url_for_record(getattr(page, "url", "")) or ""
         config.interaction_callback(report, callback_url)
 
+    last_report = report
     failed_observations = 0
+    no_sleep_polls = 0
     deadline = (
         None
         if config.wait_for_interaction
         else time.monotonic() + config.interaction_timeout
     )
     while deadline is None or time.monotonic() < deadline:
-        _notify_interaction_poll(config.interaction_poll_callback, "poll", report, page)
-        wait_seconds = config.poll_interval
+        _notify_interaction_poll(
+            config.interaction_poll_callback, "poll", last_report, page
+        )
+        wait_seconds = (
+            min(
+                config.poll_interval * (2 ** min(failed_observations, 3)),
+                max(config.poll_interval * 4.0, 4.0),
+            )
+            if failed_observations > 0
+            else config.poll_interval
+        )
         if deadline is not None:
             wait_seconds = min(
                 wait_seconds,
                 max(deadline - time.monotonic(), 0.01),
             )
         try:
+            if page.is_closed():
+                cleared = ChallengeReport(kind=ChallengeKind.NONE)
+                _append_report(history, cleared)
+                return cleared, tuple(history), True
+            before_wait = time.monotonic()
             page.wait_for_timeout(wait_seconds * 1000)
+            if manual_takeover_report is not None and not config.wait_for_interaction:
+                if wait_seconds >= 0.2 and (time.monotonic() - before_wait) < 0.005:
+                    no_sleep_polls += 1
+                    if no_sleep_polls >= 4:
+                        return last_report, tuple(history), True
+                else:
+                    no_sleep_polls = 0
         except Exception:
             try:
                 if page.is_closed():
@@ -1858,36 +2226,39 @@ def _observe_external_auth_page(
                     return cleared, tuple(history), True
             except Exception:
                 pass
-            return report, tuple(history), True
+            return last_report, tuple(history), True
 
         report, completed = observe()
         _append_report(history, report)
         if _OBSERVATION_UNAVAILABLE in report.evidence:
             failed_observations += 1
-            if failed_observations >= 3:
-                return report, tuple(history), True
-        else:
-            failed_observations = 0
+            report = last_report
+            continue
+        failed_observations = 0
+        last_report = report
         if completed or report.kind in {
             ChallengeKind.ENTITLEMENT,
             ChallengeKind.ACCESS_DENIED,
         }:
             return report, tuple(history), True
-    return report, tuple(history), True
+    return last_report, tuple(history), True
 
 
-def _run_institution_handoff(
+def _run_institution_handoff_core(
     context,
     page,
     *,
     config: BrowserAccessConfig,
     completion_check=None,
+    allow_manual_takeover: bool = True,
 ) -> tuple[bool, tuple[ChallengeReport, ...], bool, ChallengeReport]:
     """Use one explicit institution-access control, then observe legitimate auth."""
 
     boundary = _report_for_page(page)
     if boundary.kind in {ChallengeKind.ENTITLEMENT, ChallengeKind.ACCESS_DENIED}:
         return False, (boundary,), False, boundary
+    if _OBSERVATION_UNAVAILABLE in boundary.evidence:
+        return False, (), False, ChallengeReport(kind=ChallengeKind.NONE)
 
     try:
         source_host = (urlsplit(page.url).hostname or "").lower()
@@ -1898,9 +2269,65 @@ def _run_institution_handoff(
     origin_pdf_control = _has_visible_pdf_control(page)
     ieee_selected_institution = _ieee_selected_institution_available(page)
     purchase_login = _PURCHASE_LOGIN_OPTION in boundary.evidence
-    if not _click_semantic_institution_control(page) and not (
-        purchase_login and _click_reader_login_link(page)
-    ):
+    clicked_institution = _wait_for_institution_control(page)
+    clicked_reader_login = (
+        not clicked_institution
+        and purchase_login
+        and (
+            _click_reader_login_link(page, allow_fake_ip=True)
+            if config.allow_fake_ip
+            else _click_reader_login_link(page)
+        )
+    )
+    if not clicked_institution and not clicked_reader_login:
+        if (
+            allow_manual_takeover
+            and not purchase_login
+            and config.interactive
+            and (config.wait_for_interaction or config.interaction_timeout > 0)
+            and not _is_page_closed(page)
+            and not origin_pdf_control
+            and boundary.kind
+            not in {ChallengeKind.ENTITLEMENT, ChallengeKind.ACCESS_DENIED}
+        ):
+            manual_report = ChallengeReport(
+                kind=ChallengeKind.AUTHENTICATION,
+                evidence=(
+                    "Institutional login entry not rendered; waiting on current page for manual takeover",
+                ),
+            )
+            returned_pages: list = []
+            report, observed, used = _resolve_external_auth_page(
+                page,
+                source_host=source_host,
+                config=config,
+                context=context,
+                existing_page_ids=existing_page_ids,
+                origin_url=origin_url,
+                origin_pdf_control=origin_pdf_control,
+                returned_pages=returned_pages,
+                manual_takeover_report=manual_report,
+                **(
+                    {"completion_check": completion_check}
+                    if completion_check is not None
+                    else {}
+                ),
+            )
+            if report.kind == ChallengeKind.NONE and returned_pages:
+                returned_page = returned_pages[-1]
+                if returned_page is not page:
+                    target_url = _validate_url(
+                        str(returned_page.url), allow_fake_ip=config.allow_fake_ip
+                    )
+                    try:
+                        page.goto(
+                            target_url,
+                            wait_until="domcontentloaded",
+                            timeout=config.navigation_timeout * 1000,
+                        )
+                    except Exception:
+                        pass
+            return True, observed, used, report
         return False, (), False, ChallengeReport(kind=ChallengeKind.NONE)
 
     try:
@@ -1913,25 +2340,6 @@ def _run_institution_handoff(
         for popup in context.pages
         if id(popup) not in existing_page_ids and popup is not page
     ][:4]
-    if (
-        not new_pages
-        and str(page.url) == origin_url
-        and _report_for_page(page).kind == ChallengeKind.NONE
-        and not ieee_selected_institution
-        and (origin_pdf_control or not _has_visible_pdf_control(page))
-        and _click_reader_login_link(page)
-    ):
-        # Follow only the visible publisher login link, never a constructed
-        # identity-provider URL or credentials. Login remains a human handoff.
-        try:
-            page.wait_for_timeout(1000)
-        except Exception:
-            pass
-        new_pages = [
-            popup
-            for popup in context.pages
-            if id(popup) not in existing_page_ids and popup is not page
-        ][:4]
     if ieee_selected_institution and not new_pages:
         try:
             current_host = (urlsplit(page.url).hostname or "").lower()
@@ -1980,7 +2388,9 @@ def _run_institution_handoff(
             if returned_page is not page:
                 # Resume the owned working tab at the observed return URL.
                 # Otherwise retrying the stale IdP tab starts another login wait.
-                target_url = validate_browser_network_url(str(returned_page.url))
+                target_url = _validate_url(
+                    str(returned_page.url), allow_fake_ip=config.allow_fake_ip
+                )
                 try:
                     page.goto(
                         target_url,
@@ -2023,6 +2433,27 @@ def _run_institution_handoff(
                     pass
 
 
+def _run_institution_handoff(
+    context,
+    page,
+    *,
+    config: BrowserAccessConfig,
+    completion_check=None,
+) -> tuple[bool, tuple[ChallengeReport, ...], bool, ChallengeReport]:
+    """Use one explicit institution-access control, then observe legitimate auth."""
+
+    return _run_institution_handoff_core(
+        context,
+        page,
+        config=config,
+        completion_check=completion_check,
+        allow_manual_takeover=True,
+    )
+
+
+_DEFAULT_RUN_INSTITUTION_HANDOFF = _run_institution_handoff
+
+
 def _status_from_challenge(report: ChallengeReport) -> BrowserAttemptStatus:
     if _OBSERVATION_UNAVAILABLE in report.evidence:
         return BrowserAttemptStatus.RETRIEVAL_FAILED
@@ -2033,18 +2464,27 @@ def _status_from_challenge(report: ChallengeReport) -> BrowserAttemptStatus:
     return BrowserAttemptStatus.INTERACTION_REQUIRED
 
 
-def _install_browser_request_guard(page) -> list[str]:
-    """Block obvious local-network HTTP(S) requests made by a browser page."""
+def _install_browser_request_guard(page, *, allow_fake_ip: bool = False) -> list[str]:
+    """Block file://, unsafe schemes, and non-public HTTP(S) requests on a page."""
 
     blocked: list[str] = []
+    if not hasattr(page, "route"):
+        return blocked
 
     def guard(route) -> None:
         request_url = str(route.request.url)
-        if not request_url.lower().startswith(("http://", "https://")):
-            route.continue_()
+        lowered = request_url.lower()
+        if not lowered.startswith(("http://", "https://")):
+            if lowered.startswith(_SAFE_INTERNAL_SCHEMES):
+                route.continue_()
+                return
+            safe_url = redact_url_for_record(request_url) or ""
+            if safe_url not in blocked:
+                blocked.append(safe_url)
+            route.abort("blockedbyclient")
             return
         try:
-            validate_browser_network_url(request_url)
+            _validate_url(request_url, allow_fake_ip=allow_fake_ip)
         except (TypeError, ValueError):
             safe_url = redact_url_for_record(request_url) or ""
             if safe_url not in blocked:
@@ -2139,7 +2579,11 @@ def _observe_pdf_popups(
 
         popup_url = str(getattr(popup, "url", "") or "")
         try:
-            candidates.append(_candidate_for_url(source, popup_url))
+            candidates.append(
+                _candidate_for_url(
+                    source, popup_url, allow_fake_ip=config.allow_fake_ip
+                )
+            )
         except ValueError:
             pass
 
@@ -2265,7 +2709,9 @@ def _attempt_browser_route(
             candidate = source
             if exc.url and is_pdf_document_url(exc.url):
                 try:
-                    candidate = _candidate_for_url(source, exc.url)
+                    candidate = _candidate_for_url(
+                        source, exc.url, allow_fake_ip=config.allow_fake_ip
+                    )
                     failed_native_candidate = candidate
                 except ValueError:
                     pass
@@ -2390,7 +2836,11 @@ def _attempt_browser_route(
     blocked_unsafe_urls = (
         session_blocked_urls
         if session_blocked_urls is not None
-        else _install_browser_request_guard(page)
+        else (
+            _install_browser_request_guard(page, allow_fake_ip=True)
+            if config.allow_fake_ip
+            else _install_browser_request_guard(page)
+        )
     )
     blocked_start = len(blocked_unsafe_urls)
     pdf_cursor = len(session_pdf_responses) if session_pdf_responses is not None else 0
@@ -2471,7 +2921,13 @@ def _attempt_browser_route(
         # HTTP clients can be challenged while the browser is already entitled.
         # Navigate the observed endpoint once and use the normal visible
         # challenge wait and native delivery, without another HTTP replay.
-        capture = _CdpDownloadCapture(context, output_dir)
+        capture = _create_download_capture(
+            _CdpDownloadCapture,
+            context,
+            output_dir,
+            page=page,
+            max_bytes=config.max_bytes,
+        )
         try:
             recovered = attempt_browser_route(
                 context,
@@ -2598,23 +3054,42 @@ def _attempt_browser_route(
         verified_during_wait = delivered
         return delivered is not None
 
-    def run_institution_handoff_and_retry() -> BrowserAccessAttempt | None:
+    def run_institution_handoff_and_retry(
+        *, allow_manual_takeover: bool = True
+    ) -> BrowserAccessAttempt | None:
         nonlocal interaction_used
 
         if not _allow_access_handoff or _is_repository_route(source, page):
             return None
 
-        (
-            access_clicked,
-            access_reports,
-            access_interaction_used,
-            access_final,
-        ) = _run_institution_handoff(
-            context,
-            page,
-            config=config,
-            completion_check=check_verified_delivery,
-        )
+        if (
+            not allow_manual_takeover
+            and _run_institution_handoff is _DEFAULT_RUN_INSTITUTION_HANDOFF
+        ):
+            (
+                access_clicked,
+                access_reports,
+                access_interaction_used,
+                access_final,
+            ) = _run_institution_handoff_core(
+                context,
+                page,
+                config=config,
+                completion_check=check_verified_delivery,
+                allow_manual_takeover=False,
+            )
+        else:
+            (
+                access_clicked,
+                access_reports,
+                access_interaction_used,
+                access_final,
+            ) = _run_institution_handoff(
+                context,
+                page,
+                config=config,
+                completion_check=check_verified_delivery,
+            )
         if not access_clicked:
             return None
 
@@ -2631,10 +3106,20 @@ def _attempt_browser_route(
             )
 
         if access_final.kind != ChallengeKind.NONE:
+            access_error = (
+                "ACCESS_RESTRICTED_403"
+                if access_final.kind == ChallengeKind.ACCESS_DENIED
+                and (
+                    getattr(navigation_response, "status", None) == 403
+                    or "ACCESS_RESTRICTED_403" in access_final.evidence
+                )
+                else None
+            )
             return finish_route(
                 _status_from_challenge(access_final),
                 final_url=getattr(page, "url", None) or source.url,
                 evidence=access_final.evidence,
+                error=access_error,
             )
 
         # Activation may have delivered the PDF while this route was observing
@@ -2688,10 +3173,26 @@ def _attempt_browser_route(
         for report in retry.challenge_history:
             _append_report(merged_history, report)
         merged_file_attempts = [*file_attempts, *retry.file_attempts]
+        retry_status = retry.status
+        retry_error = retry.error
+        if retry_status in {
+            BrowserAttemptStatus.NO_FILE_CANDIDATES,
+            BrowserAttemptStatus.RETRIEVAL_FAILED,
+        } and (
+            getattr(navigation_response, "status", None) == 403
+            or any(a.error == "ACCESS_RESTRICTED_403" for a in merged_file_attempts)
+            or any(
+                c.kind == ChallengeKind.ACCESS_DENIED
+                and "ACCESS_RESTRICTED_403" in c.evidence
+                for c in merged_history
+            )
+        ):
+            retry_status = BrowserAttemptStatus.ACCESS_DENIED
+            retry_error = "ACCESS_RESTRICTED_403"
         return BrowserAccessAttempt(
             source_candidate=source,
             final_url=retry.final_url,
-            status=retry.status,
+            status=retry_status,
             challenge_history=tuple(merged_history),
             file_attempts=tuple(merged_file_attempts),
             candidates_considered=len(merged_file_attempts),
@@ -2704,7 +3205,7 @@ def _attempt_browser_route(
                 ),
                 *retry.evidence,
             ),
-            error=retry.error,
+            error=retry_error,
             elapsed_seconds=time.perf_counter() - started_at,
         )
 
@@ -2762,7 +3263,7 @@ def _attempt_browser_route(
             _append_report(challenge_history, direct_challenge)
 
     try:
-        safe_source_url = validate_browser_network_url(source.url)
+        safe_source_url = _validate_url(source.url, allow_fake_ip=config.allow_fake_ip)
     except Exception as exc:
         return finish_route(
             BrowserAttemptStatus.UNSAFE_URL,
@@ -2776,8 +3277,12 @@ def _attempt_browser_route(
     navigation_response = None
     if _navigate_source:
         navigation_error: Exception | None = None
-        native_download = _native_download_capture or _CdpDownloadCapture(
-            context, output_dir
+        native_download = _native_download_capture or _create_download_capture(
+            _CdpDownloadCapture,
+            context,
+            output_dir,
+            page=page,
+            max_bytes=config.max_bytes,
         )
         control_capture = native_download
         try:
@@ -2786,7 +3291,12 @@ def _attempt_browser_route(
                 wait_until="domcontentloaded",
                 timeout=config.navigation_timeout * 1000,
                 **(
-                    {"referer": validate_browser_network_url(_navigation_referrer)}
+                    {
+                        "referer": _validate_url(
+                            _navigation_referrer,
+                            allow_fake_ip=config.allow_fake_ip,
+                        )
+                    }
                     if _navigation_referrer
                     else {}
                 ),
@@ -2861,6 +3371,30 @@ def _attempt_browser_route(
                     final_url=source.url,
                     evidence=("Direct browser navigation produced a download",),
                 )
+            if (
+                not getattr(native_download, "uses_browser_download_behavior", True)
+                and native_download.started
+                and "ERR_BLOCKED_BY_CLIENT" in str(navigation_error)
+            ):
+                if getattr(native_download, "too_large_detected", False):
+                    file_attempts.append(
+                        BrowserFileAttempt(
+                            candidate=source,
+                            source_page_url=getattr(page, "url", None) or source.url,
+                            method="cdp_browser_download",
+                            error="AcquisitionTooLargeError",
+                        )
+                    )
+                    return finish_route(
+                        BrowserAttemptStatus.RETRIEVAL_FAILED,
+                        final_url=getattr(page, "url", None),
+                        error="AcquisitionTooLargeError",
+                    )
+                if captured_download is not None:
+                    return finish_route(
+                        BrowserAttemptStatus.RETRIEVAL_FAILED,
+                        final_url=getattr(page, "url", None),
+                    )
             return finish_route(
                 BrowserAttemptStatus.NAVIGATION_ERROR,
                 final_url=getattr(page, "url", None),
@@ -2868,11 +3402,11 @@ def _attempt_browser_route(
             )
 
     try:
-        validate_browser_network_url(page.url)
+        _validate_url(page.url, allow_fake_ip=config.allow_fake_ip)
         article_route = adapter_for_url(page.url).article_route(urlsplit(page.url))
         if article_route is not None:
             navigation_response = page.goto(
-                validate_browser_network_url(article_route),
+                _validate_url(article_route, allow_fake_ip=config.allow_fake_ip),
                 wait_until="domcontentloaded",
                 timeout=config.navigation_timeout * 1000,
             )
@@ -2902,7 +3436,7 @@ def _attempt_browser_route(
         initial_report.kind == ChallengeKind.SSO
         or _PURCHASE_LOGIN_OPTION in initial_report.evidence
     ):
-        handoff_result = run_institution_handoff_and_retry()
+        handoff_result = run_institution_handoff_and_retry(allow_manual_takeover=False)
         if handoff_result is not None:
             return handoff_result
 
@@ -2944,10 +3478,18 @@ def _attempt_browser_route(
         )
 
     if final_report.kind != ChallengeKind.NONE:
+        nav_status = getattr(navigation_response, "status", None)
+        final_error = (
+            "ACCESS_RESTRICTED_403"
+            if final_report.kind == ChallengeKind.ACCESS_DENIED
+            and (nav_status == 403 or "ACCESS_RESTRICTED_403" in final_report.evidence)
+            else None
+        )
         return finish_route(
             _status_from_challenge(final_report),
             final_url=page.url,
             evidence=final_report.evidence,
+            error=final_error,
         )
 
     sync_session_events()
@@ -2969,6 +3511,15 @@ def _attempt_browser_route(
         if failed_native_candidate is not None and not _browser_native_only:
             return recover_pdf_endpoint(failed_native_candidate)
 
+    nav_status = getattr(navigation_response, "status", None)
+    if nav_status == 404:
+        return finish_route(
+            BrowserAttemptStatus.NOT_FOUND,
+            final_url=page.url,
+            evidence=("HTTP 404 not found",),
+            error="HTTP_NOT_FOUND_404",
+        )
+
     try:
         html = bounded_read(page, "content", timeout=_OBSERVATION_TIMEOUT)
         parsed = parse_html(html)
@@ -2984,6 +3535,13 @@ def _attempt_browser_route(
                 final_url=page.url,
                 evidence=(_OBSERVATION_UNAVAILABLE,),
                 error=type(exc).__name__,
+            )
+        if nav_status == 403:
+            return finish_route(
+                BrowserAttemptStatus.ACCESS_DENIED,
+                final_url=page.url,
+                evidence=("HTTP 403 access restricted",),
+                error="ACCESS_RESTRICTED_403",
             )
         return finish_route(
             BrowserAttemptStatus.ERROR,
@@ -3008,6 +3566,7 @@ def _attempt_browser_route(
         page,
         max_bytes=config.max_bytes,
         timeout=config.request_timeout,
+        allow_fake_ip=config.allow_fake_ip,
     )
     if embedded_pdf is None and (
         source.url_type == CandidateUrlType.PDF
@@ -3024,12 +3583,15 @@ def _attempt_browser_route(
             page,
             max_bytes=config.max_bytes,
             timeout=config.request_timeout,
+            allow_fake_ip=config.allow_fake_ip,
         )
     if embedded_pdf is not None:
         embedded_resource: RetrievedResource | None = None
         try:
             embedded_url, embedded_body = embedded_pdf
-            embedded_candidate = _candidate_for_url(source, embedded_url)
+            embedded_candidate = _candidate_for_url(
+                source, embedded_url, allow_fake_ip=config.allow_fake_ip
+            )
             embedded_resource = _resource_from_bytes(
                 candidate=embedded_candidate,
                 final_url=embedded_url,
@@ -3102,7 +3664,10 @@ def _attempt_browser_route(
 
     if embedded_pdf is None:
         _trigger_pdf_viewer_same_origin_fetch(
-            page, max_bytes=config.max_bytes, timeout=config.request_timeout
+            page,
+            max_bytes=config.max_bytes,
+            timeout=config.request_timeout,
+            allow_fake_ip=config.allow_fake_ip,
         )
         sync_session_events()
 
@@ -3149,14 +3714,21 @@ def _attempt_browser_route(
             ).lower()
             if "application/pdf" in content_type:
                 candidates.insert(
-                    0, _candidate_for_url(source, navigation_response.url)
+                    0,
+                    _candidate_for_url(
+                        source,
+                        navigation_response.url,
+                        allow_fake_ip=config.allow_fake_ip,
+                    ),
                 )
         except Exception:
             pass
 
     for url in network_pdf_urls:
         try:
-            candidates.append(_candidate_for_url(source, url))
+            candidates.append(
+                _candidate_for_url(source, url, allow_fake_ip=config.allow_fake_ip)
+            )
         except ValueError:
             continue
 
@@ -3164,7 +3736,9 @@ def _attempt_browser_route(
     # URLs. Its challenge must not mask a concrete citation_pdf_url.
     # DOI navigation can also expose the publisher identifier for the first time.
     try:
-        runtime_candidate = _runtime_publisher_pdf_candidate(source, page.url)
+        runtime_candidate = _runtime_publisher_pdf_candidate(
+            source, page.url, allow_fake_ip=config.allow_fake_ip
+        )
         if runtime_candidate is not None:
             candidates.append(runtime_candidate)
     except (TypeError, ValueError):
@@ -3183,9 +3757,19 @@ def _attempt_browser_route(
     existing_page_ids = {id(open_page) for open_page in context.pages}
     # A viewer-specific save may have temporarily replaced download behavior.
     # Re-arm for this click, retaining earlier staging until the route exits.
-    control_capture = _CdpDownloadCapture(context, output_dir)
+    control_capture = _create_download_capture(
+        _CdpDownloadCapture,
+        context,
+        output_dir,
+        page=page,
+        max_bytes=config.max_bytes,
+    )
     _capture_scope.callback(control_capture.close)
-    clicked = _click_semantic_pdf_control(page)
+    doi_token = _CURRENT_TARGET_DOI.set(source.doi)
+    try:
+        clicked = _click_semantic_pdf_control(page)
+    finally:
+        _CURRENT_TARGET_DOI.reset(doi_token)
     if clicked:
         try:
             page.wait_for_timeout(1500)
@@ -3200,6 +3784,7 @@ def _attempt_browser_route(
             page,
             max_bytes=config.max_bytes,
             timeout=config.request_timeout,
+            allow_fake_ip=config.allow_fake_ip,
         )
         if clicked_embedded_pdf is None:
             try:
@@ -3210,12 +3795,15 @@ def _attempt_browser_route(
                 page,
                 max_bytes=config.max_bytes,
                 timeout=config.request_timeout,
+                allow_fake_ip=config.allow_fake_ip,
             )
         if clicked_embedded_pdf is not None:
             clicked_resource: RetrievedResource | None = None
             try:
                 clicked_url, clicked_body = clicked_embedded_pdf
-                clicked_candidate = _candidate_for_url(source, clicked_url)
+                clicked_candidate = _candidate_for_url(
+                    source, clicked_url, allow_fake_ip=config.allow_fake_ip
+                )
                 clicked_resource = _resource_from_bytes(
                     candidate=clicked_candidate,
                     final_url=clicked_url,
@@ -3358,6 +3946,7 @@ def _attempt_browser_route(
                         popup,
                         max_bytes=config.max_bytes,
                         timeout=config.request_timeout,
+                        allow_fake_ip=config.allow_fake_ip,
                     )
                 if response_verified is None:
                     sync_session_events()
@@ -3487,7 +4076,11 @@ def _attempt_browser_route(
             post_click: list[FullTextCandidate] = list(popup_candidates)
             for url in network_pdf_urls:
                 try:
-                    post_click.append(_candidate_for_url(source, url))
+                    post_click.append(
+                        _candidate_for_url(
+                            source, url, allow_fake_ip=config.allow_fake_ip
+                        )
+                    )
                 except ValueError:
                     continue
             # Preserve the controls-first order without discarding an observed
@@ -3515,14 +4108,18 @@ def _attempt_browser_route(
 
     # Activate a remembered entry on a post-click viewer before leaving it.
     if _ieee_selected_institution_available(page):
-        handoff_result = run_institution_handoff_and_retry()
+        handoff_result = run_institution_handoff_and_retry(allow_manual_takeover=False)
         if handoff_result is not None:
             return handoff_result
 
     # A DOI resolver can be blocked before v0.5 records its final publisher
     # URL. Once the real browser reaches that page, promote the documented
     # publisher PDF route and navigate it in the same authenticated context.
-    runtime_pdf = _runtime_publisher_pdf_candidate(source, page.url)
+    runtime_pdf = (
+        _runtime_publisher_pdf_candidate(source, page.url, allow_fake_ip=True)
+        if config.allow_fake_ip
+        else _runtime_publisher_pdf_candidate(source, page.url)
+    )
     if (
         _allow_runtime_pdf_handoff
         and runtime_pdf is not None
@@ -3571,6 +4168,33 @@ def _attempt_browser_route(
         and attempt.result.status != AcquisitionStatus.INVALID_PDF
         for attempt in file_attempts
     )
+    if not any_retrieved:
+        if (
+            nav_status == 403
+            or any(
+                attempt.error == "ACCESS_RESTRICTED_403" for attempt in file_attempts
+            )
+            or any(
+                c.kind == ChallengeKind.ACCESS_DENIED
+                and "ACCESS_RESTRICTED_403" in c.evidence
+                for c in challenge_history
+            )
+        ):
+            return finish_route(
+                BrowserAttemptStatus.ACCESS_DENIED,
+                final_url=page.url,
+                evidence=(*identity.evidence, "HTTP 403 access restricted"),
+                error="ACCESS_RESTRICTED_403",
+            )
+        if file_attempts and all(
+            attempt.error == "HTTP_NOT_FOUND_404" for attempt in file_attempts
+        ):
+            return finish_route(
+                BrowserAttemptStatus.NOT_FOUND,
+                final_url=page.url,
+                evidence=(*identity.evidence, "HTTP 404 not found"),
+                error="HTTP_NOT_FOUND_404",
+            )
     any_file_work = bool(file_attempts)
     status = (
         BrowserAttemptStatus.RETRIEVED_UNVERIFIED

@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from test_research_acquisition import FIXTURE
+from an_testkit.research import FIXTURE
 
 from aletheia_nexus.content.gate import sha256_file
 from aletheia_nexus.research_app import read_json
@@ -13,6 +13,8 @@ from aletheia_nexus.research_ask import main as authorize_main
 
 pytest.importorskip("mcp")
 from mcp import Client, StdioServerParameters
+
+pytestmark = pytest.mark.mcp
 
 
 def test_sdk_public_acquisition_authorization_and_resume(tmp_path, capsys, monkeypatch):

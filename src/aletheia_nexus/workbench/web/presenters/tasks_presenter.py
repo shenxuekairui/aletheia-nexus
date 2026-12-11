@@ -6,15 +6,23 @@ from typing import Any
 
 from aletheia_nexus.workbench.jobs import TERMINAL
 from aletheia_nexus.workbench.task_view import (
+    UNRECORDED_PAGE_LABEL,
     attachment_rows,
     browser_connection_summaries,
+    parse_warning_info,
+    reused_badge_label,
+    safe_ordinary_error_entry,
+    sanitize_ordinary_text,
     task_costs,
     task_counts,
     task_rows,
     task_stage_text,
 )
 from aletheia_nexus.workbench.web.components.stage_progress import compute_task_stages
-from aletheia_nexus.workbench.web.status_registry import status_spec
+from aletheia_nexus.workbench.web.status_registry import (
+    job_status_dimension,
+    status_spec,
+)
 
 ATTENTION_STATUSES = {"INTERACTION_REQUIRED", "PARTIAL", "FAILED", "INTERRUPTED"}
 
@@ -139,7 +147,7 @@ class TasksPresenter:
 
     def job_summary_card(self, job: dict[str, Any]) -> dict[str, Any]:
         st = str(job.get("status") or "QUEUED")
-        dim = "human" if st == "INTERACTION_REQUIRED" else "acquisition"
+        dim = job_status_dimension(job.get("kind"), st)
         spec = status_spec(dim, st)
         return {
             "id": str(job.get("id") or ""),
@@ -152,6 +160,213 @@ class TasksPresenter:
             "updated_at": job.get("updated_at") or "",
         }
 
+    @staticmethod
+    def reused_summary(kind: str | None, rows: list[dict[str, Any]]) -> str | None:
+        reused_count = sum(1 for r in rows if r.get("reused"))
+        if not reused_count:
+            return None
+        normalized = str(kind or "").strip().lower()
+        unit = "份" if normalized in {"parse", "si_acquisition"} else "篇"
+        return f"其中 {reused_count} {unit}{reused_badge_label(kind)}"
+
+    @staticmethod
+    def paginate_rows(
+        rows: list[dict[str, Any]],
+        *,
+        page: int = 1,
+        page_size: int = 30,
+        show_all: bool = False,
+    ) -> dict[str, Any]:
+        total = len(rows)
+        size = max(1, int(page_size))
+        total_pages = max(1, (total + size - 1) // size)
+        if show_all or total <= size:
+            return {
+                "items": list(rows),
+                "total": total,
+                "page": 1,
+                "total_pages": total_pages,
+                "page_size": size,
+                "show_all": bool(show_all),
+                "start": 1 if total else 0,
+                "end": total,
+            }
+        safe_page = min(max(1, int(page)), total_pages)
+        start_idx = (safe_page - 1) * size
+        end_idx = min(start_idx + size, total)
+        return {
+            "items": list(rows[start_idx:end_idx]),
+            "total": total,
+            "page": safe_page,
+            "total_pages": total_pages,
+            "page_size": size,
+            "show_all": False,
+            "start": start_idx + 1 if total else 0,
+            "end": end_idx,
+        }
+
+    @staticmethod
+    def summarize_item_diagnostics(row: dict[str, Any]) -> dict[str, Any]:
+        """Project structured diagnostics for a single per-paper task detail modal."""
+        raw = row.get("raw_item") if isinstance(row.get("raw_item"), dict) else {}
+        quality = row.get("quality") if isinstance(row.get("quality"), dict) else {}
+        warnings = row.get("warnings") if isinstance(row.get("warnings"), list) else []
+        errors = row.get("errors") if isinstance(row.get("errors"), list) else []
+
+        parsed_pages = None
+        total_pages = None
+        page_cov = quality.get("page_coverage")
+        if isinstance(page_cov, dict):
+            parsed_pages = page_cov.get("parsed")
+            total_pages = page_cov.get("total")
+        anchor_cov = quality.get("anchor_coverage")
+        anchor_ratio = anchor_cov.get("ratio") if isinstance(anchor_cov, dict) else None
+
+        no_text_warnings = [
+            w
+            for w in warnings
+            if isinstance(w, dict) and w.get("code") == "PAGE_WITHOUT_TEXT"
+        ]
+        no_text_pages = {
+            w["page"]
+            for w in no_text_warnings
+            if isinstance(w.get("page"), int) and not isinstance(w.get("page"), bool)
+        }
+        no_text_count = len(no_text_pages) if no_text_pages else len(no_text_warnings)
+
+        parser_meta = raw.get("parser") if isinstance(raw.get("parser"), dict) else {}
+        doc_meta = raw.get("document") if isinstance(raw.get("document"), dict) else {}
+
+        coverage = {
+            "parsed_pages": parsed_pages,
+            "total_pages": total_pages,
+            "no_text_pages": no_text_count,
+            "text_characters": quality.get("text_characters"),
+            "anchor_ratio": anchor_ratio,
+            "manual_review_required": bool(row.get("manual_review_required", False)),
+            "ocr_blocks": quality.get("ocr_supplemented_blocks"),
+            "parser_version": parser_meta.get("version"),
+            "artifact_path": doc_meta.get("artifact") or raw.get("artifact"),
+        }
+
+        severity_order = {"incomplete": 0, "review": 1, "process": 2}
+        grouped: dict[tuple[str, str], dict[str, Any]] = {}
+        page_buckets: dict[int, list[dict[str, Any]]] = {}
+        unrecorded_items: list[dict[str, Any]] = []
+
+        for w in warnings:
+            if not isinstance(w, dict):
+                continue
+            info = parse_warning_info(w)
+            key = (info["code"], info["category"])
+            bucket = grouped.setdefault(
+                key,
+                {
+                    "code": info["code"],
+                    "category": info["category"],
+                    "label": info["label"],
+                    "advice": info["advice"],
+                    "count": 0,
+                    "pages": set(),
+                    "has_unrecorded_page": False,
+                    "samples": [],
+                },
+            )
+            bucket["count"] += 1
+            if info["page"] is not None:
+                bucket["pages"].add(info["page"])
+                page_buckets.setdefault(info["page"], []).append(info)
+            else:
+                bucket["has_unrecorded_page"] = True
+                unrecorded_items.append(info)
+            if info["detail"] and len(bucket["samples"]) < 5:
+                if info["detail"] not in bucket["samples"]:
+                    bucket["samples"].append(info["detail"])
+
+        warning_groups = sorted(
+            [
+                {
+                    **item,
+                    "pages": sorted(item["pages"]),
+                }
+                for item in grouped.values()
+            ],
+            key=lambda g: (
+                severity_order.get(g["category"], 9),
+                -g["count"],
+                g["code"],
+            ),
+        )
+
+        by_page: list[dict[str, Any]] = [
+            {"page": p, "page_label": f"第 {p} 页", "items": page_buckets[p]}
+            for p in sorted(page_buckets)
+        ]
+        if unrecorded_items:
+            by_page.append(
+                {
+                    "page": None,
+                    "page_label": UNRECORDED_PAGE_LABEL,
+                    "items": unrecorded_items,
+                }
+            )
+
+        kind = str(row.get("job_kind") or "")
+        norm_errors: list[dict[str, Any]] = [
+            safe_ordinary_error_entry(err, kind=kind) for err in errors if err
+        ]
+
+        translation_info = None
+        if row.get("job_kind") in {"translation", "translate"} or any(
+            k in raw
+            for k in (
+                "previous_title_zh",
+                "new_title_zh",
+                "override_policy",
+                "cache_key",
+            )
+        ):
+            translation_info = {
+                "original": raw.get("title") or row.get("title") or "",
+                "previous_title_zh": raw.get("previous_title_zh") or "",
+                "previous_source": raw.get("previous_source"),
+                "new_title_zh": raw.get("new_title_zh") or "",
+                "override_policy": raw.get("override_policy"),
+                "formula_hint": bool(raw.get("formula_hint", False)),
+                "error": raw.get("error"),
+                "detail": sanitize_ordinary_text(
+                    raw.get("detail") or row.get("detail") or "",
+                    allow_empty=True,
+                ),
+            }
+
+        historical_notes = [
+            {
+                "code": str(note.get("code") or ""),
+                "stage": note.get("stage")
+                if note.get("stage") in {"main", "si"}
+                else None,
+                "label": sanitize_ordinary_text(
+                    note.get("label") or "", allow_empty=True
+                ),
+                "detail": sanitize_ordinary_text(
+                    note.get("detail") or "", allow_empty=True
+                ),
+            }
+            for note in (row.get("historical_notes") or [])
+            if isinstance(note, dict)
+        ]
+
+        return {
+            "coverage": coverage,
+            "warning_groups": warning_groups,
+            "by_page": by_page,
+            "errors": norm_errors,
+            "historical_notes": historical_notes,
+            "translation_info": translation_info,
+            "paper_id": row.get("paper_id"),
+        }
+
     def job_details(self, job: dict[str, Any]) -> dict[str, Any]:
         rows = task_rows(job)
         att_rows = attachment_rows(job)
@@ -159,7 +374,7 @@ class TasksPresenter:
         costs = task_costs(job)
         controls = allowed_job_controls(job)
         st = str(job.get("status") or "QUEUED")
-        dim = "human" if st == "INTERACTION_REQUIRED" else "acquisition"
+        dim = job_status_dimension(job.get("kind"), st)
         return {
             "job": job,
             "status_spec": status_spec(dim, st),
@@ -167,6 +382,7 @@ class TasksPresenter:
             "stages": compute_task_stages(job),
             "controls": controls,
             "rows": rows,
+            "reused_summary": self.reused_summary(job.get("kind"), rows),
             "attachment_rows": att_rows,
             "counts": counts,
             "costs": costs,

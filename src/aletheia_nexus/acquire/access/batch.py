@@ -54,10 +54,12 @@ class BatchItemStatus(StrEnum):
     VERIFIED = "VERIFIED"
     AMBIGUOUS = "AMBIGUOUS"
     RETRIEVED_UNVERIFIED = "RETRIEVED_UNVERIFIED"
+    NEEDS_HUMAN_VERIFICATION = "NEEDS_HUMAN_VERIFICATION"
     AUTH_REQUIRED = "AUTH_REQUIRED"
     INTERACTION_REQUIRED = "INTERACTION_REQUIRED"
     ENTITLEMENT_REQUIRED = "ENTITLEMENT_REQUIRED"
     ACCESS_DENIED = "ACCESS_DENIED"
+    NOT_FOUND = "NOT_FOUND"
     BROWSER_UNAVAILABLE = "BROWSER_UNAVAILABLE"
     UNSAFE_URL = "UNSAFE_URL"
     EXHAUSTED = "EXHAUSTED"
@@ -328,9 +330,7 @@ def acquire_full_text_batch_maximized(
         raise ValueError("verified cache must belong to the output library")
     cache = verified_cache or VerifiedArticleCache(output_dir)
     checkpoint = Path(checkpoint_path) if checkpoint_path is not None else None
-    checkpoint_records = (
-        _load_checkpoint(checkpoint) if checkpoint is not None and resume else {}
-    )
+    checkpoint_records = _load_checkpoint(checkpoint) if checkpoint is not None else {}
     raw_values = list(values)
     prepared: list[tuple[object, str | None, str | None, str | None]] = []
     seen: set[str] = set()
@@ -389,11 +389,15 @@ def acquire_full_text_batch_maximized(
                     progress_callback(item, index, len(prepared))
                 continue
 
-            resumed_item = _verified_checkpoint_item(
-                input_value,
-                doi or checkpoint_records.get(key, {}).get("doi"),
-                checkpoint_records.get(key) if not refresh else None,
-                request_key=key,
+            resumed_item = (
+                _verified_checkpoint_item(
+                    input_value,
+                    doi or checkpoint_records.get(key, {}).get("doi"),
+                    checkpoint_records.get(key),
+                    request_key=key,
+                )
+                if resume and not refresh
+                else None
             )
             organization = _organization(input_value)
             if organization is not None:

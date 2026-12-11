@@ -4,8 +4,8 @@ from copy import deepcopy
 from pathlib import Path
 
 import pytest
-from test_research_acquisition import make_app
-from test_research_acquisition import public_network as public_network
+from an_testkit.research import make_app
+from an_testkit.research import public_network as public_network
 
 from aletheia_nexus.acquire.metadata import crossref
 from aletheia_nexus.acquire.metadata.exceptions import (

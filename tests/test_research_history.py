@@ -3,35 +3,12 @@
 from pathlib import Path
 
 import pytest
-from test_research_app import app as app
-from test_research_app import task_for
+from an_testkit.research import app as app
+from an_testkit.research import planning_history, task_for
 
 from aletheia_nexus.processing.engine import write_json
 from aletheia_nexus.processing.provider import ProcessingError
 from aletheia_nexus.research_app import read_json
-
-
-def planning_history(workspace, name, status, task=None):
-    directory = workspace / "planning" / name
-    write_json(directory / "request.json", {"goal": "整理文献", "metadata": []})
-    if task is not None:
-        write_json(directory / "task.json", task)
-    write_json(
-        directory / "manifest.json",
-        {
-            "schema": "aletheia-nexus/research-run/v1",
-            "phase": "task_planning",
-            "run_id": name,
-            "status": status,
-            "request_fingerprint": name,
-            "run_directory": "ignored-untrusted-locator",
-            "items": [],
-            "outputs": [],
-            "usage": {"http_attempts": 1, "estimated_cost": 0.01},
-            "error": "invalid_planning_output" if status == "FAILED" else None,
-        },
-    )
-    return directory
 
 
 def test_history_discovers_jobs_planning_native_and_deduplicates_copies(

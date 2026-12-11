@@ -3,7 +3,7 @@
 from dataclasses import replace
 
 import pytest
-from test_table_generalization import cells_from
+from an_testkit.layout import cells_from, glyph_line, line
 
 from aletheia_nexus.content.models import LayoutLine, PageLayout, validate_page_layout
 from aletheia_nexus.content.parser import _prepare_table_lines
@@ -100,12 +100,6 @@ def test_blank_row_label_is_a_local_gap_not_an_inferred_experiment(value):
     assert all("row_span" not in c for c in cells)
 
 
-def line(text, x, y, width=18, scale=1):
-    return LayoutLine(
-        text, x * scale, y * scale, (x + width) * scale, (y + 6) * scale, 6 * scale
-    )
-
-
 @pytest.mark.parametrize("scale", [0.7, 1, 1.6])
 @pytest.mark.parametrize("group_size", [2, 3, 4])
 def test_centered_conditions_and_multilevel_headers(scale, group_size):
@@ -154,22 +148,6 @@ def test_top_aligned_sparse_values_do_not_fill_blanks():
             lines.append(line(str(i + 10), 30, y))
     _, tables = cells_from(lines)
     assert all("row_span" not in c for c in tables[0][0])
-
-
-def glyph_line(parts, y):
-    text, spans = "", []
-    for word, center in parts:
-        if text:
-            text += " "
-        start = center - len(word) * 1.5
-        for i, char in enumerate(word):
-            offset = len(text)
-            text += char
-            if not char.isspace():
-                spans.append((offset, offset + 1, start + i * 3, start + (i + 1) * 3))
-    return LayoutLine(
-        text, spans[0][2], y, spans[-1][3], y + 6, 6, glyph_spans=tuple(spans)
-    )
 
 
 def test_native_column_slices_preserve_centered_group_header():

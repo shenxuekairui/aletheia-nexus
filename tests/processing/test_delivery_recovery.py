@@ -1,13 +1,15 @@
 """Self-authored fixtures for metadata-only delivery recovery, not science scores."""
 
+import csv
+import io
 import json
 from copy import deepcopy
 from pathlib import Path
 
 import httpx
 import pytest
-from test_workflow import MockProvider, response_for, task_for
-from test_workflow import papers as papers
+from an_testkit.processing import MockProvider, response_for, task_for
+from an_testkit.processing import papers as papers
 
 from aletheia_nexus.processing.contracts import response_schema, validate_task
 from aletheia_nexus.processing.engine import run_task
@@ -165,7 +167,11 @@ def test_unlocated_issue_and_unlinked_field_survive_cache_revision_and_exports(
     assert "提示位置未定位" in report and "#page=999" not in report
     exported = json.loads((run / "records.jsonl").read_text("utf-8").splitlines()[0])
     assert exported["unresolved_issues"][0]["issue"] == issue
-    assert "999" not in (run / "table.csv").read_text("utf-8")
+    _assert_table_csv_excludes_unlocated_page(
+        (run / "table.csv").read_text("utf-8"),
+        invalid_page=999,
+        issue_detail=issue["detail"],
+    )
     corrected = revise_result(
         result,
         {
@@ -244,3 +250,173 @@ def test_unknown_issue_source_keeps_original_but_citations_and_requests_still_fa
     ]
     with pytest.raises(ProcessingError, match="invalid_supplement_request"):
         check_response(bad, task, package)
+
+
+def _assert_citation_excludes_page(
+    citation: dict[str, object], invalid_page: int
+) -> None:
+    page_marker = str(invalid_page)
+    page = citation.get("page")
+    if page is not None:
+        assert page != invalid_page
+        assert str(page).strip() != page_marker
+    pages = citation.get("pages")
+    if isinstance(pages, list):
+        assert invalid_page not in pages
+        assert page_marker not in {str(item).strip() for item in pages}
+    for key in ("url", "href", "locator", "link", "source_url"):
+        val = citation.get(key)
+        if isinstance(val, str):
+            assert f"#page={invalid_page}" not in val
+
+
+def _assert_table_csv_excludes_unlocated_page(
+    csv_text: str, *, invalid_page: int, issue_detail: str
+) -> None:
+    """Verify invalid unlocated pages do not leak into table.csv citations or fields."""
+    rows = list(csv.DictReader(io.StringIO(csv_text.lstrip("\ufeff"))))
+    assert rows
+    page_anchor = f"#page={invalid_page}"
+    for row in rows:
+        sources = json.loads(row["sources"])
+        for citation in sources:
+            _assert_citation_excludes_page(citation, invalid_page)
+        steps = json.loads(row["steps"])
+        for step in steps:
+            for citation in step.get("citations", []):
+                _assert_citation_excludes_page(citation, invalid_page)
+        for value in row.values():
+            text = value or ""
+            assert issue_detail not in text
+            assert page_anchor not in text
+
+
+def test_table_csv_citation_check_ignores_sha256_999_and_rejects_invalid_page_citation():
+    def render_csv(
+        *,
+        result_id: str,
+        sources: list[dict[str, object]],
+        steps: list[dict[str, object]],
+        field_value: str = "0.999 mA",
+    ) -> str:
+        buf = io.StringIO()
+        writer = csv.DictWriter(
+            buf,
+            fieldnames=["record_id", "method.value", "result_id", "sources", "steps"],
+        )
+        writer.writeheader()
+        writer.writerow(
+            {
+                "record_id": "r1",
+                "method.value": field_value,
+                "result_id": result_id,
+                "sources": json.dumps(sources, ensure_ascii=False),
+                "steps": json.dumps(steps, ensure_ascii=False),
+            }
+        )
+        return "\ufeff" + buf.getvalue()
+
+    sha_with_999 = "90489343de9997b191fc1e11358faa7403a60795dc75f27315c78e1f1b3f35"
+    valid_csv = render_csv(
+        result_id=sha_with_999,
+        field_value="0.999 mA",
+        sources=[
+            {
+                "source_id": "paper0",
+                "page": 1,
+                "quote": "Current measured at 0.999 mA and 999 K",
+            }
+        ],
+        steps=[
+            {
+                "step_id": "s1",
+                "citations": [
+                    {
+                        "source_id": "paper0",
+                        "page": 1,
+                        "quote": "Recorded 999 cycles",
+                    }
+                ],
+            }
+        ],
+    )
+    _assert_table_csv_excludes_unlocated_page(
+        valid_csv,
+        invalid_page=999,
+        issue_detail="Synthetic diagnosis remains unverified.",
+    )
+
+    bad_sources_csv = render_csv(
+        result_id=sha_with_999,
+        sources=[{"source_id": "paper0", "page": 999, "quote": "Invalid citation"}],
+        steps=[],
+    )
+    with pytest.raises(AssertionError):
+        _assert_table_csv_excludes_unlocated_page(
+            bad_sources_csv,
+            invalid_page=999,
+            issue_detail="Synthetic diagnosis remains unverified.",
+        )
+
+    bad_sources_str_csv = render_csv(
+        result_id=sha_with_999,
+        sources=[{"source_id": "paper0", "page": "999", "quote": "Invalid citation"}],
+        steps=[],
+    )
+    with pytest.raises(AssertionError):
+        _assert_table_csv_excludes_unlocated_page(
+            bad_sources_str_csv,
+            invalid_page=999,
+            issue_detail="Synthetic diagnosis remains unverified.",
+        )
+
+    bad_steps_csv = render_csv(
+        result_id=sha_with_999,
+        sources=[],
+        steps=[
+            {
+                "step_id": "s1",
+                "citations": [
+                    {"source_id": "paper0", "page": 999, "quote": "Invalid step cite"}
+                ],
+            }
+        ],
+    )
+    with pytest.raises(AssertionError):
+        _assert_table_csv_excludes_unlocated_page(
+            bad_steps_csv,
+            invalid_page=999,
+            issue_detail="Synthetic diagnosis remains unverified.",
+        )
+
+    bad_anchor_csv = render_csv(
+        result_id=sha_with_999,
+        sources=[
+            {
+                "source_id": "paper0",
+                "page": 1,
+                "url": "paper0.pdf#page=999",
+                "quote": "Valid quote",
+            }
+        ],
+        steps=[],
+    )
+    with pytest.raises(AssertionError):
+        _assert_table_csv_excludes_unlocated_page(
+            bad_anchor_csv,
+            invalid_page=999,
+            issue_detail="Synthetic diagnosis remains unverified.",
+        )
+
+    leaked_detail_csv = render_csv(
+        result_id=sha_with_999,
+        sources=[],
+        steps=[],
+        field_value="Synthetic diagnosis remains unverified.",
+    )
+    with pytest.raises(AssertionError):
+        _assert_table_csv_excludes_unlocated_page(
+            leaked_detail_csv,
+            invalid_page=999,
+            issue_detail="Synthetic diagnosis remains unverified.",
+        )

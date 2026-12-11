@@ -20,7 +20,7 @@ from aletheia_nexus.acquire.discovery.models import FullTextCandidate
 def test_timed_out_main_content_uses_native_identity_gate(
     tmp_path, monkeypatch, matching_file
 ):
-    from test_browser_challenge_flow import _RouteContext, _RoutePage
+    from an_testkit.browser_fakes import _RouteContext, _RoutePage
 
     page = _RoutePage("https://publisher.example/target.pdf")
     clear = ChallengeReport(ChallengeKind.NONE)
@@ -70,7 +70,7 @@ def test_timed_out_main_content_uses_native_identity_gate(
 
 
 def test_popup_content_timeout_keeps_its_native_viewer_available(monkeypatch):
-    from test_browser_challenge_flow import _RoutePage
+    from an_testkit.browser_fakes import _RoutePage
 
     original = _RoutePage("https://publisher.example/article")
     popup = _RoutePage("https://publisher.example/target.pdf")

@@ -65,7 +65,7 @@ jobs:
           if-no-files-found: error
           retention-days: 30
       - name: Run deterministic suite
-        run: python -m pytest -q
+        run: python -m pytest -q --durations=25
 
   compatibility:
     name: test (${{ matrix.python-version }})
@@ -150,13 +150,7 @@ jobs:
           aletheia-nexus --version
           aletheia-nexus mcp serve --help
       - name: Run local SDK transport and independent authorization checks
-        run: >-
-          python -m pytest -q
-          tests/test_mcp_stdio.py tests/test_mcp_library.py
-          tests/test_mcp_acquisition_stdio.py tests/test_mcp_title_discovery_stdio.py
-          tests/test_research_app.py tests/test_research_acquisition.py
-          tests/test_research_revision_app.py
-          --junitxml=mcp-extra.junit.xml
+        run: python -m pytest -q -m mcp --junitxml=mcp-extra.junit.xml
       - name: Upload MCP protocol evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -185,7 +179,7 @@ jobs:
           cache: pip
           cache-dependency-path: pyproject.toml
       - name: Install project and browser extra
-        run: python -m pip install -e ".[dev,browser]"
+        run: python -m pip install -e ".[dev,browser,ui]"
       - name: Check dependencies
         run: python -m pip check
       - name: Install Chromium runtime
@@ -219,7 +213,7 @@ jobs:
           AN_RUN_BROWSER_SMOKE: "1"
           AN_RUN_VISIBLE_BROWSER_SMOKE: "1"
           CHROME_DEVEL_SANDBOX: /usr/local/libexec/an-chrome-sandbox
-        run: xvfb-run -a python -m pytest -q tests/acquire/access/test_browser_integration.py tests/acquire/access/test_cnki_browser_integration.py tests/acquire/access/test_normal_browser_integration.py tests/acquire/access/test_observation_deadlines.py tests/acquire/access/test_acquisition_timing.py tests/workbench/test_browser_interaction_wait_live.py tests/workbench/test_supplements_browser_live.py tests/acquire/access/test_interaction_poll_hook_live.py tests/workbench/test_supplements_article_pages_live.py tests/workbench/test_supplements_native_save_live.py tests/acquire/access/test_main_viewer_delivery_live.py tests/acquire/access/test_attached_page_deadlines_live.py tests/acquire/access/test_browser_read_deadlines_live.py tests/acquire/access/test_edge_background_save_live.py tests/acquire/access/test_browser_connection_live.py
+        run: xvfb-run -a python -m pytest -q -m "browser_live or browser_visible"
 
   ocr-extra:
     name: ocr-extra (Poppler + Tesseract)
@@ -289,4 +283,4 @@ jobs:
         env:
           AN_RUN_BROWSER_SMOKE: "1"
           AN_RUN_VISIBLE_BROWSER_SMOKE: "1"
-        run: python -m pytest -vv -o faulthandler_timeout=120 tests/acquire/access/test_browser_integration.py tests/acquire/access/test_cnki_browser_integration.py tests/acquire/access/test_normal_browser_integration.py tests/acquire/access/test_observation_deadlines.py tests/acquire/access/test_acquisition_timing.py tests/workbench/test_browser_interaction_wait_live.py tests/workbench/test_supplements_browser_live.py tests/acquire/access/test_interaction_poll_hook_live.py tests/workbench/test_supplements_article_pages_live.py tests/workbench/test_supplements_native_save_live.py tests/acquire/access/test_main_viewer_delivery_live.py tests/acquire/access/test_attached_page_deadlines_live.py tests/acquire/access/test_browser_read_deadlines_live.py tests/acquire/access/test_edge_background_save_live.py tests/acquire/access/test_browser_connection_live.py
+        run: python -m pytest -vv -o faulthandler_timeout=120 -m "browser_live or browser_visible"

@@ -260,6 +260,7 @@ STATUS_LABELS = {
     "CACHED": "命中缓存",
     "TRANSLATED": "已翻译",
     "PRESERVED_MANUAL": "保留人工译名",
+    "CONCURRENT_MANUAL_EDIT": "保留并发人工译名",
     "READY": "可执行",
     "SKIP": "需跳过",
     "SKIPPED": "已跳过",

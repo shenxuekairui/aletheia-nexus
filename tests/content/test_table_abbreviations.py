@@ -1,7 +1,7 @@
 """Table abbreviations reuse caption, geometry and namespace handling."""
 
 import pytest
-from test_segmented_grid_cells import segmented_page
+from an_testkit.pdf_objects import segmented_page
 
 from aletheia_nexus.content.captions import (
     _caption_description,

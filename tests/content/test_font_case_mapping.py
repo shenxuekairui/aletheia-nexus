@@ -3,11 +3,11 @@
 import io
 
 import pytest
+from an_testkit.pdf_objects import array, dictionary, stream
 from fontTools.fontBuilder import FontBuilder
 from fontTools.pens.t2CharStringPen import T2CharStringPen
 from pypdf import PdfWriter
 from pypdf.generic import ArrayObject, NameObject, NumberObject
-from test_display_and_tables import array, dictionary, stream
 
 from aletheia_nexus.content.backends import LayoutPdfBackend
 

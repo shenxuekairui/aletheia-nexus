@@ -22,7 +22,7 @@ SHELL = b"""<!doctype html><html><body><embed name="random-id"
 
 
 def test_native_shell_is_delivery_signal_not_a_corrupt_pdf(tmp_path):
-    from test_browser_response import _pdf_bytes, _Response
+    from an_testkit.browser_fakes import _pdf_bytes, _Response
 
     assert is_native_pdf_placeholder(SHELL)
     assert is_native_pdf_placeholder(SHELL.replace(b"random-id", b"another-length"))
@@ -236,7 +236,7 @@ def test_login_rule_requires_recoverable_boundary_and_visible_safe_action(
 
 
 def test_purchase_login_is_followed_before_waiting(monkeypatch, tmp_path):
-    from test_browser_challenge_flow import _RouteContext, _RoutePage
+    from an_testkit.browser_fakes import _RouteContext, _RoutePage
 
     page = _RoutePage("https://publisher.example/article")
     context = _RouteContext(page)
@@ -270,7 +270,7 @@ def test_purchase_login_is_followed_before_waiting(monkeypatch, tmp_path):
 def test_existing_article_tab_can_complete_login_but_unrelated_tab_cannot(
     monkeypatch, tmp_path, matching_article, pdf_visible, same_query
 ):
-    from test_browser_challenge_flow import _RoutePage
+    from an_testkit.browser_fakes import _RoutePage
 
     auth = _RoutePage("https://idp.example/login")
     article = _RoutePage(
@@ -306,7 +306,7 @@ def test_existing_article_tab_can_complete_login_but_unrelated_tab_cannot(
 
 
 def test_handoff_resumes_observed_article_instead_of_stale_login_tab(monkeypatch):
-    from test_browser_challenge_flow import _RouteContext, _RoutePage
+    from an_testkit.browser_fakes import _RouteContext, _RoutePage
 
     page = _RoutePage("https://publisher.example/article/target/pdf")
     article = _RoutePage("https://publisher.example/article/target")
@@ -345,7 +345,7 @@ def test_handoff_resumes_observed_article_instead_of_stale_login_tab(monkeypatch
 def test_post_click_viewer_is_saved_before_closing_but_access_gate_is_preserved(
     monkeypatch, tmp_path, popup_mode, gate
 ):
-    from test_browser_challenge_flow import _RouteContext, _RoutePage
+    from an_testkit.browser_fakes import _RouteContext, _RoutePage
 
     title = "Electrochemical reduction of carboxylic acids"
     page = _RoutePage("https://publisher.example/article")
@@ -443,3 +443,305 @@ def test_post_click_viewer_is_saved_before_closing_but_access_gate_is_preserved(
     assert len(saved) == (1 if gate == ChallengeKind.NONE else 0)
     if popup_mode:
         assert bool(closed) == (gate == ChallengeKind.NONE)
+
+
+def test_institution_wait_does_not_fallback_to_personal_reader_login(monkeypatch):
+    from an_testkit.browser_fakes import _RouteContext, _RoutePage
+
+    page = _RoutePage("https://publisher.example/article")
+    context = _RouteContext(page)
+    sso = ChallengeReport(ChallengeKind.SSO, ("Institutional sign in",))
+    monkeypatch.setattr(browser_route, "_report_for_page", lambda p: sso)
+    monkeypatch.setattr(
+        browser_route, "_click_semantic_institution_control", lambda p: True
+    )
+    monkeypatch.setattr(
+        browser_route, "_ieee_selected_institution_available", lambda p: False
+    )
+    monkeypatch.setattr(
+        browser_route,
+        "_click_reader_login_link",
+        lambda p: pytest.fail("Personal reader login fallback must never be invoked"),
+    )
+    monkeypatch.setattr(
+        browser_route,
+        "_resolve_external_auth_page",
+        lambda p, **kwargs: (sso, (sso,), True),
+    )
+
+    clicked, history, used, report = browser_route._run_institution_handoff(
+        context, page, config=BrowserAccessConfig()
+    )
+    assert clicked is True and used is True
+    assert report == sso
+    assert history == (sso,)
+    assert (
+        browser_route._status_from_challenge(report)
+        == BrowserAttemptStatus.INTERACTION_REQUIRED
+    )
+
+
+def test_async_rendered_institution_control_is_caught_by_bounded_wait(monkeypatch):
+    from an_testkit.browser_fakes import _RouteContext, _RoutePage
+
+    page = _RoutePage("https://publisher.example/article")
+    context = _RouteContext(page)
+    wait_calls = []
+    page.wait_for_timeout = lambda ms: wait_calls.append(ms)
+    sso = ChallengeReport(ChallengeKind.SSO, ("Institutional sign in",))
+    click_attempts = 0
+
+    def delayed_click(target_page):
+        nonlocal click_attempts
+        assert target_page is page
+        click_attempts += 1
+        return click_attempts >= 3
+
+    monkeypatch.setattr(browser_route, "_report_for_page", lambda p: sso)
+    monkeypatch.setattr(
+        browser_route, "_click_semantic_institution_control", delayed_click
+    )
+    monkeypatch.setattr(
+        browser_route, "_ieee_selected_institution_available", lambda p: False
+    )
+    monkeypatch.setattr(browser_route, "_has_visible_pdf_control", lambda p: False)
+    monkeypatch.setattr(
+        browser_route,
+        "_resolve_external_auth_page",
+        lambda p, **kwargs: (sso, (sso,), True),
+    )
+
+    clicked, history, used, report = browser_route._run_institution_handoff(
+        context,
+        page,
+        config=BrowserAccessConfig(interactive=True, interaction_timeout=0.05),
+    )
+    assert clicked is True
+    assert used is True
+    assert click_attempts == 3
+    assert wait_calls == [250.0, 250.0, 1000]
+    assert report == sso
+    assert history == (sso,)
+
+    # Closed page must abort bounded wait immediately without retrying.
+    closed_page = _RoutePage("https://publisher.example/closed")
+    closed_page.is_closed = lambda: True
+    closed_waits = []
+    closed_page.wait_for_timeout = lambda ms: closed_waits.append(ms)
+    monkeypatch.setattr(
+        browser_route, "_click_semantic_institution_control", lambda p: False
+    )
+    assert browser_route._wait_for_institution_control(closed_page) is False
+    assert closed_waits == []
+
+
+@pytest.mark.parametrize(
+    "interactive,timeout,expected_status",
+    [
+        (True, 0.05, BrowserAttemptStatus.INTERACTION_REQUIRED),
+        (False, 0.0, BrowserAttemptStatus.NO_FILE_CANDIDATES),
+    ],
+)
+def test_missing_institution_control_hands_off_only_when_interactive(
+    monkeypatch, tmp_path, interactive, timeout, expected_status
+):
+    from an_testkit.browser_fakes import _RouteContext, _RoutePage
+
+    page = _RoutePage("https://publisher.example/article")
+    context = _RouteContext(page)
+    callback_events = []
+
+    monkeypatch.setattr(
+        browser_route, "validate_browser_network_url", lambda value, **kw: value
+    )
+    monkeypatch.setattr(
+        browser_route, "_report_for_page", lambda p: ChallengeReport(ChallengeKind.NONE)
+    )
+    monkeypatch.setattr(
+        browser_route,
+        "_resolve_page_challenge",
+        lambda p, **kw: (ChallengeReport(ChallengeKind.NONE), (), False),
+    )
+    monkeypatch.setattr(browser_route, "parse_html", lambda html: object())
+    monkeypatch.setattr(
+        browser_route,
+        "validate_page_identity",
+        lambda **kw: SimpleNamespace(
+            status=SimpleNamespace(value="MATCH"), evidence=()
+        ),
+    )
+    monkeypatch.setattr(browser_route, "derive_pdf_candidates", lambda **kw: ())
+    monkeypatch.setattr(browser_route, "_has_visible_pdf_control", lambda p: False)
+    monkeypatch.setattr(browser_route, "_click_semantic_pdf_control", lambda p: False)
+    monkeypatch.setattr(
+        browser_route, "_click_semantic_institution_control", lambda p: False
+    )
+    monkeypatch.setattr(
+        browser_route,
+        "_click_reader_login_link",
+        lambda p, **kw: pytest.fail(
+            "_click_reader_login_link must not run when purchase login option is absent"
+        ),
+    )
+    monkeypatch.setattr(
+        browser_route, "_ieee_selected_institution_available", lambda p: False
+    )
+    monkeypatch.setattr(
+        browser_route, "_runtime_publisher_pdf_candidate", lambda *a, **kw: None
+    )
+
+    result = browser_route.attempt_browser_route(
+        context,
+        page,
+        source=FullTextCandidate(
+            doi="10.1000/manual-takeover",
+            url="https://publisher.example/article",
+            provenance=(),
+        ),
+        output_dir=tmp_path,
+        expected_title="Target article",
+        config=BrowserAccessConfig(
+            profile_root=tmp_path / "profiles",
+            interactive=interactive,
+            interaction_timeout=timeout,
+            poll_interval=0.01,
+            interaction_callback=lambda report, url: callback_events.append(
+                (report, url)
+            ),
+        ),
+        session_blocked_urls=[],
+        session_pdf_responses=[],
+        session_downloads=[],
+        _navigate_source=False,
+    )
+
+    assert result.status == expected_status
+    if interactive:
+        assert result.interaction_used is True
+        assert callback_events
+        assert callback_events[0][0].kind == ChallengeKind.AUTHENTICATION
+        assert any("manual takeover" in ev for ev in callback_events[0][0].evidence)
+        assert result.challenge_history[-1].kind == ChallengeKind.AUTHENTICATION
+    else:
+        assert callback_events == []
+
+
+def test_allow_fake_ip_passthrough_for_runtime_pdf_and_reader_login(
+    monkeypatch, tmp_path
+):
+    from an_testkit.browser_fakes import _RouteContext, _RoutePage
+
+    # Part A: _click_reader_login_link forwards allow_fake_ip through _run_institution_handoff.
+    fake_ip_login = Control("Publisher login", "https://198.18.0.5/reader-login")
+    login_page = LoginPage([fake_ip_login])
+    login_page.url = "https://198.18.0.5/article"
+    login_page.wait_for_timeout = lambda ms: None
+    login_context = _RouteContext(login_page)
+
+    assert browser_route._click_reader_login_link(login_page) is False
+    assert fake_ip_login.clicked is False
+    assert (
+        browser_route._click_reader_login_link(login_page, allow_fake_ip=True) is True
+    )
+    assert fake_ip_login.clicked is True
+
+    fake_ip_login.clicked = False
+    purchase_auth = ChallengeReport(
+        ChallengeKind.AUTHENTICATION, (browser_route._PURCHASE_LOGIN_OPTION,)
+    )
+    monkeypatch.setattr(browser_route, "_report_for_page", lambda p: purchase_auth)
+    monkeypatch.setattr(
+        browser_route, "_click_semantic_institution_control", lambda p: False
+    )
+    monkeypatch.setattr(
+        browser_route, "_ieee_selected_institution_available", lambda p: False
+    )
+    monkeypatch.setattr(browser_route, "_has_visible_pdf_control", lambda p: False)
+    monkeypatch.setattr(
+        browser_route,
+        "_resolve_external_auth_page",
+        lambda p, **kwargs: (purchase_auth, (purchase_auth,), True),
+    )
+
+    clicked, _, used, report = browser_route._run_institution_handoff(
+        login_context,
+        login_page,
+        config=BrowserAccessConfig(profile_root=tmp_path, allow_fake_ip=True),
+    )
+    assert clicked is True and used is True
+    assert fake_ip_login.clicked is True
+    assert report == purchase_auth
+
+    # Part B: runtime publisher PDF promotion passes allow_fake_ip=True to _runtime_publisher_pdf_candidate.
+    article_page = _RoutePage("https://198.18.0.5/article/10.1000/fake-ip")
+    article_context = _RouteContext(article_page)
+    monkeypatch.setattr(
+        browser_route, "_report_for_page", lambda p: ChallengeReport(ChallengeKind.NONE)
+    )
+    monkeypatch.setattr(
+        browser_route,
+        "_resolve_page_challenge",
+        lambda p, **kw: (ChallengeReport(ChallengeKind.NONE), (), False),
+    )
+    monkeypatch.setattr(browser_route, "parse_html", lambda html: object())
+    monkeypatch.setattr(
+        browser_route,
+        "validate_page_identity",
+        lambda **kw: SimpleNamespace(
+            status=SimpleNamespace(value="MATCH"), evidence=()
+        ),
+    )
+    monkeypatch.setattr(browser_route, "derive_pdf_candidates", lambda **kw: ())
+    monkeypatch.setattr(browser_route, "_click_semantic_pdf_control", lambda p: False)
+    monkeypatch.setattr(
+        browser_route,
+        "canonical_pdf_route",
+        lambda doi, page_url: ("https://198.18.0.5/article.pdf", "publisher-pdf"),
+    )
+
+    runtime_calls = []
+    orig_runtime_pdf = browser_route._runtime_publisher_pdf_candidate
+
+    def spied_runtime_pdf(parent, page_url, **kwargs):
+        runtime_calls.append((page_url, kwargs))
+        if len(runtime_calls) == 1:
+            return None
+        return orig_runtime_pdf(parent, page_url, **kwargs)
+
+    monkeypatch.setattr(
+        browser_route, "_runtime_publisher_pdf_candidate", spied_runtime_pdf
+    )
+
+    def goto_spy(target_url, **kwargs):
+        article_page.goto_calls.append(target_url)
+        article_page.url = target_url
+        return SimpleNamespace(status=200, headers={}, url=target_url)
+
+    article_page.goto = goto_spy
+
+    result = browser_route.attempt_browser_route(
+        article_context,
+        article_page,
+        source=FullTextCandidate(
+            doi="10.1000/fake-ip",
+            url="https://198.18.0.5/article/10.1000/fake-ip",
+            provenance=(),
+        ),
+        output_dir=tmp_path / "articles",
+        expected_title="Fake IP Article",
+        config=BrowserAccessConfig(
+            profile_root=tmp_path / "profiles",
+            allow_fake_ip=True,
+            interactive=False,
+            interaction_timeout=0.0,
+        ),
+        session_blocked_urls=[],
+        session_pdf_responses=[],
+        session_downloads=[],
+        _navigate_source=False,
+    )
+
+    assert len(runtime_calls) >= 2
+    assert runtime_calls[1][1].get("allow_fake_ip") is True
+    assert "https://198.18.0.5/article.pdf" in article_page.goto_calls
+    assert result.status == BrowserAttemptStatus.RETRIEVAL_FAILED

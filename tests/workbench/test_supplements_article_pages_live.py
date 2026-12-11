@@ -19,6 +19,8 @@ from aletheia_nexus.workbench.supplements_browser import (
     SupplementBrowserTransport,
 )
 
+pytestmark = pytest.mark.browser_live
+
 
 @pytest.mark.parametrize("manual_continue", [False, True])
 @pytest.mark.parametrize("image", [False, True])
@@ -146,11 +148,6 @@ def test_independent_service_real_browser_delivery_and_same_task_continue(
         assert requests.count(parent) == 1 and file in requests and not unexpected
         assert not list(service.library.root.rglob("*.part"))
 
-
-pytestmark = pytest.mark.skipif(
-    os.environ.get("AN_RUN_BROWSER_SMOKE") != "1",
-    reason="SI owned article smoke uses fresh profiles and locally fulfilled responses",
-)
 
 DOI = "10.1021/ja0659323"
 PAGE = "https://pubs.acs.org/jacsat/article/128/51/16414/3525402/Local"

@@ -2,7 +2,7 @@ name: Local workbench
 
 on:
   push:
-    branches: [main, feat/v0.8-local-workbench]
+    branches: [main]
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review, labeled]
     paths:

@@ -158,7 +158,8 @@ class AppShell:
                 for item in group["items"]:
                     route = item["route"]
                     btn = ui.element("button").classes("an-nav-item")
-                    btn.props("type=button")
+                    btn.props(f'type=button aria-label="{item["label"]}"')
+                    btn.tooltip(item["label"])
                     with btn:
                         ui.icon(item["icon"], size="18px")
                         ui.label(item["label"]).classes("an-hide-collapsed truncate")

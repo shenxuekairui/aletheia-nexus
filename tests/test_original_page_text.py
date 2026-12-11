@@ -5,7 +5,7 @@ from contextlib import closing
 from copy import deepcopy
 
 import pytest
-from test_research_app import write_pdf
+from an_testkit.pdf import write_pdf
 
 from aletheia_nexus.content.gate import sha256_file
 from aletheia_nexus.processing.provider import ProcessingError

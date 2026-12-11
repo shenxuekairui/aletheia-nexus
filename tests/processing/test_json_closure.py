@@ -6,9 +6,8 @@ from pathlib import Path
 
 import httpx
 import pytest
-from test_source_first import inventory_for, source_task
-from test_workflow import papers as papers
-from test_workflow import response_for
+from an_testkit.processing import inventory_for, response_for, source_task
+from an_testkit.processing import papers as papers
 
 from aletheia_nexus.processing.contracts import TEXT, digest, obj
 from aletheia_nexus.processing.engine import _verify_inventory_artifact, run_task

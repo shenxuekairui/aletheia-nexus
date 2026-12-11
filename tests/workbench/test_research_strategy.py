@@ -6,7 +6,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from test_research import research as research_fixture
+from an_testkit.workbench import research as research_fixture
 
 from aletheia_nexus.processing.provider import DeepSeekProvider, ProcessingError
 from aletheia_nexus.processing.source_first import INVENTORY_PHASE

@@ -3,6 +3,7 @@ from dataclasses import replace
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
+from aletheia_nexus.acquire.access.artifact import finalize_access_resource
 from aletheia_nexus.acquire.access.browser import (
     BrowserCapabilityUnavailable,
     BrowserSession,
@@ -38,10 +39,19 @@ from aletheia_nexus.acquire.discovery.models import (
     HostType,
 )
 from aletheia_nexus.acquire.discovery.ranking import canonicalize_candidate_url
-from aletheia_nexus.acquire.fulltext.models import AcquisitionStatus
+from aletheia_nexus.acquire.fulltext.exceptions import (
+    AcquisitionError,
+    AcquisitionNetworkError,
+    AcquisitionUnsafeUrlError,
+)
+from aletheia_nexus.acquire.fulltext.models import AcquisitionResult, AcquisitionStatus
 from aletheia_nexus.acquire.fulltext.orchestration.models import (
+    FileAttempt,
+    FileCandidateOrigin,
     FullTextAcquisitionStatus,
     MultiRouteAcquisitionResult,
+    RouteAttempt,
+    RouteCandidateOrigin,
 )
 from aletheia_nexus.acquire.fulltext.orchestration.service import (
     DEFAULT_MAX_FILE_ATTEMPTS,
@@ -50,8 +60,15 @@ from aletheia_nexus.acquire.fulltext.orchestration.service import (
     DEFAULT_MAX_ROUTE_EXPANSIONS_PER_PAGE,
     acquire_full_text,
 )
-from aletheia_nexus.acquire.fulltext.resolution.models import ResolutionStatus
+from aletheia_nexus.acquire.fulltext.resolution.models import (
+    ResolutionStatus,
+    RouteResolutionResult,
+)
+from aletheia_nexus.acquire.fulltext.resolution.service import resolve_full_text_route
+from aletheia_nexus.acquire.fulltext.safety import validate_safe_url
+from aletheia_nexus.acquire.fulltext.service import _status_for_error
 from aletheia_nexus.acquire.fulltext.storage import output_metadata
+from aletheia_nexus.acquire.fulltext.transport import retrieve_to_temp
 from aletheia_nexus.core.identifiers.doi import normalize_doi
 from aletheia_nexus.core.paper_request import PaperRequest
 
@@ -301,6 +318,73 @@ def _attempted_urls(base, attempts) -> set[str]:
     return urls
 
 
+def _has_human_verification(
+    base_result: MultiRouteAcquisitionResult,
+    attempts,
+    *,
+    elsevier_attempt=None,
+) -> bool:
+    if base_result.status == FullTextAcquisitionStatus.NEEDS_HUMAN_VERIFICATION:
+        return True
+    if any(
+        attempt.result.status == AcquisitionStatus.NEEDS_HUMAN_VERIFICATION
+        for attempt in base_result.file_attempts
+    ):
+        return True
+    if any(
+        attempt.status == BrowserAttemptStatus.NEEDS_HUMAN_VERIFICATION
+        or any(
+            file.result is not None
+            and file.result.status == AcquisitionStatus.NEEDS_HUMAN_VERIFICATION
+            for file in attempt.file_attempts
+        )
+        for attempt in attempts
+    ):
+        return True
+    if (
+        elsevier_attempt is not None
+        and elsevier_attempt.result is not None
+        and elsevier_attempt.result.status == AcquisitionStatus.NEEDS_HUMAN_VERIFICATION
+    ):
+        return True
+    return False
+
+
+def _has_ambiguous_403(
+    base_result: MultiRouteAcquisitionResult,
+    attempts=(),
+) -> bool:
+    for attempt in attempts:
+        if attempt.status != BrowserAttemptStatus.ACCESS_DENIED:
+            continue
+        if (
+            attempt.error == "ACCESS_RESTRICTED_403"
+            or "ACCESS_RESTRICTED_403" in attempt.evidence
+        ):
+            return True
+        if any(file.error == "ACCESS_RESTRICTED_403" for file in attempt.file_attempts):
+            return True
+    if base_result.status != FullTextAcquisitionStatus.ACCESS_BLOCKED:
+        return False
+    if "ACCESS_RESTRICTED_403" in (base_result.message or ""):
+        return True
+    for attempt in base_result.route_attempts:
+        if attempt.result.status != ResolutionStatus.ACCESS_BLOCKED:
+            continue
+        err = (attempt.result.error or "").lower()
+        if "403" in err or "access was blocked" in err:
+            return True
+        if attempt.result.page is not None and attempt.result.page.http_status == 403:
+            return True
+    for attempt in base_result.file_attempts:
+        if attempt.result.status != AcquisitionStatus.ACCESS_BLOCKED:
+            continue
+        err = (attempt.result.error or "").lower()
+        if "403" in err or "access was blocked" in err:
+            return True
+    return False
+
+
 def _final_status_from_browser(
     base_result: MultiRouteAcquisitionResult,
     attempts,
@@ -313,6 +397,13 @@ def _final_status_from_browser(
         return (
             MaximizedAcquisitionStatus.AMBIGUOUS,
             "Several candidates remain plausible; provide author/publication fields or a CNKI record ID.",
+        )
+    if _has_human_verification(
+        base_result, attempts, elsevier_attempt=elsevier_attempt
+    ):
+        return (
+            MaximizedAcquisitionStatus.NEEDS_HUMAN_VERIFICATION,
+            "A PDF was retrieved and queued for human verification; inspect the retained evidence.",
         )
     retained_unverified = any(
         file.result is not None
@@ -350,6 +441,12 @@ def _final_status_from_browser(
             "Browser recovery reached an explicit subscription/entitlement boundary.",
         )
     if BrowserAttemptStatus.ACCESS_DENIED in statuses:
+        if _has_ambiguous_403(base_result, attempts):
+            return (
+                MaximizedAcquisitionStatus.ACCESS_DENIED,
+                "ACCESS_RESTRICTED_403: Browser recovery encountered an HTTP 403 "
+                "access-denied restriction and no route obtained a verified article.",
+            )
         return (
             MaximizedAcquisitionStatus.ACCESS_DENIED,
             "Browser recovery encountered an explicit access-denied boundary "
@@ -389,6 +486,33 @@ def _final_status_from_browser(
             "All browser recovery routes were rejected by browser URL safety preflight.",
         )
 
+    base_is_not_found = base_result.status == FullTextAcquisitionStatus.NOT_FOUND
+    base_has_no_conflict = (
+        base_is_not_found
+        or base_result.status == FullTextAcquisitionStatus.NO_CANDIDATES
+        or (
+            base_result.status == FullTextAcquisitionStatus.EXHAUSTED
+            and not base_result.route_attempts
+            and not base_result.file_attempts
+        )
+    )
+    elsevier_not_blocking = (
+        elsevier_attempt is None
+        or elsevier_attempt.status == ElsevierAccessStatus.NOT_FOUND
+    )
+    if elsevier_not_blocking and (
+        (
+            statuses
+            and statuses <= {BrowserAttemptStatus.NOT_FOUND}
+            and base_has_no_conflict
+        )
+        or (not statuses and base_is_not_found)
+    ):
+        return (
+            MaximizedAcquisitionStatus.NOT_FOUND,
+            "All checked public and browser routes returned HTTP 404 (not found).",
+        )
+
     if statuses and statuses <= {
         BrowserAttemptStatus.ERROR,
         BrowserAttemptStatus.NAVIGATION_ERROR,
@@ -397,6 +521,16 @@ def _final_status_from_browser(
         return (
             MaximizedAcquisitionStatus.ERROR,
             "All browser recovery routes failed with browser/navigation errors.",
+        )
+
+    if (
+        base_result.status == FullTextAcquisitionStatus.ACCESS_BLOCKED
+        and _has_ambiguous_403(base_result, attempts)
+    ):
+        return (
+            MaximizedAcquisitionStatus.ACCESS_DENIED,
+            "ACCESS_RESTRICTED_403: Direct HTTP returned HTTP 403 access "
+            "restriction and browser recovery did not resolve access.",
         )
 
     return (
@@ -435,6 +569,7 @@ def acquire_full_text_maximized(
     skip_supplement_hints: bool = True,
     use_doi_resolver_fallback: bool = True,
     source_preference: str = "auto",
+    allow_fake_ip: bool = False,
 ) -> MaximizedAcquisitionResult:
     """Maximize legitimate full-text acquisition across all supported access layers.
 
@@ -458,6 +593,8 @@ def acquire_full_text_maximized(
         raise TypeError("auto_official_api must be a boolean")
     if not isinstance(public_only, bool):
         raise TypeError("public_only must be a boolean")
+    if not isinstance(allow_fake_ip, bool):
+        raise TypeError("allow_fake_ip must be a boolean")
     if browser_session is not None and not isinstance(browser_session, BrowserSession):
         raise TypeError("browser_session must be a BrowserSession or None")
     if browser_session is not None and browser_config is not None:
@@ -480,6 +617,9 @@ def acquire_full_text_maximized(
         if browser_session is not None
         else browser_config or BrowserAccessConfig()
     )
+    if allow_fake_ip and not config.allow_fake_ip and browser_session is None:
+        config = replace(config, allow_fake_ip=True)
+    effective_allow_fake_ip = allow_fake_ip or bool(config.allow_fake_ip)
 
     # An explicitly supplied file takes precedence over network acquisition.
     if local_pdf_path is not None:
@@ -498,12 +638,256 @@ def acquire_full_text_maximized(
         direct_request = request or PaperRequest(
             doi=normalized_doi, title=expected_title
         )
+        seed_route_attempts: list[RouteAttempt] = []
+        seed_file_attempts: list[FileAttempt] = []
+        seed_verified: AcquisitionResult | None = None
+
+        if (
+            not normalized_doi
+            and request is not None
+            and request.seed_urls
+            and source_preference != "cnki"
+        ):
+            for raw_url in request.seed_urls:
+                try:
+                    is_pdf = urlsplit(raw_url).path.lower().endswith(".pdf")
+                except ValueError:
+                    is_pdf = False
+                seed_candidate = FullTextCandidate(
+                    doi="",
+                    article_id=request.article_id,
+                    url=raw_url,
+                    provenance=(),
+                    url_type=(
+                        CandidateUrlType.PDF
+                        if is_pdf
+                        else CandidateUrlType.LANDING_PAGE
+                    ),
+                    host_type=HostType.UNKNOWN,
+                    source_name="User seed URL",
+                    is_best=True,
+                )
+                try:
+                    safe_url = (
+                        validate_safe_url(raw_url, allow_fake_ip=True)
+                        if effective_allow_fake_ip
+                        else validate_safe_url(raw_url)
+                    )
+                except AcquisitionUnsafeUrlError as exc:
+                    seed_route_attempts.append(
+                        RouteAttempt(
+                            candidate=seed_candidate,
+                            origin=RouteCandidateOrigin.DISCOVERY,
+                            result=RouteResolutionResult(
+                                source_candidate=seed_candidate,
+                                status=ResolutionStatus.UNSAFE_URL,
+                                error=str(exc),
+                                attempts=0,
+                            ),
+                            evidence=(
+                                "Seed URL rejected by SSRF validation before transport",
+                            ),
+                        )
+                    )
+                    continue
+                except AcquisitionNetworkError as exc:
+                    seed_route_attempts.append(
+                        RouteAttempt(
+                            candidate=seed_candidate,
+                            origin=RouteCandidateOrigin.DISCOVERY,
+                            result=RouteResolutionResult(
+                                source_candidate=seed_candidate,
+                                status=ResolutionStatus.NETWORK_ERROR,
+                                error=str(exc),
+                                attempts=0,
+                            ),
+                            evidence=(
+                                "Seed URL failed network validation before transport",
+                            ),
+                        )
+                    )
+                    continue
+
+                safe_is_pdf = urlsplit(safe_url).path.lower().endswith(".pdf")
+                seed_candidate = replace(
+                    seed_candidate,
+                    url=safe_url,
+                    url_type=(
+                        CandidateUrlType.PDF
+                        if safe_is_pdf
+                        else CandidateUrlType.LANDING_PAGE
+                    ),
+                )
+
+                def _fetch_and_finalize(
+                    target_candidate: FullTextCandidate,
+                ) -> AcquisitionResult:
+                    try:
+                        resource = retrieve_to_temp(
+                            target_candidate.url,
+                            output_dir=output_dir,
+                            max_bytes=config.max_bytes,
+                            timeout=timeout,
+                            max_redirects=config.max_request_redirects,
+                            **(
+                                {"allow_fake_ip": True}
+                                if effective_allow_fake_ip
+                                else {}
+                            ),
+                        )
+                    except AcquisitionError as exc:
+                        return AcquisitionResult(
+                            candidate=target_candidate,
+                            status=_status_for_error(exc),
+                            error=str(exc),
+                            attempts=1,
+                        )
+                    return finalize_access_resource(
+                        candidate=target_candidate,
+                        resource=resource,
+                        output_dir=output_dir,
+                        expected_title=expected_title,
+                        keep_unverified=keep_unverified,
+                        transport="seed_url_http",
+                        access_details={
+                            "source": "seed_url",
+                            "requested_url": target_candidate.url,
+                        },
+                        target_identity=request,
+                    )
+
+                if seed_candidate.url_type == CandidateUrlType.PDF:
+                    file_result = _fetch_and_finalize(seed_candidate)
+                    seed_file_attempts.append(
+                        FileAttempt(
+                            candidate=seed_candidate,
+                            origin=FileCandidateOrigin.DISCOVERY,
+                            result=file_result,
+                        )
+                    )
+                    if file_result.status == AcquisitionStatus.VERIFIED:
+                        seed_verified = file_result
+                        break
+                else:
+                    resolution = resolve_full_text_route(
+                        seed_candidate,
+                        expected_title=expected_title,
+                        timeout=timeout,
+                        max_attempts=max_attempts_per_route,
+                        backoff_base=backoff_base,
+                        **({"allow_fake_ip": True} if effective_allow_fake_ip else {}),
+                    )
+                    seed_route_attempts.append(
+                        RouteAttempt(
+                            candidate=seed_candidate,
+                            origin=RouteCandidateOrigin.DISCOVERY,
+                            result=resolution,
+                        )
+                    )
+                    if resolution.status == ResolutionStatus.RESOLVED:
+                        for derived in resolution.candidates:
+                            derived_candidate = replace(
+                                derived.candidate,
+                                doi="",
+                                article_id=request.article_id,
+                            )
+                            try:
+                                safe_derived_url = (
+                                    validate_safe_url(
+                                        derived_candidate.url, allow_fake_ip=True
+                                    )
+                                    if effective_allow_fake_ip
+                                    else validate_safe_url(derived_candidate.url)
+                                )
+                            except AcquisitionUnsafeUrlError as exc:
+                                seed_route_attempts.append(
+                                    RouteAttempt(
+                                        candidate=derived_candidate,
+                                        origin=RouteCandidateOrigin.PAGE_EXPANSION,
+                                        result=RouteResolutionResult(
+                                            source_candidate=derived_candidate,
+                                            status=ResolutionStatus.UNSAFE_URL,
+                                            error=str(exc),
+                                            attempts=0,
+                                        ),
+                                        parent_url=seed_candidate.url,
+                                    )
+                                )
+                                continue
+                            except AcquisitionNetworkError as exc:
+                                seed_route_attempts.append(
+                                    RouteAttempt(
+                                        candidate=derived_candidate,
+                                        origin=RouteCandidateOrigin.PAGE_EXPANSION,
+                                        result=RouteResolutionResult(
+                                            source_candidate=derived_candidate,
+                                            status=ResolutionStatus.NETWORK_ERROR,
+                                            error=str(exc),
+                                            attempts=0,
+                                        ),
+                                        parent_url=seed_candidate.url,
+                                    )
+                                )
+                                continue
+                            derived_candidate = replace(
+                                derived_candidate, url=safe_derived_url
+                            )
+                            file_result = _fetch_and_finalize(derived_candidate)
+                            seed_file_attempts.append(
+                                FileAttempt(
+                                    candidate=derived_candidate,
+                                    origin=FileCandidateOrigin.DERIVED,
+                                    result=file_result,
+                                    parent_url=seed_candidate.url,
+                                    derivation_method=derived.method,
+                                    role_hint=derived.role_hint,
+                                    evidence=derived.evidence,
+                                )
+                            )
+                            if file_result.status == AcquisitionStatus.VERIFIED:
+                                seed_verified = file_result
+                                break
+                        if seed_verified is not None:
+                            break
+
+        seed_human = any(
+            fa.result.status == AcquisitionStatus.NEEDS_HUMAN_VERIFICATION
+            and fa.result.file_path is not None
+            for fa in seed_file_attempts
+        )
+        base_status = (
+            FullTextAcquisitionStatus.VERIFIED
+            if seed_verified is not None
+            else FullTextAcquisitionStatus.NEEDS_HUMAN_VERIFICATION
+            if seed_human
+            else FullTextAcquisitionStatus.NO_CANDIDATES
+        )
         base = MultiRouteAcquisitionResult(
             doi=normalized_doi,
-            status=FullTextAcquisitionStatus.NO_CANDIDATES,
+            status=base_status,
             discovery=DiscoveryResult(doi=normalized_doi, candidates=(), providers=()),
+            route_attempts=tuple(seed_route_attempts),
+            file_attempts=tuple(seed_file_attempts),
+            verified_result=seed_verified,
             expected_title=expected_title,
         )
+        if seed_verified is not None:
+            return MaximizedAcquisitionResult(
+                doi=normalized_doi,
+                status=MaximizedAcquisitionStatus.VERIFIED,
+                base_result=base,
+                verified_result=seed_verified,
+                elapsed_seconds=time.perf_counter() - started_at,
+                message="Seed URL acquired a verified article.",
+            )
+        if seed_human:
+            return MaximizedAcquisitionResult(
+                doi=normalized_doi,
+                status=MaximizedAcquisitionStatus.NEEDS_HUMAN_VERIFICATION,
+                base_result=base,
+                elapsed_seconds=time.perf_counter() - started_at,
+                message="Seed URL retrieved a PDF queued for human verification.",
+            )
         provider = CNKIProvider(request=direct_request, authors=direct_request.authors)
         applicable = source_preference == "cnki" or provider.is_applicable(
             doi=normalized_doi,
@@ -516,10 +900,26 @@ def acquire_full_text_maximized(
             or not config.cnki_enabled
             or not applicable
         ):
+            if (
+                seed_route_attempts
+                and not seed_file_attempts
+                and all(
+                    attempt.result.status == ResolutionStatus.UNSAFE_URL
+                    for attempt in seed_route_attempts
+                )
+            ):
+                return MaximizedAcquisitionResult(
+                    doi=normalized_doi,
+                    status=MaximizedAcquisitionStatus.UNSAFE_URL,
+                    base_result=base,
+                    elapsed_seconds=time.perf_counter() - started_at,
+                    message="All seed URLs were rejected by SSRF validation before transport.",
+                )
             return MaximizedAcquisitionResult(
                 doi=normalized_doi,
                 status=MaximizedAcquisitionStatus.EXHAUSTED,
                 base_result=base,
+                elapsed_seconds=time.perf_counter() - started_at,
                 message='CNKI is disabled/excluded or lacks routing evidence; use source_preference="cnki" only for a known CNKI article with the provider enabled.',
             )
         try:
@@ -585,6 +985,8 @@ def acquire_full_text_maximized(
         keep_unverified=keep_unverified,
         skip_supplement_hints=skip_supplement_hints,
         use_doi_resolver_fallback=use_doi_resolver_fallback,
+        seed_urls=request.seed_urls if request is not None else (),
+        **({"allow_fake_ip": True} if effective_allow_fake_ip else {}),
     )
 
     if (
@@ -605,14 +1007,28 @@ def acquire_full_text_maximized(
 
     if public_only:
         statuses = {status.value: status for status in MaximizedAcquisitionStatus}
+        mapped_status = (
+            MaximizedAcquisitionStatus.ACCESS_DENIED
+            if base.status == FullTextAcquisitionStatus.ACCESS_BLOCKED
+            else statuses.get(base.status.value, MaximizedAcquisitionStatus.EXHAUSTED)
+        )
+        message = "Public acquisition finished; authenticated APIs and browser recovery were not enabled."
+        if mapped_status == MaximizedAcquisitionStatus.NOT_FOUND:
+            message = "All checked public routes returned HTTP 404 (not found)."
+        elif (
+            base.status == FullTextAcquisitionStatus.ACCESS_BLOCKED
+            and _has_ambiguous_403(base)
+        ):
+            message = (
+                "ACCESS_RESTRICTED_403: Public acquisition encountered HTTP 403 "
+                "access restriction; browser recovery was not enabled."
+            )
         return MaximizedAcquisitionResult(
             doi=normalized_doi,
-            status=statuses.get(
-                base.status.value, MaximizedAcquisitionStatus.EXHAUSTED
-            ),
+            status=mapped_status,
             base_result=base,
             elapsed_seconds=time.perf_counter() - started_at,
-            message="Public acquisition finished; authenticated APIs and browser recovery were not enabled.",
+            message=message,
         )
 
     if elsevier_config is None and auto_official_api:
@@ -743,7 +1159,13 @@ def acquire_full_text_maximized(
                 BrowserAttemptStatus.INTERACTION_REQUIRED,
                 BrowserAttemptStatus.AMBIGUOUS,
                 BrowserAttemptStatus.RETRIEVED_UNVERIFIED,
+                BrowserAttemptStatus.NEEDS_HUMAN_VERIFICATION,
             }
+            or any(
+                file.result is not None
+                and file.result.status == AcquisitionStatus.NEEDS_HUMAN_VERIFICATION
+                for file in provider_attempt.file_attempts
+            )
             or provider_attempt.download_started
             or provider_attempt.error == CNKI_RATE_LIMITED
         ):
@@ -862,23 +1284,33 @@ def acquire_full_text_maximized(
     # original order. New routes share, rather than reset, the browser budget.
     remaining_routes = config.max_source_routes - len(recovery.attempts)
     pending = (
-        any(
+        _has_human_verification(base, all_attempts, elsevier_attempt=elsevier_attempt)
+        or any(
             attempt.download_started
             or attempt.status
             in {
                 BrowserAttemptStatus.INTERACTION_REQUIRED,
                 BrowserAttemptStatus.AMBIGUOUS,
                 BrowserAttemptStatus.RETRIEVED_UNVERIFIED,
+                BrowserAttemptStatus.NEEDS_HUMAN_VERIFICATION,
             }
             or any(
                 file.result is not None
-                and file.result.status == AcquisitionStatus.RETRIEVED_UNVERIFIED
+                and file.result.status
+                in {
+                    AcquisitionStatus.RETRIEVED_UNVERIFIED,
+                    AcquisitionStatus.NEEDS_HUMAN_VERIFICATION,
+                }
                 for file in attempt.file_attempts
             )
             for attempt in all_attempts
         )
         or any(
-            attempt.result.status == AcquisitionStatus.RETRIEVED_UNVERIFIED
+            attempt.result.status
+            in {
+                AcquisitionStatus.RETRIEVED_UNVERIFIED,
+                AcquisitionStatus.NEEDS_HUMAN_VERIFICATION,
+            }
             for attempt in base.file_attempts
         )
         or (

@@ -1,72 +1,20 @@
 """Application permission and source-preserving workflow tests; no paid API."""
 
 import json
-import runpy
 from copy import deepcopy
 from pathlib import Path
 from threading import Event
 
 import pytest
+from an_testkit.pdf import write_pdf
+from an_testkit.research import app as app
+from an_testkit.research import task_for
 
 from aletheia_nexus.content.gate import sha256_file
-from aletheia_nexus.processing.contracts import TASK_SCHEMA
 from aletheia_nexus.processing.provider import ProcessingError
 from aletheia_nexus.research_app import ResearchApplication, read_json
 
-ROOT = Path(__file__).resolve().parents[1]
-write_pdf = runpy.run_path(str(ROOT / "scripts/generate_v07_fixtures.py"))["_write_pdf"]
-
-
-@pytest.fixture
-def app(tmp_path):
-    papers = tmp_path / "论文"
-    papers.mkdir()
-    pdf = papers / "方法.PDF"
-    write_pdf(
-        pdf,
-        [
-            [
-                (50, 730, 15, "Self-authored method"),
-                (50, 650, 12, "A sample was measured at 25 C for 2 h."),
-            ]
-        ],
-        title="Self-authored method",
-    )
-    service = ResearchApplication([papers], tmp_path / "results", remote=True)
-    yield service, pdf
-    service.close()
-
-
-def task_for(documents, *, mode="local"):
-    return {
-        "schema": TASK_SCHEMA,
-        "id": "test",
-        "type": "extract",
-        "objective": "用中文整理方法",
-        "documents": documents,
-        "fields": [
-            {
-                "id": "method",
-                "label": "方法",
-                "type": "string",
-                "description": "对象、方法与适用条件",
-            }
-        ],
-        "mode": mode,
-        "allow_remote": mode != "local",
-        "model": {
-            "name": "deepseek-flash",
-            "input_cost_per_million": 2,
-            "output_cost_per_million": 8,
-        },
-        "budget": {
-            "max_calls": 1,
-            "max_cost": 1,
-            "max_output_tokens": 1000,
-            "max_repair_rounds": 0,
-            "max_supplement_rounds": 0,
-        },
-    }
+pytestmark = pytest.mark.mcp
 
 
 def test_folder_prepare_reuse_and_local_execution(app, monkeypatch):

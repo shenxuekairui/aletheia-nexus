@@ -882,6 +882,7 @@ class TesseractOcrBackend:
                         {
                             "code": "OCR_BACKEND_FAILED",
                             "page": page_number,
+                            "scope": "local",
                             "detail": f"Local vector OCR failed; the native and Tesseract readings remain available: {safe_exception_detail(exc)}",
                         }
                     )

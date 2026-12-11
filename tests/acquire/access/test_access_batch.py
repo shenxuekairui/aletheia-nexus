@@ -412,3 +412,56 @@ def test_batch_public_api_is_exported():
     from aletheia_nexus.acquire.access import acquire_full_text_batch_maximized
 
     assert callable(acquire_full_text_batch_maximized)
+
+
+def test_no_resume_preserves_existing_verified_checkpoint_entries(
+    monkeypatch, tmp_path
+):
+    pdf_a = tmp_path / "a.pdf"
+    pdf_a.write_bytes(b"verified-a")
+    digest_a = hashlib.sha256(pdf_a.read_bytes()).hexdigest()
+    sidecar_a = pdf_a.with_suffix(".acquisition.json")
+    sidecar_a.write_bytes(b'{"doi":"10.1000/a"}')
+    sidecar_digest_a = hashlib.sha256(sidecar_a.read_bytes()).hexdigest()
+
+    checkpoint = tmp_path / "batch-checkpoint.json"
+    checkpoint.write_text(
+        json.dumps(
+            {
+                "schema": "aletheia-nexus/access-batch-checkpoint/v1",
+                "records": {
+                    "10.1000/a": {
+                        "doi": "10.1000/a",
+                        "status": "VERIFIED",
+                        "verified_path": str(pdf_a),
+                        "sha256": digest_a,
+                        "sidecar_sha256": sidecar_digest_a,
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    calls = []
+
+    def fake_acquire(doi, **kwargs):
+        calls.append(doi)
+        return _Result(doi, MaximizedAcquisitionStatus.NOT_FOUND)
+
+    monkeypatch.setattr(batch_module, "acquire_full_text_maximized", fake_acquire)
+    result = acquire_full_text_batch_maximized(
+        ["10.1000/b"],
+        output_dir=tmp_path,
+        checkpoint_path=checkpoint,
+        resume=False,
+    )
+    assert calls == ["10.1000/b"]
+    assert result.items[0].status == BatchItemStatus.NOT_FOUND
+
+    persisted = json.loads(checkpoint.read_text(encoding="utf-8"))["records"]
+    assert persisted["10.1000/a"]["status"] == "VERIFIED"
+    assert persisted["10.1000/a"]["verified_path"] == str(pdf_a)
+    assert persisted["10.1000/a"]["sha256"] == digest_a
+    assert persisted["10.1000/a"]["sidecar_sha256"] == sidecar_digest_a
+    assert persisted["10.1000/b"]["status"] == "NOT_FOUND"

@@ -1,6 +1,5 @@
 """Real Chromium against routed fixtures; no requests reach CNKI or a login."""
 
-import os
 from contextlib import contextmanager
 from io import BytesIO
 from types import SimpleNamespace
@@ -15,10 +14,7 @@ from aletheia_nexus.acquire.access.models import (
     BrowserAttemptStatus,
 )
 
-pytestmark = pytest.mark.skipif(
-    os.environ.get("AN_RUN_BROWSER_SMOKE") != "1",
-    reason="real Chromium smoke is enabled only in the browser-extra CI job",
-)
+pytestmark = pytest.mark.browser_live
 
 _TITLE = "银修饰铜纳米阵列用于电催化还原CO2"
 _DOI = "10.1000/cnki-browser-fixture"

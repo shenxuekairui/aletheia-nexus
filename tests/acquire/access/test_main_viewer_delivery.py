@@ -17,7 +17,7 @@ from aletheia_nexus.acquire.discovery.models import FullTextCandidate
 def test_default_save_uses_exact_owner_even_when_title_is_short(
     tmp_path, monkeypatch, kind
 ):
-    from test_owned_viewer_save import fixture, target
+    from an_testkit.browser_fakes import fixture, target
 
     context, page, capture, commands = fixture(
         tmp_path,
@@ -65,7 +65,7 @@ def test_default_save_uses_exact_owner_even_when_title_is_short(
 def test_real_context_cannot_fall_back_to_another_matching_pdf_tab(
     tmp_path, monkeypatch
 ):
-    from test_owned_viewer_save import fixture, target
+    from an_testkit.browser_fakes import fixture, target
 
     context, page, capture, commands = fixture(tmp_path, [target("user", "user-page")])
     capture.close = lambda **kwargs: None
@@ -89,7 +89,7 @@ def test_real_context_cannot_fall_back_to_another_matching_pdf_tab(
 
 
 def test_native_capture_filters_same_url_downloads_by_owned_frame(tmp_path):
-    from test_browser_response import _CdpContext, _WaitPage
+    from an_testkit.browser_fakes import _CdpContext, _WaitPage
 
     from aletheia_nexus.acquire.access.browser_engine.downloads import (
         CdpDownloadCapture,
@@ -122,7 +122,7 @@ def test_native_capture_filters_same_url_downloads_by_owned_frame(tmp_path):
 def test_failed_owned_save_preserves_unclaimed_concurrent_download_file(
     tmp_path, monkeypatch
 ):
-    from test_browser_response import _CdpContext
+    from an_testkit.browser_fakes import _CdpContext
 
     from aletheia_nexus.acquire.access.browser_engine.downloads import (
         CdpDownloadCapture,
@@ -187,8 +187,8 @@ def test_failed_owned_save_preserves_unclaimed_concurrent_download_file(
 def test_main_prefers_native_save_before_fetching_a_rendered_pdf_again(
     tmp_path, monkeypatch
 ):
+    from an_testkit.browser_fakes import _RouteContext, _RoutePage
     from pypdf import PdfWriter
-    from test_browser_challenge_flow import _RouteContext, _RoutePage
 
     page = _RoutePage("https://publisher.example/document.pdf")
     clear = ChallengeReport(ChallengeKind.NONE)
@@ -238,7 +238,7 @@ def test_main_prefers_native_save_before_fetching_a_rendered_pdf_again(
 def test_main_pdf_save_failure_is_recorded_without_raw_exception(
     tmp_path, monkeypatch, failure
 ):
-    from test_browser_challenge_flow import _RouteContext, _RoutePage
+    from an_testkit.browser_fakes import _RouteContext, _RoutePage
 
     page = _RoutePage("https://publisher.example/document.pdf")
     unavailable = ChallengeReport(
@@ -284,7 +284,7 @@ def test_main_pdf_save_failure_is_recorded_without_raw_exception(
 def test_default_viewer_protocol_exception_has_only_safe_error_type(
     tmp_path, monkeypatch
 ):
-    from test_owned_viewer_save import fixture
+    from an_testkit.browser_fakes import fixture
 
     context, page, capture, _ = fixture(tmp_path, [])
     capture.close = lambda **kwargs: None
@@ -323,7 +323,7 @@ def test_default_viewer_protocol_exception_has_only_safe_error_type(
 def test_only_scoped_edge_focuses_once_after_ready_timeout_within_original_budget(
     tmp_path, monkeypatch, edge, timeout, allowed, activated
 ):
-    from test_owned_viewer_save import fixture, target
+    from an_testkit.browser_fakes import fixture, target
 
     path = "edge_pdf/index.html" if edge else "index.html"
     url = "chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/" + path
@@ -390,8 +390,8 @@ def test_confirmed_native_pdf_is_saved_before_embedded_cache_fetch(
 ):
     import json
 
+    from an_testkit.browser_fakes import _RouteContext, _RoutePage
     from pypdf import PdfWriter
-    from test_browser_challenge_flow import _RouteContext, _RoutePage
 
     page = _RoutePage("https://publisher.example/document.pdf")
     clear = ChallengeReport(ChallengeKind.NONE)

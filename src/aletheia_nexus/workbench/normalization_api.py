@@ -186,7 +186,9 @@ def install_normalization_api(context, app=None):
     from fastapi.responses import JSONResponse
 
     if app is None:
-        from nicegui import app
+        raise TypeError(
+            "install_normalization_api requires an explicit FastAPI app instance"
+        )
 
     previous = getattr(app.state, "an_input_normalization_api", None)
     if previous is not None:

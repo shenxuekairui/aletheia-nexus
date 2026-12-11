@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import math
 import re
+from collections import Counter
+from copy import deepcopy
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from aletheia_nexus.content.schema import classify_parse_warning
+
 from .labels import status_label, value_label
-from .messages import user_message
+from .messages import error_record, user_message
 from .scientific_text import scientific_filename_text
 
 _CONNECTION_SCHEMA = "aletheia-nexus/browser-connection-diagnostic/v1"
@@ -27,29 +31,788 @@ _SI_INCOMPLETE = {
     "NOT_ATTEMPTED",
 }
 
+UNRECORDED_PAGE_LABEL = "页码未单独记录（见原始说明）"
+_URL_SCHEME_RE = re.compile(
+    r"(?:https?|wss?|file|devtools|chrome-devtools)://", re.IGNORECASE
+)
+_DEVTOOLS_OR_ENDPOINT_RE = re.compile(
+    r"/devtools/|\b(?:127\.0\.0\.1|localhost):\d+\b|connect_over_cdp|browser_cdp_",
+    re.IGNORECASE,
+)
+_SECRET_PARAM_RE = re.compile(
+    r"(?:[?&#\s;,]|^)(?:token|access_token|api_key|apikey|secret|password|passwd|auth|authorization|signature|sig|cookie)\s*[:=]"
+    r"|Bearer\s+\S+"
+    r"|\bprivate-(?:uuid|secret|token|key)\b",
+    re.IGNORECASE,
+)
+_UUID_RE = re.compile(
+    r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b",
+    re.IGNORECASE,
+)
+_TRACEBACK_OR_PATH_RE = re.compile(
+    r'Traceback\s*\(|File\s+"[^"]+"|[A-Za-z]:\\[^\s]+|/(?:Users|home|var|tmp|etc)/[^\s]+'
+)
+_BENIGN_PROPER_NOUNS_RE = re.compile(
+    r"\b(?:DeepSeek|OpenAI|CrossRef|PubMed|ChemRxiv|BioRxiv|MedRxiv|PyMuPDF|WebSocket|JavaScript|TypeScript)\b"
+)
+_SDK_IDENT_RE = re.compile(
+    r"\b(?:[A-Z][a-z]{2,}){2,}[A-Za-z0-9_]*\b"
+    r"|\b[A-Z][a-z]{2,}(?:Error|Exception|Class|SDK|CDP|Client|Context|Session|Browser|Socket|Timeout|Placeholder|Transport|Driver)\b"
+    r"|\b[A-Za-z0-9_]*(?:SDK|CDP)[A-Za-z0-9_]*\b"
+)
+_BROWSER_CONN_HINT_RE = re.compile(
+    r"wss?://|/devtools/|\bcdp\b|connect_over_cdp|browser_cdp_|浏览器连接",
+    re.IGNORECASE,
+)
+_CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+_CODE_TOKEN_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_.:-]{0,79}$")
+_GENERIC_ERROR_ADVICE = "处理过程中出现异常，请展开下方专家原始诊断查看详情。"
+_GENERIC_BROWSER_CONN_ADVICE = "浏览器连接未完成；请展开下方专家原始诊断查看详情。"
 
-def _connection_diagnostics(item):
-    """Read only the known diagnostic locations, never recursive raw payloads."""
+PARSE_WARNING_CATALOG: dict[str, dict[str, str]] = {
+    # incomplete (8)
+    "PAGE_EXTRACTION_FAILED": {
+        "label": "页面提取失败",
+        "advice": "该页底层解析出错，请核对原 PDF 页面是否损坏或加密，或查看专家诊断后重试。",
+    },
+    "PAGE_LIMIT_REACHED": {
+        "label": "达到解析页数上限",
+        "advice": "仅解析了前若干页，如需完整覆盖请调高“最多解析页数”后重新解析。",
+    },
+    "BLOCK_LIMIT_REACHED": {
+        "label": "达到文本块数量上限",
+        "advice": "文本块超过安全上限而提前截断，请核对文档结构或调整“最多文本块数”。",
+    },
+    "TEXT_LIMIT_REACHED": {
+        "label": "达到文本字符上限",
+        "advice": "提取字符数达到上限并提前停止，请按需调高“最多解析文本字符数”。",
+    },
+    "PAGE_WITHOUT_TEXT": {
+        "label": "无可提取文本页",
+        "advice": "该页可能为纯图像或扫描页，建议开启本地 OCR 重新解析或直接核对原页图像。",
+    },
+    "SPARSE_TEXT": {
+        "label": "页面有效文本稀疏",
+        "advice": "提取到的原生文本极少，建议开启本地 OCR 补全或对照原页核查。",
+    },
+    "IMAGE_DOMINANT_PAGE": {
+        "label": "图像主导页",
+        "advice": "页面主体由图像构成，原生文本可能未覆盖图内文字，建议开启 OCR 或核对原图。",
+    },
+    "OCR_BACKEND_FAILED": {
+        "label": "OCR 后端执行失败",
+        "advice": "本地 OCR 引擎运行失败，请检查 Tesseract/Poppler 环境与超时设置后重试。",
+    },
+    # scoped (2)
+    "OCR_RECOMMENDED": {
+        "label": "建议启用 OCR 复核",
+        "advice": "检测到图像文字或不确定区域而当前未启用 OCR；如需识别图内或扫描文字请开启本地 OCR。",
+    },
+    "OPTIONAL_BACKEND_FAILED": {
+        "label": "可选解析/OCR 后端失败",
+        "advice": "已保留原生文本，但附加 OCR/专用后端未完成；请检查本地依赖与超时配置。",
+    },
+    # review (20)
+    "VECTOR_TEXT_UNVERIFIED": {
+        "label": "矢量图文字未核验",
+        "advice": "检测到矢量路径绘制的文字（常见于图表/结构式），请对照原页图像核对数值与标注。",
+    },
+    "VECTOR_TEXT_SCAN_LIMIT": {
+        "label": "矢量文字扫描达上限",
+        "advice": "页面矢量路径过于密集已安全停止扫描，请核对对应图表原页。",
+    },
+    "RASTER_REGION_TEXT_UNVERIFIED": {
+        "label": "栅格图像/表格区域文字未核验",
+        "advice": "该图像或表格插图区域内可能含有未提取条件或数值，请对照原页核对。",
+    },
+    "IMAGE_LABEL_UNRESOLVED": {
+        "label": "图像标注未完全关联",
+        "advice": "部分图内标注未能确定归属，请核对原图标签。",
+    },
+    "TABLE_STRUCTURE_UNRESOLVED": {
+        "label": "表格结构未完全解析",
+        "advice": "已保留原始文本行，但行列网格未能可靠重建，请对照原页表格核对数据。",
+    },
+    "TABLE_ROW_CONTEXT_MISSING": {
+        "label": "表格行上下文缺失",
+        "advice": "部分单元格缺少行标题上下文，请结合原表核对条件与数值对应关系。",
+    },
+    "TABLE_COLUMN_COLLISION": {
+        "label": "表格列对齐冲突",
+        "advice": "检测到多列文本水平重叠，请对照原页核查列归属。",
+    },
+    "TABLE_CONTINUATION_UNRESOLVED": {
+        "label": "跨行/跨页续表未完全合并",
+        "advice": "续表与主表的衔接未自动确认，请对照原页核对连续表格。",
+    },
+    "NATIVE_GLYPH_UNCERTAIN": {
+        "label": "原生字形映射不确定",
+        "advice": "PDF 字体编码存在缺失或歧义字符，请核对原文符号、单位或化学式。",
+    },
+    "NATIVE_AMBIGUOUS_GLYPH_ROW": {
+        "label": "同位置存在歧义字形行",
+        "advice": "同一文本行存在多候选字形映射，请对照原页核实符号与数值。",
+    },
+    "NATIVE_DETACHED_SYMBOL": {
+        "label": "独立悬浮符号待核对",
+        "advice": "检测到与主词分离的上下标或数学符号，请核对化学式或正负号。",
+    },
+    "NATIVE_GLYPH_CONTEXT": {
+        "label": "字形上下文修订提示",
+        "advice": "已按字体上下文定位疑似异常字形，请抽查原文确认。",
+    },
+    "NATIVE_UNIT_MAPPING_CORRECTED": {
+        "label": "单位符号映射已校正",
+        "advice": "系统对异常字体中的单位符号做了映射校正，建议核对关键读数单位。",
+    },
+    "NATIVE_DEGREE_MAPPING_CORRECTED": {
+        "label": "度数/温度符号映射已校正",
+        "advice": "系统对异常字体中的度数符号做了映射校正，建议核对温度与角度数值。",
+    },
+    "NATIVE_GLYPH_MAPPING_CORRECTED": {
+        "label": "字体字形映射已校正",
+        "advice": "系统校正了损坏字体的字形映射，建议抽查涉及公式或符号处。",
+    },
+    "NATIVE_FONT_SYMBOL_RECOVERED": {
+        "label": "特殊字体符号已恢复",
+        "advice": "已从符号字体恢复希腊字母或数学符号，建议对照原页核对。",
+    },
+    "OCR_ENGINE_DISAGREEMENT": {
+        "label": "多 OCR 引擎结果存在分歧",
+        "advice": "不同识别引擎对同一区域读数不一致，请对照原页图像确认准确值。",
+    },
+    "OCR_ORIENTATION_UNCERTAIN": {
+        "label": "页面朝向判断不确定",
+        "advice": "OCR 对页面旋转方向的置信度不足，请核对识别文本顺序。",
+    },
+    "OCR_PRIMARY_RECOVERED": {
+        "label": "主文字由 OCR 恢复",
+        "advice": "部分受损原生文字已由 OCR 候选恢复，建议核对关键数值与术语。",
+    },
+    "OCR_GLYPH_WORD_RECOVERED": {
+        "label": "局部受损词由 OCR 恢复",
+        "advice": "局部受损字词已由 OCR 补全，建议对照原页核对。",
+    },
+    # process (13)
+    "NATIVE_GLYPH_BOUNDS_CORRECTED": {
+        "label": "字形边界规范化",
+        "advice": "纯过程几何修正，不影响正文内容完整性。",
+    },
+    "NATIVE_CLIPPED_TEXT_OMITTED": {
+        "label": "裁剪区外不可见文本已忽略",
+        "advice": "已过滤页面可见裁剪框之外的隐藏文本。",
+    },
+    "MARGIN_TEXT_OMITTED": {
+        "label": "页眉页脚/页边噪声已过滤",
+        "advice": "纯版面清理过程，正文内容保留。",
+    },
+    "OCR_TRIGGERED": {
+        "label": "已按需触发本地 OCR",
+        "advice": "系统按策略对需要复核的区域或页面启动了本地 OCR。",
+    },
+    "OCR_TEXT_SUPPLEMENTED": {
+        "label": "已补充 OCR 文本",
+        "advice": "已将本地 OCR 识别结果补充到解析文本中。",
+    },
+    "OCR_ORIENTATION_CORRECTED": {
+        "label": "OCR 页面方向已自动校正",
+        "advice": "已按检测方向旋转图像后完成识别。",
+    },
+    "OCR_DESKEW_APPLIED": {
+        "label": "OCR 图像倾斜已自动校正",
+        "advice": "已对轻微倾斜扫描页进行纠偏处理。",
+    },
+    "OCR_DUPLICATE_COALESCED": {
+        "label": "OCR 重复行已合并",
+        "advice": "已自动去重与原生文字一致的 OCR 重复行。",
+    },
+    "OCR_CJK_CORROBORATED": {
+        "label": "中文识别已交叉校验",
+        "advice": "原生文本与 OCR 中文读数已交叉印证。",
+    },
+    "OCR_LABEL_NATIVE_CORROBORATED": {
+        "label": "图注与正文术语已校验",
+        "advice": "图像标签已与正文原生词汇完成比对。",
+    },
+    "OCR_REGIONS_SCOPED": {
+        "label": "已限定局部区域 OCR",
+        "advice": "仅对局部图像/待核对区域运行 OCR，保留原生正文。",
+    },
+    "OCR_FIGURE_READINGS_SCOPED": {
+        "label": "已限定图内读数范围",
+        "advice": "仅保留图像边界内的 OCR 读数。",
+    },
+    "OCR_GLYPH_CHECK_SCOPED": {
+        "label": "已限定不确定字形复核范围",
+        "advice": "仅对存在不确定字形的局部区域进行 OCR 比对。",
+    },
+}
+
+
+def parse_warning_info(warning: dict) -> dict:
+    """Return structured Chinese explanation for one parse warning without guessing page."""
+    code = str(warning.get("code") or "UNKNOWN")
+    category = classify_parse_warning(warning)
+    meta = PARSE_WARNING_CATALOG.get(code)
+    raw_page = warning.get("page")
+    has_page = (
+        isinstance(raw_page, int) and not isinstance(raw_page, bool) and raw_page >= 1
+    )
+    page = int(raw_page) if has_page else None
+    page_label = f"第 {page} 页" if page is not None else UNRECORDED_PAGE_LABEL
+    return {
+        "code": code,
+        "category": category,
+        "label": meta["label"] if meta else f"未登记解析警告（{code}）",
+        "advice": (
+            meta["advice"]
+            if meta
+            else "该警告码尚未登记，系统按保守策略阻断为待核查；请查看下方专家原始诊断并对照原页核对。"
+        ),
+        "page": page,
+        "page_label": page_label,
+        "detail": str(warning.get("detail") or ""),
+        "scope": warning.get("scope"),
+    }
+
+
+def _task_status_dimension(kind: str | None, status: str | None = None) -> str:
+    """Resolve the semantic status dimension without importing workbench.web."""
+    if status in {"INTERACTION_REQUIRED", "AUTH_REQUIRED"}:
+        return "human"
+    normalized_kind = str(kind or "").strip().lower()
+    if normalized_kind in {"parse", "translation", "translate"}:
+        return "parse"
+    if normalized_kind == "si_acquisition":
+        return "supplement"
+    return "acquisition"
+
+
+def reused_badge_label(kind: str | None) -> str:
+    normalized = str(kind or "").strip().lower()
+    if normalized == "parse":
+        return "复用解析工件"
+    if normalized in {"translation", "translate"}:
+        return "命中标题缓存"
+    if normalized == "si_acquisition":
+        return "复用已验证 SI"
+    return "复用已验证正文"
+
+
+def reused_badge_tooltip(kind: str | None) -> str:
+    normalized = str(kind or "").strip().lower()
+    if normalized == "parse":
+        return "已复用当前解析器版本与参数下通过来源与内容核验的不可变解析工件"
+    if normalized in {"translation", "translate"}:
+        return "命中本地有效中文标题缓存，未重复调用外部模型"
+    if normalized == "si_acquisition":
+        return "已复用通过核验的补充材料文件与来源记录，未重复下载"
+    return "已直接复用文库中通过来源与内容核验的正文 PDF，未重复下载"
+
+
+def _is_unsafe_ordinary_text(text: str) -> bool:
+    """Detect raw URLs, CDP/DevTools endpoints, tokens, paths, or SDK class leaks."""
+    if not text:
+        return False
+    if (
+        _URL_SCHEME_RE.search(text)
+        or _DEVTOOLS_OR_ENDPOINT_RE.search(text)
+        or _SECRET_PARAM_RE.search(text)
+        or _UUID_RE.search(text)
+        or _TRACEBACK_OR_PATH_RE.search(text)
+    ):
+        return True
+    cleaned = _BENIGN_PROPER_NOUNS_RE.sub(" ", text)
+    return bool(_SDK_IDENT_RE.search(cleaned))
+
+
+def sanitize_ordinary_text(
+    value: object,
+    *,
+    fallback_code: str | None = None,
+    allow_empty: bool = False,
+) -> str:
+    """Project an arbitrary text string safely into ordinary Chinese UI output."""
+    if value is None:
+        return ""
+    text = str(value).strip()
+    if not text:
+        return ""
+    if not _is_unsafe_ordinary_text(text):
+        if _CJK_RE.search(text):
+            return text
+        rec = error_record(text)
+        if rec["known"] and not _is_unsafe_ordinary_text(rec["message"]):
+            return rec["message"]
+        if allow_empty and not fallback_code:
+            return ""
+        return _safe_ordinary_error_message(fallback_code)
+    if fallback_code:
+        mapped = _safe_ordinary_error_message(fallback_code)
+        if mapped != _GENERIC_ERROR_ADVICE:
+            return mapped
+    if (
+        _BROWSER_CONN_HINT_RE.search(text)
+        or str(fallback_code or "").strip() == "BROWSER_UNAVAILABLE"
+    ):
+        return _GENERIC_BROWSER_CONN_ADVICE
+    return _GENERIC_ERROR_ADVICE
+
+
+def _safe_ordinary_error_message(
+    code: str | None,
+    fallback_detail: str = "",
+    *,
+    allow_detail: bool = False,
+) -> str:
+    """Map an error code to ordinary Chinese without leaking raw SDK/URL strings."""
+    norm_code = str(code or "").strip()
+    if norm_code in _CONNECTION_CODES:
+        return f"{_CONNECTION_CODES[norm_code]}；请查看本批恢复提示或展开专家原始诊断。"
+    if norm_code in PARSE_WARNING_CATALOG:
+        meta = PARSE_WARNING_CATALOG[norm_code]
+        return f"{meta['label']}：{meta['advice']}"
+    if norm_code and _CODE_TOKEN_RE.fullmatch(norm_code):
+        rec = error_record(norm_code)
+        if rec["known"] and not _is_unsafe_ordinary_text(rec["message"]):
+            return rec["message"]
+    if (
+        allow_detail
+        and fallback_detail
+        and not _is_unsafe_ordinary_text(fallback_detail)
+    ):
+        return fallback_detail
+    return _GENERIC_ERROR_ADVICE
+
+
+def safe_ordinary_error_entry(err: object, *, kind: str = "") -> dict:
+    """Project one error record into a sanitized ordinary-UI dict."""
+    norm_kind = str(kind or "").strip().lower()
+    if isinstance(err, dict):
+        raw_code = str(err.get("code") or err.get("error") or "").strip()
+        code = raw_code if _CODE_TOKEN_RE.fullmatch(raw_code) else "ERROR"
+        raw_page = err.get("page")
+        has_page = (
+            isinstance(raw_page, int)
+            and not isinstance(raw_page, bool)
+            and raw_page >= 1
+        )
+        page = int(raw_page) if has_page else None
+        raw_stage = err.get("stage")
+        stage = raw_stage if raw_stage in {"main", "si"} else None
+        raw_detail = str(err.get("detail") or err.get("message") or "").strip()
+        if code in _CONNECTION_CODES:
+            label = _CONNECTION_CODES[code]
+            detail = (
+                f"SI 阶段：{_CONNECTION_CODES[code]}；请查看本批恢复提示或展开专家原始诊断。"
+                if stage == "si"
+                else _safe_ordinary_error_message(code)
+            )
+        elif code in PARSE_WARNING_CATALOG:
+            label = PARSE_WARNING_CATALOG[code]["label"]
+            detail = PARSE_WARNING_CATALOG[code]["advice"]
+        else:
+            label = (
+                "未返回有效中文译名"
+                if code == "untranslated_title_output"
+                else "文献来源不可用"
+                if code == "selected_paper_unavailable"
+                else "原题已变更"
+                if code == "original_title_changed"
+                else "译名写入被拒绝"
+                if code == "translation_store_rejected"
+                else status_label(code)
+                if code != "ERROR" and status_label(code) != code
+                else "处理异常"
+            )
+            detail = _safe_ordinary_error_message(
+                code if code != "ERROR" else None,
+                raw_detail,
+                allow_detail=(norm_kind in {"translation", "translate"}),
+            )
+        return {
+            "code": code,
+            "label": label,
+            "detail": detail,
+            "page": page,
+            "stage": stage,
+        }
+    text = str(err or "").strip()
+    code = text if _CODE_TOKEN_RE.fullmatch(text) else "ERROR"
+    return {
+        "code": code,
+        "label": (
+            _CONNECTION_CODES[code]
+            if code in _CONNECTION_CODES
+            else PARSE_WARNING_CATALOG[code]["label"]
+            if code in PARSE_WARNING_CATALOG
+            else "处理异常"
+        ),
+        "detail": _safe_ordinary_error_message(code if code != "ERROR" else None),
+        "page": None,
+        "stage": None,
+    }
+
+
+def _historical_connection_note(code: str, stage: str) -> dict:
+    stage_zh = "SI 阶段" if stage == "si" else "正文阶段"
+    label = _CONNECTION_CODES[code]
+    return {
+        "code": code,
+        "stage": stage,
+        "label": label,
+        "detail": f"历史连接提示（{stage_zh}）：执行过程中曾出现{label}，当前以最终处理状态为准；详见专家原始诊断。",
+    }
+
+
+def _ordinary_errors_for_item(
+    item: dict,
+    kind: str,
+    *,
+    state: str = "",
+    si_status: str = "",
+) -> tuple[list[dict], list[dict]]:
+    """Build sanitized current errors and historical notes without masking other errors."""
+    norm_kind = str(kind or "").strip().lower()
+    main_diags, si_diags = _connection_diagnostics_by_stage(
+        item, independent_si=(norm_kind == "si_acquisition")
+    )
+
+    main_conn_active = (
+        norm_kind in {"acquisition", "acquire"} and state == "BROWSER_UNAVAILABLE"
+    )
+    si_conn_active = (
+        norm_kind in {"acquisition", "acquire"}
+        and state == "VERIFIED"
+        and isinstance(si_status, str)
+        and si_status in _SI_INCOMPLETE
+    ) or (
+        norm_kind == "si_acquisition"
+        and state in (_SI_INCOMPLETE | {"BROWSER_UNAVAILABLE"})
+    )
+
+    current_errors: list[dict] = []
+    historical_notes: list[dict] = []
+    seen_errors: set[tuple[str, int | None, str | None, str]] = set()
+    seen_active_conn: set[tuple[str, str]] = set()
+    seen_hist: set[tuple[str, str]] = set()
+
+    def _add_error(entry: dict) -> None:
+        key = (entry["code"], entry.get("page"), entry.get("stage"), entry["detail"])
+        if key not in seen_errors:
+            seen_errors.add(key)
+            current_errors.append(entry)
+
+    def _add_historical(code: str, stage: str) -> None:
+        if code in _CONNECTION_CODES and (code, stage) not in seen_hist:
+            seen_hist.add((code, stage))
+            historical_notes.append(_historical_connection_note(code, stage))
+
+    if main_conn_active:
+        for diag in main_diags:
+            code = str(diag.get("code") or "")
+            if code in _CONNECTION_CODES and (code, "main") not in seen_active_conn:
+                seen_active_conn.add((code, "main"))
+                _add_error(
+                    safe_ordinary_error_entry(
+                        {"code": code, "stage": "main"}, kind=kind
+                    )
+                )
+    if si_conn_active:
+        for diag in si_diags:
+            code = str(diag.get("code") or "")
+            if code in _CONNECTION_CODES and (code, "si") not in seen_active_conn:
+                seen_active_conn.add((code, "si"))
+                _add_error(
+                    safe_ordinary_error_entry({"code": code, "stage": "si"}, kind=kind)
+                )
+
+    for diag in main_diags:
+        code = str(diag.get("code") or "")
+        if (
+            code in _CONNECTION_CODES
+            and not main_conn_active
+            and (code, "main") not in seen_active_conn
+        ):
+            _add_historical(code, "main")
+    for diag in si_diags:
+        code = str(diag.get("code") or "")
+        if (
+            code in _CONNECTION_CODES
+            and not si_conn_active
+            and (code, "si") not in seen_active_conn
+        ):
+            _add_historical(code, "si")
+
+    raw_candidates: list[tuple[object, str | None]] = []
+    raw_errors = item.get("errors")
+    if isinstance(raw_errors, list) and raw_errors:
+        raw_candidates.extend((entry, None) for entry in raw_errors if entry)
+    elif item.get("error"):
+        payload: dict[str, object] = {"code": item["error"]}
+        if norm_kind in {"translation", "translate"} and item.get("detail"):
+            payload["detail"] = item["detail"]
+        raw_candidates.append((payload, None))
+
     supplements = item.get("supplements")
-    supplements = supplements if isinstance(supplements, dict) else {}
-    candidates = [item.get("browser_connection")]
-    diagnostics = item.get("diagnostics")
-    candidates.extend(diagnostics if isinstance(diagnostics, list) else [])
-    diagnostics = supplements.get("diagnostics")
-    candidates.extend(diagnostics if isinstance(diagnostics, list) else [])
-    attachments = supplements.get("items")
-    for attachment in attachments if isinstance(attachments, list) else []:
-        if isinstance(attachment, dict):
-            diagnostics = attachment.get("diagnostics")
-            candidates.extend(diagnostics if isinstance(diagnostics, list) else [])
+    if si_conn_active and isinstance(supplements, dict):
+        si_errors = supplements.get("errors")
+        if isinstance(si_errors, list):
+            raw_candidates.extend((entry, "si") for entry in si_errors if entry)
+
+    for raw_entry, forced_stage in raw_candidates:
+        if forced_stage and isinstance(raw_entry, dict) and "stage" not in raw_entry:
+            proj_input: object = {**raw_entry, "stage": forced_stage}
+        elif forced_stage and not isinstance(raw_entry, dict):
+            proj_input = {"code": str(raw_entry), "stage": forced_stage}
+        else:
+            proj_input = raw_entry
+        projected = safe_ordinary_error_entry(proj_input, kind=kind)
+        code = projected["code"]
+        if code in _CONNECTION_CODES:
+            conn_stage = (
+                projected.get("stage")
+                or forced_stage
+                or ("si" if norm_kind == "si_acquisition" else "main")
+            )
+            if (code, conn_stage) in seen_active_conn:
+                continue
+            if (conn_stage == "main" and not main_conn_active) or (
+                conn_stage == "si" and not si_conn_active
+            ):
+                _add_historical(code, conn_stage)
+                continue
+        _add_error(projected)
+
+    return current_errors, historical_notes
+
+
+def _summarize_parse_errors(errors: list) -> str:
+    """Summarize structured parse errors (e.g. PAGE_EXTRACTION_FAILED) in concise Chinese."""
+    if not errors:
+        return ""
+    failed_pages: set[int] = set()
+    unpaged_page_failures = 0
+    other_labels: Counter[str] = Counter()
+    for err in errors:
+        if isinstance(err, dict):
+            code = str(err.get("code") or err.get("error") or "").strip()
+            raw_page = err.get("page")
+            has_page = (
+                isinstance(raw_page, int)
+                and not isinstance(raw_page, bool)
+                and raw_page >= 1
+            )
+            if code == "PAGE_EXTRACTION_FAILED":
+                if has_page:
+                    failed_pages.add(int(raw_page))
+                else:
+                    unpaged_page_failures += 1
+                continue
+            entry = safe_ordinary_error_entry(err, kind="parse")
+            other_labels[entry["label"]] += 1
+        elif err:
+            entry = safe_ordinary_error_entry(err, kind="parse")
+            other_labels[entry["label"]] += 1
+    bits: list[str] = []
+    if failed_pages:
+        ordered = sorted(failed_pages)
+        if len(ordered) <= 3:
+            bits.append("第 " + "、".join(str(p) for p in ordered) + " 页提取失败")
+        else:
+            bits.append(
+                "第 "
+                + "、".join(str(p) for p in ordered[:3])
+                + f" 页等 {len(ordered)} 页提取失败"
+            )
+    if unpaged_page_failures:
+        bits.append(f"页面提取失败 {unpaged_page_failures} 处")
+    if other_labels:
+        bits.append(
+            "、".join(
+                f"{lbl} {cnt} 处" if cnt > 1 else lbl
+                for lbl, cnt in other_labels.most_common(3)
+            )
+        )
+    return "；".join(bits)
+
+
+def _parse_item_reason(item: dict, state: str, reused: bool) -> str:
+    quality = item.get("quality") if isinstance(item.get("quality"), dict) else {}
+    warnings = item.get("warnings") if isinstance(item.get("warnings"), list) else []
+    errors = item.get("errors") if isinstance(item.get("errors"), list) else []
+    parts: list[str] = []
+
+    coverage = quality.get("page_coverage")
+    if isinstance(coverage, dict):
+        parsed_pages = coverage.get("parsed")
+        total_pages = coverage.get("total")
+        if isinstance(parsed_pages, int) and isinstance(total_pages, int):
+            no_text_warnings = [
+                w
+                for w in warnings
+                if isinstance(w, dict) and w.get("code") == "PAGE_WITHOUT_TEXT"
+            ]
+            no_text_pages = {
+                w["page"]
+                for w in no_text_warnings
+                if isinstance(w.get("page"), int)
+                and not isinstance(w.get("page"), bool)
+            }
+            no_text_count = (
+                len(no_text_pages) if no_text_pages else len(no_text_warnings)
+            )
+            cov_text = f"处理 {parsed_pages}/{total_pages} 页"
+            if no_text_count > 0:
+                cov_text += f"（其中 {no_text_count} 页无可提取文本）"
+            parts.append(cov_text)
+
+    text_chars = quality.get("text_characters")
+    if isinstance(text_chars, int) and not isinstance(text_chars, bool):
+        parts.append(f"{text_chars:,} 字")
+
+    incomplete_counts: Counter[str] = Counter()
+    review_counts: Counter[str] = Counter()
+    for w in warnings:
+        if not isinstance(w, dict):
+            continue
+        info = parse_warning_info(w)
+        if info["category"] == "incomplete":
+            incomplete_counts[info["label"]] += 1
+        elif info["category"] == "review":
+            review_counts[info["label"]] += 1
+
+    error_summary = _summarize_parse_errors(errors)
+    if state == "FAILED":
+        err_text = (
+            error_summary
+            or _reason(item.get("error") or errors)
+            or str(item.get("detail") or "")
+        )
+        if err_text:
+            parts.append(err_text)
+    elif state == "PARTIAL":
+        if error_summary:
+            parts.append(error_summary)
+        if incomplete_counts:
+            top = "、".join(
+                f"{lbl} {cnt} 处" for lbl, cnt in incomplete_counts.most_common(3)
+            )
+            parts.append(f"覆盖未完整：{top}")
+        if review_counts:
+            top_rev = "、".join(
+                f"{lbl} {cnt} 处" for lbl, cnt in review_counts.most_common(2)
+            )
+            parts.append(f"局部待核对：{top_rev}")
+    elif state == "PARSED":
+        if quality.get("manual_review_required"):
+            if review_counts:
+                top_rev = "、".join(
+                    f"{lbl} {cnt} 处" for lbl, cnt in review_counts.most_common(3)
+                )
+                parts.append(f"局部待核对：{top_rev}")
+            else:
+                parts.append("已完成解析，局部内容待核对")
+
+    if reused:
+        parts.append("复用解析工件")
+    return (
+        " · ".join(parts)
+        if parts
+        else (str(item.get("detail") or "") or _reason(item.get("error") or errors))
+    )
+
+
+def _translation_item_reason(item: dict, state: str) -> str:
+    new_zh = str(item.get("new_title_zh") or "").strip()
+    prev_zh = str(item.get("previous_title_zh") or "").strip()
+    err = str(item.get("error") or "").strip()
+    if state == "TRANSLATED":
+        if prev_zh and prev_zh != new_zh:
+            return f"已译为：{new_zh}（原：{prev_zh}）"
+        return f"已译为：{new_zh}" if new_zh else "中文标题已翻译"
+    if state == "CACHED":
+        return f"命中标题缓存：{new_zh}" if new_zh else "命中本地有效标题缓存"
+    if state == "PRESERVED_MANUAL":
+        return f"保留人工译名：{prev_zh}" if prev_zh else "保留已有人工译名（未覆盖）"
+    if state == "CONCURRENT_MANUAL_EDIT":
+        return (
+            f"任务排队或执行期间检测到新的人工编辑，已保留最新译名：{new_zh}"
+            if new_zh
+            else "任务排队或执行期间检测到新的人工编辑，已自动保留最新人工译名"
+        )
+    if state == "FAILED" and err == "untranslated_title_output":
+        return sanitize_ordinary_text(
+            item.get("detail"), allow_empty=True
+        ) or user_message(err)
+    if state == "FAILED" and err == "selected_paper_unavailable":
+        return "选中文献已缺失或来源不可用"
+    if state == "FAILED" and err == "original_title_changed":
+        return "原题在翻译期间发生变化，未写入译名"
+    if state == "FAILED" and err == "translation_store_rejected":
+        return "译名写入未通过安全校验，已保留原译名"
+    if state == "SKIPPED" and err == "concurrent_translation_edit":
+        return "任务排队或执行期间译名已被其他操作更新，已跳过以保留当前译名"
+    if state == "SKIPPED" and err == "chinese_original_title":
+        return "原题已含中文，跳过翻译"
+    if state == "SKIPPED" and err == "missing_original_title":
+        return "原题缺失，跳过翻译"
+    return sanitize_ordinary_text(item.get("detail"), allow_empty=True) or _reason(
+        err or item.get("errors")
+    )
+
+
+def _valid_connection_diagnostics(values: list) -> list[dict]:
     return [
         value
-        for value in candidates
+        for value in values
         if isinstance(value, dict)
         and value.get("schema") == _CONNECTION_SCHEMA
         and isinstance(value.get("code"), str)
         and value.get("code") in _CONNECTION_CODES
     ]
+
+
+def _connection_diagnostics_by_stage(
+    item, *, independent_si: bool = False
+) -> tuple[list[dict], list[dict]]:
+    """Read only the known diagnostic locations, strictly split into main vs SI stages."""
+    if independent_si:
+        si_candidates = [item.get("browser_connection")]
+        diagnostics = item.get("diagnostics")
+        si_candidates.extend(diagnostics if isinstance(diagnostics, list) else [])
+        for attachment in (
+            item.get("items") if isinstance(item.get("items"), list) else []
+        ):
+            if isinstance(attachment, dict):
+                att_diags = attachment.get("diagnostics")
+                si_candidates.extend(att_diags if isinstance(att_diags, list) else [])
+        return ([], _valid_connection_diagnostics(si_candidates))
+
+    main_candidates = [item.get("browser_connection")]
+    diagnostics = item.get("diagnostics")
+    main_candidates.extend(diagnostics if isinstance(diagnostics, list) else [])
+
+    si_candidates = []
+    supplements = item.get("supplements")
+    supplements = supplements if isinstance(supplements, dict) else {}
+    si_diags = supplements.get("diagnostics")
+    si_candidates.extend(si_diags if isinstance(si_diags, list) else [])
+    attachments = supplements.get("items")
+    for attachment in attachments if isinstance(attachments, list) else []:
+        if isinstance(attachment, dict):
+            att_diags = attachment.get("diagnostics")
+            si_candidates.extend(att_diags if isinstance(att_diags, list) else [])
+    return (
+        _valid_connection_diagnostics(main_candidates),
+        _valid_connection_diagnostics(si_candidates),
+    )
+
+
+def _connection_diagnostics(item):
+    """Read only the known diagnostic locations, never recursive raw payloads."""
+    main_diags, si_diags = _connection_diagnostics_by_stage(item)
+    return main_diags + si_diags
 
 
 def _connection_items(job):
@@ -120,9 +883,11 @@ def browser_connection_summaries(job: dict) -> list[dict]:
         )
         if state != "BROWSER_UNAVAILABLE" and not si_only:
             continue
-        # The same diagnostic occurs both on the paper and on its SI transport.
-        # A paper counts once per group, irrespective of the number of copies.
-        for diagnostic in _connection_diagnostics(item):
+        # Use stage-scoped diagnostics so a main historical timeout never
+        # fabricates an SI connection failure when SI failed for another reason.
+        main_diags, si_diags = _connection_diagnostics_by_stage(item)
+        active_diags = si_diags if si_only else main_diags
+        for diagnostic in active_diags:
             code = diagnostic["code"]
             facts = {
                 "code": code,
@@ -208,14 +973,27 @@ def _reason(value) -> str:
     if isinstance(value, list):
         return "；".join(dict.fromkeys(_reason(v) for v in value if v))
     if isinstance(value, dict):
-        reason = user_message(
+        raw_err = (
             value.get("error") or value.get("message") or value.get("status") or value
         )
+        fallback = (
+            value.get("error")
+            if isinstance(value.get("error"), str)
+            else value.get("status")
+            if isinstance(value.get("status"), str)
+            else None
+        )
+        reason = sanitize_ordinary_text(user_message(raw_err), fallback_code=fallback)
         page = value.get("page")
         if isinstance(page, str) and (host := urlsplit(page).hostname):
             return host + "：" + reason
         return reason
-    return user_message(value)
+    fallback = (
+        value.strip()
+        if isinstance(value, str) and _CODE_TOKEN_RE.fullmatch(value.strip())
+        else None
+    )
+    return sanitize_ordinary_text(user_message(value), fallback_code=fallback)
 
 
 def task_rows(job: dict) -> list[dict]:
@@ -304,21 +1082,30 @@ def task_rows(job: dict) -> list[dict]:
             if independent_si
             else item.get("main_status") or item.get("status", "UNKNOWN")
         )
+        main_conn_diags, si_conn_diags = _connection_diagnostics_by_stage(
+            item, independent_si=independent_si
+        )
         connection_reason = None
-        if _connection_diagnostics(item):
-            if state == "BROWSER_UNAVAILABLE":
-                connection_reason = "浏览器连接未完成；请查看本批恢复提示。"
-            elif (
-                state == "VERIFIED"
-                and isinstance(item.get("si_status"), str)
-                and item["si_status"] in _SI_INCOMPLETE
-            ):
-                connection_reason = (
-                    "正文已验证；SI 浏览器连接未完成，请查看本批恢复提示。"
-                )
+        if state == "BROWSER_UNAVAILABLE" and (
+            si_conn_diags if independent_si else main_conn_diags
+        ):
+            connection_reason = "浏览器连接未完成；请查看本批恢复提示。"
+        elif (
+            not independent_si
+            and state == "VERIFIED"
+            and isinstance(item.get("si_status"), str)
+            and item["si_status"] in _SI_INCOMPLETE
+            and si_conn_diags
+        ):
+            connection_reason = "正文已验证；SI 浏览器连接未完成，请查看本批恢复提示。"
+        raw_item_reason = sanitize_ordinary_text(
+            item.get("reason"),
+            fallback_code=item.get("error") or state,
+            allow_empty=True,
+        )
         reason = (
             connection_reason
-            or item.get("reason")
+            or raw_item_reason
             or _reason(item.get("error") or item.get("errors"))
         )
         if independent_si:
@@ -348,8 +1135,16 @@ def task_rows(job: dict) -> list[dict]:
                 "document_role": "SUPPLEMENT",
                 "si_status": state,
             }
-        reused = bool(item.get("reused"))
-        if state == "VERIFIED":
+        kind = str(job.get("kind") or "")
+        reused = bool(
+            item.get("reused")
+            or (kind in {"translation", "translate"} and state == "CACHED")
+        )
+        if kind == "parse":
+            reason = _parse_item_reason(item, state, reused)
+        elif kind in {"translation", "translate"}:
+            reason = _translation_item_reason(item, state)
+        elif state == "VERIFIED":
             # Old receipts may retain failed candidate hints even after a later
             # route delivered a verified main. Keep the audit bytes unchanged,
             # while the ordinary row describes its final main/SI states.
@@ -361,19 +1156,72 @@ def task_rows(job: dict) -> list[dict]:
                 )
             else:
                 reason = connection_reason or "正文已取得并通过来源身份核验。"
+            if (
+                not connection_reason
+                and isinstance(item.get("si_status"), str)
+                and item["si_status"] in _SI_INCOMPLETE
+                and isinstance(item.get("supplements"), dict)
+                and item["supplements"].get("errors")
+            ):
+                si_err_summary = _reason(item["supplements"]["errors"])
+                if si_err_summary:
+                    reason += f" SI 阶段：{si_err_summary}"
             postprocess = item.get("postprocess")
             if isinstance(postprocess, dict) and postprocess.get("status") in {
                 "PARTIAL",
                 "FAILED",
             }:
                 reason += f" 后续处理：{status_label(postprocess['status'])}，请查看该阶段的独立结果。"
+        quality = item.get("quality") if isinstance(item.get("quality"), dict) else None
+        manual_review_required = bool(
+            quality.get("manual_review_required", False) if quality else False
+        )
+        display_status = (
+            "PARSED_REVIEW"
+            if kind == "parse" and state == "PARSED" and manual_review_required
+            else state
+        )
+        raw_warnings = item.get("warnings")
+        warnings_list = (
+            deepcopy(raw_warnings)
+            if kind == "parse" and isinstance(raw_warnings, list)
+            else []
+        )
+        errors_list, historical_notes = _ordinary_errors_for_item(
+            item,
+            kind,
+            state=state,
+            si_status=str(item.get("si_status") or "NOT_REQUESTED"),
+        )
+        raw_detail_str = str(item.get("detail") or "").strip()
+        safe_detail = (
+            raw_detail_str
+            if kind in {"parse", "translation", "translate"}
+            and raw_detail_str
+            and not _is_unsafe_ordinary_text(raw_detail_str)
+            else ""
+        )
+        raw_paper_id = item.get("paper_id")
+        if not raw_paper_id and kind in {
+            "parse",
+            "translation",
+            "translate",
+            "rename",
+            "rollback",
+        }:
+            raw_paper_id = item.get("id") or item.get("item_id")
+        paper_id = str(raw_paper_id).strip() if raw_paper_id else None
         rows.append(
             {
                 "id": str(item.get("id") or item.get("item_id") or index),
+                "paper_id": paper_id,
+                "job_kind": kind,
                 "title": scientific_filename_text(title),
                 "document_role": item.get("document_role")
                 or identity.get("document_role", "ARTICLE"),
                 "status": state,
+                "display_status": display_status,
+                "status_dimension": _task_status_dimension(kind, state),
                 "si_status": item.get("si_status", "NOT_REQUESTED"),
                 "phase": item.get("phase") or value_label(job.get("kind")),
                 "source": source
@@ -385,6 +1233,19 @@ def task_rows(job: dict) -> list[dict]:
                 "reason": reason,
                 "resumed": bool(item.get("resumed")),
                 "reused": reused,
+                "reused_label": reused_badge_label(kind) if reused else "",
+                "reused_tooltip": reused_badge_tooltip(kind) if reused else "",
+                "manual_review_required": manual_review_required,
+                "quality": deepcopy(quality) if quality is not None else None,
+                "warnings": warnings_list,
+                "errors": errors_list,
+                "historical_notes": historical_notes,
+                "detail": safe_detail,
+                "raw_item": (
+                    deepcopy(item)
+                    if kind in {"parse", "translation", "translate"}
+                    else None
+                ),
             }
         )
     return rows
@@ -525,6 +1386,7 @@ def task_counts(rows: list[dict]) -> dict:
         "CACHED",
         "TRANSLATED",
         "PRESERVED_MANUAL",
+        "CONCURRENT_MANUAL_EDIT",
         "ALREADY_PRESENT",
         "PREPARED",
         "RESTORED",

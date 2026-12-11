@@ -355,6 +355,29 @@ def test_install_is_idempotent_only_for_same_context(mounted):
         install_normalization_api(SimpleNamespace(), app)
 
 
+def test_install_normalization_api_requires_explicit_app_without_nicegui_fallback(
+    monkeypatch,
+):
+    import importlib.abc
+
+    attempts = []
+
+    class BlockNiceGUI(importlib.abc.MetaPathFinder):
+        def find_spec(self, fullname, path, target=None):
+            if fullname == "nicegui" or fullname.startswith("nicegui."):
+                attempts.append(fullname)
+                raise ImportError(f"blocked: {fullname}")
+            return None
+
+    monkeypatch.delitem(sys.modules, "nicegui", raising=False)
+    monkeypatch.setattr(sys, "meta_path", [BlockNiceGUI(), *sys.meta_path])
+    with pytest.raises(TypeError, match="explicit FastAPI app"):
+        install_normalization_api(SimpleNamespace())
+    with pytest.raises(TypeError, match="explicit FastAPI app"):
+        install_normalization_api(SimpleNamespace(), app=None)
+    assert attempts == []
+
+
 def test_core_import_does_not_load_nicegui_or_fastapi():
     result = subprocess.run(
         [

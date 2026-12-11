@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import shutil
 from pathlib import Path
 
@@ -18,10 +17,7 @@ from aletheia_nexus.content import (
 FIXTURES = Path(__file__).resolve().parents[2] / "benchmarks" / "v07_fixtures"
 
 
-@pytest.mark.skipif(
-    os.environ.get("AN_RUN_OCR_SMOKE") != "1",
-    reason="set AN_RUN_OCR_SMOKE=1 to run external OCR executables",
-)
+@pytest.mark.ocr
 def test_real_poppler_tesseract_raster_only_pdf(tmp_path):
     renderer = shutil.which("pdftoppm")
     tesseract = shutil.which("tesseract")

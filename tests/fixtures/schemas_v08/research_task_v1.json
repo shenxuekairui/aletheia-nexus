@@ -1,0 +1,28 @@
+{
+  "schema": "aletheia-nexus/research-task/v1",
+  "id": "task_v08_sample",
+  "type": "extract",
+  "objective": "Extract catalyst yield from v0.8 fixture.",
+  "documents": [
+    {
+      "id": "doc1",
+      "artifact": "paper.parsed.json",
+      "pages": [
+        1
+      ]
+    }
+  ],
+  "fields": [
+    {
+      "id": "yield_pct",
+      "description": "Reported yield percentage",
+      "type": "string"
+    }
+  ],
+  "mode": "parsed",
+  "allow_remote": false,
+  "verify_original": false,
+  "rules": [],
+  "context_pages": 1,
+  "synthesize": false
+}

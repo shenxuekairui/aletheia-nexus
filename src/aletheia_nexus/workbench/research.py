@@ -18,6 +18,7 @@ from pathlib import Path
 from threading import RLock, local
 from uuid import uuid4
 
+import aletheia_nexus.content.parser as content_parser
 from aletheia_nexus.content.backends import (
     AdaptiveOcrBackend,
     TesseractOcrBackend,
@@ -119,18 +120,29 @@ class WorkbenchResearch:
 
         return relocate_values(value, self.app.relocations)
 
-    def _remember(self, key: str, document: dict, *, options=None) -> None:
+    def _remember(
+        self,
+        key: str,
+        document: dict,
+        *,
+        options=None,
+        parser_version: str | None = None,
+        execution_fingerprint: str | None = None,
+    ) -> None:
         with self._lock:
             index = self._index()
             versions = index.setdefault(key, [])
             if not any(v["document"] == document for v in versions):
-                versions.append(
-                    {
-                        "document": document,
-                        "options": options or {},
-                        "created_at": datetime.now(timezone.utc).isoformat(),
-                    }
-                )
+                entry = {
+                    "document": document,
+                    "options": options or {},
+                    "created_at": datetime.now(timezone.utc).isoformat(),
+                }
+                if parser_version is not None:
+                    entry["parser_version"] = parser_version
+                if execution_fingerprint is not None:
+                    entry["execution_fingerprint"] = execution_fingerprint
+                versions.append(entry)
             write_json(self.index_path, index, overwrite=True)
 
     def _active_versions(self):
@@ -528,15 +540,50 @@ class WorkbenchResearch:
                     continue
             try:
                 prior = self.versions_for_key(material["key"])
-                # Reuse only a source-checked matching-parameter version. Explicit
-                # new_version creates a new immutable file even if options match.
-                matched = next(
-                    (v for v in reversed(prior) if v["options"] == options), None
+                expected_version = content_parser.PARSER_VERSION
+                expected_fp = content_parser.compute_execution_fingerprint(
+                    config, backend
                 )
-                if matched and not options["new_version"]:
-                    document = {**matched["document"], "id": material["id"]}
-                    self.app.check_document(document, "parsed").verify()
-                    diagnostics = self.app.get_parse_diagnostics(document)
+                # Reuse only a source-checked matching-parameter, matching-parser-version
+                # and matching-execution-fingerprint version. Explicit new_version creates
+                # a new immutable file even if options and fingerprints match.
+                matched_doc = None
+                matched_diag = None
+                if not options["new_version"]:
+                    for candidate in reversed(prior):
+                        if candidate.get("options") != options:
+                            continue
+                        if (
+                            candidate.get("parser_version") is not None
+                            and candidate.get("parser_version") != expected_version
+                        ):
+                            continue
+                        if (
+                            candidate.get("execution_fingerprint") is not None
+                            and candidate.get("execution_fingerprint") != expected_fp
+                        ):
+                            continue
+                        cand_doc = {**candidate["document"], "id": material["id"]}
+                        try:
+                            self.app.check_document(cand_doc, "parsed").verify()
+                            cand_diag = self.app.get_parse_diagnostics(cand_doc)
+                        except (OSError, ValueError, RuntimeError, KeyError, TypeError):
+                            # Missing or corrupted derived artifact invalidates this
+                            # cache entry; re-parse from the verified library source.
+                            continue
+                        parser_meta = cand_diag.get("parser") or {}
+                        if (
+                            parser_meta.get("version") == expected_version
+                            and parser_meta.get("execution_fingerprint") == expected_fp
+                            and parser_meta.get("configuration_fingerprint")
+                            == config.fingerprint
+                        ):
+                            matched_doc = cand_doc
+                            matched_diag = cand_diag
+                            break
+                if matched_doc is not None and matched_diag is not None:
+                    document = matched_doc
+                    diagnostics = matched_diag
                     reused = True
                 else:
                     document = self._snapshot(material)
@@ -552,11 +599,18 @@ class WorkbenchResearch:
                     )
                     document["artifact"] = str(path)
                     material["source"].verify()
-                    self._remember(material["key"], document, options=options)
                     diagnostics = {
                         "status": result.status,
                         **self.app.get_parse_diagnostics(document),
                     }
+                    parser_meta = diagnostics.get("parser") or {}
+                    self._remember(
+                        material["key"],
+                        document,
+                        options=options,
+                        parser_version=parser_meta.get("version"),
+                        execution_fingerprint=parser_meta.get("execution_fingerprint"),
+                    )
                     reused = False
                 row = {
                     "id": material["id"],
@@ -576,6 +630,11 @@ class WorkbenchResearch:
                     self.library.update_metadata(
                         material["paper_id"],
                         parse_status=row["status"],
+                        parse_manual_review_required=bool(
+                            (diagnostics.get("quality") or {}).get(
+                                "manual_review_required", False
+                            )
+                        ),
                         artifact=document["artifact"],
                         parse_options=options,
                         ocr_status=ocr_status,
@@ -584,6 +643,7 @@ class WorkbenchResearch:
             except Exception as exc:
                 row = {
                     "id": material["id"],
+                    "paper_id": material["paper_id"],
                     "status": "FAILED",
                     "title": material["source"].identity["title"],
                     "document_role": material["source"].identity["document_role"],
@@ -655,6 +715,11 @@ class WorkbenchResearch:
             self.library.update_metadata(
                 paper_id,
                 parse_status=diagnostics["status"],
+                parse_manual_review_required=bool(
+                    (diagnostics.get("quality") or {}).get(
+                        "manual_review_required", False
+                    )
+                ),
                 artifact=artifact,
                 parse_options=version["options"],
                 ocr_status=ocr_status,

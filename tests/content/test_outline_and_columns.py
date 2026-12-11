@@ -3,10 +3,9 @@
 import math
 
 import pytest
+from an_testkit.layout import glyph_line, line
+from an_testkit.pdf_objects import CAPITAL, MU, polygon, program, symbol_page
 from pypdf.generic import DecodedStreamObject, NameObject
-from test_accuracy import symbol_page
-from test_table_relations import glyph_line, line
-from test_unit_mapping import CAPITAL, MU, polygon, program
 
 from aletheia_nexus.content.backends.font_symbols import (
     _outlined_unit,

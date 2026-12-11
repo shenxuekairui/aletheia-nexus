@@ -5,43 +5,80 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any
 
-
-def _has_cjk(text: str) -> bool:
-    return any("\u4e00" <= ch <= "\u9fff" for ch in text or "")
+from aletheia_nexus.workbench.title_rules import (
+    classify_title_translation_state,
+    is_manual_translation,
+)
+from aletheia_nexus.workbench.translation import translation_options
 
 
 def is_manually_protected(row: dict[str, Any]) -> bool:
-    trans = row.get("translation") or {}
-    return bool(
-        row.get("title_zh")
-        and (trans.get("confirmed") or trans.get("source") == "manual")
-    )
+    return is_manual_translation(row)
 
 
 def title_translation_scope(
-    rows: list[dict[str, Any]], *, mode: str = "missing"
+    rows: list[dict[str, Any]],
+    *,
+    mode: str = "missing",
+    retranslate_machine: bool = False,
+    override_manual: bool = False,
 ) -> dict[str, Any]:
-    """Select eligible IDs while strictly protecting manual/confirmed translations."""
+    """Select eligible IDs using shared title_rules with strict opt-in override switches."""
+    if type(retranslate_machine) is not bool:
+        raise ValueError("retranslate_machine must be a boolean")
+    if type(override_manual) is not bool:
+        raise ValueError("override_manual must be a boolean")
+    retranslate_flag = bool(retranslate_machine or mode == "all")
+
     eligible: list[str] = []
     protected: list[str] = []
     skipped_existing: list[str] = []
+    needs_translation: list[str] = []
+    has_machine: list[str] = []
+    machine_retranslate: list[str] = []
+    manual_override: list[str] = []
+    skipped_chinese: list[str] = []
+    skipped_missing: list[str] = []
+
     for row in rows:
         pid = str(row["id"])
-        if is_manually_protected(row):
-            protected.append(pid)
+        state = classify_title_translation_state(row)
+        if state == "MISSING_ORIGINAL":
+            skipped_missing.append(pid)
             continue
-        orig = str(row.get("title_original") or row.get("title") or "")
-        if _has_cjk(orig):
+        if state == "CHINESE_ORIGINAL":
+            skipped_chinese.append(pid)
             skipped_existing.append(pid)
             continue
-        if mode == "missing" and str(row.get("title_zh") or "").strip():
-            skipped_existing.append(pid)
+        if state == "MANUAL_PROTECTED":
+            if override_manual:
+                eligible.append(pid)
+                manual_override.append(pid)
+            else:
+                protected.append(pid)
             continue
-        eligible.append(pid)
+        if state == "NEEDS_CHINESE_TITLE":
+            eligible.append(pid)
+            needs_translation.append(pid)
+            continue
+        # HAS_MACHINE_TITLE
+        if retranslate_flag:
+            eligible.append(pid)
+            machine_retranslate.append(pid)
+        else:
+            has_machine.append(pid)
+            skipped_existing.append(pid)
+
     return {
         "eligible_ids": eligible,
         "protected_ids": protected,
         "skipped_existing_ids": skipped_existing,
+        "needs_translation_ids": needs_translation,
+        "has_machine_ids": has_machine,
+        "machine_retranslate_ids": machine_retranslate,
+        "manual_override_ids": manual_override,
+        "skipped_chinese_ids": skipped_chinese,
+        "skipped_missing_ids": skipped_missing,
     }
 
 
@@ -49,6 +86,19 @@ def _est_count(value: Any) -> int:
     if isinstance(value, (list, tuple, set)):
         return len(value)
     return int(value or 0)
+
+
+def _snapshot_map(rows: list[dict[str, Any]]) -> dict[str, tuple[str, str | None]]:
+    snapshots: dict[str, tuple[str, str | None]] = {}
+    for row in rows:
+        trans = (
+            row.get("translation") if isinstance(row.get("translation"), dict) else {}
+        )
+        snapshots[str(row["id"])] = (
+            str(row.get("title_zh") or ""),
+            trans.get("updated_at"),
+        )
+    return snapshots
 
 
 class TranslationPresenter:
@@ -67,24 +117,58 @@ class TranslationPresenter:
         ids: list[str],
         *,
         mode: str = "missing",
+        force: bool = False,
+        override_manual: bool = False,
         options: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        if type(force) is not bool:
+            raise ValueError("force must be a boolean")
+        if type(override_manual) is not bool:
+            raise ValueError("override_manual must be a boolean")
         rows = [self.ctx.library.get(pid) for pid in dict.fromkeys(ids)]
         rows = [r for r in rows if r]
-        scope = title_translation_scope(rows, mode=mode)
-        opts = deepcopy(options or self.ctx.settings.get("translation") or {})
-        est = (
-            self.ctx.translation.estimate(scope["eligible_ids"], opts)
-            if scope["eligible_ids"]
-            else {
-                "total": 0,
-                "confirmed": 0,
-                "cached": 0,
-                "pending": 0,
-                "estimated_cost": 0.0,
-            }
+        retranslate_flag = bool(force or mode == "all")
+        scope = title_translation_scope(
+            rows,
+            mode=mode,
+            retranslate_machine=retranslate_flag,
+            override_manual=override_manual,
         )
-        return {**scope, "estimate": est, "options": opts}
+        raw_opts = deepcopy(
+            options
+            if options is not None
+            else (self.ctx.settings.get("translation") or {})
+        )
+        opts = translation_options(raw_opts)
+        if scope["eligible_ids"]:
+            est = self.ctx.translation.estimate(
+                scope["eligible_ids"],
+                opts,
+                force=force,
+                override_manual=override_manual,
+            )
+        else:
+            est = {
+                "total": 0,
+                "confirmed": [],
+                "cached": [],
+                "pending": [],
+                "planned_calls": 0,
+                "max_calls": opts["max_calls"],
+                "max_cost": opts["max_cost"],
+                "currency": opts["model"].get("currency", "CNY"),
+                "options": opts,
+                "force": force,
+                "override_manual": override_manual,
+            }
+        return {
+            **scope,
+            "estimate": est,
+            "options": opts,
+            "force": force,
+            "override_manual": override_manual,
+            "snapshots": _snapshot_map(rows),
+        }
 
     def submit_batch(
         self,
@@ -92,12 +176,28 @@ class TranslationPresenter:
         *,
         mode: str = "missing",
         consent: bool = False,
+        force: bool = False,
+        override_manual: bool = False,
         options: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        analysis = self.estimate_batch(ids, mode=mode, options=options)
-        target_ids = analysis["eligible_ids"]
+        if type(consent) is not bool:
+            raise ValueError("consent must be a boolean")
+        if type(force) is not bool:
+            raise ValueError("force must be a boolean")
+        if type(override_manual) is not bool:
+            raise ValueError("override_manual must be a boolean")
+        analysis = self.estimate_batch(
+            ids,
+            mode=mode,
+            force=force,
+            override_manual=override_manual,
+            options=options,
+        )
+        target_ids = list(analysis["eligible_ids"])
         if not target_ids:
-            raise ValueError("所选论文均已有人工确认或缓存中文标题，无需发起翻译。")
+            raise ValueError(
+                "当前策略下无可翻译的文献；如需重译已有机器译名或覆盖人工译名，请手动勾选相应开关后重新估算。"
+            )
         opts = analysis["options"]
         est = analysis["estimate"]
         needs_remote = _est_count(est.get("pending")) > 0
@@ -106,29 +206,38 @@ class TranslationPresenter:
                 "存在未缓存英文标题待调用模型翻译，请先明确勾选授权并确认费用上限。"
             )
 
-        snapshot_ids = list(dict.fromkeys(ids))
+        frozen_target_ids = list(target_ids)
+        frozen_snapshots = {
+            pid: analysis["snapshots"][pid]
+            for pid in frozen_target_ids
+            if pid in analysis["snapshots"]
+        }
 
         def worker(_job_ctx):
-            fresh_rows = [self.ctx.library.get(pid) for pid in snapshot_ids]
-            fresh_rows = [r for r in fresh_rows if r]
-            recomputed = title_translation_scope(fresh_rows, mode=mode)["eligible_ids"]
-            if not recomputed:
-                return {
-                    "status": "COMPLETED",
-                    "translated": 0,
-                    "skipped_manual": len(fresh_rows),
-                }
+            # Preserve the full submission-time target list so every queued paper
+            # emits an explicit per-item audit row (e.g. CONCURRENT_MANUAL_EDIT,
+            # PRESERVED_MANUAL, SKIPPED, or selected_paper_unavailable) while
+            # strictly never expanding scope beyond frozen_target_ids.
             return self.ctx.translation.translate(
-                recomputed,
+                frozen_target_ids,
                 opts,
                 consent=bool(consent),
                 context=_job_ctx,
+                force=force,
+                override_manual=override_manual,
+                expected_snapshots=frozen_snapshots,
             )
 
         return self.ctx.jobs.submit(
             "translation",
-            f"批量补全中文标题（{len(target_ids)} 篇）",
-            [{"id": pid} for pid in target_ids],
+            f"批量补全中文标题（{len(frozen_target_ids)} 篇）",
+            [{"id": pid} for pid in frozen_target_ids],
             worker,
-            parameters={"ids": target_ids, "mode": mode, "options": opts},
+            parameters={
+                "ids": frozen_target_ids,
+                "mode": mode,
+                "force": force,
+                "override_manual": override_manual,
+                "options": opts,
+            },
         )

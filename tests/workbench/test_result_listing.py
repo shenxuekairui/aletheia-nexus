@@ -1,5 +1,5 @@
 import pytest
-from test_research import research as research_fixture
+from an_testkit.workbench import research as research_fixture
 
 
 @pytest.fixture(name="research")

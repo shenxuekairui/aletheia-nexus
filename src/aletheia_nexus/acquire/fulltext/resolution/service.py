@@ -76,6 +76,7 @@ def resolve_full_text_route(
     max_redirects: int = DEFAULT_MAX_PAGE_REDIRECTS,
     max_attempts: int = 3,
     backoff_base: float = 1.0,
+    allow_fake_ip: bool = False,
 ) -> RouteResolutionResult:
     """Resolve one route into more concrete PDF candidates without acquiring them.
 
@@ -112,6 +113,7 @@ def resolve_full_text_route(
                 max_bytes=max_page_bytes,
                 timeout=timeout,
                 max_redirects=max_redirects,
+                **({"allow_fake_ip": True} if allow_fake_ip else {}),
             ),
             max_attempts=max_attempts,
             backoff_base=backoff_base,

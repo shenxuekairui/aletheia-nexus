@@ -337,3 +337,200 @@ def test_malformed_history_checkpoint_is_actionable_and_never_used(service, payl
     Path(job["result"]["checkpoint"]).write_text(json.dumps(payload), encoding="utf-8")
     with pytest.raises(ValueError, match="检查点格式无效"):
         recovery_preview(job, service)
+
+
+def test_checked_zero_si_is_complete_by_default_and_manually_recheckable(service):
+    request = PaperRequest(doi="10.1000/checked-no-si", folder="分类")
+    _, record = verified(service, request)
+    checked_item = {
+        "request": asdict(request),
+        "status": "VERIFIED",
+        "si_status": "SI_NOT_FOUND",
+        "supplements": {
+            "status": "SI_NOT_FOUND",
+            "truncated": False,
+            "inventory": {"discovery": {"status": "CHECKED", "issues": []}},
+        },
+    }
+    job = original_job(service, [request], {request.batch_key: record}, [checked_item])
+    preview = recovery_preview(job, service)
+    row = preview["rows"][0]
+    assert row["category"] == "COMPLETE"
+    assert row["can_retry"] is False
+    assert row["selected"] is False
+    with pytest.raises(ValueError, match="完整完成"):
+        recovery_requests(preview, [request.batch_key])
+
+    manual = recovery_preview(job, service, force_recheck_si=True)
+    mrow = manual["rows"][0]
+    assert mrow["category"] == "COMPLETE"
+    assert mrow["can_retry"] is True
+    assert mrow["selected"] is False
+    assert recovery_requests(manual, [request.batch_key]) == [asdict(request)]
+
+    incomplete_item = {
+        "request": asdict(request),
+        "status": "VERIFIED",
+        "si_status": "SI_NOT_FOUND",
+        "supplements": {
+            "status": "SI_NOT_FOUND",
+            "truncated": False,
+            "inventory": {
+                "discovery": {"status": "INCOMPLETE", "issues": [{"reason": "FAILED"}]}
+            },
+        },
+    }
+    inc_job = original_job(
+        service, [request], {request.batch_key: record}, [incomplete_item]
+    )
+    inc_row = recovery_preview(inc_job, service)["rows"][0]
+    assert inc_row["category"] == "SI_INCOMPLETE"
+    assert inc_row["can_retry"] is True
+    assert inc_row["selected"] is True
+
+
+def _recovery_valid_mp4() -> bytes:
+    import struct
+
+    def box(tag: bytes, payload: bytes) -> bytes:
+        return struct.pack(">I", 8 + len(payload)) + tag + payload
+
+    return (
+        box(b"ftyp", b"isom\x00\x00\x02\x00isomiso2mp41")
+        + box(b"moov", b"\x00" * 16)
+        + box(b"mdat", b"\x00" * 16)
+    )
+
+
+def _recovery_valid_rar5() -> bytes:
+    import struct
+    import zlib
+
+    def vint(value: int) -> bytes:
+        out = bytearray()
+        while True:
+            c = value & 0x7F
+            value >>= 7
+            if value:
+                out.append(c | 0x80)
+            else:
+                out.append(c)
+                return bytes(out)
+
+    def block(head_type: int, flags: int = 0, payload: bytes = b"") -> bytes:
+        body = vint(head_type) + vint(flags) + payload
+        crc_region = vint(len(body)) + body
+        return struct.pack("<I", zlib.crc32(crc_region) & 0xFFFFFFFF) + crc_region
+
+    return b"Rar!\x1a\x07\x01\x00" + block(1, 0, b"\x00") + block(5, 0)
+
+
+def _recovery_ref_only_zip() -> bytes:
+    import io
+    import zipfile
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as archive:
+        archive.writestr(
+            "pointer.html",
+            '<p>Supplementary material is hosted at <a href="https://repository.example/si">repo</a></p>',
+        )
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize(
+    "case,filename,body",
+    [
+        ("corrupt_mp4", "si-01.mp4", b"AUDIT_SYNTHETIC_NOT_A_MOVIE"),
+        ("truncated_rar", "si-02.rar", b"Rar!\x1a\x07\x01\x00"),
+        ("corrupt_zip", "si-03.zip", b"not a zip archive"),
+        ("reference_zip", "si-04.zip", _recovery_ref_only_zip()),
+        ("unsupported_ext", "si-05.exe", b"MZstub"),
+        ("symlink_pdf", "si-06.pdf", None),
+    ],
+)
+def test_recovery_preview_rejects_legacy_corrupt_and_symlinked_si_without_mutation(
+    service, monkeypatch, case, filename, body
+):
+    from an_testkit.pdf import pdf_bytes
+
+    request = PaperRequest(doi=f"10.1000/legacy-{case}", folder="分类")
+    _, record = verified(service, request)
+    si_dir = service.root / "分类" / "SI"
+    si_dir.mkdir(parents=True, exist_ok=True)
+    si_path = si_dir / filename
+    raw = pdf_bytes(title="Linked SI") if body is None else body
+    si_path.write_bytes(raw)
+    if case == "symlink_pdf":
+        original_is_symlink = Path.is_symlink
+        monkeypatch.setattr(
+            Path,
+            "is_symlink",
+            lambda self: self == si_path or original_is_symlink(self),
+        )
+    item = {
+        "request": asdict(request),
+        "status": "VERIFIED",
+        "si_status": "COMPLETED",
+        "supplements": {
+            "items": [
+                {
+                    "status": "SAVED",
+                    "path": str(si_path),
+                    "sha256": sha256_file(si_path),
+                }
+            ]
+        },
+    }
+    row = recovery_preview(
+        original_job(service, [request], {request.batch_key: record}, [item]), service
+    )["rows"][0]
+    assert row["category"] == "SI_INCOMPLETE"
+    assert row["can_retry"] is True
+    assert row["selected"] is True
+    assert si_path.read_bytes() == raw
+
+
+def test_recovery_preview_accepts_valid_legacy_non_pdf_and_pdf_si_as_complete(service):
+    import io
+    import zipfile
+
+    from an_testkit.pdf import pdf_bytes
+
+    request = PaperRequest(doi="10.1000/legacy-valid-complete", folder="分类")
+    _, record = verified(service, request)
+    si_dir = service.root / "分类" / "SI"
+    si_dir.mkdir(parents=True, exist_ok=True)
+
+    zip_buf = io.BytesIO()
+    with zipfile.ZipFile(zip_buf, "w") as archive:
+        archive.writestr("data.csv", "a,b\n1,2\n")
+
+    files = {
+        "si-01.mp4": _recovery_valid_mp4(),
+        "si-02.rar": _recovery_valid_rar5(),
+        "si-03.pdf": pdf_bytes(title="Valid SI"),
+        "si-04.zip": zip_buf.getvalue(),
+    }
+    saved_items = []
+    for name, raw in files.items():
+        path = si_dir / name
+        path.write_bytes(raw)
+        saved_items.append(
+            {"status": "SAVED", "path": str(path), "sha256": sha256_file(path)}
+        )
+
+    item = {
+        "request": asdict(request),
+        "status": "VERIFIED",
+        "si_status": "COMPLETED",
+        "supplements": {"truncated": False, "items": saved_items},
+    }
+    row = recovery_preview(
+        original_job(service, [request], {request.batch_key: record}, [item]), service
+    )["rows"][0]
+    assert row["category"] == "COMPLETE"
+    assert row["can_retry"] is False
+    assert row["selected"] is False
+    for name, raw in files.items():
+        assert (si_dir / name).read_bytes() == raw

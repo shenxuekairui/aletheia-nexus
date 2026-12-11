@@ -30,10 +30,12 @@ class BrowserAttemptStatus(StrEnum):
     VERIFIED = "VERIFIED"
     AUTH_REQUIRED = "AUTH_REQUIRED"
     RETRIEVED_UNVERIFIED = "RETRIEVED_UNVERIFIED"
+    NEEDS_HUMAN_VERIFICATION = "NEEDS_HUMAN_VERIFICATION"
     NO_FILE_CANDIDATES = "NO_FILE_CANDIDATES"
     INTERACTION_REQUIRED = "INTERACTION_REQUIRED"
     ENTITLEMENT_REQUIRED = "ENTITLEMENT_REQUIRED"
     ACCESS_DENIED = "ACCESS_DENIED"
+    NOT_FOUND = "NOT_FOUND"
     UNSAFE_URL = "UNSAFE_URL"
     PAGE_MISMATCH = "PAGE_MISMATCH"
     RETRIEVAL_FAILED = "RETRIEVAL_FAILED"
@@ -66,12 +68,14 @@ class MaximizedAcquisitionStatus(StrEnum):
     INTERACTION_REQUIRED = "INTERACTION_REQUIRED"
     ENTITLEMENT_REQUIRED = "ENTITLEMENT_REQUIRED"
     ACCESS_DENIED = "ACCESS_DENIED"
+    NOT_FOUND = "NOT_FOUND"
     BROWSER_UNAVAILABLE = "BROWSER_UNAVAILABLE"
     UNSAFE_URL = "UNSAFE_URL"
     EXHAUSTED = "EXHAUSTED"
     ERROR = "ERROR"
     AMBIGUOUS = "AMBIGUOUS"
     RETRIEVED_UNVERIFIED = "RETRIEVED_UNVERIFIED"
+    NEEDS_HUMAN_VERIFICATION = "NEEDS_HUMAN_VERIFICATION"
 
 
 @dataclass(frozen=True, slots=True)
@@ -131,6 +135,7 @@ class BrowserAccessConfig:
 
     executable_path: Path | str | None = None
     direct_connection: bool = False
+    allow_fake_ip: bool = False
     cdp_endpoint: str | None = None
     cdp_resume_existing_page: bool = True
     interactive: bool = True
@@ -226,6 +231,9 @@ class BrowserAccessAttempt:
         ]
         for result in results:
             if result.status.value == "VERIFIED":
+                return result
+        for result in results:
+            if result.status.value == "NEEDS_HUMAN_VERIFICATION":
                 return result
         if results:
             return max(

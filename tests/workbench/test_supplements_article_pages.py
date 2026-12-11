@@ -146,7 +146,10 @@ def session(plans):
 
 
 @pytest.fixture(autouse=True)
-def observations(monkeypatch):
+def observations(monkeypatch, request):
+    if request.node.get_closest_marker("browser_live") is not None:
+        return
+
     def read(page, operation, *args, **kwargs):
         assert not page.closed
         if operation == "content":
@@ -488,20 +491,31 @@ def test_service_keeps_owned_article_until_attachment_saved_then_releases_it(
     def blocked(*a, **kw):
         raise RuntimeError("local HTTP fixture failure")
 
-    original_read = supplements_browser.bounded_read
+    from aletheia_nexus.acquire.access.browser_engine import streaming
+
     body = pdf_bytes(120)
+    chunks = iter([body, None])
 
-    def read(page, operation, *args, **kwargs):
-        if operation != "evaluate":
-            return original_read(page, operation, *args, **kwargs)
+    def stream_read(page, operation, script, params, **kwargs):
+        assert operation == "evaluate"
         assert not page.closed and page is current._context.created[0]
-        return {
-            "url": FILE,
-            "bodyBase64": base64.b64encode(body).decode(),
-            "status": 200,
-        }
+        if script is streaming._START:
+            return {
+                "url": FILE,
+                "status": 200,
+                "declaredBytes": len(body),
+                "contentType": "application/pdf",
+            }
+        if script is streaming._CLOSE:
+            return None
+        part = next(chunks)
+        return (
+            {"done": True}
+            if part is None
+            else {"done": False, "bodyBase64": base64.b64encode(part).decode()}
+        )
 
-    monkeypatch.setattr(supplements_browser, "bounded_read", read)
+    monkeypatch.setattr(streaming, "bounded_read", stream_read)
     monkeypatch.setattr(supplements, "_retrieve_official_file", blocked)
     result = supplements.acquire_supplements(
         main, page_urls=[PAGE], page_fetch=blocked, browser_session=current
@@ -628,3 +642,77 @@ def test_owned_article_following_respects_global_route_budget_and_closes_rejects
         adapter.page_fetch(targets[0])
     assert current._context.navigations == targets[:3]
     assert all(page.closed for page in current._context.created)
+
+
+@pytest.mark.browser_live
+def test_real_browser_si_article_page_observation_and_dormant_css(tmp_path):
+    import os
+
+    from aletheia_nexus.acquire.access import BrowserSession
+    from aletheia_nexus.acquire.access.browser_engine.runtime import (
+        fixed_portable_browser,
+    )
+
+    pytest.importorskip("playwright.sync_api")
+
+    clear_html = (
+        f"<!doctype html><html><head><title>Local parent</title>"
+        f'<meta name="citation_doi" content="{DOI}">'
+        "<style>.dormant { display: none; }</style></head>"
+        f'<body><main><p>Supporting information section.</p><a href="{FILE}">suppl-mat1</a></main>'
+        '<div class="dormant"><iframe src="about:blank#recaptcha/api2/anchor" width="250" height="100"></iframe></div>'
+        "</body></html>"
+    )
+    visible_gate_html = (
+        f"<!doctype html><html><head><title>Local parent</title>"
+        f'<meta name="citation_doi" content="{DOI}"></head>'
+        f'<body><main><a href="{FILE}">suppl-mat1</a></main>'
+        '<div><iframe src="about:blank#recaptcha/api2/anchor" width="250" height="100"></iframe></div>'
+        "</body></html>"
+    )
+    active_html = [clear_html]
+    config = BrowserAccessConfig(
+        profile_root=tmp_path / "isolated",
+        profile_name="si-article-observation",
+        launch_mode="managed",
+        executable_path=(
+            os.environ.get("AN_TEST_BROWSER_EXECUTABLE") or fixed_portable_browser()
+        ),
+        headless=True,
+        interactive=False,
+        auto_challenge_grace=0.0,
+    )
+    with BrowserSession(config) as browser_session:
+        context = browser_session._ensure_started()
+        context.set_offline(True)
+        context.route(
+            "**/*",
+            lambda route: (
+                route.fulfill(content_type="text/html", body=active_html[0])
+                if route.request.url == PAGE
+                else route.abort()
+            ),
+        )
+        # Real unpatched _page_snapshot, _report_for_page, bounded_read path.
+        adapter = supplements_browser.SupplementBrowserTransport(
+            browser_session, doi=DOI
+        )
+        try:
+            fetched = adapter.page_fetch(PAGE)
+            assert fetched.access_clear is True
+            assert FILE in fetched.text
+        finally:
+            adapter.close()
+
+        active_html[0] = visible_gate_html
+        gated_adapter = supplements_browser.SupplementBrowserTransport(
+            browser_session, doi=DOI
+        )
+        try:
+            with pytest.raises(
+                supplements_browser.SupplementBrowserError,
+                match="attachment_interaction_required",
+            ):
+                gated_adapter.page_fetch(PAGE)
+        finally:
+            gated_adapter.close()

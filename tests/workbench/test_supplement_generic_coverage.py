@@ -669,3 +669,6 @@ def test_extensionless_legacy_file_uses_header_without_saving_remote_filename(
     record = json.loads(Path(item["source_record"]).read_text("utf-8"))
     assert record["transport_diagnostics"][-1]["filename_extension"] == ".doc"
     assert "数据" not in json.dumps(record, ensure_ascii=False)
+    inv_path = main.parent / "SI" / "json" / f"{main.stem}.si-inventory.json"
+    assert inv_path.is_file()
+    assert result["inventory_path"] == str(inv_path)

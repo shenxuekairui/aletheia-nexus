@@ -160,6 +160,7 @@ def test_missing_attachment_receipt_is_reported_without_downgrading_verified_mai
     )
 
 
+@pytest.mark.slow
 def test_forty_unique_synthetic_papers_translate_reordered_ids_cache_and_move(
     tmp_path, monkeypatch
 ):

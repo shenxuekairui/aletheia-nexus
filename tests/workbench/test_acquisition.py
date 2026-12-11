@@ -182,3 +182,343 @@ def test_checkpoint_resume_still_validates_source_not_only_recorded_hash(
     with pytest.raises(ValueError, match="unverified main"):
         AcquisitionService(tmp_path).run(["10.1000/a"], {"include_si": False})
     assert sha256_file(registered) == original
+
+
+def test_workbench_acquisition_surfaces_not_found_and_access_restricted_403(
+    tmp_path, monkeypatch
+):
+    from aletheia_nexus.acquire.access.models import (
+        MaximizedAcquisitionResult,
+        MaximizedAcquisitionStatus,
+    )
+    from aletheia_nexus.acquire.discovery.models import DiscoveryResult
+    from aletheia_nexus.acquire.fulltext.orchestration.models import (
+        FullTextAcquisitionStatus,
+        MultiRouteAcquisitionResult,
+    )
+
+    service = AcquisitionService(tmp_path)
+
+    def batch(papers, **kwargs):
+        doi = papers[0].doi
+        if doi == "10.1000/missing":
+            res = MaximizedAcquisitionResult(
+                doi=doi,
+                status=MaximizedAcquisitionStatus.NOT_FOUND,
+                base_result=MultiRouteAcquisitionResult(
+                    doi=doi,
+                    status=FullTextAcquisitionStatus.NOT_FOUND,
+                    discovery=DiscoveryResult(doi=doi, candidates=(), providers=()),
+                ),
+                message="All checked routes returned HTTP 404 (not found).",
+            )
+            return SimpleNamespace(
+                items=[
+                    BatchAcquisitionItem(
+                        papers[0], doi, BatchItemStatus.NOT_FOUND, result=res
+                    )
+                ]
+            )
+        res = MaximizedAcquisitionResult(
+            doi=doi,
+            status=MaximizedAcquisitionStatus.ACCESS_DENIED,
+            base_result=MultiRouteAcquisitionResult(
+                doi=doi,
+                status=FullTextAcquisitionStatus.ACCESS_BLOCKED,
+                discovery=DiscoveryResult(doi=doi, candidates=(), providers=()),
+            ),
+            message="ACCESS_RESTRICTED_403: HTTP 403 access restriction.",
+        )
+        return SimpleNamespace(
+            items=[
+                BatchAcquisitionItem(
+                    papers[0], doi, BatchItemStatus.ACCESS_DENIED, result=res
+                )
+            ]
+        )
+
+    monkeypatch.setattr(acquisition, "acquire_full_text_batch_maximized", batch)
+    result = service.run(
+        ["10.1000/missing", "10.1000/blocked"],
+        {"include_si": False, "public_only": True},
+    )
+    assert result["status"] == "FAILED"
+    assert result["items"][0]["status"] == "NOT_FOUND"
+    assert result["items"][0]["reason_code"] == "NOT_FOUND"
+    assert "404" in result["items"][0]["reason"]
+    assert result["items"][1]["status"] == "ACCESS_DENIED"
+    assert result["items"][1]["reason_code"] == "ACCESS_RESTRICTED_403"
+
+
+def test_same_domain_deferred_gate_is_revisited_once_at_end_of_batch(
+    tmp_path, monkeypatch
+):
+    import json
+
+    from an_testkit.pdf import write_pdf
+    from an_testkit.workbench import wait_job
+
+    from aletheia_nexus.acquire.access.models import (
+        BrowserAccessAttempt,
+        BrowserAttemptStatus,
+        MaximizedAcquisitionResult,
+        MaximizedAcquisitionStatus,
+    )
+    from aletheia_nexus.acquire.discovery.models import (
+        DiscoveryResult,
+        FullTextCandidate,
+    )
+    from aletheia_nexus.acquire.fulltext.orchestration.models import (
+        FullTextAcquisitionStatus,
+        MultiRouteAcquisitionResult,
+    )
+    from aletheia_nexus.core.artifact_paths import acquisition_sidecar_path
+    from aletheia_nexus.workbench.jobs import TaskManager
+
+    lib = tmp_path / "library"
+    lib.mkdir()
+    ws = tmp_path / "workspace"
+    service = AcquisitionService(lib)
+
+    def make_verified_pdf(doi: str, filename: str) -> Path:
+        pdf_path = lib / filename
+        write_pdf(pdf_path, [[(50, 720, 12, f"Verified {doi}")]], title=f"Title {doi}")
+        sidecar = acquisition_sidecar_path(pdf_path)
+        sidecar.parent.mkdir(parents=True, exist_ok=True)
+        sidecar.write_text(
+            json.dumps(
+                {
+                    "schema": "aletheia-nexus/acquisition-record/v1",
+                    "status": "VERIFIED",
+                    "target": {"doi": doi, "expected_title": f"Title {doi}"},
+                    "candidate": {"url": f"https://pubs.acs.org/doi/pdf/{doi}"},
+                    "retrieval": {"sha256": sha256_file(pdf_path)},
+                    "pdf_validation": {"valid_pdf": True, "page_count": 1},
+                    "identity_validation": {
+                        "status": "MATCH",
+                        "document_role": "ARTICLE",
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        return pdf_path
+
+    pdf_one = make_verified_pdf("10.1021/first", "first.pdf")
+    pdf_two = make_verified_pdf("10.1021/second", "second.pdf")
+    calls = []
+
+    class DummySession:
+        def __init__(self, config):
+            self.config = config
+            self.connection_diagnostic = None
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+        def pump_events(self, *_):
+            return None
+
+    def batch(papers, **kwargs):
+        doi = papers[0].doi
+        calls.append(doi)
+        if doi == "10.1021/first":
+            # First call hits ACS SSO gate; second (revisit) call succeeds!
+            if calls.count(doi) == 1:
+                cand = FullTextCandidate(
+                    doi=doi,
+                    url=f"https://pubs.acs.org/doi/{doi}",
+                    provenance=(),
+                )
+                res = MaximizedAcquisitionResult(
+                    doi=doi,
+                    status=MaximizedAcquisitionStatus.INTERACTION_REQUIRED,
+                    base_result=MultiRouteAcquisitionResult(
+                        doi=doi,
+                        status=FullTextAcquisitionStatus.EXHAUSTED,
+                        discovery=DiscoveryResult(
+                            doi=doi, candidates=(cand,), providers=()
+                        ),
+                    ),
+                    browser_attempts=(
+                        BrowserAccessAttempt(
+                            source_candidate=cand,
+                            final_url=cand.url,
+                            status=BrowserAttemptStatus.INTERACTION_REQUIRED,
+                        ),
+                    ),
+                )
+                return SimpleNamespace(
+                    items=[
+                        BatchAcquisitionItem(
+                            papers[0],
+                            doi,
+                            BatchItemStatus.INTERACTION_REQUIRED,
+                            result=res,
+                        )
+                    ]
+                )
+            return SimpleNamespace(
+                items=[
+                    BatchAcquisitionItem(
+                        papers[0],
+                        doi,
+                        BatchItemStatus.VERIFIED,
+                        verified_path=pdf_one,
+                    )
+                ]
+            )
+        if doi == "10.1021/second":
+            return SimpleNamespace(
+                items=[
+                    BatchAcquisitionItem(
+                        papers[0],
+                        doi,
+                        BatchItemStatus.VERIFIED,
+                        verified_path=pdf_two,
+                    )
+                ]
+            )
+        # Third paper on a different domain (nature.com) must NOT be revisited,
+        # and even if revisited would stay bounded to at most once.
+        cand = FullTextCandidate(
+            doi=doi,
+            url=f"https://www.nature.com/articles/{doi}",
+            provenance=(),
+        )
+        res = MaximizedAcquisitionResult(
+            doi=doi,
+            status=MaximizedAcquisitionStatus.INTERACTION_REQUIRED,
+            base_result=MultiRouteAcquisitionResult(
+                doi=doi,
+                status=FullTextAcquisitionStatus.EXHAUSTED,
+                discovery=DiscoveryResult(doi=doi, candidates=(cand,), providers=()),
+            ),
+            browser_attempts=(
+                BrowserAccessAttempt(
+                    source_candidate=cand,
+                    final_url=cand.url,
+                    status=BrowserAttemptStatus.INTERACTION_REQUIRED,
+                ),
+            ),
+        )
+        return SimpleNamespace(
+            items=[
+                BatchAcquisitionItem(
+                    papers[0],
+                    doi,
+                    BatchItemStatus.INTERACTION_REQUIRED,
+                    result=res,
+                )
+            ]
+        )
+
+    monkeypatch.setattr(acquisition, "BrowserSession", DummySession)
+    monkeypatch.setattr(acquisition, "acquire_full_text_batch_maximized", batch)
+
+    manager = TaskManager(ws, max_workers=1)
+    try:
+        opts = {
+            "public_only": False,
+            "browser_enabled": True,
+            "include_si": False,
+            "interaction_policy": "wait",
+            "auto_resume_interaction": True,
+            "interaction_timeout": 0.1,
+        }
+        job = manager.submit(
+            "acquisition",
+            "Same domain revisit",
+            ["10.1021/first", "10.1021/second", "10.1038/third"],
+            lambda ctx: service.run(
+                ["10.1021/first", "10.1021/second", "10.1038/third"], opts, ctx
+            ),
+            parameters={"options": opts},
+        )
+        receipt = wait_job(manager, job["id"], timeout=10.0)
+        assert receipt["status"] == "PARTIAL"
+        assert calls == [
+            "10.1021/first",
+            "10.1021/second",
+            "10.1038/third",
+            "10.1021/first",
+        ]
+        assert receipt["result"]["items"][0]["status"] == "VERIFIED"
+        assert receipt["result"]["items"][1]["status"] == "VERIFIED"
+        assert receipt["result"]["items"][2]["status"] == "INTERACTION_REQUIRED"
+    finally:
+        manager.close(wait=True)
+
+    # Also verify single revisit bound when revisit still fails on same domain.
+    calls.clear()
+
+    def still_gated(papers, **kwargs):
+        doi = papers[0].doi
+        calls.append(doi)
+        if doi == "10.1021/second":
+            return SimpleNamespace(
+                items=[
+                    BatchAcquisitionItem(
+                        papers[0],
+                        doi,
+                        BatchItemStatus.VERIFIED,
+                        verified_path=pdf_two,
+                    )
+                ]
+            )
+        cand = FullTextCandidate(
+            doi=doi, url=f"https://pubs.acs.org/doi/{doi}", provenance=()
+        )
+        res = MaximizedAcquisitionResult(
+            doi=doi,
+            status=MaximizedAcquisitionStatus.INTERACTION_REQUIRED,
+            base_result=MultiRouteAcquisitionResult(
+                doi=doi,
+                status=FullTextAcquisitionStatus.EXHAUSTED,
+                discovery=DiscoveryResult(doi=doi, candidates=(cand,), providers=()),
+            ),
+            browser_attempts=(
+                BrowserAccessAttempt(
+                    source_candidate=cand,
+                    final_url=cand.url,
+                    status=BrowserAttemptStatus.INTERACTION_REQUIRED,
+                ),
+            ),
+        )
+        return SimpleNamespace(
+            items=[
+                BatchAcquisitionItem(
+                    papers[0],
+                    doi,
+                    BatchItemStatus.INTERACTION_REQUIRED,
+                    result=res,
+                )
+            ]
+        )
+
+    monkeypatch.setattr(acquisition, "acquire_full_text_batch_maximized", still_gated)
+    manager2 = TaskManager(tmp_path / "ws2", max_workers=1)
+    try:
+        opts2 = {
+            "public_only": False,
+            "browser_enabled": True,
+            "include_si": False,
+            "interaction_policy": "wait",
+            "auto_resume_interaction": True,
+            "interaction_timeout": 0.1,
+        }
+        job2 = manager2.submit(
+            "acquisition",
+            "Same domain revisit bounded",
+            ["10.1021/first", "10.1021/second"],
+            lambda ctx: service.run(["10.1021/first", "10.1021/second"], opts2, ctx),
+            parameters={"options": opts2},
+        )
+        res_loop_free = wait_job(manager2, job2["id"], timeout=10.0)
+        assert calls == ["10.1021/first", "10.1021/second", "10.1021/first"]
+        assert res_loop_free["result"]["items"][0]["status"] == "INTERACTION_REQUIRED"
+    finally:
+        manager2.close(wait=True)

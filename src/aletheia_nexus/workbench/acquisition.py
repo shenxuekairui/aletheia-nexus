@@ -37,12 +37,13 @@ from aletheia_nexus.acquire.metadata.titles import contains_cjk
 from aletheia_nexus.acquire.metadata.transport import get_json
 from aletheia_nexus.content.gate import sha256_file, validate_parser_input
 from aletheia_nexus.core.artifact_paths import acquisition_sidecar_path
-from aletheia_nexus.core.identifiers.doi import normalize_doi
 from aletheia_nexus.core.organization import destination
 from aletheia_nexus.core.paper_request import PaperRequest, compact_bibliography
 from aletheia_nexus.core.urls import redact_url_for_record
+from aletheia_nexus.services.acquisition_input import (
+    normalize_request as normalize_request,
+)
 
-_INPUT_FIELDS = {f.name for f in fields(PaperRequest)}
 _PRIVATE_OPTIONS = {
     "doi",
     "output_dir",
@@ -93,6 +94,7 @@ _MAIN_REASONS = {
     "INTERACTION_REQUIRED": "来源仍要求登录或验证；请查看任务中的实际等待方式与后续操作。",
     "ENTITLEMENT_REQUIRED": "来源要求额外的全文访问权限；系统不会自动绕过订阅或机构授权。",
     "ACCESS_DENIED": "来源拒绝当前访问。请核对账号、网络与合法权限，不要连续盲目重试。",
+    "NOT_FOUND": "受支持路线均返回未找到（HTTP 404），请核对 DOI 或来源地址是否正确。",
     "BROWSER_UNAVAILABLE": "所选浏览器未能启动或连接，请检查浏览器安装、会话与连接设置。",
     "UNSAFE_URL": "来源地址未通过网络安全检查，已拒绝访问。",
     "EXHAUSTED": "已尝试本次允许的来源，仍未取得已验证正文；请检查逐条来源结果后再调整策略。",
@@ -217,6 +219,12 @@ def _outcome(item) -> dict:
         if status != "VERIFIED"
         else None
     )
+    if status == "ACCESS_DENIED" and (
+        "ACCESS_RESTRICTED_403" in (getattr(item, "error", None) or "")
+        or "ACCESS_RESTRICTED_403" in (getattr(result, "message", None) or "")
+        or any(row.get("reason_code") == "ACCESS_RESTRICTED_403" for row in details)
+    ):
+        code = "ACCESS_RESTRICTED_403"
     base_status = _value(getattr(base, "status", None))
     reason = _MAIN_REASONS.get(status, "当前获取结果需要核对，请查看逐条来源诊断。")
     if base_status == "LIMIT_REACHED" and status != "VERIFIED":
@@ -274,30 +282,6 @@ def get_acquisition_defaults() -> dict:
         "auto_official_api": False,
         "browser": dict(_BROWSER_DEFAULTS),
     }
-
-
-def normalize_request(value) -> PaperRequest:
-    if isinstance(value, PaperRequest):
-        return value
-    if isinstance(value, str):
-        value = value.strip()
-        try:
-            return PaperRequest(doi=normalize_doi(value))
-        except (ValueError, TypeError):
-            return PaperRequest(title=value)
-    if not isinstance(value, dict) or value.keys() - _INPUT_FIELDS:
-        raise ValueError("paper fields: " + ", ".join(sorted(_INPUT_FIELDS)))
-    payload = {k: v for k, v in value.items() if v is not None and v != ""}
-    for key in ("authors", "tags"):
-        if isinstance(payload.get(key), str):
-            payload[key] = tuple(
-                p.strip() for p in payload[key].split(";") if p.strip()
-            )
-        elif key in payload:
-            payload[key] = tuple(payload[key])
-    if isinstance(payload.get("year"), str):
-        payload["year"] = int(payload["year"])
-    return PaperRequest(**payload)
 
 
 def _options(value: dict | None) -> dict:
@@ -381,6 +365,82 @@ def _options(value: dict | None) -> dict:
     if browser_options["profile_root"] is not None:
         Path(browser_options["profile_root"])
     return result
+
+
+_GENERIC_RESOLVER_HOSTS = frozenset(
+    {
+        "doi.org",
+        "dx.doi.org",
+        "api.crossref.org",
+        "api.openalex.org",
+        "api.unpaywall.org",
+    }
+)
+
+
+def _normalize_domain(host: str | None) -> str | None:
+    if not host or not isinstance(host, str):
+        return None
+    cleaned = host.strip().lower().removeprefix("www.")
+    if not cleaned or "." not in cleaned or cleaned in _GENERIC_RESOLVER_HOSTS:
+        return None
+    return cleaned
+
+
+def _domains_match(left: str, right: str) -> bool:
+    return left == right or left.endswith("." + right) or right.endswith("." + left)
+
+
+def _item_domains(row: dict, item) -> set[str]:
+    hosts: set[str] = set()
+
+    def add_host(raw: str | None) -> None:
+        normalized = _normalize_domain(raw)
+        if normalized:
+            hosts.add(normalized)
+
+    def add_url(raw: str | None) -> None:
+        if not raw or not isinstance(raw, str):
+            return
+        try:
+            add_host(urlsplit(raw).hostname)
+        except ValueError:
+            pass
+
+    add_host(row.get("source"))
+    add_url(row.get("route"))
+    for detail in row.get("diagnostics") or ():
+        if isinstance(detail, dict):
+            add_host(detail.get("source"))
+            add_url(detail.get("route"))
+    result = getattr(item, "result", None)
+    if result is not None:
+        verified = getattr(result, "verified_result", None)
+        if verified is not None:
+            retrieved = getattr(verified, "retrieved", None)
+            if retrieved is not None:
+                add_url(getattr(retrieved, "final_url", None))
+            candidate = getattr(verified, "candidate", None)
+            if candidate is not None:
+                add_url(getattr(candidate, "url", None))
+        for attempt in getattr(result, "browser_attempts", ()) or ():
+            add_url(getattr(attempt, "final_url", None))
+            candidate = getattr(attempt, "source_candidate", None)
+            if candidate is not None:
+                add_url(getattr(candidate, "url", None))
+        base = getattr(result, "base_result", None)
+        if base is not None:
+            for route in getattr(base, "route_attempts", ()) or ():
+                add_url(getattr(route.candidate, "url", None))
+                page = getattr(route.result, "page", None)
+                if page is not None:
+                    add_url(getattr(page, "final_url", None))
+            for file_attempt in getattr(base, "file_attempts", ()) or ():
+                add_url(getattr(file_attempt.candidate, "url", None))
+                retrieved = getattr(file_attempt.result, "retrieved", None)
+                if retrieved is not None:
+                    add_url(getattr(retrieved, "final_url", None))
+    return hosts
 
 
 class AcquisitionService:
@@ -866,54 +926,21 @@ class AcquisitionService:
         )
         browser = BrowserAccessConfig(**browser_values)
         engine_options = {name: options[name] for name in _ACCESS_DEFAULTS}
+        deferred_gates: list[tuple[int, PaperRequest, set[str]]] = []
+        verified_domains: set[str] = set()
+        revisited_keys: set[str] = set()
         with BrowserSession(browser) as session:
-            for index, current in enumerate(prepared, 1):
+
+            def execute_paper(paper_index: int, paper: PaperRequest):
+                nonlocal \
+                    current, \
+                    interaction_skipped, \
+                    interaction_route, \
+                    interaction_active
+                current = paper
                 interaction_skipped = False
                 interaction_route = None
                 interaction_active = False
-                if context:
-                    context.checkpoint()
-                    if context.should_skip(current.key):
-                        row = {
-                            "id": current.key,
-                            "status": "SKIPPED",
-                            "request": asdict(current),
-                            "main_status": "SKIPPED",
-                            "si_status": "NOT_ATTEMPTED"
-                            if options["include_si"]
-                            else "NOT_REQUESTED",
-                            "phase": "调度前跳过",
-                            "reason": _MAIN_REASONS["SKIPPED"],
-                            "reason_code": "user_skipped_before_dispatch",
-                            "attempts": 0,
-                            "retry_count": 0,
-                            "folder": str(destination(self.root, current.folder)),
-                            "checkpoint": str(checkpoint),
-                        }
-                        items.append(row)
-                        context.record(
-                            current.key,
-                            "SKIPPED",
-                            **{
-                                k: v
-                                for k, v in row.items()
-                                if k not in {"id", "status"}
-                            },
-                        )
-                        continue
-                    context.progress(
-                        index - 1,
-                        len(prepared),
-                        stage="acquisition",
-                        task_phase="acquisition",
-                        current=asdict(current),
-                    )
-                if index > 1 and options["bulk_interval"]:
-                    deadline = time.monotonic() + options["bulk_interval"]
-                    while time.monotonic() < deadline:
-                        if context:
-                            context.checkpoint()
-                        time.sleep(min(0.2, max(0.0, deadline - time.monotonic())))
                 kwargs = {
                     "output_dir": self.root,
                     "checkpoint_path": checkpoint,
@@ -1083,7 +1110,7 @@ class AcquisitionService:
                             )
                             if context:
                                 context.progress(
-                                    index - 1,
+                                    paper_index - 1,
                                     len(prepared),
                                     item=row,
                                     current=asdict(current),
@@ -1142,7 +1169,65 @@ class AcquisitionService:
                     updated = on_item(row)
                     if updated is not None:
                         row = updated
+                return row, item
+
+            for index, current in enumerate(prepared, 1):
+                if context:
+                    context.checkpoint()
+                    if context.should_skip(current.key):
+                        row = {
+                            "id": current.key,
+                            "status": "SKIPPED",
+                            "request": asdict(current),
+                            "main_status": "SKIPPED",
+                            "si_status": "NOT_ATTEMPTED"
+                            if options["include_si"]
+                            else "NOT_REQUESTED",
+                            "phase": "调度前跳过",
+                            "reason": _MAIN_REASONS["SKIPPED"],
+                            "reason_code": "user_skipped_before_dispatch",
+                            "attempts": 0,
+                            "retry_count": 0,
+                            "folder": str(destination(self.root, current.folder)),
+                            "checkpoint": str(checkpoint),
+                        }
+                        items.append(row)
+                        context.record(
+                            current.key,
+                            "SKIPPED",
+                            **{
+                                k: v
+                                for k, v in row.items()
+                                if k not in {"id", "status"}
+                            },
+                        )
+                        continue
+                    context.progress(
+                        index - 1,
+                        len(prepared),
+                        stage="acquisition",
+                        task_phase="acquisition",
+                        current=asdict(current),
+                    )
+                if index > 1 and options["bulk_interval"]:
+                    deadline = time.monotonic() + options["bulk_interval"]
+                    while time.monotonic() < deadline:
+                        if context:
+                            context.checkpoint()
+                        time.sleep(min(0.2, max(0.0, deadline - time.monotonic())))
+                row, item = execute_paper(index, current)
+                slot_index = len(items)
                 items.append(row)
+                if (
+                    row["status"] in {"INTERACTION_REQUIRED", "AUTH_REQUIRED"}
+                    and not options["public_only"]
+                    and options["browser_enabled"]
+                ):
+                    gate_domains = _item_domains(row, item)
+                    if gate_domains or current.doi:
+                        deferred_gates.append((slot_index, current, gate_domains))
+                elif row["status"] == "VERIFIED":
+                    verified_domains.update(_item_domains(row, item))
                 if context:
                     context.record(
                         current.key,
@@ -1181,6 +1266,56 @@ class AcquisitionService:
                             "remaining": [asdict(p) for p in prepared[index:]],
                             "relocations": relocations,
                         }
+
+            # End-of-batch single revisit for earlier gated items on domains where
+            # a later item in the same batch succeeded (or session auth cleared).
+            ready_check = getattr(session, "interaction_ready", None)
+            for slot_index, deferred_request, gate_domains in deferred_gates:
+                if deferred_request.key in revisited_keys:
+                    continue
+                same_domain_cleared = any(
+                    _domains_match(gate_host, verified_host)
+                    for gate_host in gate_domains
+                    for verified_host in verified_domains
+                )
+                session_ready = bool(
+                    deferred_request.doi
+                    and callable(ready_check)
+                    and ready_check(deferred_request.doi)
+                )
+                if not (same_domain_cleared or session_ready):
+                    continue
+                revisited_keys.add(deferred_request.key)
+                if context:
+                    context.checkpoint()
+                    context.progress(
+                        slot_index,
+                        len(prepared),
+                        stage="acquisition",
+                        task_phase="acquisition",
+                        current=asdict(deferred_request),
+                    )
+                fresh_row, fresh_item = execute_paper(slot_index + 1, deferred_request)
+                items[slot_index] = fresh_row
+                if fresh_row["status"] == "VERIFIED":
+                    verified_domains.update(_item_domains(fresh_row, fresh_item))
+                if context:
+                    context.record(
+                        deferred_request.key,
+                        fresh_row["status"],
+                        **{
+                            k: v
+                            for k, v in fresh_row.items()
+                            if k not in {"id", "status"}
+                        },
+                    )
+                    context.progress(
+                        len(prepared),
+                        len(prepared),
+                        item=fresh_row,
+                        stage="acquisition",
+                    )
+                    context.checkpoint()
         successes = sum(i["status"] == "VERIFIED" for i in items)
         incomplete_si = [
             row["id"]

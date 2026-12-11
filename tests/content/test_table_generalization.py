@@ -1,15 +1,10 @@
 """Table layout variants independent of paper identifiers and measurements."""
 
 import pytest
+from an_testkit.layout import cells_from
 
-from aletheia_nexus.content.models import LayoutLine, PageLayout
-from aletheia_nexus.content.parser import (
-    ParserConfig,
-    _is_page_furniture,
-    _order_lines,
-    _prepare_table_lines,
-    _table_cells,
-)
+from aletheia_nexus.content.models import LayoutLine
+from aletheia_nexus.content.parser import _prepare_table_lines
 
 
 @pytest.mark.parametrize("scale", [0.6, 1.0, 1.8])
@@ -78,36 +73,6 @@ def test_text_around_a_row_does_not_override_ambiguous_cell_identity(case):
     cells, _, _ = tables[0]
     row = next(c["row"] for c in cells if c["text"] == "2")
     assert not {"upper", "lower"} <= {c["text"] for c in cells if c["row"] == row}
-
-
-def cells_from(lines, width=600, height=800):
-    ordered = _order_lines(
-        _prepare_table_lines(tuple(lines), width), width, ParserConfig()
-    )
-    layout = PageLayout(page=1, width=width, height=height)
-    ordered = [item for item in ordered if not _is_page_furniture(item, layout, {"#"})]
-    blocks, anchors = [], {}
-    for i, line in enumerate(ordered):
-        bid = str(i)
-        blocks.append(
-            dict(
-                id=bid,
-                anchor_id=bid,
-                page=1,
-                order=i,
-                kind="caption"
-                if line.text.startswith(("Table", "Figure"))
-                else "paragraph",
-                text=line.text,
-                content_region=line.content_region,
-            )
-        )
-        anchors[bid] = dict(
-            id=bid,
-            bbox=[line.x0 / width, line.y0 / height, line.x1 / width, line.y1 / height],
-        )
-    captions = [b for b in blocks if b["text"].startswith("Table")]
-    return blocks, [_table_cells(b, blocks, anchors) for b in captions]
 
 
 @pytest.mark.parametrize("scale", [0.7, 1.0, 1.5])

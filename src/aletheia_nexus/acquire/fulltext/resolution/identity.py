@@ -38,7 +38,9 @@ _CHALLENGE_TERMS = (
 _ACCESS_DENIED_TERMS = (
     "access denied",
     "request blocked",
-    "forbidden",
+    "403 forbidden",
+    "access is forbidden",
+    "access to this page is forbidden",
     "you don't have permission",
     "you do not have permission",
 )
@@ -110,9 +112,9 @@ def validate_page_identity(
     required before route resolution emits ``MISMATCH``.
     """
 
-    normalized_doi = normalize_doi(target_doi)
+    normalized_doi = normalize_doi(target_doi) if target_doi else ""
     metadata_dois = _metadata_dois(parsed)
-    doi_match = normalized_doi in metadata_dois
+    doi_match = bool(normalized_doi and normalized_doi in metadata_dois)
     metadata_title = _first_metadata_title(parsed)
     evidence: list[str] = []
 
@@ -133,7 +135,7 @@ def validate_page_identity(
 
     if doi_match:
         status = IdentityStatus.MATCH
-    elif metadata_dois:
+    elif normalized_doi and metadata_dois:
         status = IdentityStatus.MISMATCH
         evidence.append("Page-level DOI metadata points to a different work")
     elif title_match:

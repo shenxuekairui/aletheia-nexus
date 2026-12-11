@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import pytest
-from pypdf import PdfWriter
+from an_testkit.pdf import write_pdf
+from an_testkit.workbench import workbench_app_context
 
-from aletheia_nexus.ui_cli import create_context
 from aletheia_nexus.workbench.web.presenters.organization_presenter import (
     OrganizationPresenter,
 )
@@ -16,24 +16,14 @@ from aletheia_nexus.workbench.web.presenters.translation_presenter import (
 )
 
 
-def _make_pdf(path, *, w=200):
-    writer = PdfWriter()
-    writer.add_blank_page(width=w, height=200)
-    with path.open("wb") as handle:
-        writer.write(handle)
-
-
 def test_organization_translation_and_rename_presenters(tmp_path):
-    lib = tmp_path / "lib"
-    ws = tmp_path / "ws"
-    lib.mkdir()
     pdf1 = tmp_path / "p1.pdf"
     pdf2 = tmp_path / "p2.pdf"
-    _make_pdf(pdf1, w=200)
-    _make_pdf(pdf2, w=210)
+    write_pdf(pdf1, width=200, height=200)
+    write_pdf(pdf2, width=210, height=200)
 
-    ctx = create_context(lib, ws)
-    try:
+    with workbench_app_context(tmp_path) as app_ctx:
+        ctx = app_ctx.raw_context
         it1 = ctx.library.import_pdf(
             pdf1, title="Catalyst Study One", doi="10.1000/c1", tags=["HEA"]
         )
@@ -42,7 +32,7 @@ def test_organization_translation_and_rename_presenters(tmp_path):
         )
 
         # 1. Organization optimistic lock & filter collection protection
-        org = OrganizationPresenter(ctx.lease())
+        org = OrganizationPresenter(app_ctx.lease)
         org.save_collection("核心组", [it1["id"]])
         with pytest.raises(ValueError, match="其他操作修改"):
             org.save_collection("核心组", [it1["id"], it2["id"]], baseline=[])
@@ -63,7 +53,7 @@ def test_organization_translation_and_rename_presenters(tmp_path):
             org.delete_named("collections", "核心组")
 
         # 2. Protected translation scope & offline manual edit
-        tp = TranslationPresenter(ctx.lease())
+        tp = TranslationPresenter(app_ctx.lease)
         tp.save_single_manual(it1["id"], "人工确认译名一", confirmed=True)
         rows = ctx.library.scan()["items"]
         scope = title_translation_scope(rows, mode="missing")
@@ -74,12 +64,10 @@ def test_organization_translation_and_rename_presenters(tmp_path):
             tp.submit_batch([it1["id"], it2["id"]], mode="missing", consent=False)
 
         # 3. Rename form-drift guard
-        rp = RenamePresenter(ctx.lease())
+        rp = RenamePresenter(app_ctx.lease)
         sig1 = rp.form_signature([it1["id"]], "{title_original}")
         bundle = rp.build_preview([it1["id"]], "{title_original}")
         assert bundle["signature"] == sig1
         sig_changed = rp.form_signature([it1["id"]], "{year}-{title_original}")
         with pytest.raises(ValueError, match="重新点击"):
             rp.execute_rename_job(bundle, current_signature=sig_changed)
-    finally:
-        ctx.jobs.close(wait=True)

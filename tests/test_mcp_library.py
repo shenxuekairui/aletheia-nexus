@@ -10,13 +10,15 @@ from importlib.metadata import version
 from pathlib import Path
 
 import pytest
-from test_research_app import write_pdf
+from an_testkit.pdf import write_pdf
 
 from aletheia_nexus.content.gate import sha256_file
 from aletheia_nexus.content.local import register_local_pdf
 from aletheia_nexus.core.artifact_paths import acquisition_sidecar_path
 from aletheia_nexus.processing.provider import ProcessingError
 from aletheia_nexus.research_app import ResearchApplication
+
+pytestmark = pytest.mark.mcp
 
 
 @pytest.fixture

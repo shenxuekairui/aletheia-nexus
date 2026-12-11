@@ -3,6 +3,7 @@ import time
 from types import SimpleNamespace
 
 import pytest
+from an_testkit.browser_fakes import _RouteContext, _RoutePage
 
 from aletheia_nexus.acquire.access import browser_route
 from aletheia_nexus.acquire.access.browser_route import (
@@ -341,35 +342,6 @@ def test_sso_handoff_calls_user_callback_and_resumes(tmp_path):
     assert report.kind == ChallengeKind.NONE
     assert history[0].kind == ChallengeKind.SSO
     assert interaction_used is True
-
-
-class _RoutePage:
-    def __init__(self, url):
-        self.url = url
-        self.goto_calls = []
-        self.handlers = {}
-
-    def goto(self, url, **kwargs):
-        self.url = url
-        self.goto_calls.append(url)
-        return None
-
-    def on(self, event, callback):
-        self.handlers[event] = callback
-
-    def content(self):
-        return "<html><body>Target article</body></html>"
-
-    def is_closed(self):
-        return False
-
-    def wait_for_timeout(self, milliseconds):
-        return None
-
-
-class _RouteContext:
-    def __init__(self, page):
-        self.pages = [page]
 
 
 def test_rsc_direct_pdf_navigates_before_any_extra_request(monkeypatch, tmp_path):
@@ -1800,3 +1772,835 @@ def test_institution_chooser_is_treated_as_sso_handoff(tmp_path, monkeypatch):
     assert history[0].kind == ChallengeKind.SSO
     assert history[-1].kind == ChallengeKind.NONE
     assert interaction_used is True
+
+
+@pytest.mark.parametrize(
+    "content_type,body",
+    [
+        (
+            "text/html",
+            b"<html><title>404 Not Found</title><body>Not found</body></html>",
+        ),
+        ("application/json", b'{"error":"not_found"}'),
+    ],
+)
+def test_browser_route_maps_http_404_without_challenge_to_not_found(
+    monkeypatch, tmp_path, content_type, body
+):
+    response_obj = SimpleNamespace(
+        status=404,
+        headers={"content-type": content_type},
+        url="https://publisher.example/missing",
+    )
+    non_pdf_report = browser_route._challenge_from_non_pdf_response(response_obj, body)
+    assert non_pdf_report.kind == ChallengeKind.NONE
+    assert "HTTP_NOT_FOUND_404" in non_pdf_report.evidence
+
+    class Nav404Page(_RoutePage):
+        def goto(self, url, **kwargs):
+            self.url = url
+            self.goto_calls.append(url)
+            return response_obj
+
+    page = Nav404Page("about:blank")
+    context = _RouteContext(page)
+    monkeypatch.setattr(
+        browser_route, "_report_for_page", lambda p: ChallengeReport(ChallengeKind.NONE)
+    )
+    monkeypatch.setattr(browser_route, "native_pdf_url", lambda *a, **k: None)
+    monkeypatch.setattr(browser_route, "_trigger_pdf_viewer_save", lambda *a, **k: None)
+    attempt = browser_route.attempt_browser_route(
+        context,
+        page,
+        source=FullTextCandidate(
+            doi="10.1000/missing",
+            url="https://publisher.example/missing",
+            provenance=(),
+        ),
+        output_dir=tmp_path,
+        expected_title="Missing Article",
+        config=BrowserAccessConfig(profile_root=tmp_path),
+        session_blocked_urls=[],
+        session_pdf_responses=[],
+        session_downloads=[],
+    )
+    assert attempt.status == BrowserAttemptStatus.NOT_FOUND
+    assert attempt.error == "HTTP_NOT_FOUND_404"
+
+
+def test_browser_route_ambiguous_403_tries_institution_handoff_then_surfaces_403_code(
+    monkeypatch, tmp_path
+):
+    non_html_403 = SimpleNamespace(
+        status=403,
+        headers={"content-type": "text/plain"},
+        url="https://publisher.example/restricted",
+    )
+    report_403 = browser_route._challenge_from_non_pdf_response(
+        non_html_403, b"forbidden"
+    )
+    assert report_403.kind == ChallengeKind.ACCESS_DENIED
+    assert "ACCESS_RESTRICTED_403" in report_403.evidence
+
+    class Nav403Page(_RoutePage):
+        def goto(self, url, **kwargs):
+            self.url = url
+            self.goto_calls.append(url)
+            return non_html_403
+
+    page = Nav403Page("about:blank")
+    context = _RouteContext(page)
+    handoff_called = []
+    monkeypatch.setattr(
+        browser_route, "_report_for_page", lambda p: ChallengeReport(ChallengeKind.NONE)
+    )
+    monkeypatch.setattr(browser_route, "native_pdf_url", lambda *a, **k: None)
+    monkeypatch.setattr(browser_route, "_trigger_pdf_viewer_save", lambda *a, **k: None)
+    monkeypatch.setattr(
+        browser_route, "_trigger_embedded_pdf_frame_fetch", lambda *a, **k: None
+    )
+    monkeypatch.setattr(
+        browser_route, "_trigger_pdf_viewer_same_origin_fetch", lambda *a, **k: False
+    )
+    monkeypatch.setattr(browser_route, "_click_semantic_pdf_control", lambda p: False)
+    monkeypatch.setattr(
+        browser_route, "_ieee_selected_institution_available", lambda p: False
+    )
+    monkeypatch.setattr(
+        browser_route, "_runtime_publisher_pdf_candidate", lambda *a: None
+    )
+    monkeypatch.setattr(browser_route, "derive_pdf_candidates", lambda **k: ())
+    monkeypatch.setattr(
+        browser_route,
+        "validate_page_identity",
+        lambda **k: SimpleNamespace(
+            status=SimpleNamespace(value="UNKNOWN"), evidence=()
+        ),
+    )
+    monkeypatch.setattr(
+        browser_route,
+        "_run_institution_handoff",
+        lambda *a, **k: (
+            handoff_called.append(True)
+            or (False, (), False, ChallengeReport(ChallengeKind.NONE))
+        ),
+    )
+
+    attempt = browser_route.attempt_browser_route(
+        context,
+        page,
+        source=FullTextCandidate(
+            doi="10.1000/restricted",
+            url="https://publisher.example/restricted",
+            provenance=(),
+        ),
+        output_dir=tmp_path,
+        expected_title="Restricted Article",
+        config=BrowserAccessConfig(profile_root=tmp_path),
+        session_blocked_urls=[],
+        session_pdf_responses=[],
+        session_downloads=[],
+    )
+    assert handoff_called == [True]
+    assert attempt.status == BrowserAttemptStatus.ACCESS_DENIED
+    assert attempt.error == "ACCESS_RESTRICTED_403"
+
+
+def test_chain_a_cdp_fake_ip_carsi_revisit_capture_no_resume_and_incremental_report(
+    monkeypatch, tmp_path
+):
+    """Chain A (WO-06 + WO-07): CDP attach + allow_fake_ip + CARSI consent >3
+    observation misses + batch single revisit + CdpDownloadCapture non-reset close
+    + --no-resume checkpoint preservation + incremental atomic_json --report.
+    """
+    import hashlib
+    import json
+    from pathlib import Path
+
+    from an_testkit.pdf import write_pdf
+
+    from aletheia_nexus import cli
+    from aletheia_nexus.acquire.access import batch as batch_mod
+    from aletheia_nexus.acquire.access import browser as browser_mod
+    from aletheia_nexus.acquire.access import service as access_service
+    from aletheia_nexus.acquire.access.browser_engine import cdp_relay
+    from aletheia_nexus.acquire.access.browser_engine import downloads as downloads_mod
+    from aletheia_nexus.acquire.discovery.models import DiscoveryResult, HostType
+    from aletheia_nexus.acquire.fulltext.orchestration.models import (
+        FullTextAcquisitionStatus,
+        MultiRouteAcquisitionResult,
+    )
+    from aletheia_nexus.content.local import register_local_pdf
+    from aletheia_nexus.core.artifact_paths import acquisition_sidecar_path
+
+    doi_prior = "10.1000/prior-verified"
+    doi_p1 = "10.1000/chain-a-one"
+    doi_p2 = "10.1000/chain-a-two"
+    title_p1 = "Chain A Paper One"
+    title_p2 = "Chain A Paper Two"
+
+    output_dir = tmp_path / "articles"
+    output_dir.mkdir(parents=True)
+
+    # Prior verified entry already in library + checkpoint before --no-resume run.
+    prior_src = tmp_path / "prior-src.pdf"
+    write_pdf(prior_src, "Prior Verified Article", doi=doi_prior)
+    prior_pdf = register_local_pdf(
+        prior_src, output_dir=output_dir, doi=doi_prior, title="Prior Verified Article"
+    )
+    prior_sidecar = acquisition_sidecar_path(prior_pdf)
+    prior_pdf_sha = hashlib.sha256(prior_pdf.read_bytes()).hexdigest()
+    prior_sidecar_sha = hashlib.sha256(prior_sidecar.read_bytes()).hexdigest()
+
+    checkpoint_path = output_dir / "json" / "batch-checkpoint.json"
+    checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
+    checkpoint_path.write_text(
+        json.dumps(
+            {
+                "schema": "aletheia-nexus/access-batch-checkpoint/v1",
+                "records": {
+                    doi_prior: {
+                        "doi": doi_prior,
+                        "status": "VERIFIED",
+                        "verified_path": str(prior_pdf.resolve()),
+                        "sha256": prior_pdf_sha,
+                        "sidecar_sha256": prior_sidecar_sha,
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    p1_pdf_bytes = write_pdf(tmp_path / "src-p1.pdf", title_p1, doi=doi_p1).read_bytes()
+    p2_pdf_bytes = write_pdf(tmp_path / "src-p2.pdf", title_p2, doi=doi_p2).read_bytes()
+
+    # 1. Proxy env active; _cdp_ready must bypass proxy and refuse redirects.
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:7890")
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:7890")
+    cdp_probe_handlers = []
+
+    class _ProbeResponse:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    class _ProbeOpener:
+        def open(self, url, timeout=None):
+            assert url == "http://127.0.0.1:9222/json/version"
+            return _ProbeResponse()
+
+    def _fake_build_opener(*handlers):
+        cdp_probe_handlers.extend(handlers)
+        return _ProbeOpener()
+
+    monkeypatch.setattr(cli, "build_opener", _fake_build_opener)
+    monkeypatch.setattr(cdp_relay, "existing_browser_relay", lambda ep: None)
+
+    # 2. Fake CDP browser / context / pages / download capture tracking.
+    cdp_sessions = []
+    capture_instances = []
+    orig_capture = downloads_mod.CdpDownloadCapture
+
+    class _TrackedCapture(orig_capture):
+        def __init__(self, context, out_dir):
+            super().__init__(context, out_dir)
+            capture_instances.append(self)
+
+    monkeypatch.setattr(downloads_mod, "CdpDownloadCapture", _TrackedCapture)
+    monkeypatch.setattr(browser_route, "_CdpDownloadCapture", _TrackedCapture)
+
+    class _FakeCdpSession:
+        def __init__(self, *, context=None, kind="browser", target_id="target-0"):
+            self.context = context
+            self.kind = kind
+            self.target_id = target_id
+            self.handlers = {}
+            self.commands = []
+            self.detached = False
+            self.download_path: Path | None = None
+
+        def on(self, event, callback):
+            self.handlers.setdefault(event, []).append(callback)
+
+        def send(self, method, params=None):
+            params = dict(params or {})
+            self.commands.append((method, params))
+            if method == "Target.getBrowserContexts":
+                return {"browserContextIds": ["ctx-1"]}
+            if method == "Target.getTargetInfo":
+                return {
+                    "targetInfo": {
+                        "targetId": self.target_id,
+                        "browserContextId": "ctx-1",
+                    }
+                }
+            if method == "Page.getFrameTree":
+                return {"frameTree": {"frame": {"id": "frame-main"}}}
+            if method == "Browser.setDownloadBehavior":
+                if params.get("downloadPath"):
+                    self.download_path = Path(params["downloadPath"])
+                return {}
+            if method == "Target.createTarget":
+                tid = f"bg-{len(self.context.pages) + 1}"
+                bg = _ChainAPage(context=self.context, target_id=tid)
+                self.context.pages.append(bg)
+                for cb in list(self.context.handlers.get("page", ())):
+                    cb(bg)
+                return {"targetId": tid}
+            return {}
+
+        def detach(self):
+            self.detached = True
+
+        def emit(self, event, payload):
+            for cb in list(self.handlers.get(event, ())):
+                cb(payload)
+
+    class _FakeLocatorItem:
+        def __init__(self, *, text, href, on_click):
+            self._text = text
+            self._href = href
+            self._on_click = on_click
+
+        def is_visible(self):
+            return True
+
+        def inner_text(self, timeout=0):
+            return self._text
+
+        def get_attribute(self, name, timeout=0):
+            if name == "href":
+                return self._href
+            return None
+
+        def evaluate(self, script, timeout=0):
+            return False
+
+        def click(self, timeout=0):
+            self._on_click()
+
+    class _FakeLocator:
+        def __init__(self, page, selector, items=None):
+            self._page = page
+            self._selector = selector
+            self._items = items
+
+        def _resolved(self):
+            if self._items is not None:
+                return self._items
+            return self._page.controls_for(self._selector)
+
+        def filter(self, has_text=None):
+            if has_text is None:
+                return self
+            matched = [it for it in self._resolved() if has_text.search(it._text)]
+            return _FakeLocator(self._page, self._selector, matched)
+
+        def or_(self, other):
+            combined = list(self._resolved())
+            for it in other._resolved():
+                if it not in combined:
+                    combined.append(it)
+            return _FakeLocator(self._page, self._selector, combined)
+
+        def count(self):
+            return len(self._resolved())
+
+        def nth(self, idx):
+            return self._resolved()[idx]
+
+        def inner_text(self, timeout=0):
+            assert self._selector == "body"
+            return self._page.current_visible_text()
+
+    class _ChainAPage:
+        def __init__(self, *, context, target_id="page-0"):
+            self._impl_obj = object()
+            self.context = context
+            self.target_id = target_id
+            self.url = "about:blank"
+            self._closed = False
+            self.handlers = {}
+            self.cdp_session = _FakeCdpSession(
+                context=context, kind="page", target_id=target_id
+            )
+            self._mode = "blank"
+            self._carsi_snapshots = 0
+            self._obs_fail_remaining = 0
+            self._grace_polls = 0
+            self._title = ""
+            self._visible = ""
+            self._html = "<html></html>"
+
+        def is_closed(self):
+            return self._closed
+
+        def close(self):
+            self._closed = True
+
+        def bring_to_front(self):
+            pass
+
+        def on(self, event, callback):
+            self.handlers.setdefault(event, []).append(callback)
+
+        def wait_for_timeout(self, ms):
+            if self._mode == "p2_auth":
+                self._grace_polls += 1
+                if self._grace_polls >= 2:
+                    # Paper 2 completes domain auth AND Paper 1's CARSI consent clears!
+                    self._mode = "p2_clear"
+                    self.url = "https://publisher.example/article/chain-a-two"
+                    self._title = title_p2
+                    self._visible = f"{title_p2} full article"
+                    self._html = (
+                        f'<html><head><meta name="citation_doi" content="{doi_p2}">'
+                        f"<title>{title_p2}</title></head>"
+                        f'<body><a href="/pdf/chain-a-two.pdf">Download PDF</a></body></html>'
+                    )
+                    if self.context.p1_page is not None:
+                        p1 = self.context.p1_page
+                        p1._mode = "p1_clear"
+                        p1._obs_fail_remaining = 0
+                        p1.url = "https://198.18.0.5/article/chain-a-one"
+                        p1._title = title_p1
+                        p1._visible = f"{title_p1} full article"
+                        p1._html = (
+                            f'<html><head><meta name="citation_doi" content="{doi_p1}">'
+                            f"<title>{title_p1}</title></head>"
+                            f'<body><a href="/pdf/chain-a-one.pdf">Download PDF</a></body></html>'
+                        )
+
+        def goto(self, url, **kwargs):
+            # Exercise the installed context request guard for real URLs!
+            if self.context.route_guard is not None:
+                aborted = []
+
+                class _CheckRoute:
+                    request = SimpleNamespace(url=url)
+
+                    @staticmethod
+                    def continue_():
+                        pass
+
+                    @staticmethod
+                    def abort(reason=None):
+                        aborted.append(reason)
+
+                self.context.route_guard(_CheckRoute())
+                if aborted:
+                    raise RuntimeError(f"Blocked by guard: {aborted[0]}")
+
+            if "chain-a-one" in url:
+                self.context.p1_page = self
+                self._mode = "p1_carsi"
+                self._carsi_snapshots = 0
+                self._obs_fail_remaining = (
+                    5  # >3 _OBSERVATION_UNAVAILABLE polls during wait!
+                )
+                self.url = "https://idp.carsi.edu.cn/idp/profile/SAML2/Redirect/SSO?execution=e1s1"
+                self._title = "CARSI Attribute Release"
+                self._visible = (
+                    "Information to be Provided 属性释放 同意并继续 Single Sign-On"
+                )
+                self._html = (
+                    "<html><head><title>CARSI Attribute Release</title></head>"
+                    "<body><p>Information to be Provided 属性释放 同意并继续</p>"
+                    '<a href="/personal-login">Sign in</a></body></html>'
+                )
+                return SimpleNamespace(
+                    status=200, headers={"content-type": "text/html"}, url=self.url
+                )
+
+            if "chain-a-two" in url:
+                self._mode = "p2_auth"
+                self.url = (
+                    "https://idp.publisher.example/login?next=/article/chain-a-two"
+                )
+                self._title = "Institutional login"
+                self._visible = "Access through your institution"
+                self._html = (
+                    "<html><head><title>Institutional login</title></head>"
+                    "<body><p>Access through your institution</p></body></html>"
+                )
+                return SimpleNamespace(
+                    status=200, headers={"content-type": "text/html"}, url=self.url
+                )
+
+            return SimpleNamespace(
+                status=404, headers={"content-type": "text/html"}, url=url
+            )
+
+        def title(self):
+            if self._obs_fail_remaining > 0:
+                self._obs_fail_remaining -= 1
+                raise RuntimeError("Execution context was destroyed")
+            return self._title
+
+        def current_visible_text(self):
+            if self._obs_fail_remaining > 0:
+                self._obs_fail_remaining -= 1
+                raise RuntimeError("Execution context was destroyed")
+            return self._visible
+
+        def content(self):
+            if self._obs_fail_remaining > 0:
+                self._obs_fail_remaining -= 1
+                raise RuntimeError("Execution context was destroyed")
+            return self._html
+
+        def evaluate(self, expr, arg=None):
+            if "document.documentElement" in expr:
+                if self._mode == "p1_carsi":
+                    self._carsi_snapshots += 1
+                    if self._carsi_snapshots > 2 and self._obs_fail_remaining > 0:
+                        self._obs_fail_remaining -= 1
+                        raise RuntimeError("Execution context was destroyed")
+                return [self._title, self.url, self._visible, self._html]
+            if "document.contentType" in expr:
+                return "text/html"
+            return None
+
+        def locator(self, selector):
+            return _FakeLocator(self, selector)
+
+        def controls_for(self, selector):
+            if self._mode == "p1_clear":
+                return [
+                    _FakeLocatorItem(
+                        text="Download PDF",
+                        href="/pdf/chain-a-one.pdf",
+                        on_click=lambda: self._emit_download(
+                            "guid-p1",
+                            "https://198.18.0.5/pdf/chain-a-one.pdf",
+                            p1_pdf_bytes,
+                        ),
+                    )
+                ]
+            if self._mode == "p2_clear":
+                return [
+                    _FakeLocatorItem(
+                        text="Download PDF",
+                        href="/pdf/chain-a-two.pdf",
+                        on_click=lambda: self._emit_download(
+                            "guid-p2",
+                            "https://publisher.example/pdf/chain-a-two.pdf",
+                            p2_pdf_bytes,
+                        ),
+                    )
+                ]
+            if self._mode == "p1_carsi" and "sign" in selector.lower():
+                return [
+                    _FakeLocatorItem(
+                        text="Sign in",
+                        href="/personal-login",
+                        on_click=lambda: pytest.fail(
+                            "Personal login link must not be clicked"
+                        ),
+                    )
+                ]
+            return []
+
+        def _emit_download(self, guid, dl_url, payload):
+            # Emit on the latest active CdpDownloadCapture session and page download event.
+            cap = capture_instances[-1]
+            assert cap.active and cap.staging_dir is not None
+            dest = cap.staging_dir / guid
+            dest.write_bytes(payload)
+            cap.session.emit(
+                "Browser.downloadWillBegin",
+                {"guid": guid, "url": dl_url, "frameId": "frame-main"},
+            )
+            cap.session.emit(
+                "Browser.downloadProgress",
+                {"guid": guid, "state": "completed", "filePath": str(dest)},
+            )
+            dl_obj = SimpleNamespace(
+                url=dl_url,
+                suggested_filename=dl_url.rsplit("/", 1)[-1],
+                path=lambda: str(dest),
+            )
+            for cb in list(self.handlers.get("download", ())):
+                cb(dl_obj)
+
+    class _FakeContext:
+        def __init__(self):
+            self.pages = [_ChainAPage(context=self, target_id="initial-tab")]
+            self.p1_page = None
+            self.route_guard = None
+            self.browser = _FakeBrowser(self)
+            self.handlers = {}
+            self.timeout = 0
+
+        def set_default_timeout(self, ms):
+            self.timeout = ms
+
+        def route(self, pattern, fn):
+            assert pattern == "**/*"
+            self.route_guard = fn
+
+        def on(self, event, fn):
+            self.handlers.setdefault(event, []).append(fn)
+
+        def new_cdp_session(self, page):
+            return page.cdp_session
+
+        def close(self):
+            pass
+
+    class _FakeBrowser:
+        def __init__(self, context):
+            self.context = context
+            self.contexts = [context]
+            self.version = "155.0.0.0"
+
+        def new_browser_cdp_session(self):
+            sess = _FakeCdpSession(context=self.context, kind="browser")
+            cdp_sessions.append(sess)
+            return sess
+
+    class _FakePlaywright:
+        def __init__(self, context):
+            self.context = context
+            self.chromium = SimpleNamespace(
+                connect_over_cdp=lambda endpoint, **kw: self.context.browser
+            )
+
+    class _FakeManager:
+        def __init__(self, context):
+            self._pw = _FakePlaywright(context)
+
+        def __enter__(self):
+            return self._pw
+
+        def __exit__(self, *args):
+            return False
+
+    fake_context = _FakeContext()
+    monkeypatch.setattr(
+        browser_mod, "_load_playwright", lambda: lambda: _FakeManager(fake_context)
+    )
+    orig_browser_config_cls = cli.BrowserAccessConfig
+
+    def _fast_browser_config(**kw):
+        kw.setdefault("auto_challenge_grace", 0.02)
+        kw.setdefault("poll_interval", 0.001)
+        return orig_browser_config_cls(**kw)
+
+    monkeypatch.setattr(cli, "BrowserAccessConfig", _fast_browser_config)
+
+    # Forbid _click_reader_login_link during CARSI consent wait.
+    monkeypatch.setattr(
+        browser_route,
+        "_click_reader_login_link",
+        lambda *a, **kw: pytest.fail(
+            "_click_reader_login_link must not be called on CARSI attribute-release consent"
+        ),
+    )
+
+    # Stub public HTTP fulltext + crossref fallback so acquisition routes through BrowserSession.
+    def _fake_public_acquire(doi, *, output_dir, expected_title=None, **kwargs):
+        url = (
+            f"https://198.18.0.5/doi/{doi}"
+            if doi == doi_p1
+            else f"https://publisher.example/doi/{doi}"
+        )
+        return MultiRouteAcquisitionResult(
+            doi=doi,
+            status=FullTextAcquisitionStatus.EXHAUSTED,
+            discovery=DiscoveryResult(
+                doi=doi,
+                candidates=(
+                    FullTextCandidate(
+                        doi=doi,
+                        url=url,
+                        provenance=(),
+                        url_type=CandidateUrlType.LANDING_PAGE,
+                        host_type=HostType.PUBLISHER,
+                    ),
+                ),
+                providers=(),
+            ),
+            expected_title=expected_title,
+        )
+
+    monkeypatch.setattr(access_service, "acquire_full_text", _fake_public_acquire)
+    monkeypatch.setattr(
+        access_service,
+        "discover_crossref_supplement",
+        lambda *a, **kw: (
+            SimpleNamespace(candidates=()),
+            None,
+        ),
+    )
+
+    # Track real end-of-batch revisit count to prove single revisit without infinite loop.
+    acquire_calls = []
+    orig_acquire_item = batch_mod._acquire_item
+
+    def _tracked_acquire_item(value, **kwargs):
+        doi_val = value.doi if hasattr(value, "doi") else value
+        acquire_calls.append(doi_val)
+        return orig_acquire_item(value, **kwargs)
+
+    monkeypatch.setattr(batch_mod, "_acquire_item", _tracked_acquire_item)
+
+    # Record incremental atomic_json report snapshots on every flush.
+    report_path = tmp_path / "chain-a-report.json"
+    report_snapshots = []
+    orig_atomic_json = cli.atomic_json
+
+    def _spy_atomic_json(path, payload):
+        orig_atomic_json(path, payload)
+        if Path(path) == report_path:
+            report_snapshots.append(
+                [
+                    (
+                        row["doi"],
+                        row["status"],
+                        tuple(
+                            ch["kind"]
+                            for att in (row.get("diagnostics") or {}).get(
+                                "browser_attempts", ()
+                            )
+                            for ch in att.get("challenge_history", ())
+                        ),
+                    )
+                    for row in payload["items"]
+                ]
+            )
+
+    monkeypatch.setattr(cli, "atomic_json", _spy_atomic_json)
+
+    dois_csv = tmp_path / "inputs.csv"
+    dois_csv.write_text(
+        f"doi,title\n{doi_p1},{title_p1}\n{doi_p2},{title_p2}\n",
+        encoding="utf-8",
+    )
+
+    exit_code = cli.entrypoint(
+        [
+            "acquire",
+            str(dois_csv),
+            "--output-dir",
+            str(output_dir),
+            "--checkpoint",
+            str(checkpoint_path),
+            "--report",
+            str(report_path),
+            "--cdp-endpoint",
+            "http://127.0.0.1:9222",
+            "--allow-fake-ip",
+            "--no-resume",
+            "--no-cnki",
+            "--no-elsevier-api",
+            "--interaction-timeout",
+            "0.08",
+            "--max-item-attempts",
+            "1",
+            "--retry-backoff",
+            "0",
+        ]
+    )
+    assert exit_code == 0
+
+    # Assert _cdp_ready bypassed proxy env vars & refused redirects.
+    assert any(
+        isinstance(h, cli.ProxyHandler) and h.proxies == {} for h in cdp_probe_handlers
+    )
+    assert any(isinstance(h, cli._NoRedirect) for h in cdp_probe_handlers)
+
+    # Assert _install_context_request_guard(allow_fake_ip=True) blocks SSRF/HTTP fake-IP
+    # while permitting HTTPS fake-IP (https://198.18.0.5/...).
+    assert fake_context.route_guard is not None
+    guard_decisions = {}
+    for test_url in (
+        "file:///etc/passwd",
+        "http://127.0.0.1:8080/admin",
+        "http://169.254.169.254/latest/meta-data",
+        "http://198.18.0.5/plain",
+        "https://198.18.0.5/article.pdf",
+    ):
+        decision = []
+
+        class _GuardProbe:
+            request = SimpleNamespace(url=test_url)
+
+            @staticmethod
+            def continue_():
+                decision.append("continue")
+
+            @staticmethod
+            def abort(reason=None):
+                decision.append(("abort", reason))
+
+        fake_context.route_guard(_GuardProbe())
+        guard_decisions[test_url] = decision[0]
+    assert guard_decisions["file:///etc/passwd"] == ("abort", "blockedbyclient")
+    assert guard_decisions["http://127.0.0.1:8080/admin"] == (
+        "abort",
+        "blockedbyclient",
+    )
+    assert guard_decisions["http://169.254.169.254/latest/meta-data"] == (
+        "abort",
+        "blockedbyclient",
+    )
+    assert guard_decisions["http://198.18.0.5/plain"] == ("abort", "blockedbyclient")
+    assert guard_decisions["https://198.18.0.5/article.pdf"] == "continue"
+
+    # Assert Paper 1 was attempted once initially and revisited exactly once (no loop).
+    assert acquire_calls == [doi_p1, doi_p2, doi_p1]
+
+    # Assert CdpDownloadCapture detached WITHOUT Browser.setDownloadBehavior(behavior="default")
+    # and cleaned up its staging directory.
+    assert capture_instances
+    for cap in capture_instances:
+        assert cap.session is None
+        assert cap.staging_dir is not None and not cap.staging_dir.exists()
+    download_cdp_sessions = [
+        s
+        for s in cdp_sessions
+        if any(m == "Browser.setDownloadBehavior" for m, _ in s.commands)
+    ]
+    assert download_cdp_sessions
+    for sess in download_cdp_sessions:
+        assert sess.detached is True
+        assert not any(
+            m == "Browser.setDownloadBehavior" and p.get("behavior") == "default"
+            for m, p in sess.commands
+        )
+
+    # Assert --no-resume preserved prior verified checkpoint entry alongside new items.
+    from aletheia_nexus.core.paper_request import PaperRequest
+
+    saved_cp = json.loads(checkpoint_path.read_text(encoding="utf-8"))["records"]
+    key_p1 = PaperRequest(doi=doi_p1, title=title_p1).batch_key
+    key_p2 = PaperRequest(doi=doi_p2, title=title_p2).batch_key
+    assert saved_cp[doi_prior]["status"] == "VERIFIED"
+    assert saved_cp[doi_prior]["sha256"] == prior_pdf_sha
+    assert saved_cp[key_p1]["status"] == "VERIFIED"
+    assert saved_cp[key_p2]["status"] == "VERIFIED"
+    assert Path(saved_cp[key_p1]["verified_path"]).is_file()
+    assert Path(saved_cp[key_p2]["verified_path"]).is_file()
+
+    # Assert --report was flushed incrementally after each item with zero leftover .part files.
+    assert report_snapshots[0][0][:2] == (doi_p1, "INTERACTION_REQUIRED")
+    assert "UNKNOWN" in report_snapshots[0][0][2]
+    assert "SSO" in report_snapshots[0][0][2]
+    assert [(d, s) for d, s, _ in report_snapshots[1]] == [
+        (doi_p1, "INTERACTION_REQUIRED"),
+        (doi_p2, "VERIFIED"),
+    ]
+    assert [(d, s) for d, s, _ in report_snapshots[-1]] == [
+        (doi_p1, "VERIFIED"),
+        (doi_p2, "VERIFIED"),
+    ]
+    final_report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert final_report["schema"] == "aletheia-nexus/access-batch-report/v1"
+    assert [row["status"] for row in final_report["items"]] == ["VERIFIED", "VERIFIED"]
+    assert not list(tmp_path.rglob("*.part"))

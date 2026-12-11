@@ -1,82 +1,18 @@
 """Public acquisition uses real batch/checkpoints and source gates, mocked network only."""
 
 import json
-import runpy
 from pathlib import Path
 
 import pytest
+from an_testkit.research import make_app
+from an_testkit.research import public_network as public_network
 
 from aletheia_nexus.acquire.access import service
-from aletheia_nexus.acquire.discovery.models import DiscoveryResult, FullTextCandidate
-from aletheia_nexus.acquire.fulltext.models import AcquisitionResult, AcquisitionStatus
-from aletheia_nexus.acquire.fulltext.orchestration.models import (
-    FullTextAcquisitionStatus,
-    MultiRouteAcquisitionResult,
-)
 from aletheia_nexus.content.gate import sha256_file
 from aletheia_nexus.processing.provider import ProcessingError
-from aletheia_nexus.research_app import ResearchApplication, read_json
+from aletheia_nexus.research_app import read_json
 
-FIXTURE = runpy.run_path(
-    str(Path(__file__).resolve().parents[1] / "scripts/generate_v07_fixtures.py")
-)
-
-
-@pytest.fixture
-def public_network(tmp_path, monkeypatch):
-    calls = []
-    state = {"second_available": False}
-
-    def public(doi, *, output_dir, **kwargs):
-        calls.append(doi)
-        assert kwargs["max_route_attempts"] == kwargs["max_file_attempts"] == 4
-        candidate = FullTextCandidate(
-            doi=doi, url="https://example.org/article.pdf", provenance=()
-        )
-        discovery = DiscoveryResult(doi=doi, candidates=(candidate,), providers=())
-        if doi.endswith("second") and not state["second_available"]:
-            return MultiRouteAcquisitionResult(
-                doi=doi, status=FullTextAcquisitionStatus.EXHAUSTED, discovery=discovery
-            )
-        output_dir = Path(output_dir)
-        output_dir.mkdir(parents=True, exist_ok=True)
-        pdf = output_dir / (doi.rsplit("/", 1)[1] + ".pdf")
-        FIXTURE["_write_pdf"](
-            pdf,
-            [
-                [
-                    (50, 730, 14, "Self-authored public acquisition test"),
-                    (50, 680, 12, doi),
-                ]
-            ],
-            title="Self-authored public acquisition test",
-        )
-        FIXTURE["_sidecar"](pdf, doi)
-        verified = AcquisitionResult(
-            candidate=candidate, status=AcquisitionStatus.VERIFIED, file_path=pdf
-        )
-        return MultiRouteAcquisitionResult(
-            doi=doi,
-            status=FullTextAcquisitionStatus.VERIFIED,
-            discovery=discovery,
-            verified_result=verified,
-        )
-
-    def forbidden(*args, **kwargs):
-        raise AssertionError(
-            "public acquisition must not escalate to browser/official credentials"
-        )
-
-    monkeypatch.setattr(service, "acquire_full_text", public)
-    monkeypatch.setattr(service, "applicable_browser_providers", forbidden)
-    monkeypatch.setattr(service.ElsevierAccessConfig, "from_env", forbidden)
-    yield calls, state
-
-
-def make_app(tmp_path, **kwargs):
-    papers = tmp_path / "papers"
-    papers.mkdir(exist_ok=True)
-    return ResearchApplication([papers], tmp_path / "results", **kwargs)
+pytestmark = pytest.mark.mcp
 
 
 def request():

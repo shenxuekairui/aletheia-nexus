@@ -131,6 +131,7 @@ def _record_payload(
             "doi_match": identity_validation.doi_match,
             "title_similarity": identity_validation.title_similarity,
             "evidence": list(identity_validation.evidence),
+            "verification_reasons": list(identity_validation.verification_reasons),
         },
     }
 
@@ -152,6 +153,7 @@ def acquire_direct_pdf(
     max_attempts: int = 3,
     backoff_base: float = 1.0,
     keep_unverified: bool = False,
+    allow_fake_ip: bool = False,
 ) -> AcquisitionResult:
     """Retrieve and validate one provider-reported direct PDF candidate."""
 
@@ -163,6 +165,8 @@ def acquire_direct_pdf(
         raise TypeError("expected_title must be a string or None")
     if not isinstance(keep_unverified, bool):
         raise TypeError("keep_unverified must be a boolean")
+    if not isinstance(allow_fake_ip, bool):
+        raise TypeError("allow_fake_ip must be a boolean")
 
     normalized_doi = normalize_doi(candidate.doi)
     validate_retry_config(max_attempts, backoff_base)
@@ -176,6 +180,7 @@ def acquire_direct_pdf(
                 max_bytes=max_bytes,
                 timeout=timeout,
                 max_redirects=max_redirects,
+                **({"allow_fake_ip": True} if allow_fake_ip else {}),
             ),
             max_attempts=max_attempts,
             backoff_base=backoff_base,
@@ -217,15 +222,29 @@ def acquire_direct_pdf(
             inspection=inspection,
             expected_title=expected_title,
         )
-        status = classify_retrieved(identity.status, identity.document_role)
+        status = classify_retrieved(
+            identity.status,
+            identity.document_role,
+            verification_reasons=identity.verification_reasons,
+        )
 
-        should_persist = status == AcquisitionStatus.VERIFIED or keep_unverified
+        should_persist = (
+            status
+            in {
+                AcquisitionStatus.VERIFIED,
+                AcquisitionStatus.NEEDS_HUMAN_VERIFICATION,
+            }
+            or keep_unverified
+        )
         sidecar_path: Path | None = None
 
         if should_persist:
-            subdirectory = (
-                None if status == AcquisitionStatus.VERIFIED else "_unverified"
-            )
+            if status == AcquisitionStatus.VERIFIED:
+                subdirectory = None
+            elif status == AcquisitionStatus.NEEDS_HUMAN_VERIFICATION:
+                subdirectory = "_unverified/needs_human_verification"
+            else:
+                subdirectory = "_unverified"
             file_path, promoted_new = promote_resource(
                 resource,
                 doi=normalized_doi,

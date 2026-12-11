@@ -1,4 +1,3 @@
-import os
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -34,10 +33,7 @@ from aletheia_nexus.acquire.fulltext.orchestration.models import (
     MultiRouteAcquisitionResult,
 )
 
-pytestmark = pytest.mark.skipif(
-    os.environ.get("AN_RUN_BROWSER_SMOKE") != "1",
-    reason="real Chromium smoke is enabled only in the browser-extra CI job",
-)
+pytestmark = pytest.mark.browser_live
 
 
 @pytest.fixture

@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from fastapi import HTTPException, Request, Response
-from fastapi.responses import FileResponse
 from pypdf import PdfReader
 
 from aletheia_nexus import DISPLAY_NAME
@@ -20,6 +18,8 @@ from .shell import AppContext, AppShell, render_storage_lock_page
 
 def build_ui(context) -> None:
     """Register FastAPI endpoints first, then explicit SPA @ui.page routes."""
+    from fastapi import HTTPException, Request, Response
+    from fastapi.responses import FileResponse
     from nicegui import app, ui
 
     app.title = DISPLAY_NAME
@@ -93,6 +93,9 @@ def build_ui(context) -> None:
             hub=hub,
         )
         AppShell(app_ctx, initial_path=request.url.path).build()
+
+    # Resolve stringified Request annotation for FastAPI when fastapi is imported lazily.
+    spa_entry.__annotations__["request"] = Request
 
     # Register explicit SPA routes only (no catch-all /{_:path} so 404 prefixes stay 404).
     entry = spa_entry

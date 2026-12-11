@@ -8,7 +8,10 @@ from aletheia_nexus.workbench.catalog_groups import catalog_groups
 from aletheia_nexus.workbench.jobs import TERMINAL
 from aletheia_nexus.workbench.scientific_text import scientific_filename_text
 from aletheia_nexus.workbench.web.components.stage_progress import compute_task_stages
-from aletheia_nexus.workbench.web.status_registry import status_spec
+from aletheia_nexus.workbench.web.status_registry import (
+    job_status_dimension,
+    status_spec,
+)
 
 
 def format_result_summary(result: dict[str, Any]) -> str:
@@ -46,7 +49,7 @@ def summarize_tasks_for_home(jobs: list[dict[str, Any]]) -> dict[str, Any]:
     cards = []
     for job in shown:
         spec = status_spec(
-            "human" if job.get("status") == "INTERACTION_REQUIRED" else "acquisition",
+            job_status_dimension(job.get("kind"), job.get("status")),
             job.get("status"),
         )
         cards.append(

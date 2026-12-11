@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import time
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
@@ -12,9 +11,14 @@ from pathlib import Path
 from threading import Condition, Lock, RLock
 from uuid import uuid4
 
+from aletheia_nexus.core.logging_utils import (
+    WorkspaceEventLogger,
+    redact_sensitive,
+    summarize_exception,
+)
 from aletheia_nexus.research_app import _lock_job_owner
 
-from .settings import SECRET_KEY, atomic_json, state_directory
+from .settings import atomic_json, state_directory
 
 TERMINAL = {"COMPLETED", "PARTIAL", "FAILED", "CANCELLED", "INTERRUPTED"}
 
@@ -25,21 +29,7 @@ def now() -> str:
 
 def safe_data(value):
     """No raw exception/provider body or environment credential in task receipts."""
-    if isinstance(value, dict):
-        return {
-            str(k): "[REDACTED]" if SECRET_KEY.search(str(k)) else safe_data(v)
-            for k, v in value.items()
-        }
-    if isinstance(value, (list, tuple)):
-        return [safe_data(v) for v in value]
-    if isinstance(value, Path):
-        return str(value)
-    if isinstance(value, str):
-        for key, secret in os.environ.items():
-            if SECRET_KEY.search(key) and len(secret) >= 8:
-                value = value.replace(secret, "[REDACTED]")
-        return value
-    return value
+    return redact_sensitive(value, max_str_len=None)
 
 
 def _archive_interaction(receipt, resolution, control=None):
@@ -305,6 +295,7 @@ class TaskManager:
         from aletheia_nexus.storage_paths import relocate_values
 
         self.directory = state_directory(state_dir, "tasks")
+        self._event_logger = WorkspaceEventLogger(state_dir)
         if (self.directory / ".owner.lock").is_symlink():
             raise ValueError("任务归属锁不能使用符号链接")
         self._owner = _lock_job_owner(self.directory / ".owner.lock", create=True)
@@ -375,6 +366,34 @@ class TaskManager:
             except (ValueError, KeyError, OSError):
                 # A damaged receipt remains on disk for diagnostics.
                 continue
+
+    def _log_job_event(
+        self,
+        event: str,
+        job_id: str,
+        *,
+        level: str = "ERROR",
+        error_code: str | None = None,
+        root_cause: dict | str | None = None,
+        details: dict | None = None,
+    ) -> None:
+        try:
+            with self._condition:
+                receipt = self._receipts.get(job_id, {})
+                stage = receipt.get("stage")
+                kind = receipt.get("kind")
+            merged_details = {"kind": kind, **(details or {})} if kind else details
+            self._event_logger.log_event(
+                event,
+                level=level,
+                job_id=job_id,
+                stage=stage,
+                error_code=error_code,
+                root_cause=root_cause,
+                details=merged_details,
+            )
+        except (OSError, ValueError):
+            pass
 
     def _save(self, receipt):
         receipt["updated_at"] = now()
@@ -453,6 +472,26 @@ class TaskManager:
                 context.checkpoint()
             self._update(job_id, status="RUNNING")
             result = worker(context)
+            if callable(result):
+                error = {
+                    "type": "ValueError",
+                    "code": "worker_returned_callable",
+                    "cause_type": "ValueError",
+                    "http_status": None,
+                    "errno": None,
+                    "message": "Worker returned a callable instead of executing it",
+                }
+                try:
+                    self._log_job_event(
+                        "job_failed",
+                        job_id,
+                        error_code="worker_returned_callable",
+                        root_cause=error,
+                    )
+                except Exception:
+                    pass
+                self._update(job_id, status="FAILED", finished_at=now(), error=error)
+                return
             # A cancellation requested during an indivisible operation does not
             # undo a completed file transaction or hide delivered results.
             with self._condition:
@@ -491,18 +530,42 @@ class TaskManager:
                 stage="已在安全边界取消；已完成结果保留",
             )
         except Exception as exc:
-            code = getattr(exc, "code", None)
+            error: dict | None = None
+            try:
+                summary = summarize_exception(exc)
+                redacted = redact_sensitive(summary, max_str_len=1200)
+                if isinstance(redacted, dict):
+                    error = redacted
+            except Exception:
+                error = None
+            if error is None:
+                cause = getattr(exc, "__cause__", None) or getattr(
+                    exc, "__context__", None
+                )
+                error = {
+                    "type": type(exc).__name__,
+                    "code": type(exc).__name__,
+                    "cause_type": type(
+                        cause if isinstance(cause, BaseException) else exc
+                    ).__name__,
+                    "http_status": None,
+                    "errno": None,
+                    "message": f"{type(exc).__name__} (diagnostic summary unavailable)",
+                }
+            try:
+                self._log_job_event(
+                    "job_failed",
+                    job_id,
+                    error_code=str(error.get("code") or type(exc).__name__),
+                    root_cause=error,
+                )
+            except Exception:
+                pass
             self._update(
                 job_id,
                 status="FAILED",
                 finished_at=now(),
-                error={
-                    "type": type(exc).__name__,
-                    "code": code or type(exc).__name__,
-                    "message": str(exc)[:1200]
-                    if isinstance(exc, (ValueError, FileNotFoundError))
-                    else code or "See service diagnostics",
-                },
+                error=error,
             )
         finally:
             if owns_materials:

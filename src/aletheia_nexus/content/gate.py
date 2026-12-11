@@ -142,6 +142,15 @@ def validate_parser_input(
             ParserInputErrorCode.PDF_VALIDATION_FAILED,
             "pdf_validation.valid_pdf is not true",
         )
+    if pdf_validation.get("parseable") is False:
+        reason = (
+            pdf_validation.get("unparseable_reason")
+            or "pdf_validation.parseable is false"
+        )
+        raise _error(
+            ParserInputErrorCode.PDF_UNREADABLE,
+            f"PDF is not parseable: {reason}",
+        )
     identity = _mapping(payload, "identity_validation")
     if identity.get("status") != ("DECLARED" if local else "MATCH"):
         raise _error(

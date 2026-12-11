@@ -16,11 +16,12 @@ from importlib import metadata, util
 from pathlib import Path
 from urllib.error import URLError
 from urllib.parse import urlsplit
-from urllib.request import urlopen
+from urllib.request import HTTPRedirectHandler, ProxyHandler, build_opener
 
 from aletheia_nexus import DISPLAY_NAME
 from aletheia_nexus.acquire.access import (
     BatchAcquisitionItem,
+    BatchAcquisitionResult,
     BatchItemStatus,
     BrowserAccessConfig,
     PaperRequest,
@@ -52,6 +53,7 @@ from aletheia_nexus.parsing_cli import (
     parser_config,
     parsing_backend,
 )
+from aletheia_nexus.services.settings import atomic_json
 
 
 def _load_inputs(path: Path) -> tuple[list[object], dict[str, str]]:
@@ -96,6 +98,8 @@ def _load_inputs(path: Path) -> tuple[list[object], dict[str, str]]:
                 "folder",
                 "filename",
                 "tags",
+                "seed_urls",
+                "publication_type",
             )
         ):
             authors = row.get("authors")
@@ -113,6 +117,15 @@ def _load_inputs(path: Path) -> tuple[list[object], dict[str, str]]:
                 tags = tuple(t.strip() for t in tags.split(";") if t.strip())
             elif not isinstance(tags, (list, tuple)):
                 raise ValueError("tags must be a list or semicolon-separated string")
+            seed_urls = row.get("seed_urls")
+            if seed_urls is None or seed_urls == "":
+                seed_urls = ()
+            elif isinstance(seed_urls, str):
+                seed_urls = tuple(u.strip() for u in seed_urls.split(";") if u.strip())
+            elif not isinstance(seed_urls, (list, tuple)):
+                raise ValueError(
+                    "seed_urls must be a list or semicolon-separated string"
+                )
             if isinstance(year, str):
                 year = year.strip()
                 if year and (len(year) != 4 or not year.isdigit()):
@@ -130,6 +143,7 @@ def _load_inputs(path: Path) -> tuple[list[object], dict[str, str]]:
                     "cnki_id",
                     "folder",
                     "filename",
+                    "publication_type",
                 )
             }
             values.append(
@@ -138,6 +152,7 @@ def _load_inputs(path: Path) -> tuple[list[object], dict[str, str]]:
                     authors=tuple(authors),
                     year=year,
                     tags=tuple(tags),
+                    seed_urls=tuple(seed_urls),
                 )
             )
             continue
@@ -146,9 +161,15 @@ def _load_inputs(path: Path) -> tuple[list[object], dict[str, str]]:
     return values, titles
 
 
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 def _cdp_ready(endpoint: str) -> bool:
+    opener = build_opener(ProxyHandler({}), _NoRedirect())
     try:
-        with urlopen(f"{endpoint.rstrip('/')}/json/version", timeout=1) as response:
+        with opener.open(f"{endpoint.rstrip('/')}/json/version", timeout=1) as response:
             return response.status == 200
     except (OSError, URLError):
         return False
@@ -223,6 +244,16 @@ def _add_browser_network_arguments(parser) -> None:
         action="store_true",
         help="Explicitly bypass browser proxies for this session. "
         "AN never switches network mode automatically during a task.",
+    )
+    parser.add_argument(
+        "--allow-fake-ip",
+        action="store_true",
+        default=False,
+        help=(
+            "Explicitly allow HTTPS targets resolved into the 198.18.0.0/15 "
+            "TUN/fake-IP range while keeping all private, loopback, and "
+            "metadata blocks enforced."
+        ),
     )
 
 
@@ -361,17 +392,7 @@ def _write_report(path: Path, result) -> None:
             for item in result.items
         ],
     }
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(path.suffix + ".part")
-    try:
-        temporary.write_text(
-            json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
-        )
-        temporary.replace(path)
-    except Exception:
-        temporary.unlink(missing_ok=True)
-        raise
+    atomic_json(path, payload)
 
 
 def _acquire_public_organized(doi, *, request, output_dir, **kwargs):
@@ -382,6 +403,8 @@ def _acquire_public_organized(doi, *, request, output_dir, **kwargs):
     directory = (
         destination(output_dir, organization.folder) if organization else output_dir
     )
+    if request is not None and "seed_urls" not in kwargs:
+        kwargs["seed_urls"] = request.seed_urls
     with organized_output(organization):
         return acquire_full_text(doi, output_dir=directory, **kwargs)
 
@@ -406,6 +429,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--issue")
     parser.add_argument("--pages")
     parser.add_argument("--cnki-id")
+    parser.add_argument(
+        "--seed-url",
+        action="append",
+        default=[],
+        help="Optional seed URL to try after SSRF validation.",
+    )
+    parser.add_argument(
+        "--publication-type",
+        default=None,
+        help="Optional publication type hint (for example: thesis).",
+    )
     parser.add_argument(
         "--source", choices=("auto", "cnki", "exclude_cnki"), default="auto"
     )
@@ -564,6 +598,8 @@ def main(argv: list[str] | None = None) -> int:
         folder=args.folder,
         filename=args.filename,
         tags=tuple(args.tag),
+        seed_urls=tuple(args.seed_url),
+        publication_type=args.publication_type,
     )
     input_path = Path(args.input) if args.input else None
     if input_path is not None and input_path.is_file():
@@ -608,6 +644,7 @@ def main(argv: list[str] | None = None) -> int:
             request=citation,
             output_dir=args.output_dir,
             expected_title=citation.title if citation else titles.get(doi),
+            seed_urls=citation.seed_urls if citation else tuple(args.seed_url),
             unpaywall_email=args.unpaywall_email,
             openalex_api_key=args.openalex_api_key,
             metadata_mailto=args.metadata_mailto,
@@ -619,6 +656,7 @@ def main(argv: list[str] | None = None) -> int:
             max_attempts_per_route=args.max_attempts_per_route,
             max_attempts_per_file=args.max_attempts_per_file,
             keep_unverified=args.keep_unverified,
+            allow_fake_ip=args.allow_fake_ip,
         )
         print(f"{doi}: {result.status.value}")
         if result.verified_result is not None:
@@ -652,6 +690,7 @@ def main(argv: list[str] | None = None) -> int:
         executable_path=args.executable_path,
         use_system_proxy=args.browser_use_system_proxy,
         direct_connection=args.direct_connection,
+        allow_fake_ip=args.allow_fake_ip,
         cdp_endpoint=args.cdp_endpoint,
         cdp_resume_existing_page=not args.cdp_navigate,
         headless=args.headless,
@@ -687,6 +726,30 @@ def main(argv: list[str] | None = None) -> int:
             use_system_proxy=config.resolved_use_system_proxy,
         )
 
+    report_items: list[BatchAcquisitionItem] = []
+    batch_started = time.perf_counter()
+
+    def _progress_with_report(
+        item: BatchAcquisitionItem, index: int, total: int
+    ) -> None:
+        _progress(item, index, total)
+        slot = index - 1
+        if 0 <= slot < len(report_items):
+            report_items[slot] = item
+        else:
+            report_items.append(item)
+        _write_report(
+            report,
+            BatchAcquisitionResult(
+                items=tuple(report_items),
+                checkpoint_path=checkpoint,
+                halted_for_interaction=any(
+                    entry.status == BatchItemStatus.DEFERRED for entry in report_items
+                ),
+                elapsed_seconds=time.perf_counter() - batch_started,
+            ),
+        )
+
     result = acquire_full_text_batch_maximized(
         values,
         output_dir=args.output_dir,
@@ -707,7 +770,7 @@ def main(argv: list[str] | None = None) -> int:
         stop_on_interaction=args.stop_on_interaction,
         max_item_attempts=args.max_item_attempts,
         retry_backoff=args.retry_backoff,
-        progress_callback=_progress,
+        progress_callback=_progress_with_report,
         unpaywall_email=args.unpaywall_email,
         openalex_api_key=args.openalex_api_key,
         metadata_mailto=args.metadata_mailto,
@@ -720,6 +783,7 @@ def main(argv: list[str] | None = None) -> int:
         max_attempts_per_route=args.max_attempts_per_route,
         max_attempts_per_file=args.max_attempts_per_file,
         keep_unverified=args.keep_unverified,
+        allow_fake_ip=args.allow_fake_ip,
     )
     _write_report(report, result)
 
@@ -988,27 +1052,76 @@ def entrypoint(argv: list[str] | None = None) -> int:
         print(f"aletheia-nexus {version}")
         return 0
     if args[0] == "doctor":
-        if args[1:] in (["-h"], ["--help"]):
-            print(
-                "Usage: aletheia-nexus doctor\n"
-                "Check local Python, browser, and OCR executable setup."
-            )
-            return 0
-        if len(args) != 1:
-            print("doctor takes no arguments", file=sys.stderr)
-            return 2
-        print(f"Python: {sys.version.split()[0]}")
-        has_playwright = util.find_spec("playwright") is not None
-        print(f"Browser extra: {'installed' if has_playwright else 'not installed'}")
-        has_chromium = False
-        if has_playwright:
-            try:
-                from playwright.sync_api import sync_playwright
+        from aletheia_nexus.core.diagnostics import (
+            collect_doctor_snapshot,
+            export_diagnostic_bundle,
+        )
+        from aletheia_nexus.storage_paths import PathPreferences
 
-                with sync_playwright() as driver:
-                    has_chromium = Path(driver.chromium.executable_path).is_file()
-            except Exception:
-                pass
+        parser = argparse.ArgumentParser(
+            prog="aletheia-nexus doctor",
+            description="Check local Python, browser, and OCR executable setup.",
+        )
+        parser.add_argument(
+            "--json",
+            action="store_true",
+            help="Emit diagnostic snapshot as JSON.",
+        )
+        parser.add_argument(
+            "--export-diagnostics",
+            type=Path,
+            default=None,
+            metavar="OUTPUT.zip",
+            help="Write a redacted diagnostic bundle ZIP to OUTPUT.zip.",
+        )
+        if any(flag in {"-h", "--help"} for flag in args[1:]):
+            parser.print_help()
+            return 0
+        parsed = parser.parse_args(args[1:])
+        snapshot = collect_doctor_snapshot(
+            find_spec=util.find_spec,
+            which=shutil.which,
+            fixed_installed=fixed_installed_browser,
+            fixed_portable=fixed_portable_browser,
+        )
+        bundle_path: Path | None = None
+        if parsed.export_diagnostics is not None:
+            resolved_paths = None
+            bundle_workspace: Path | None = None
+            bundle_library_state_dir: Path | None = None
+            try:
+                resolved_paths = PathPreferences().resolve()
+                bundle_workspace = resolved_paths.workspace
+                bundle_library_state_dir = resolved_paths.library_state_dir
+            except (OSError, ValueError):
+                resolved_paths = None
+            try:
+                bundle_path = export_diagnostic_bundle(
+                    parsed.export_diagnostics,
+                    workspace=bundle_workspace,
+                    library_state_dir=bundle_library_state_dir,
+                    paths=resolved_paths,
+                    find_spec=util.find_spec,
+                    which=shutil.which,
+                    fixed_installed=fixed_installed_browser,
+                    fixed_portable=fixed_portable_browser,
+                )
+            except (OSError, ValueError) as exc:
+                print(
+                    f"Diagnostic bundle export failed: {type(exc).__name__}",
+                    file=sys.stderr,
+                )
+                return 2
+        if parsed.json:
+            if bundle_path is not None:
+                snapshot["diagnostic_bundle"] = str(bundle_path)
+            print(json.dumps(snapshot, ensure_ascii=False, indent=2))
+            return 0
+        print(f"Python: {snapshot['python_version']}")
+        has_playwright = bool(snapshot["browser_extra_installed"])
+        has_chromium = bool(snapshot["playwright_chromium_present"])
+        print(f"Browser extra: {'installed' if has_playwright else 'not installed'}")
+        if has_playwright:
             print(
                 f"Playwright Chromium binary: {'present' if has_chromium else 'missing'}"
             )
@@ -1019,9 +1132,8 @@ def entrypoint(argv: list[str] | None = None) -> int:
                 '  python -m pip install "aletheia-nexus[browser]"\n'
                 "  python -m playwright install chromium"
             )
-        safe_runtime = fixed_installed_browser() or fixed_portable_browser()
         print(
-            f"Fixed AN/installed runtime: {'available' if safe_runtime else 'not detected'}"
+            f"Fixed AN/installed runtime: {'available' if snapshot['fixed_runtime_available'] else 'not detected'}"
         )
         print(
             "Persistent download safety is checked at launch; Chromium 152-154 "
@@ -1029,8 +1141,8 @@ def entrypoint(argv: list[str] | None = None) -> int:
             "  aletheia-nexus browser-install\n"
             "Or select an updated browser with acquire --executable-path PATH."
         )
-        poppler = shutil.which("pdftoppm")
-        tesseract = shutil.which("tesseract")
+        poppler = bool(snapshot["poppler_ready"])
+        tesseract = bool(snapshot["tesseract_ready"])
         print(f"Poppler OCR renderer: {'ready' if poppler else 'missing'}")
         print(f"Tesseract OCR engine: {'ready' if tesseract else 'missing'}")
         if not poppler or not tesseract:
@@ -1038,6 +1150,8 @@ def entrypoint(argv: list[str] | None = None) -> int:
                 "Selective OCR remains optional; install Poppler and Tesseract "
                 "and ensure pdftoppm/tesseract are on PATH to use parse --ocr."
             )
+        if bundle_path is not None:
+            print(f"Diagnostic bundle written to: {bundle_path}")
         return 0
     if args[0] == "browser-install":
         parser = argparse.ArgumentParser(

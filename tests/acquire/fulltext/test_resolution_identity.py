@@ -164,3 +164,25 @@ def test_explicit_institutional_access_page_is_login():
     identity = validate_page_identity(target_doi="10.1000/target", parsed=parsed)
 
     assert classify_page_type(parsed, identity) == PageType.LOGIN
+
+
+def test_forbidden_transition_in_oa_article_passes_while_access_forbidden_blocks():
+    oa_parsed = parse_html(
+        '<meta name="citation_doi" content="10.1000/target">'
+        "<body>Spin-forbidden transition dynamics in transition-metal complexes.</body>"
+    )
+    oa_identity = validate_page_identity(target_doi="10.1000/target", parsed=oa_parsed)
+    assert classify_page_type(oa_parsed, oa_identity) == PageType.ARTICLE
+
+    for phrase in (
+        "403 Forbidden",
+        "Access is forbidden",
+        "Access to this page is forbidden",
+    ):
+        denied_parsed = parse_html(f"<html><body>{phrase}</body></html>")
+        denied_identity = validate_page_identity(
+            target_doi="10.1000/target", parsed=denied_parsed
+        )
+        assert (
+            classify_page_type(denied_parsed, denied_identity) == PageType.ACCESS_DENIED
+        )

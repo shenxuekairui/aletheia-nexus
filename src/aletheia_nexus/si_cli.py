@@ -7,9 +7,9 @@ import json
 import sys
 from pathlib import Path
 
+from .services.library import LibraryService
+from .services.standalone_supplements import StandaloneSupplementService
 from .storage_paths import PathPreferences
-from .workbench.library import LibraryService
-from .workbench.standalone_supplements import StandaloneSupplementService
 
 
 class _SIConsoleContext:

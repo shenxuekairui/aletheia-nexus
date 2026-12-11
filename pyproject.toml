@@ -64,6 +64,8 @@ image-ocr = [
 dev = [
     "pytest>=8,<10",
     "ruff>=0.12,<1",
+    "mypy>=1.14,<2",
+    "pre-commit>=4,<5",
 ]
 
 [tool.setuptools.packages.find]
@@ -74,6 +76,17 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["tests"]
+addopts = "--strict-markers"
+markers = [
+    "slow: deterministic but slow (>3s); excluded from the local fast loop, always run in CI",
+    "browser_live: needs a real Chromium/Edge runtime; runs only when AN_RUN_BROWSER_SMOKE=1",
+    "browser_visible: needs a visible (headed) browser; runs only when AN_RUN_VISIBLE_BROWSER_SMOKE=1",
+    "ocr: needs local Poppler pdftoppm + Tesseract; runs only when AN_RUN_OCR_SMOKE=1",
+    "image_ocr: needs the image-ocr extra; runs only when AN_RUN_IMAGE_OCR_SMOKE=1",
+    "mcp: needs the mcp extra (official SDK stdio transport)",
+    "ui: web workbench tests (auto-applied by path to tests/workbench/web/**)",
+]
 
 [tool.ruff]
 target-version = "py311"
@@ -87,3 +100,10 @@ select = [
     "F",
     "I",
 ]
+
+[tool.mypy]
+python_version = "3.11"
+files = ["src/aletheia_nexus/core", "src/aletheia_nexus/processing/contracts.py"]
+follow_imports = "skip"
+ignore_missing_imports = true
+check_untyped_defs = true

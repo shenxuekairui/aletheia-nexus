@@ -13,10 +13,7 @@ from aletheia_nexus.acquire.access import browser as browser_module
 from aletheia_nexus.acquire.access.browser_engine.observation import bounded_read
 from aletheia_nexus.acquire.access.browser_engine.runtime import fixed_portable_browser
 
-pytestmark = pytest.mark.skipif(
-    os.environ.get("AN_RUN_BROWSER_SMOKE") != "1",
-    reason="deadline smoke stalls only a synthetic PDF in a fresh, isolated browser",
-)
+pytestmark = pytest.mark.browser_live
 
 
 @pytest.mark.parametrize("channel", [None, "msedge"])

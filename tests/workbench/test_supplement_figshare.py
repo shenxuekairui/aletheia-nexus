@@ -1,7 +1,6 @@
 """Native public SI discovery must prove publisher, parent and file identity."""
 
 import hashlib
-import io
 import json
 from copy import deepcopy
 from pathlib import Path
@@ -9,7 +8,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from pypdf import PdfWriter
+from an_testkit.pdf import pdf_bytes
 
 from aletheia_nexus.content.gate import validate_parser_input
 from aletheia_nexus.content.local import register_local_pdf
@@ -21,13 +20,6 @@ DOI = "10.1021/fixture.01234"
 TITLE = "Native TiO2 supplementary fixture"
 PAGE = "https://acs.figshare.com/articles/journal_contribution/Fixture/123"
 FILE = "https://ndownloader.figshare.com/files/456"
-
-
-def pdf_bytes(width=200):
-    writer, buffer = PdfWriter(), io.BytesIO()
-    writer.add_blank_page(width=width, height=300)
-    writer.write(buffer)
-    return buffer.getvalue()
 
 
 @pytest.fixture

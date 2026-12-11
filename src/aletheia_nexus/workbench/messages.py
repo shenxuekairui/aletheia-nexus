@@ -580,6 +580,10 @@ _add(
     "设置和预设不能保存 API 密钥、认证令牌、密码或登录 Cookie。请使用系统环境变量或现有浏览器会话配置。",
 )
 _add(
+    ("install_normalization_api requires an explicit FastAPI app instance",),
+    "本地规范化接口挂载必须显式传入 FastAPI 应用实例，未自动回退到前端框架。",
+)
+_add(
     (
         "unsupported acquisition checkpoint schema",
         "invalid acquisition checkpoint records",
@@ -843,6 +847,24 @@ _add(
     "译名为空、过长或不符合要求。请填写 1–5000 字符的有效译名，或检查模型响应后重试。",
 )
 _add(
+    ("untranslated_title_output",),
+    "模型返回的中文标题未包含有效中文内容，已拒绝写入有效缓存并保留原译名；若原题为纯化学式或编号类特殊标题，建议人工核对填写。",
+)
+_add(
+    ("concurrent_translation_edit",),
+    "任务提交或执行期间该文献的中文译名已被新的人工编辑更新，已自动保留最新人工译名。",
+)
+_add(
+    (
+        "force must be a boolean",
+        "override_manual must be a boolean",
+        "consent must be a boolean",
+        "expected_snapshots must be a mapping",
+        "each expected snapshot must be a 2-tuple",
+    ),
+    "标题翻译参数格式无效，请检查覆盖开关、授权标记与快照参数后重试。",
+)
+_add(
     ("paper has no original title", "original title exceeds 5000 characters"),
     "原始标题缺失或超过 5000 字符，无法安全发起标题翻译。请核对书目来源或输入清单。",
 )
@@ -933,6 +955,18 @@ _add(
 _add(
     ("supplement_parent_ambiguous_same_pdf_bytes",),
     "同时选中了相同PDF的多个来源声明，SI无法唯一归属。请在本次选择中保留一个主文身份，或移除SI后重新核对计划；没有发送模型请求。",
+)
+_add(
+    ("selected_paper_unavailable",),
+    "选中的文献来源已缺失或不可用，已跳过该篇并保留其他有效文献的处理结果。",
+)
+_add(
+    ("original_title_changed",),
+    "翻译期间检测到原题发生变化，已停止写入该篇译名并保留原译名。",
+)
+_add(
+    ("translation_store_rejected",),
+    "该篇译名写入未通过安全校验，已保留原译名。",
 )
 
 _PREFIXES = (

@@ -3,9 +3,9 @@
 from dataclasses import replace
 
 import pytest
+from an_testkit.pdf_objects import array, dictionary, regular_font, stream
 from pypdf import PdfWriter
 from pypdf.generic import NameObject
-from test_display_and_tables import array, dictionary, regular_font, stream
 
 from aletheia_nexus.content.backends import AdaptiveOcrBackend, LayoutPdfBackend
 from aletheia_nexus.content.backends.tesseract import _native_gap_readings

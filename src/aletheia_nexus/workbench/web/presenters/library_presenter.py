@@ -13,6 +13,7 @@ from aletheia_nexus.workbench.labels import value_label
 from aletheia_nexus.workbench.scientific_text import (
     scientific_filename_text as display_scientific_text,
 )
+from aletheia_nexus.workbench.title_rules import needs_chinese_title
 from aletheia_nexus.workbench.web.components.ag_table import (
     SELECTION_COLUMN,
     metadata_column_state,
@@ -88,23 +89,112 @@ def view_title(
     return original
 
 
-def marked_library_ids(
-    selected_rows: list[dict], visible_rows: list[dict]
+def _group_row_key(row: dict[str, Any]) -> str:
+    return json.dumps(
+        [row.get("catalog_key", row["id"]), row.get("member_ids", [row["id"]])],
+        separators=(",", ":"),
+    )
+
+
+def resolve_selected_member_ids(
+    selected_rows: list[dict],
+    visible_rows: list[dict],
+    *,
+    scoped_member_ids_by_row_key: dict[str, list[str]] | None = None,
 ) -> list[str]:
-    """Expand only server-held matching member IDs, never client-supplied IDs."""
+    """Expand selected rows to server-held member IDs, honoring per-row source scope."""
     known = {row["id"]: row for row in visible_rows}
     ids = list(dict.fromkeys(row.get("id") for row in selected_rows))
     if not ids:
         raise ValueError("请先在文献列表左侧勾选要处理的论文。")
     if any(paper_id not in known for paper_id in ids):
         raise ValueError("表格选择已过期，请刷新文献列表后重新勾选。")
-    return list(
-        dict.fromkeys(
-            member
-            for paper_id in ids
-            for member in known[paper_id].get("member_ids", [paper_id])
-        )
-    )
+    scoped_map = scoped_member_ids_by_row_key or {}
+    out: list[str] = []
+    seen: set[str] = set()
+    for paper_id in ids:
+        grp = known[paper_id]
+        server_members = [str(m) for m in grp.get("member_ids", [paper_id])]
+        row_key = _group_row_key(grp)
+        scoped = scoped_map.get(row_key)
+        if scoped is not None:
+            allowed = set(server_members)
+            chosen = [str(m) for m in scoped if str(m) in allowed]
+        else:
+            chosen = server_members
+        for member in chosen:
+            if member not in seen:
+                seen.add(member)
+                out.append(member)
+    if not out:
+        raise ValueError("当前勾选范围没有可处理的文献来源，请重新勾选。")
+    return out
+
+
+def resolve_selected_rows(
+    selected_rows: list[dict[str, Any]],
+    visible_rows: list[dict[str, Any]],
+    *,
+    scoped_member_ids_by_row_key: dict[str, list[str]] | None = None,
+) -> list[dict[str, Any]]:
+    """Return shallow copies of selected rows narrowed to scoped source members when active."""
+    known = {row["id"]: row for row in visible_rows}
+    if not selected_rows:
+        raise ValueError("请先在文献列表左侧勾选要处理的论文。")
+    scoped_map = scoped_member_ids_by_row_key or {}
+    resolved: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for row in selected_rows:
+        paper_id = row.get("id")
+        if paper_id not in known:
+            raise ValueError("表格选择已过期，请刷新文献列表后重新勾选。")
+        if paper_id in seen_ids:
+            continue
+        seen_ids.add(paper_id)
+        grp = known[paper_id]
+        server_members = [str(m) for m in grp.get("member_ids", [paper_id])]
+        row_key = _group_row_key(grp)
+        scoped = scoped_map.get(row_key)
+        if scoped is not None:
+            allowed = set(server_members)
+            chosen = [str(m) for m in scoped if str(m) in allowed]
+            if not chosen:
+                continue
+            narrowed = dict(row)
+            narrowed["member_ids"] = chosen
+            if str(narrowed.get("id")) not in chosen:
+                narrowed["id"] = chosen[0]
+            narrowed["is_catalog_group"] = len(chosen) > 1
+            resolved.append(narrowed)
+        else:
+            narrowed = dict(row)
+            narrowed["member_ids"] = server_members
+            resolved.append(narrowed)
+    if not resolved:
+        raise ValueError("当前勾选范围没有可处理的文献来源，请重新勾选。")
+    return resolved
+
+
+def prune_scoped_selection_for_keys(
+    scoped_member_ids_by_row_key: dict[str, list[str]] | None,
+    row_keys_to_clear: list[str] | set[str],
+) -> dict[str, list[str]]:
+    """Remove narrowed source scopes only for the given row keys, keeping other pages intact."""
+    if not scoped_member_ids_by_row_key:
+        return {}
+    clear_set = {str(k) for k in row_keys_to_clear}
+    return {
+        rk: list(mids)
+        for rk, mids in scoped_member_ids_by_row_key.items()
+        if str(rk) not in clear_set
+    }
+
+
+def marked_library_ids(
+    selected_rows: list[dict], visible_rows: list[dict]
+) -> list[str]:
+    """Expand only server-held matching member IDs, never client-supplied IDs."""
+    return resolve_selected_member_ids(selected_rows, visible_rows)
 
 
 def _source_code(row: dict[str, Any]) -> str:
@@ -142,17 +232,19 @@ def library_table_row(row: dict[str, Any], title: str) -> dict[str, Any]:
     si_code = "MAIN_LINKED" if si_total > 0 else "SI_NOT_FOUND"
     si_custom = f"{si_total} 份" if si_total > 0 else "暂无"
     parse_code = row.get("parse_status") or "UNPARSED"
+    parse_display_code = (
+        "PARSED_REVIEW"
+        if parse_code == "PARSED" and row.get("parse_manual_review_required")
+        else parse_code
+    )
 
     result = {
         **row,
-        "_view_row_key": json.dumps(
-            [row.get("catalog_key", row["id"]), row.get("member_ids", [row["id"]])],
-            separators=(",", ":"),
-        ),
+        "_view_row_key": _group_row_key(row),
         "title": title,
         "source_badge": _pill_payload("source", src_code),
         "si_badge": _pill_payload("supplement", si_code, custom_text=si_custom),
-        "parse_badge": _pill_payload("parse", parse_code),
+        "parse_badge": _pill_payload("parse", parse_display_code),
         "title_original": display_scientific_text(
             row.get("title_original") or row.get("title") or ""
         ),
@@ -162,7 +254,7 @@ def library_table_row(row: dict[str, Any], title: str) -> dict[str, Any]:
         "tags": ", ".join(row.get("tags", [])),
         "authors": "; ".join(str(a) for a in row.get("authors", [])),
         "collections": ", ".join(row.get("collections", [])),
-        "parse_status": status_spec("parse", parse_code).label,
+        "parse_status": status_spec("parse", parse_display_code).label,
         "integrity": status_spec("source", row.get("integrity") or "UNKNOWN").label,
         "identity_basis": value_label(row.get("identity_basis")),
         "ocr_status": {
@@ -323,11 +415,16 @@ class LibraryPresenter:
             "untranslated": untranslated_raw,
             "view": str(get("view") or "") or None,
             "source_view": source_view_raw,
+            "paper": str(get("paper") or "").strip() or None,
         }
 
     @staticmethod
     def serialize_query_params(
-        filters: dict[str, Any], *, view: str | None = None, source_view: bool = False
+        filters: dict[str, Any],
+        *,
+        view: str | None = None,
+        source_view: bool = False,
+        paper: str | None = None,
     ) -> str:
         params: list[tuple[str, str]] = []
         if filters.get("query"):
@@ -348,7 +445,117 @@ class LibraryPresenter:
             params.append(("view", view))
         if source_view:
             params.append(("source_view", "1"))
+        paper_val = paper if paper is not None else filters.get("paper")
+        if paper_val:
+            params.append(("paper", str(paper_val)))
         return ("?" + urlencode(params)) if params else ""
+
+    @staticmethod
+    def untranslated_candidates(
+        visible_groups: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Compute the exact missing-Chinese-title candidate set in current filter scope.
+
+        Uses the shared ``needs_chinese_title`` predicate so the topbar counter,
+        cross-page row selection, and batch translation submission stay identical.
+        """
+        candidate_groups: list[dict[str, Any]] = []
+        candidate_row_keys: list[str] = []
+        candidate_member_ids: list[str] = []
+        member_ids_by_row_key: dict[str, list[str]] = {}
+        seen_members: set[str] = set()
+        for grp in visible_groups:
+            variants = grp.get("matched_variants") or [grp]
+            needing = [v for v in variants if needs_chinese_title(v)]
+            if not needing:
+                continue
+            row_key = _group_row_key(grp)
+            candidate_groups.append(grp)
+            candidate_row_keys.append(row_key)
+            row_members: list[str] = []
+            for v in needing:
+                pid = str(v["id"])
+                if pid not in row_members:
+                    row_members.append(pid)
+                if pid not in seen_members:
+                    seen_members.add(pid)
+                    candidate_member_ids.append(pid)
+            member_ids_by_row_key[row_key] = row_members
+        return {
+            "paper_count": len(candidate_groups),
+            "source_count": len(candidate_member_ids),
+            "groups": candidate_groups,
+            "row_keys": candidate_row_keys,
+            "member_ids": candidate_member_ids,
+            "member_ids_by_row_key": member_ids_by_row_key,
+        }
+
+    @staticmethod
+    def locate_paper_in_result(paper_id: str, result: dict[str, Any]) -> dict[str, Any]:
+        """Locate a target paper_id inside current-filter matches vs full library.
+
+        Distinguishes a source that actually matched the active filter
+        (``member_ids``) from a sibling source filtered out while its merged
+        catalog group remains visible via another member (``all_member_ids``).
+        """
+        target = str(paper_id or "").strip()
+        if not target:
+            return {
+                "found": False,
+                "in_current_filter": False,
+                "same_group_visible": False,
+                "paper_id": "",
+            }
+        visible_groups = result.get("visible_groups") or []
+        grid_rows = result.get("grid_rows") or []
+        # Pass 1: actual current-filter matches (member_ids only)
+        for idx, grp in enumerate(visible_groups):
+            matched_members = {
+                str(m) for m in (grp.get("member_ids") or (grp.get("id"),))
+            }
+            if target in matched_members:
+                row_key = (
+                    grid_rows[idx]["_view_row_key"] if idx < len(grid_rows) else None
+                )
+                return {
+                    "found": True,
+                    "in_current_filter": True,
+                    "same_group_visible": True,
+                    "group_index": idx,
+                    "row_key": row_key,
+                    "paper_id": target,
+                    "group_id": str(grp.get("id") or target),
+                }
+        # Pass 2: target was filtered out, though a merged sibling is visible
+        for idx, grp in enumerate(visible_groups):
+            all_members = {str(m) for m in (grp.get("all_member_ids") or ())}
+            if target in all_members:
+                row_key = (
+                    grid_rows[idx]["_view_row_key"] if idx < len(grid_rows) else None
+                )
+                return {
+                    "found": True,
+                    "in_current_filter": False,
+                    "same_group_visible": True,
+                    "group_index": idx,
+                    "row_key": row_key,
+                    "paper_id": target,
+                    "group_id": str(grp.get("id") or target),
+                }
+        all_rows = result.get("all_rows") or []
+        if any(str(r.get("id") or "") == target for r in all_rows):
+            return {
+                "found": True,
+                "in_current_filter": False,
+                "same_group_visible": False,
+                "paper_id": target,
+            }
+        return {
+            "found": False,
+            "in_current_filter": False,
+            "same_group_visible": False,
+            "paper_id": target,
+        }
 
     @staticmethod
     def build_scan_kwargs(filters: dict[str, Any]) -> dict[str, Any]:
@@ -371,13 +578,33 @@ class LibraryPresenter:
 
     def filter_tree(self, all_rows: list[dict[str, Any]]) -> dict[str, Any]:
         folder_counts = Counter(row.get("folder") or "" for row in all_rows)
-        folders = sorted(
-            (
-                {"name": k or "文库根目录", "value": k, "count": v}
-                for k, v in folder_counts.items()
-            ),
-            key=lambda item: (item["value"] != "", item["value"].casefold()),
-        )
+        nodes: dict[str, dict[str, Any]] = {}
+        for folder, count in folder_counts.items():
+            parts = [
+                part.strip()
+                for part in str(folder or "").replace("\\", "/").split("/")
+                if part.strip()
+            ]
+            if not parts:
+                root = nodes.setdefault(
+                    "",
+                    {"name": "文库根目录", "value": "", "count": 0, "children": []},
+                )
+                root["count"] += count
+                continue
+            for depth, _name in enumerate(parts):
+                value = "/".join(parts[: depth + 1])
+                node = nodes.setdefault(
+                    value,
+                    {"name": parts[depth], "value": value, "count": 0, "children": []},
+                )
+                node["count"] += count
+        folders = []
+        for value, node in sorted(nodes.items(), key=lambda item: item[0].casefold()):
+            if "/" in value:
+                nodes[value.rsplit("/", 1)[0]]["children"].append(node)
+            else:
+                folders.append(node)
         collections_map = self.ctx.library.collections()
         collections = [
             {"name": name, "count": len(ids)}
@@ -478,6 +705,7 @@ class LibraryPresenter:
             "views": views,
             "warnings": matched_scan.get("warnings") or [],
             "tree": self.filter_tree(all_rows),
+            "untranslated_candidates": self.untranslated_candidates(visible_groups),
             "counts": {
                 "matched_papers": len(visible_groups),
                 "matched_sources": len(matched_rows),
@@ -506,6 +734,12 @@ class LibraryPresenter:
         paper = self.ctx.library.get(paper_id)
         if not paper:
             return None
+        parse_status = paper.get("parse_status") or "UNPARSED"
+        parse_display = (
+            "PARSED_REVIEW"
+            if parse_status == "PARSED" and paper.get("parse_manual_review_required")
+            else parse_status
+        )
         return {
             **paper,
             "display_title": display_scientific_text(
@@ -515,7 +749,7 @@ class LibraryPresenter:
                 or ""
             ),
             "source_spec": status_spec("source", _source_code(paper)),
-            "parse_spec": status_spec("parse", paper.get("parse_status") or "UNPARSED"),
+            "parse_spec": status_spec("parse", parse_display),
             "si_spec": status_spec(
                 "supplement",
                 "MAIN_LINKED" if paper.get("attachments") else "SI_NOT_FOUND",

@@ -135,3 +135,71 @@ def test_nested_progress_preserves_batch_position_and_stage(paper_count):
     assert acquisition[-1][1]["current_index"] == paper_count
     assert acquisition[-1][1]["task_phase"] == "acquisition"
     assert not acquisition[-1][1].get("postprocess_stage")
+
+
+def test_reacquire_supplements_emits_si_acquisition_4_stage_progress(
+    tmp_path, monkeypatch
+):
+    from pathlib import Path
+
+    from an_testkit.library import make_verified_paper
+
+    from aletheia_nexus.workbench import supplements as sup_mod
+    from aletheia_nexus.workbench.acquisition_workflow import (
+        reacquire_supplements_for_papers,
+    )
+    from aletheia_nexus.workbench.library import LibraryService
+
+    library = LibraryService(tmp_path / "library")
+    p1 = make_verified_paper(library, doi="10.1000/prog-1", title="Paper 1")
+    p2 = make_verified_paper(library, doi="10.1000/prog-2", title="Paper 2")
+    job = {
+        "kind": "si_acquisition",
+        "status": "RUNNING",
+        "total": 2,
+        "current_index": 0,
+    }
+    snapshots = []
+
+    class Manager:
+        def _update(self, job_id, **values):
+            job.update(values)
+            snapshots.append(deepcopy(job))
+
+    class Context:
+        progress = TaskContext.progress
+        manager = Manager()
+        job_id = "si-progress-fixture"
+
+        def checkpoint(self):
+            pass
+
+        def record(self, *args, **kwargs):
+            pass
+
+        def should_skip(self, *args):
+            return False
+
+    monkeypatch.setattr(
+        sup_mod,
+        "acquire_supplements",
+        lambda main_pdf, **kw: {
+            "status": "COMPLETED",
+            "items": [
+                {"status": "SAVED", "path": str(Path(main_pdf).parent / "SI" / "s.pdf")}
+            ],
+            "main_status_unchanged": True,
+        },
+    )
+    ctx = SimpleNamespace(library=library)
+    result = reacquire_supplements_for_papers(
+        ctx, [p1["id"], p2["id"]], context=Context()
+    )
+    assert result["status"] == "COMPLETED"
+    assert any(
+        s.get("current_index") == 1 and s.get("stage") == "独立 SI 获取"
+        for s in snapshots
+    )
+    assert snapshots[-1]["current_index"] == 2
+    mid_stages = {s["name"]: s for s in compute_task_stages(snapshots[-2])}
+    assert mid_stages["正文"]["pct"] == 0 and mid_stages["SI"]["pct"] == 50

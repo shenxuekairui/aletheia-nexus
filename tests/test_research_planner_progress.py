@@ -5,8 +5,8 @@ from pathlib import Path
 
 import httpx
 import pytest
-from test_research_app import app as application_fixture
-from test_research_planner import draft_for, envelope, setup_request
+from an_testkit.research import app as application_fixture
+from an_testkit.research import draft_for, envelope, setup_request
 
 from aletheia_nexus.processing.provider import ProcessingError
 from aletheia_nexus.research_planner import draft_task

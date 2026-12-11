@@ -1,10 +1,9 @@
 """Independent synthetic regressions for scientific PDF evidence recovery."""
 
 import pytest
+from an_testkit.pdf_objects import MU, array, dictionary, polygon, regular_font, stream
 from pypdf import PdfWriter
 from pypdf.generic import NameObject, NumberObject
-from test_display_and_tables import array, dictionary, regular_font, stream
-from test_unit_mapping import MU, polygon
 
 from aletheia_nexus.content.backends import LayoutPdfBackend
 from aletheia_nexus.content.backends.font_symbols import _OutlineContours
