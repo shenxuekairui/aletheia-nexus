@@ -46,6 +46,7 @@ from aletheia_nexus.content.ruled_tables import (
 )
 from aletheia_nexus.content.schema import (
     PARSED_DOCUMENT_SCHEMA,
+    classify_parse_warning,
     compute_parsed_artifact_id,
 )
 from aletheia_nexus.content.table_layout import (
@@ -57,7 +58,7 @@ from aletheia_nexus.content.table_layout import (
 from aletheia_nexus.core.identifiers.doi import extract_dois
 
 PARSER_NAME = "structured-pdf-pipeline"
-PARSER_VERSION = "3.10.24"
+PARSER_VERSION = "3.10.25"
 
 _HEADING_NUMBER = re.compile(
     r"^(?:(?P<numbered>[1-9]\d*(?:\.\d+){1,4})[.)]?"
@@ -896,6 +897,7 @@ class _NativeExtractionStage:
                     {
                         "code": "PAGE_WITHOUT_TEXT",
                         "detail": (f"page {page_index} has no extractable native text"),
+                        "page": page_index,
                     }
                 )
         repeated_furniture = _page_furniture_keys(context.layouts)
@@ -1840,19 +1842,12 @@ class _QualityStage:
                 for engine in item.get("source_engines", [])
             )
         ]
-        review_codes = {
-            "IMAGE_LABEL_UNRESOLVED",
-            "TABLE_COLUMN_COLLISION",
-            "TABLE_CONTINUATION_UNRESOLVED",
-            "TABLE_ROW_CONTEXT_MISSING",
-            "TABLE_STRUCTURE_UNRESOLVED",
-            "OCR_ENGINE_DISAGREEMENT",
-            "OCR_ORIENTATION_UNCERTAIN",
-            "NATIVE_GLYPH_UNCERTAIN",
-            "IMAGE_DOMINANT_PAGE",
-            "RASTER_REGION_TEXT_UNVERIFIED",
-            "VECTOR_TEXT_UNVERIFIED",
-        }
+        has_incomplete = any(
+            classify_parse_warning(item) == "incomplete" for item in context.warnings
+        )
+        has_review = any(
+            classify_parse_warning(item) == "review" for item in context.warnings
+        )
         context.quality = {
             "page_coverage": {
                 "parsed": len(context.layouts),
@@ -1890,56 +1885,79 @@ class _QualityStage:
             "mean_extraction_confidence": (
                 round(sum(confidences) / len(confidences), 6) if confidences else 0.0
             ),
-            "manual_review_required": any(
-                item["code"] in review_codes for item in context.warnings
-            )
-            or any(block.get("uncertain", False) for block in context.blocks),
+            "manual_review_required": (
+                has_incomplete
+                or has_review
+                or bool(context.errors)
+                or context.stopped_early
+                or any(block.get("uncertain", False) for block in context.blocks)
+            ),
             "stopped_early": context.stopped_early,
         }
-        informational_warnings = {
-            "RASTER_REGION_TEXT_UNVERIFIED",
-            "MARGIN_TEXT_OMITTED",
-            "OCR_TRIGGERED",
-            "OCR_TEXT_SUPPLEMENTED",
-            "OCR_ORIENTATION_CORRECTED",
-            "OCR_DESKEW_APPLIED",
-        }
-        blocking_warnings = [
-            item
-            for item in context.warnings
-            if item["code"] not in informational_warnings
-        ]
         if context.errors and not context.blocks:
             context.status = "FAILED"
         elif (
             context.errors
-            or blocking_warnings
+            or has_incomplete
             or context.stopped_early
             or not context.blocks
+            or len(context.layouts) != context.source.page_count
         ):
             context.status = "PARTIAL"
         else:
             context.status = "PARSED"
 
 
-def _document(context: PipelineContext, pipeline: ParserPipeline) -> dict[str, object]:
-    source = context.source
-    config = context.config
-    backend = context.backend
-    backend_identity = {"name": backend.name, "version": backend.version}
+DEFAULT_PIPELINE_STAGES: tuple[str, ...] = (
+    _NativeExtractionStage.name,
+    _StructureStage.name,
+    _QualityStage.name,
+)
+
+
+def _backend_identity(backend: ExtractionBackend) -> dict[str, object]:
+    identity: dict[str, object] = {"name": backend.name, "version": backend.version}
     if hasattr(backend, "execution_identity"):
-        backend_identity["components"] = backend.execution_identity
+        identity["components"] = backend.execution_identity
+    return identity
+
+
+def compute_execution_fingerprint(
+    config: ParserConfig | None = None,
+    backend: ExtractionBackend | None = None,
+    *,
+    stage_names: tuple[str, ...] | list[str] | None = None,
+) -> str:
+    """Return the canonical execution fingerprint for parser version/config/backend/stages."""
+
+    selected_config = config or ParserConfig()
+    selected_backend = backend or LayoutPdfBackend()
+    stages = (
+        list(stage_names)
+        if stage_names is not None
+        else list(DEFAULT_PIPELINE_STAGES)
+    )
     execution_payload = {
-        "backend": backend_identity,
-        "configuration": config.as_dict(),
+        "backend": _backend_identity(selected_backend),
+        "configuration": selected_config.as_dict(),
         "parser": {"name": PARSER_NAME, "version": PARSER_VERSION},
-        "stages": list(pipeline.stage_names),
+        "stages": stages,
     }
-    execution_fingerprint = hashlib.sha256(
+    return hashlib.sha256(
         json.dumps(execution_payload, sort_keys=True, separators=(",", ":")).encode(
             "utf-8"
         )
     ).hexdigest()
+
+
+def _document(context: PipelineContext, pipeline: ParserPipeline) -> dict[str, object]:
+    source = context.source
+    config = context.config
+    backend = context.backend
+    backend_identity = _backend_identity(backend)
+    execution_fingerprint = compute_execution_fingerprint(
+        config, backend, stage_names=pipeline.stage_names
+    )
     document = {
         "schema": PARSED_DOCUMENT_SCHEMA,
         "created_at": context.created_at,

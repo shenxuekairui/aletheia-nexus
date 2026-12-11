@@ -881,3 +881,108 @@ def test_benign_scientific_titles_survive_while_real_basic_and_bearer_credential
         assert loaded["result"]["title"] == benign
     finally:
         reloaded.close(wait=True)
+
+
+@pytest.mark.parametrize(
+    ("failure_mode", "expected_code"),
+    [
+        ("exception", "RuntimeError"),
+        ("callable_result", "worker_returned_callable"),
+    ],
+)
+def test_failed_job_flushes_event_log_before_publishing_terminal_status(
+    tmp_path, failure_mode, expected_code
+):
+    ws = tmp_path / f"ordered_log_{failure_mode}"
+    jobs = TaskManager(ws)
+    log_entered = Event()
+    allow_log_finish = Event()
+    try:
+        orig_log_event = jobs._event_logger.log_event
+
+        def gated_log_event(*args, **kwargs):
+            log_entered.set()
+            assert allow_log_finish.wait(timeout=5.0), "timed out waiting to unblock log"
+            return orig_log_event(*args, **kwargs)
+
+        jobs._event_logger.log_event = gated_log_event
+
+        def worker(_ctx):
+            if failure_mode == "exception":
+                raise RuntimeError("boom-order-check")
+            return lambda: None
+
+        job = jobs.submit("parse", f"ordered-log-{failure_mode}", [], worker)
+        assert log_entered.wait(timeout=5.0), "job_failed logging was not entered"
+
+        # While blocked inside log_event, terminal FAILED must NOT be published yet
+        in_flight = jobs.get(job["id"])
+        assert in_flight["status"] != "FAILED"
+        assert in_flight["status"] == "RUNNING"
+        disk_receipt = json.loads(
+            (ws / "tasks" / f"{job['id']}.json").read_text(encoding="utf-8")
+        )
+        assert disk_receipt["status"] != "FAILED"
+
+        allow_log_finish.set()
+        receipt = wait_job(jobs, job["id"], timeout=5.0)
+        assert receipt["status"] == "FAILED"
+        assert receipt["error"]["code"] == expected_code
+
+        # Event log MUST already exist and hold matching job_id job_failed event
+        log_path = ws / "logs" / "an-events.jsonl"
+        assert log_path.is_file()
+        events = [
+            json.loads(line)
+            for line in log_path.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        matched = [
+            ev
+            for ev in events
+            if ev.get("event") == "job_failed"
+            and ev.get("job_id") == job["id"]
+            and ev.get("error_code") == expected_code
+        ]
+        assert len(matched) == 1
+    finally:
+        allow_log_finish.set()
+        jobs.close(wait=True)
+
+
+@pytest.mark.parametrize(
+    ("failure_mode", "expected_code", "expected_msg"),
+    [
+        ("exception", "ValueError", "original-boom-preserved"),
+        ("callable_result", "worker_returned_callable", "Worker returned a callable"),
+    ],
+)
+def test_failed_job_still_reaches_failed_and_preserves_cause_when_logger_raises(
+    tmp_path, failure_mode, expected_code, expected_msg
+):
+    ws = tmp_path / f"broken_log_{failure_mode}"
+    jobs = TaskManager(ws)
+    log_attempted = Event()
+    try:
+
+        def failing_log_event(*args, **kwargs):
+            log_attempted.set()
+            raise RuntimeError("simulated logger crash")
+
+        jobs._event_logger.log_event = failing_log_event
+
+        def worker(_ctx):
+            if failure_mode == "exception":
+                raise ValueError("original-boom-preserved")
+            return lambda: None
+
+        job = jobs.submit("parse", f"broken-log-{failure_mode}", [], worker)
+        assert log_attempted.wait(timeout=5.0), "job_failed logger was not called"
+        receipt = wait_job(jobs, job["id"], timeout=5.0)
+        assert receipt["status"] == "FAILED"
+        assert receipt["error"]["type"] == expected_code if failure_mode == "exception" else True
+        assert receipt["error"]["code"] == expected_code
+        assert expected_msg in receipt["error"]["message"]
+        assert "simulated logger crash" not in json.dumps(receipt, ensure_ascii=False)
+    finally:
+        jobs.close(wait=True)

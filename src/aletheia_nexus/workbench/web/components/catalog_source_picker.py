@@ -9,6 +9,39 @@ from typing import Any
 from .action_guard import action_guard
 
 
+def expand_catalog_source_rows(
+    ctx, selected_rows: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Expand merged catalog rows into their individual server-held source records."""
+    library = getattr(ctx, "library", None)
+    get_paper = getattr(library, "get", None)
+    expanded: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for row in selected_rows:
+        if not isinstance(row, dict):
+            continue
+        raw_members = row.get("member_ids")
+        if isinstance(raw_members, (list, tuple)) and raw_members:
+            for member_id in raw_members:
+                pid = str(member_id or "").strip()
+                if not pid or pid in seen:
+                    continue
+                record = get_paper(pid) if callable(get_paper) else None
+                if isinstance(record, dict):
+                    seen.add(pid)
+                    expanded.append(record)
+                elif pid == str(row.get("id") or "").strip():
+                    seen.add(pid)
+                    expanded.append(row)
+        else:
+            pid = str(row.get("id") or "").strip()
+            if not pid or pid in seen:
+                continue
+            seen.add(pid)
+            expanded.append(row)
+    return expanded
+
+
 def group_rows_by_source(rows: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
     """Group catalog rows by identical resolved PDF path / SHA-256 fingerprint."""
     buckets: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -32,7 +65,10 @@ def submit_catalog_sources(
         raise ValueError("请先选定至少一篇已登记文献。")
 
     initial_root = str(ctx.library.root)
-    groups = group_rows_by_source(selected_rows)
+    expanded_rows = expand_catalog_source_rows(ctx, selected_rows)
+    if not expanded_rows:
+        raise ValueError("请先选定至少一篇已登记文献。")
+    groups = group_rows_by_source(expanded_rows)
     ambiguous = [grp for grp in groups if len(grp) > 1]
     if not ambiguous:
         if str(ctx.library.root) != initial_root:
@@ -58,6 +94,11 @@ def submit_catalog_sources(
                     row["id"]: (
                         f"{row.get('folder') or '文库根目录'} · DOI: {row.get('doi') or '无'} · "
                         f"来源: {row.get('identity_basis') or '本地'}"
+                        + (
+                            f" · 关联 SI: {len(row.get('attachments') or [])} 份"
+                            if row.get("attachments")
+                            else " · 无关联 SI"
+                        )
                     )
                     for row in grp
                 }

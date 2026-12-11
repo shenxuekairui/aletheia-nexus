@@ -26,6 +26,7 @@ from aletheia_nexus.content.models import (
     PageRegion,
     validate_page_layout,
 )
+from aletheia_nexus.content.schema import SCOPED_WARNING_CODES
 
 _FORMULA_TEXT = re.compile(r"(?:[=≈≤≥±∑∫√→←]|[αβγδεϵζηθικλμνξοπρστυφχψωΓΔΘΛΞΠΣΦΨΩ])")
 _LAYOUT_ASSOCIATIONS = {
@@ -496,12 +497,23 @@ class AdaptiveOcrBackend:
         # When a localized glyph is the only OCR trigger, compare that region.
         # Sparse, damaged and image-heavy pages still receive full-page OCR.
         glyph_check_only = reasons == ["uncertain-native-glyphs"]
+        page_level_reasons = {
+            "sparse-native-text",
+            "suspicious-native-characters",
+            "image-dominant-page",
+        }
+        local_only_reasons = bool(
+            reasons
+            and set(reasons)
+            <= {
+                "uncertain-native-glyphs",
+                "unanchored-image-text-candidate",
+                "unmapped-vector-text",
+            }
+        )
+        native_prose_sufficient = not any(r in page_level_reasons for r in reasons)
         local_ocr_regions = []
-        if reasons and set(reasons) <= {
-            "uncertain-native-glyphs",
-            "unanchored-image-text-candidate",
-            "unmapped-vector-text",
-        }:
+        if local_only_reasons:
             # The trigger is local on a text-rich native page. Mask readable
             # prose *before recognition*, so unrelated OCR errors are never
             # manufactured as competing readings. Keep every painted image,
@@ -539,7 +551,11 @@ class AdaptiveOcrBackend:
         candidate_layouts: list[PageLayout] = []
 
         def add_optional(
-            backend: object, extract, *, glyph_check: bool = False
+            backend: object,
+            extract,
+            *,
+            glyph_check: bool = False,
+            scope: str = "page",
         ) -> None:
             engine = _engine_id(backend)
             try:
@@ -565,6 +581,7 @@ class AdaptiveOcrBackend:
                         "backend": engine,
                         "reason": _optional_failure_reason(exc),
                         "degraded": True,
+                        "scope": scope,
                     }
                 )
                 return
@@ -601,7 +618,15 @@ class AdaptiveOcrBackend:
                         "detail": f"{engine}: retained {len(extracted.lines)} of {original_count} OCR lines overlapping uncertain native glyphs or images; no other OCR trigger on this page",
                     }
                 )
-            warnings.extend(extracted.warnings)
+            for warning in extracted.warnings:
+                if (
+                    isinstance(warning, dict)
+                    and warning.get("code") in SCOPED_WARNING_CODES
+                    and "scope" not in warning
+                ):
+                    warnings.append({**warning, "scope": scope})
+                else:
+                    warnings.append(warning)
             candidate_layouts.append(extracted)
 
         # Small panel labels can fall below the full-page image-area trigger.
@@ -613,6 +638,7 @@ class AdaptiveOcrBackend:
                     add_optional(
                         backend,
                         lambda read_labels=read_labels: read_labels(page, page_number),
+                        scope="local" if native_prose_sufficient else "page",
                     )
 
         if reasons and not self.ocr_backends:
@@ -620,6 +646,8 @@ class AdaptiveOcrBackend:
                 {
                     "code": "OCR_RECOMMENDED",
                     "detail": f"page {page_number}: {', '.join(reasons)}; no OCR engine configured",
+                    "page": page_number,
+                    "scope": "local" if local_only_reasons else "page",
                 }
             )
         elif reasons:
@@ -627,6 +655,7 @@ class AdaptiveOcrBackend:
                 {
                     "code": "OCR_TRIGGERED",
                     "detail": f"page {page_number}: {', '.join(reasons)}",
+                    "page": page_number,
                 }
             )
             for backend in self.ocr_backends:
@@ -640,12 +669,14 @@ class AdaptiveOcrBackend:
                             tuple(local_ocr_regions),
                             native_layout=native,
                         ),
+                        scope="local",
                     )
                     continue
                 add_optional(
                     backend,
                     lambda backend=backend: backend.extract_page(page, page_number),
                     glyph_check=glyph_check_only,
+                    scope="local" if local_only_reasons else "page",
                 )
 
         for region in regions:
@@ -666,6 +697,7 @@ class AdaptiveOcrBackend:
                 add_optional(
                     backend,
                     extract_region,
+                    scope="local" if native_prose_sufficient else "page",
                 )
 
         lines, merge_warnings = self._merge(native, candidate_layouts)

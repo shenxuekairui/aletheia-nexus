@@ -92,8 +92,12 @@ def compute_task_stages(job: dict[str, Any]) -> list[dict[str, Any]]:
             {"name": "解析", "pct": parse_pct, "state": parse_state, "tone": parse_tone},
         ]
 
-    if kind in {"rename", "rollback", "translate"}:
-        done_name = "已翻译" if kind == "translate" else ("已回滚" if kind == "rollback" else "已命名")
+    if kind in {"rename", "rollback", "translate", "translation"}:
+        done_name = (
+            "已翻译"
+            if kind in {"translate", "translation"}
+            else ("已回滚" if kind == "rollback" else "已命名")
+        )
         name_pct, name_state, name_tone = _single_stage_state(
             status, base_pct, stage_text, done_label=done_name, tone="secondary"
         )

@@ -113,7 +113,7 @@ def acquisition_postprocess_snapshot(workflow, parser_defaults, parser_overrides
 
 
 def translate_missing_english(ctx, ids, configuration, context):
-    from aletheia_nexus.acquire.metadata.titles import contains_cjk
+    from .title_rules import needs_chinese_title
 
     if not configuration.get("enabled"):
         return {"status": "NOT_REQUESTED", "calls": []}
@@ -121,9 +121,7 @@ def translate_missing_english(ctx, ids, configuration, context):
     pending = [
         r["id"]
         for r in ctx.library.scan()["items"]
-        if r["id"] in wanted
-        and not r.get("title_zh")
-        and not contains_cjk(r.get("title_original") or r["title"])
+        if r["id"] in wanted and needs_chinese_title(r)
     ]
     if not pending:
         return {"status": "COMPLETED", "items": [], "calls": [], "pending": 0}
@@ -235,11 +233,10 @@ def acquisition_worker(ctx, requests, options, postprocess, *, checkpoint_path=N
     )
 
     def worker(context):
-        from aletheia_nexus.acquire.metadata.titles import contains_cjk
-
         from .acquisition import normalize_request
         from .jobs import TaskCancelled
         from .messages import error_record
+        from .title_rules import needs_chinese_title
 
         if context is not None:
             context = _AcquisitionProgressContext(context, len(requests))
@@ -340,9 +337,7 @@ def acquisition_worker(ctx, requests, options, postprocess, *, checkpoint_path=N
                 configuration = postprocess.get("title_translation", {})
                 if not configuration.get("enabled"):
                     return {"status": "NOT_REQUESTED", "calls": []}
-                if paper.get("title_zh") or contains_cjk(
-                    paper.get("title_original") or paper["title"]
-                ):
+                if not needs_chinese_title(paper):
                     return {"status": "COMPLETED", "items": [], "calls": []}
                 if budget is None:
                     budget, budget_path = ctx.translation.create_budget(

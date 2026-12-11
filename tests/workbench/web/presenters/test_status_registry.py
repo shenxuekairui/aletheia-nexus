@@ -63,3 +63,41 @@ def test_reference_only_supplement_status_is_registered_in_chinese():
     spec = status_spec("supplement", "REFERENCE_ONLY")
     assert spec.label == "仅外部链接说明"
     assert spec.tone == "neutral"
+
+
+def test_parse_dimension_covers_task_and_review_statuses_and_dynamic_dimension():
+    from aletheia_nexus.workbench.web.status_registry import (
+        is_registered,
+        job_status_dimension,
+    )
+
+    for code in (
+        "COMPLETED",
+        "RUNNING",
+        "QUEUED",
+        "PAUSED",
+        "CANCELLED",
+        "INTERRUPTED",
+        "SKIPPED",
+        "CACHED",
+        "PARSED",
+        "PARSED_REVIEW",
+        "PARTIAL",
+        "FAILED",
+        "CONCURRENT_MANUAL_EDIT",
+    ):
+        assert is_registered("parse", code), f"Missing parse status: {code}"
+        spec = status_spec("parse", code)
+        assert spec.label != code
+
+    parsed = status_spec("parse", "PARSED")
+    parsed_review = status_spec("parse", "PARSED_REVIEW")
+    assert "绝对完整" in parsed.explanation
+    assert "待核对" in parsed_review.label
+    assert parsed_review.tone == "warn"
+
+    assert job_status_dimension("parse", "COMPLETED") == "parse"
+    assert job_status_dimension("translation", "CACHED") == "parse"
+    assert job_status_dimension("si_acquisition", "PARTIAL") == "supplement"
+    assert job_status_dimension("acquisition", "INTERACTION_REQUIRED") == "human"
+    assert job_status_dimension("acquisition", "COMPLETED") == "acquisition"

@@ -30,6 +30,7 @@ from aletheia_nexus.core.artifact_paths import (
 from aletheia_nexus.core.identifiers.doi import normalize_doi
 from aletheia_nexus.core.organization import destination, filename_stem
 from aletheia_nexus.library import scan_library, update_tags
+from aletheia_nexus.workbench.title_rules import needs_chinese_title
 
 from .scientific_text import scientific_filename_text
 
@@ -444,6 +445,9 @@ class LibraryService:
                             or source.get("created_at")
                             or "",
                             "parse_status": meta.get("parse_status", "UNPARSED"),
+                            "parse_manual_review_required": bool(
+                                meta.get("parse_manual_review_required", False)
+                            ),
                             "ocr_status": meta.get("ocr_status", "UNKNOWN"),
                             "reading_status": meta.get("reading_status", "未读"),
                             "research_tasks": meta.get("research_tasks", []),
@@ -656,7 +660,7 @@ class LibraryService:
                         raise ValueError(
                             "解析状态筛选无效，请选择完成、部分、失败或尚未解析"
                         )
-                if untranslated and row["title_zh"]:
+                if untranslated and not needs_chinese_title(row):
                     continue
                 if (
                     query
@@ -744,6 +748,9 @@ class LibraryService:
                     or org.get("journal")
                     or "",
                     parse_status=meta.get("parse_status", "UNPARSED"),
+                    parse_manual_review_required=bool(
+                        meta.get("parse_manual_review_required", False)
+                    ),
                     ocr_status=meta.get("ocr_status", "UNKNOWN"),
                     reading_status=meta.get("reading_status", "未读"),
                     research_tasks=deepcopy(meta.get("research_tasks", [])),
@@ -791,6 +798,82 @@ class LibraryService:
             meta["updated_at"] = _now()
             _write(self.state_path, state)
             return deepcopy(meta)
+
+    def replace_translation(
+        self,
+        paper_id: str,
+        *,
+        title_zh: str,
+        translation: dict,
+        expected_title_zh: str | None,
+        expected_translation_updated_at: str | None,
+        allow_override_manual: bool = False,
+    ) -> dict:
+        """Atomically replace a paper's Chinese title with CAS concurrency protection.
+
+        If the stored ``(title_zh, translation.updated_at)`` changed since the
+        caller's frozen snapshot, no write occurs and the concurrent edit wins.
+        Replacing a manual/confirmed translation additionally requires explicit
+        ``allow_override_manual=True``.
+        """
+        if type(allow_override_manual) is not bool:
+            raise ValueError("allow_override_manual must be a boolean")
+        if (
+            not isinstance(title_zh, str)
+            or not title_zh.strip()
+            or len(title_zh.strip()) > 5000
+        ):
+            raise ValueError("translation must contain 1–5000 characters")
+        if not isinstance(translation, dict):
+            raise ValueError("translation metadata must be an object")
+        json.dumps({"title_zh": title_zh, "translation": translation}, allow_nan=False)
+        with self._locked():
+            state = self._load()
+            if paper_id not in state["papers"]:
+                raise KeyError(paper_id)
+            meta = state["papers"][paper_id]["metadata"]
+            current_title_zh = str(meta.get("title_zh") or "")
+            current_trans = (
+                meta.get("translation")
+                if isinstance(meta.get("translation"), dict)
+                else {}
+            )
+            current_updated_at = current_trans.get("updated_at")
+            current_is_manual = bool(
+                current_title_zh
+                and (
+                    current_trans.get("confirmed")
+                    or current_trans.get("source") == "manual"
+                )
+            )
+            exp_title = "" if expected_title_zh is None else str(expected_title_zh)
+            if (
+                current_title_zh != exp_title
+                or current_updated_at != expected_translation_updated_at
+            ):
+                return {
+                    "status": (
+                        "CONCURRENT_MANUAL_EDIT"
+                        if current_is_manual
+                        else "CONCURRENT_EDIT"
+                    ),
+                    "written": False,
+                    "current_title_zh": current_title_zh,
+                    "current_translation": deepcopy(current_trans),
+                }
+            if current_is_manual and not allow_override_manual:
+                raise ValueError(
+                    "a confirmed/manual translation requires explicit manual replacement"
+                )
+            meta["title_zh"] = title_zh.strip()
+            meta["translation"] = deepcopy(translation)
+            meta["updated_at"] = _now()
+            _write(self.state_path, state)
+            return {
+                "status": "WRITTEN",
+                "written": True,
+                "metadata": deepcopy(meta),
+            }
 
     def update_tags(self, ids, *, add=(), remove=()):
         result = {}

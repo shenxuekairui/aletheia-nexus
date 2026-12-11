@@ -9,6 +9,7 @@ import os
 import re
 from datetime import datetime
 from pathlib import Path, PurePosixPath, PureWindowsPath
+from typing import Literal
 from uuid import uuid4
 
 from aletheia_nexus.content.geometry import CANONICAL_COORDINATE_SYSTEM
@@ -16,6 +17,91 @@ from aletheia_nexus.content.geometry import CANONICAL_COORDINATE_SYSTEM
 PARSED_DOCUMENT_SCHEMA = "aletheia-nexus/parsed-document/v3"
 LEGACY_PARSED_DOCUMENT_SCHEMA = "aletheia-nexus/parsed-document/v2"
 PARSED_STATUSES = frozenset({"PARSED", "PARTIAL", "FAILED"})
+WarningCategory = Literal["incomplete", "review", "process"]
+INCOMPLETE_WARNING_CODES = frozenset(
+    {
+        "PAGE_EXTRACTION_FAILED",
+        "PAGE_LIMIT_REACHED",
+        "BLOCK_LIMIT_REACHED",
+        "TEXT_LIMIT_REACHED",
+        "PAGE_WITHOUT_TEXT",
+        "SPARSE_TEXT",
+        "IMAGE_DOMINANT_PAGE",
+    }
+)
+SCOPED_WARNING_CODES = frozenset(
+    {
+        "OCR_RECOMMENDED",
+        "OPTIONAL_BACKEND_FAILED",
+        "OCR_BACKEND_FAILED",
+    }
+)
+REVIEW_WARNING_CODES = frozenset(
+    {
+        "VECTOR_TEXT_UNVERIFIED",
+        "VECTOR_TEXT_SCAN_LIMIT",
+        "RASTER_REGION_TEXT_UNVERIFIED",
+        "IMAGE_LABEL_UNRESOLVED",
+        "TABLE_STRUCTURE_UNRESOLVED",
+        "TABLE_ROW_CONTEXT_MISSING",
+        "TABLE_COLUMN_COLLISION",
+        "TABLE_CONTINUATION_UNRESOLVED",
+        "NATIVE_GLYPH_UNCERTAIN",
+        "NATIVE_AMBIGUOUS_GLYPH_ROW",
+        "NATIVE_DETACHED_SYMBOL",
+        "NATIVE_GLYPH_CONTEXT",
+        "NATIVE_UNIT_MAPPING_CORRECTED",
+        "NATIVE_DEGREE_MAPPING_CORRECTED",
+        "NATIVE_GLYPH_MAPPING_CORRECTED",
+        "NATIVE_FONT_SYMBOL_RECOVERED",
+        "OCR_ENGINE_DISAGREEMENT",
+        "OCR_ORIENTATION_UNCERTAIN",
+        "OCR_PRIMARY_RECOVERED",
+        "OCR_GLYPH_WORD_RECOVERED",
+    }
+)
+PROCESS_WARNING_CODES = frozenset(
+    {
+        "NATIVE_GLYPH_BOUNDS_CORRECTED",
+        "NATIVE_CLIPPED_TEXT_OMITTED",
+        "MARGIN_TEXT_OMITTED",
+        "OCR_TRIGGERED",
+        "OCR_TEXT_SUPPLEMENTED",
+        "OCR_ORIENTATION_CORRECTED",
+        "OCR_DESKEW_APPLIED",
+        "OCR_DUPLICATE_COALESCED",
+        "OCR_CJK_CORROBORATED",
+        "OCR_LABEL_NATIVE_CORROBORATED",
+        "OCR_REGIONS_SCOPED",
+        "OCR_FIGURE_READINGS_SCOPED",
+        "OCR_GLYPH_CHECK_SCOPED",
+    }
+)
+KNOWN_WARNING_CODES = (
+    INCOMPLETE_WARNING_CODES
+    | SCOPED_WARNING_CODES
+    | REVIEW_WARNING_CODES
+    | PROCESS_WARNING_CODES
+)
+
+
+def classify_parse_warning(warning: dict[str, object]) -> WarningCategory:
+    """Classify a parsed-document warning into incomplete, review, or process.
+
+    Unknown codes and unscoped/page-scoped optional OCR notices fail closed as
+    ``incomplete`` so coverage gaps can never be promoted to ``PARSED``.
+    """
+
+    code = str(warning.get("code") or "")
+    if code in SCOPED_WARNING_CODES:
+        return "review" if warning.get("scope") == "local" else "incomplete"
+    if code in INCOMPLETE_WARNING_CODES:
+        return "incomplete"
+    if code in REVIEW_WARNING_CODES:
+        return "review"
+    if code in PROCESS_WARNING_CODES:
+        return "process"
+    return "incomplete"
 BLOCK_KINDS = frozenset(
     {"paragraph", "heading", "caption", "equation", "reference", "other"}
 )
@@ -254,6 +340,8 @@ def validate_parsed_document(document: object) -> None:
                 not isinstance(message["reason"], str) or not message["reason"]
             ):
                 raise ValueError(f"{label}[{index}].reason must be a string")
+            if "scope" in message and message["scope"] not in {"local", "page"}:
+                raise ValueError(f"{label}[{index}].scope must be 'local' or 'page'")
     quality = document.get("quality")
     if not isinstance(quality, dict):
         raise ValueError("quality must be an object")
@@ -640,23 +728,22 @@ def validate_parsed_document(document: object) -> None:
             raise ValueError(f"quality.{key} must be a non-negative integer")
     if not isinstance(quality.get("stopped_early"), bool):
         raise ValueError("quality.stopped_early must be a boolean")
-    informational_warning_codes = {
-        "RASTER_REGION_TEXT_UNVERIFIED",
-        "MARGIN_TEXT_OMITTED",
-        "OCR_TRIGGERED",
-        "OCR_TEXT_SUPPLEMENTED",
-        "OCR_ORIENTATION_CORRECTED",
-        "OCR_DESKEW_APPLIED",
-    }
-    blocking_warnings = [
+    incomplete_warnings = [
         item
         for item in document["warnings"]
-        if item["code"] not in informational_warning_codes
+        if classify_parse_warning(item) == "incomplete"
     ]
+    page_coverage = quality["page_coverage"]
     if document["status"] == "PARSED" and (
-        blocking_warnings or document["errors"] or quality["stopped_early"]
+        incomplete_warnings
+        or document["errors"]
+        or quality["stopped_early"]
+        or not blocks
+        or page_coverage["parsed"] != page_coverage["total"]
     ):
-        raise ValueError("PARSED status conflicts with warnings, errors, or truncation")
+        raise ValueError(
+            "PARSED status conflicts with incomplete warnings, errors, truncation, or coverage"
+        )
     if artifact_id != compute_parsed_artifact_id(document):
         raise ValueError("artifact_id does not match canonical document content")
 

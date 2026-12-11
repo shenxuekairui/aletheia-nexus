@@ -481,13 +481,16 @@ class TaskManager:
                     "errno": None,
                     "message": "Worker returned a callable instead of executing it",
                 }
+                try:
+                    self._log_job_event(
+                        "job_failed",
+                        job_id,
+                        error_code="worker_returned_callable",
+                        root_cause=error,
+                    )
+                except Exception:
+                    pass
                 self._update(job_id, status="FAILED", finished_at=now(), error=error)
-                self._log_job_event(
-                    "job_failed",
-                    job_id,
-                    error_code="worker_returned_callable",
-                    root_cause=error,
-                )
                 return
             # A cancellation requested during an indivisible operation does not
             # undo a completed file transaction or hide delivered results.
@@ -549,12 +552,6 @@ class TaskManager:
                     "errno": None,
                     "message": f"{type(exc).__name__} (diagnostic summary unavailable)",
                 }
-            self._update(
-                job_id,
-                status="FAILED",
-                finished_at=now(),
-                error=error,
-            )
             try:
                 self._log_job_event(
                     "job_failed",
@@ -564,6 +561,12 @@ class TaskManager:
                 )
             except Exception:
                 pass
+            self._update(
+                job_id,
+                status="FAILED",
+                finished_at=now(),
+                error=error,
+            )
         finally:
             if owns_materials:
                 self._materials.release()

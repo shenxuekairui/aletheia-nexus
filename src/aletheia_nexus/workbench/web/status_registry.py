@@ -162,6 +162,11 @@ for _code, _label, _tone, _icon, _exp in (
     ("FAILED", "SI 获取失败", "danger", "error_outline", "补充材料发现或获取失败"),
     ("RUNNING", "SI 获取中", "supplement", "sync", "正在发现或保存补充材料"),
     ("QUEUED", "SI 待调度", "neutral", "schedule", "等待执行 SI 任务"),
+    ("PAUSE_REQUESTED", "等待安全暂停", "warn", "pause_circle", "将在当前安全边界暂停"),
+    ("PAUSED", "SI 已暂停", "warn", "pause_circle_outline", "SI 获取任务已安全暂停，可随时恢复"),
+    ("CANCEL_REQUESTED", "等待安全取消", "warn", "cancel", "将在安全边界停止并保留已保存附件"),
+    ("CANCELLED", "SI 已取消", "neutral", "block", "SI 获取任务已取消，已落盘文件保持完整"),
+    ("INTERRUPTED", "SI 已中断", "warn", "warning_amber", "进程提前结束，可通过检查点核对与恢复"),
     ("DEFERRED", "SI 待调度", "neutral", "hourglass_empty", "尚未开始 SI 阶段"),
     ("SKIPPED", "SI 已跳过", "neutral", "skip_next", "已跳过补充材料获取"),
     ("NOT_REQUESTED", "未请求 SI", "neutral", "remove_circle_outline", "本次未请求补充材料"),
@@ -199,13 +204,25 @@ for _code, _label, _tone, _icon, _exp in (
 
 # --- 4. Parse & Title Translation dimension (tone: parse / warn / danger / neutral) ---
 for _code, _label, _tone, _icon, _exp in (
-    ("PARSED", "已解析", "parse", "description", "全文与物理页块已解析（覆盖率不代表科学信息准确率）"),
-    ("PARTIAL", "部分完成", "warn", "segment", "部分页面或块未能完整解析"),
+    ("PARSED", "已完成解析", "parse", "description", "已完成全部物理页解析与文本块提取（不代表全文内容绝对完整或科学结论准确）"),
+    ("PARSED_REVIEW", "已完成解析，局部内容待核对", "warn", "rate_review", "已完成全部物理页解析，但存在需人工核对的局部内容（如矢量图文字、表格结构或不确定字形）"),
+    ("PARTIAL", "部分完成", "warn", "segment", "部分页面或块未能完整解析或存在覆盖残缺"),
     ("UNPARSED", "未解析", "neutral", "radio_button_unchecked", "尚未执行本地全文解析"),
-    ("FAILED", "解析失败", "danger", "error_outline", "本地解析过程中失败"),
+    ("FAILED", "失败", "danger", "error_outline", "本地解析或标题翻译过程中失败"),
     ("READY", "可执行", "parse", "check_circle_outline", "解析工件完整就绪"),
+    ("COMPLETED", "已完成", "parse", "task_alt", "本批解析或标题翻译任务已执行完毕（不代表全文内容绝对完整或科学结论准确）"),
+    ("RUNNING", "执行中", "parse", "sync", "正在执行本地解析或标题翻译"),
+    ("QUEUED", "排队中", "neutral", "schedule", "任务已入队，等待工作线程调度"),
+    ("PAUSE_REQUESTED", "等待安全暂停", "warn", "pause_circle", "将在当前安全边界暂停"),
+    ("PAUSED", "已暂停", "warn", "pause_circle_outline", "任务已安全暂停，可随时恢复"),
+    ("CANCEL_REQUESTED", "等待安全取消", "warn", "cancel", "将在安全边界停止并保留已完成结果"),
+    ("CANCELLED", "已取消", "neutral", "block", "任务已取消，已落盘产物保持完整"),
+    ("INTERRUPTED", "已中断", "warn", "warning_amber", "进程提前结束，可核对已完成明细"),
+    ("SKIPPED", "已跳过", "neutral", "skip_next", "按策略或人工请求跳过"),
+    ("CACHED", "命中缓存", "parse", "cached", "命中本地有效中文标题缓存，未重复调用模型"),
     ("TRANSLATED", "已翻译", "parse", "translate", "中文标题已翻译并缓存"),
     ("PRESERVED_MANUAL", "保留人工译名", "human", "edit_note", "人工确认或填写的译名优先保留"),
+    ("CONCURRENT_MANUAL_EDIT", "保留并发人工译名", "human", "edit_note", "任务执行期间检测到新的人工编辑，已自动保留最新人工译名"),
     ("unchecked", "尚未核对", "neutral", "help_outline", "状态尚未核对"),
 ):
     _reg("parse", _code, _label, _tone, _icon, _exp)
@@ -260,6 +277,20 @@ def status_spec(dimension: Dimension, code: str | None) -> StatusSpec:
         icon="help_outline",
         explanation=f"未在注册表显式定义的状态码（{dimension}:{normalized}）",
     )
+
+
+def job_status_dimension(
+    kind: str | None, status: str | None = None
+) -> Dimension:
+    """Resolve the semantic status dimension for a workbench job or per-item row."""
+    if status in {"INTERACTION_REQUIRED", "AUTH_REQUIRED"}:
+        return "human"
+    normalized_kind = str(kind or "").strip().lower()
+    if normalized_kind in {"parse", "translation", "translate"}:
+        return "parse"
+    if normalized_kind == "si_acquisition":
+        return "supplement"
+    return "acquisition"
 
 
 def is_registered(dimension: Dimension, code: str) -> bool:

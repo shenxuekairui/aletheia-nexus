@@ -367,3 +367,301 @@ def test_reused_verified_main_and_reference_only_attachments_are_surfaced():
     }
     indep_row = task_rows(indep_si_job)[0]
     assert "仅外部链接说明" in indep_row["reason"]
+
+
+def test_task_rows_isolates_reused_labels_and_exposes_translation_diagnostics():
+    trans_job = {
+        "kind": "translation",
+        "status": "PARTIAL",
+        "result": {
+            "items": [
+                {
+                    "id": "paper_1",
+                    "paper_id": "paper_1",
+                    "title": "Oxidation of Fe",
+                    "status": "CACHED",
+                    "new_title_zh": "铁的氧化",
+                    "previous_title_zh": "",
+                },
+                {
+                    "id": "paper_2",
+                    "paper_id": "paper_2",
+                    "title": "TiO2",
+                    "status": "FAILED",
+                    "error": "untranslated_title_output",
+                    "detail": "模型返回结果未包含有效中文译名，建议人工核对填写。",
+                    "formula_hint": True,
+                },
+            ]
+        },
+    }
+    rows = task_rows(trans_job)
+    assert rows[0]["status_dimension"] == "parse"
+    assert rows[0]["reused"] is True
+    assert rows[0]["reused_label"] == "命中标题缓存"
+    assert "复用已验证正文" not in rows[0]["reused_label"]
+    assert rows[1]["status"] == "FAILED"
+    assert rows[1]["errors"][0]["code"] == "untranslated_title_output"
+    assert rows[1]["paper_id"] == "paper_2"
+
+
+def test_partial_parse_row_summarizes_page_extraction_errors_in_reason():
+    parse_job = {
+        "kind": "parse",
+        "status": "PARTIAL",
+        "result": {
+            "items": [
+                {
+                    "id": "paper_1",
+                    "paper_id": "paper_1",
+                    "title": "Damaged Page Paper",
+                    "status": "PARTIAL",
+                    "quality": {
+                        "page_coverage": {"parsed": 9, "total": 10, "ratio": 0.9},
+                        "text_characters": 200,
+                        "manual_review_required": True,
+                    },
+                    "warnings": [],
+                    "errors": [
+                        {
+                            "code": "PAGE_EXTRACTION_FAILED",
+                            "page": 4,
+                            "detail": "page 4: ValueError: broken stream",
+                        }
+                    ],
+                }
+            ]
+        },
+    }
+    row = task_rows(parse_job)[0]
+    assert "处理 9/10 页" in row["reason"]
+    assert "200 字" in row["reason"]
+    assert "第 4 页提取失败" in row["reason"]
+
+
+def test_legacy_receipt_without_browser_connection_sanitizes_raw_reason_and_errors():
+    import json
+
+    job = {
+        "kind": "acquisition",
+        "status": "PARTIAL",
+        "result": {
+            "items": [
+                {
+                    "id": "legacy-1",
+                    "request": {"doi": "10.1000/legacy-1", "title": "Legacy Paper 1"},
+                    "status": "FAILED",
+                    "main_status": "FAILED",
+                    "reason": (
+                        "原始 SDK 消息 ws://127.0.0.1:1234/devtools/browser/private-uuid "
+                        "PrivateInternalSDKClass https://pub.test/a?token=private-secret"
+                    ),
+                },
+                {
+                    "id": "legacy-2",
+                    "request": {"doi": "10.1000/legacy-2", "title": "Legacy Paper 2"},
+                    "status": "BROWSER_UNAVAILABLE",
+                    "main_status": "BROWSER_UNAVAILABLE",
+                    "reason": "PrivateInternalSDKClass: connect_over_cdp failed ws://127.0.0.1:9222/devtools/browser/11111111-2222-3333-4444-555555555555",
+                    "errors": [
+                        "原始错误 ws://127.0.0.1:9222/devtools/browser/private-uuid token=private-secret"
+                    ],
+                },
+            ]
+        },
+    }
+    rows = task_rows(job)
+    blob = json.dumps(rows, ensure_ascii=False)
+    for forbidden in (
+        "ws://",
+        "https://",
+        "http://",
+        "/devtools/",
+        "private-uuid",
+        "private-secret",
+        "PrivateInternalSDKClass",
+        "11111111-2222-3333-4444-555555555555",
+        "token=",
+    ):
+        assert forbidden not in blob, f"Leaked {forbidden!r} into ordinary rows"
+    assert "浏览器连接未完成" in rows[0]["reason"]
+    assert "机构浏览器不可用" in rows[1]["reason"] or "浏览器连接未完成" in rows[1]["reason"]
+
+
+def test_historical_connection_diagnostic_on_recovered_paper_is_not_current_error_and_coexisting_errors_preserved():
+    import json
+
+    from aletheia_nexus.workbench.task_view import browser_connection_summaries
+
+    conn_diag = {
+        "schema": "aletheia-nexus/browser-connection-diagnostic/v1",
+        "code": "browser_cdp_attach_timeout",
+        "stage": "cdp_attach",
+        "message": "ws://127.0.0.1:1234/devtools/browser/private-uuid PrivateInternalSDKClass",
+    }
+    job = {
+        "kind": "acquisition",
+        "status": "PARTIAL",
+        "result": {
+            "items": [
+                # Case A: Recovered paper (VERIFIED + COMPLETED) with historical connection diagnostic
+                {
+                    "id": "recovered",
+                    "request": {"doi": "10.1000/recovered", "title": "Recovered Paper"},
+                    "status": "VERIFIED",
+                    "main_status": "VERIFIED",
+                    "si_status": "COMPLETED",
+                    "browser_connection": dict(conn_diag),
+                    "supplements": {"diagnostics": [dict(conn_diag)]},
+                },
+                # Case B: Active main BROWSER_UNAVAILABLE + another co-existing real error
+                {
+                    "id": "main-multi",
+                    "request": {"doi": "10.1000/main-multi", "title": "Main Multi Error"},
+                    "status": "BROWSER_UNAVAILABLE",
+                    "main_status": "BROWSER_UNAVAILABLE",
+                    "si_status": "NOT_ATTEMPTED",
+                    "browser_connection": dict(conn_diag),
+                    "errors": [
+                        {"code": "browser_cdp_attach_timeout", "message": "ws://127.0.0.1:1234/devtools/browser/private-uuid"},
+                        {"code": "AcquisitionAccessBlockedError"},
+                    ],
+                },
+                # Case C: Main VERIFIED, SI FAILED with SI connection diag + SI access error
+                {
+                    "id": "si-multi",
+                    "request": {"doi": "10.1000/si-multi", "title": "SI Multi Error"},
+                    "status": "VERIFIED",
+                    "main_status": "VERIFIED",
+                    "si_status": "FAILED",
+                    "supplements": {
+                        "diagnostics": [dict(conn_diag)],
+                        "errors": [{"code": "AcquisitionAccessBlockedError"}],
+                    },
+                },
+            ]
+        },
+    }
+    rows = task_rows(job)
+    assert browser_connection_summaries({"kind": "acquisition", "status": "COMPLETED", "result": {"items": [job["result"]["items"][0]]}}) == []
+
+    # Case A: recovered paper has NO current errors, only safe historical notes
+    assert rows[0]["errors"] == []
+    assert len(rows[0]["historical_notes"]) >= 1
+    assert any("浏览器连接超时" in n["detail"] for n in rows[0]["historical_notes"])
+
+    # Case B: both connection timeout AND co-existing AcquisitionAccessBlockedError preserved
+    codes_b = [e["code"] for e in rows[1]["errors"]]
+    assert "browser_cdp_attach_timeout" in codes_b
+    assert "AcquisitionAccessBlockedError" in codes_b
+
+    # Case C: SI connection timeout tagged stage="si" AND SI access error both preserved
+    codes_c = [(e["code"], e.get("stage")) for e in rows[2]["errors"]]
+    assert ("browser_cdp_attach_timeout", "si") in codes_c
+    assert ("AcquisitionAccessBlockedError", "si") in codes_c
+
+    # Zero raw leaks across all rows and historical notes
+    blob = json.dumps(rows, ensure_ascii=False)
+    for forbidden in ("ws://", "private-uuid", "PrivateInternalSDKClass", "/devtools/"):
+        assert forbidden not in blob
+
+
+def test_main_historical_timeout_not_misattributed_to_si_access_failure():
+    import json
+
+    from aletheia_nexus.workbench.task_view import browser_connection_summaries
+
+    main_timeout = {
+        "schema": "aletheia-nexus/browser-connection-diagnostic/v1",
+        "code": "browser_cdp_attach_timeout",
+        "stage": "cdp_attach",
+        "message": "ws://127.0.0.1:1234/devtools/browser/private-uuid PrivateInternalSDKClass",
+    }
+    job = {
+        "kind": "acquisition",
+        "status": "PARTIAL",
+        "result": {
+            "items": [
+                {
+                    "id": "main-ok-si-blocked",
+                    "request": {"doi": "10.1000/si-blocked", "title": "Main OK SI Blocked"},
+                    "status": "VERIFIED",
+                    "main_status": "VERIFIED",
+                    "si_status": "FAILED",
+                    # Historical main-stage browser connection timeout ONLY; NO SI connection diagnostic
+                    "browser_connection": dict(main_timeout),
+                    "supplements": {
+                        "errors": [{"code": "AcquisitionAccessBlockedError"}],
+                    },
+                }
+            ]
+        },
+    }
+
+    # Must NOT create a bogus SI browser connection recovery card
+    assert browser_connection_summaries(job) == []
+
+    row = task_rows(job)[0]
+    assert "正文已取得并通过来源身份核验" in row["reason"]
+    assert "SI 浏览器连接未完成" not in row["reason"]
+    assert "拒绝当前访问" in row["reason"]
+
+    # Current errors must contain ONLY the actual SI access-blocked error, never main timeout
+    assert [(e["code"], e.get("stage")) for e in row["errors"]] == [
+        ("AcquisitionAccessBlockedError", "si")
+    ]
+    # Main-stage timeout must be preserved as a main-stage historical note
+    assert len(row["historical_notes"]) == 1
+    assert row["historical_notes"][0]["code"] == "browser_cdp_attach_timeout"
+    assert row["historical_notes"][0]["stage"] == "main"
+    assert "正文阶段" in row["historical_notes"][0]["detail"]
+
+    blob = json.dumps(row, ensure_ascii=False)
+    for forbidden in ("ws://", "private-uuid", "PrivateInternalSDKClass", "/devtools/"):
+        assert forbidden not in blob
+
+
+def test_same_connection_code_in_main_history_and_active_si_preserves_both():
+    import json
+
+    timeout_diag = {
+        "schema": "aletheia-nexus/browser-connection-diagnostic/v1",
+        "code": "browser_cdp_attach_timeout",
+        "stage": "cdp_attach",
+        "message": "ws://127.0.0.1:1234/devtools/browser/private-uuid PrivateInternalSDKClass",
+    }
+    job = {
+        "kind": "acquisition",
+        "status": "PARTIAL",
+        "result": {
+            "items": [
+                {
+                    "id": "same-code-two-stages",
+                    "request": {"doi": "10.1000/same-code", "title": "Same Code Across Stages"},
+                    "status": "VERIFIED",
+                    "main_status": "VERIFIED",
+                    "si_status": "FAILED",
+                    "browser_connection": dict(timeout_diag),
+                    "supplements": {
+                        "diagnostics": [dict(timeout_diag)],
+                        "errors": [{"code": "AcquisitionAccessBlockedError"}],
+                    },
+                }
+            ]
+        },
+    }
+    row = task_rows(job)[0]
+
+    # Active SI errors keep SI timeout AND co-existing SI access error
+    err_pairs = [(e["code"], e.get("stage")) for e in row["errors"]]
+    assert ("browser_cdp_attach_timeout", "si") in err_pairs
+    assert ("AcquisitionAccessBlockedError", "si") in err_pairs
+
+    # Main historical timeout with the SAME code must NOT be dropped by cross-stage dedup
+    hist_pairs = [(n["code"], n.get("stage")) for n in row["historical_notes"]]
+    assert ("browser_cdp_attach_timeout", "main") in hist_pairs
+    assert any("正文阶段" in n["detail"] for n in row["historical_notes"])
+
+    blob = json.dumps(row, ensure_ascii=False)
+    for forbidden in ("ws://", "private-uuid", "PrivateInternalSDKClass", "/devtools/"):
+        assert forbidden not in blob

@@ -1,0 +1,64 @@
+{
+  "date": "2026-12-11",
+  "worktree": "F:/AI4S/worktrees/an-v082-storage",
+  "branch": "feat/si-independent-acquisition",
+  "base_head": "ed71ec582b903a3adb291dbbc2fa158ef344f06c",
+  "business_code_changed_in_wrapup": false,
+  "closure_items": [
+    {
+      "id": "merged_source_parse_disambiguation",
+      "severity": "P2",
+      "status": "closed",
+      "summary": "Expand merged row member_ids before source grouping in catalog_source_picker and surface SI counts so local parse disambiguates and parses only the chosen source and its SI."
+    },
+    {
+      "id": "auto_translation_shared_predicate",
+      "severity": "P2",
+      "status": "closed",
+      "summary": "Reuse title_rules.needs_chinese_title() in both translate_missing_english() and acquisition_worker() per-paper postprocessing while preserving manual/confirmed and Chinese-original protection."
+    },
+    {
+      "id": "job_failed_event_log_ordering",
+      "severity": "P3",
+      "status": "closed",
+      "summary": "Attempt job_failed event logging before publishing terminal FAILED status on both exception and worker_returned_callable branches, with logger-exception resilience verified via Event-synchronized tests."
+    }
+  ],
+  "this_round_executed_checks": {
+    "targeted_pytest": {
+      "command": ".venv\\Scripts\\python.exe -m pytest -q tests/workbench/test_jobs_settings.py tests/workbench/web/pages/test_interaction_console_and_revisions.py tests/workbench/test_title_translation_rules_and_cas.py tests/workbench/test_task_view.py tests/workbench/web/presenters/test_library_presenter.py tests/workbench/web/presenters/test_tasks_presenter.py tests/test_suite_hygiene.py",
+      "passed": 87,
+      "failed": 0,
+      "skipped": 0,
+      "seconds": 17.24
+    },
+    "ruff_check": {
+      "command": ".venv\\Scripts\\python.exe -m ruff check src tests",
+      "status": "PASS"
+    },
+    "git_diff_check": {
+      "command": "git diff --check",
+      "status": "PASS"
+    }
+  },
+  "prior_independent_baseline_reference": {
+    "note": "Historical baseline executed prior to this wrap-up turn on identical business code; recorded separately and not counted as re-executed here.",
+    "full_pytest": {
+      "passed": 4472,
+      "skipped": 171
+    },
+    "playwright_e2e": {
+      "passed": 5
+    },
+    "ruff_and_diff_check": "PASS"
+  },
+  "remaining_limitations": [
+    "Real OCR execution paths (Tesseract / RapidOCR) are not installed in this environment, remain skipped, and are not counted as passed.",
+    "Automated title translation tests use mocked HTTP transports; no live paid LLM API calls were made.",
+    "Local commit only; no push, merge, or release performed."
+  ],
+  "docs": {
+    "zh": "docs/WORKBENCH_PARSE_TRANSLATION_ACCEPTANCE_20261211.md",
+    "en": "docs/WORKBENCH_PARSE_TRANSLATION_ACCEPTANCE_20261211.en.md"
+  }
+}
