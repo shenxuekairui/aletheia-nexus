@@ -1,0 +1,374 @@
+{
+  "date": "2026-12-11",
+  "status": "LOCAL_ACCEPTANCE_PASSED",
+  "snapshot_phase": "pre_public_main_push",
+  "eligible_for_main_merge_review": true,
+  "public_main_push_authorized": true,
+  "authorized_next_action": "fast_forward_push_to_public_main_without_release",
+  "branch": "integration/workbench-main-20261211",
+  "canonical_worktree": "F:\\Codex\\Home\\worktrees\\workbench-main-integration\\aletheia-nexus",
+  "worktree_alias": "C:/Users/carey/.codex/worktrees/workbench-main-integration/aletheia-nexus",
+  "source_commit": "5e3c2c2a29c7f824ed6a62ed1edada0b29642671",
+  "public_main_commit": "e93b51b594a58d46d9c7aab9f9c03d10373d76ff",
+  "local_main_before": "603813978b1d0ab8b43390a11f731165137f692d",
+  "local_main_after": "603813978b1d0ab8b43390a11f731165137f692d",
+  "merge_commit": "07b876f2802d7a2d5c48d26431925d486cc51897",
+  "final_code_commit": "af94a5513a58b356fdfaf67dd33747b4e890d3b6",
+  "final_code_tree": "b519991b11edd19128b41424cca6f047d996bd58",
+  "incoming_source_commits": 36,
+  "resolved_conflict_files": 13,
+  "checks": {
+    "full_python_311": {
+      "tests": 4672,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 166,
+      "passed": 4506,
+      "seconds": 704.099,
+      "duration_basis": "JUnit testsuite time; terminal-summary wall duration may differ",
+      "junit": "full-py311-local-final.junit.xml",
+      "log": "full-py311-local-final.log",
+      "skip_reasons": {
+        "set AN_RUN_BROWSER_SMOKE=1 to run": 156,
+        "set AN_RUN_VISIBLE_BROWSER_SMOKE=1 to run": 2,
+        "set AN_RUN_IMAGE_OCR_SMOKE=1 to run": 1,
+        "set AN_RUN_OCR_SMOKE=1 to run": 1,
+        "creating symbolic links is unavailable on this host": 1,
+        "directory symlinks unavailable": 1,
+        "This Windows account cannot create symlinks": 1,
+        "OS does not allow this account to create symlinks": 1,
+        "symlink creation unavailable": 1,
+        "This host does not permit creating symbolic links": 1
+      },
+      "status": "PASS",
+      "code_commit": "af94a5513a58b356fdfaf67dd33747b4e890d3b6",
+      "command_scope": ".venv/Scripts/python.exe -m pytest -q tests/ --tb=short",
+      "provider_credentials": "DEEPSEEK_API_KEY cleared in final test child process; fixtures may inject fake keys"
+    },
+    "full_python_314": {
+      "tests": 4670,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 172,
+      "passed": 4498,
+      "seconds": 532.525,
+      "duration_basis": "JUnit testsuite time; terminal-summary wall duration may differ",
+      "junit": "full-py314-local-final.junit.xml",
+      "log": "full-py314-local-final.log",
+      "skip_reasons": {
+        "collection skipped": 3,
+        "set AN_RUN_BROWSER_SMOKE=1 to run": 156,
+        "set AN_RUN_VISIBLE_BROWSER_SMOKE=1 to run": 2,
+        "set AN_RUN_IMAGE_OCR_SMOKE=1 to run": 1,
+        "set AN_RUN_OCR_SMOKE=1 to run": 1,
+        "creating symbolic links is unavailable on this host": 1,
+        "directory symlinks unavailable": 1,
+        "could not import 'mcp': No module named 'pywintypes'": 3,
+        "This Windows account cannot create symlinks": 1,
+        "OS does not allow this account to create symlinks": 1,
+        "symlink creation unavailable": 1,
+        "This host does not permit creating symbolic links": 1
+      },
+      "status": "PASS",
+      "code_commit": "af94a5513a58b356fdfaf67dd33747b4e890d3b6",
+      "command_scope": "F:/AI4S/worktrees/an-v082-storage/.venv/Scripts/python.exe -m pytest -q tests/ --tb=short; PYTHONPATH=canonical integration src",
+      "provider_credentials": "DEEPSEEK_API_KEY cleared in final test child process; fixtures may inject fake keys"
+    },
+    "browser": {
+      "tests": 158,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "passed": 158,
+      "seconds": 935.702,
+      "duration_basis": "JUnit testsuite time; terminal-summary wall duration may differ",
+      "junit": "browser-local-final.junit.xml",
+      "log": "browser-local-final.log",
+      "skip_reasons": {},
+      "status": "PASS",
+      "code_commit": "af94a5513a58b356fdfaf67dd33747b4e890d3b6",
+      "command_scope": ".venv/Scripts/python.exe -m pytest -vv -m 'browser_live or browser_visible' --tb=short -o faulthandler_timeout=120; AN_RUN_BROWSER_SMOKE=1 AN_RUN_VISIBLE_BROWSER_SMOKE=1",
+      "provider_credentials": "DEEPSEEK_API_KEY cleared in final test child process; fixtures may inject fake keys",
+      "workbench_spa_cases": 5,
+      "visual_html_download_cases": 1
+    },
+    "clean_wheel": {
+      "tests": 1297,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 87,
+      "passed": 1210,
+      "seconds": 95.397,
+      "duration_basis": "JUnit testsuite time; terminal-summary wall duration may differ",
+      "junit": "wheel-local-final.junit.xml",
+      "log": "wheel-local-final.log",
+      "skip_reasons": {
+        "directory symlinks unavailable": 1,
+        "could not import 'PIL.Image': No module named 'PIL'": 81,
+        "could not import 'PIL.ImageDraw': No module named 'PIL'": 2,
+        "set AN_RUN_IMAGE_OCR_SMOKE=1 to run": 1,
+        "set AN_RUN_OCR_SMOKE=1 to run": 1,
+        "creating symbolic links is unavailable on this host": 1
+      },
+      "status": "PASS",
+      "code_commit": "af94a5513a58b356fdfaf67dd33747b4e890d3b6",
+      "command_scope": "fresh wheel-local-final-env/Scripts/python.exe -m pytest -q tests/test_cli.py tests/test_research_cli.py tests/test_library.py tests/content tests/processing --tb=short; PYTHONPATH unset",
+      "provider_credentials": "DEEPSEEK_API_KEY cleared in final test child process; fixtures may inject fake keys"
+    },
+    "real_ocr": {
+      "tests": 2,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "passed": 2,
+      "seconds": 18.097,
+      "duration_basis": "JUnit testsuite time; terminal-summary wall duration may differ",
+      "junit": "ocr-local-final.junit.xml",
+      "log": "ocr-local-final.log",
+      "skip_reasons": {},
+      "status": "PASS",
+      "code_commit": "af94a5513a58b356fdfaf67dd33747b4e890d3b6",
+      "command_scope": ".venv/Scripts/python.exe -m pytest -q -rs tests/content/test_ocr_integration.py tests/content/test_image_ocr_integration.py --tb=short; AN_RUN_OCR_SMOKE=1 AN_RUN_IMAGE_OCR_SMOKE=1; Poppler/Tesseract on process PATH",
+      "provider_credentials": "DEEPSEEK_API_KEY cleared in final test child process; fixtures may inject fake keys"
+    },
+    "static_and_frozen_checks": {
+      "code_commit": "af94a5513a58b356fdfaf67dd33747b4e890d3b6",
+      "canonical_worktree": "F:\\Codex\\Home\\worktrees\\workbench-main-integration\\aletheia-nexus",
+      "commands": [
+        {
+          "name": "dependencies",
+          "command": [
+            "F:\\Codex\\Home\\worktrees\\workbench-main-integration\\aletheia-nexus\\.venv\\Scripts\\python.exe",
+            "-m",
+            "pip",
+            "check"
+          ],
+          "returncode": 0,
+          "stdout": "No broken requirements found.\n",
+          "stderr": ""
+        },
+        {
+          "name": "ruff_lint",
+          "command": [
+            "F:\\Codex\\Home\\worktrees\\workbench-main-integration\\aletheia-nexus\\.venv\\Scripts\\python.exe",
+            "-m",
+            "ruff",
+            "check",
+            "src",
+            "tests",
+            "scripts"
+          ],
+          "returncode": 0,
+          "stdout": "All checks passed!\n",
+          "stderr": ""
+        },
+        {
+          "name": "ruff_format",
+          "command": [
+            "F:\\Codex\\Home\\worktrees\\workbench-main-integration\\aletheia-nexus\\.venv\\Scripts\\python.exe",
+            "-m",
+            "ruff",
+            "format",
+            "--check",
+            "--output-format",
+            "concise",
+            "src",
+            "tests",
+            "scripts"
+          ],
+          "returncode": 0,
+          "stdout": "694 files already formatted\n",
+          "stderr": ""
+        },
+        {
+          "name": "syntax",
+          "command": [
+            "F:\\Codex\\Home\\worktrees\\workbench-main-integration\\aletheia-nexus\\.venv\\Scripts\\python.exe",
+            "-m",
+            "compileall",
+            "-q",
+            "src",
+            "scripts"
+          ],
+          "returncode": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "name": "frozen_benchmark",
+          "command": [
+            "F:\\Codex\\Home\\worktrees\\workbench-main-integration\\aletheia-nexus\\.venv\\Scripts\\python.exe",
+            "scripts/verify_frozen_benchmark.py"
+          ],
+          "returncode": 0,
+          "stdout": "Frozen benchmark: 20 unique ordered DOIs with fixed titles/metadata\n",
+          "stderr": ""
+        },
+        {
+          "name": "parser_qualification",
+          "command": [
+            "F:\\Codex\\Home\\worktrees\\workbench-main-integration\\aletheia-nexus\\.venv\\Scripts\\python.exe",
+            "scripts/evaluate_v07_parser.py",
+            "--output",
+            "F:\\AI4S\\outputs\\WORKBENCH_MAIN_INTEGRATION_20261211\\parser-evaluation-local-final.json"
+          ],
+          "returncode": 0,
+          "stdout": "{\n  \"fixture_count\": 4,\n  \"manifest_sha256\": \"1560fad286f80a735f72c40c7508b3b7e7ee13a86da7cfbe78d3e907613feecc\",\n  \"metrics\": {\n    \"anchored_block_coverage\": {\n      \"correct\": 32,\n      \"total\": 32\n    },\n    \"character_accuracy\": {\n      \"actual_characters\": 886,\n      \"character_error_rate\": 0.0,\n      \"deletions\": 0,\n      \"expected_characters\": 886,\n      \"information_loss_rate\": 0.0,\n      \"insertions\": 0,\n      \"substitutions\": 0\n    },\n    \"doi_hash_gate\": {\n      \"correct\": 4,\n      \"total\": 4\n    },\n    \"duplicate_text_rate\": {\n      \"duplicate_characters\": 1,\n      \"parsed_characters\": 857,\n      \"ratio\": 0.0011668611435239206\n    },\n    \"figure_object_association\": {\n      \"correct\": 1,\n      \"total\": 1\n    },\n    \"reading_order\": {\n      \"correct\": 2,\n      \"total\": 2\n    },\n    \"reference_resolution\": {\n      \"correct\": 2,\n      \"total\": 2\n    },\n    \"section_recall\": {\n      \"correct\": 10,\n      \"total\": 10\n    },\n    \"selected_anchor_correctness\": {\n      \"correct\": 6,\n      \"total\": 6\n    },\n    \"structural_recall\": {\n      \"correct\": 18,\n      \"ratio\": 1.0,\n      \"total\": 18\n    },\n    \"table_figure_false_associations\": 0,\n    \"table_figure_link_omissions\": 0,\n    \"table_figure_link_precision\": {\n      \"correct\": 2,\n      \"total\": 2\n    },\n    \"table_structure_correctness\": {\n      \"correct\": 1,\n      \"total\": 1\n    }\n  },\n  \"peak_memory_bytes\": 13065547,\n  \"platform\": \"Windows-10-10.0.26200-SP0\",\n  \"records\": [\n    {\n      \"anchored_blocks\": 22,\n      \"blocks\": 22,\n      \"gate\": \"PASS\",\n      \"gate_correct\": true,\n      \"id\": \"native\",\n      \"runtime_seconds\": 0.8711732000228949,\n      \"status\": \"PARSED\",\n      \"status_correct\": true,\n      \"text_error_counts\": {\n        \"actual_characters\": 619,\n        \"deletions\": 0,\n        \"expected_characters\": 619,\n        \"insertions\": 0,\n        \"substitutions\": 0\n      },\n      \"warnings_correct\": true\n    },\n    {\n      \"anchored_blocks\": 10,\n      \"blocks\": 10,\n      \"gate\": \"PASS\",\n      \"gate_correct\": true,\n      \"id\": \"two-column\",\n      \"runtime_seconds\": 0.477785800001584,\n      \"status\": \"PARSED\",\n      \"status_correct\": true,\n      \"text_error_counts\": {\n        \"actual_characters\": 267,\n        \"deletions\": 0,\n        \"expected_characters\": 267,\n        \"insertions\": 0,\n        \"substitutions\": 0\n      },\n      \"warnings_correct\": true\n    },\n    {\n      \"anchored_blocks\": 0,\n      \"blocks\": 0,\n      \"gate\": \"PASS\",\n      \"gate_correct\": true,\n      \"id\": \"sparse\",\n      \"runtime_seconds\": 0.16770150000229478,\n      \"status\": \"PARTIAL\",\n      \"status_correct\": true,\n      \"text_error_counts\": {\n        \"actual_characters\": 0,\n        \"deletions\": 0,\n        \"expected_characters\": 0,\n        \"insertions\": 0,\n        \"substitutions\": 0\n      },\n      \"warnings_correct\": true\n    },\n    {\n      \"gate\": \"DOCUMENT_NOT_ARTICLE\",\n      \"gate_correct\": true,\n      \"id\": \"supplement-rejection\",\n      \"runtime_seconds\": 0.0021253000013530254\n    }\n  ],\n  \"runtime_seconds\": 1.5375086999847554,\n  \"schema\": \"aletheia-nexus/parser-evaluation/v1\"\n}\n",
+          "stderr": ""
+        },
+        {
+          "name": "diff_check",
+          "command": [
+            "git",
+            "diff",
+            "--check"
+          ],
+          "returncode": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "name": "wheel_dependencies",
+          "command": [
+            "F:\\AI4S\\outputs\\WORKBENCH_MAIN_INTEGRATION_20261211\\wheel-local-final-env\\Scripts\\python.exe",
+            "-m",
+            "pip",
+            "check"
+          ],
+          "returncode": 0,
+          "stdout": "No broken requirements found.\n",
+          "stderr": ""
+        },
+        {
+          "name": "wheel_cli",
+          "command": [
+            "F:\\AI4S\\outputs\\WORKBENCH_MAIN_INTEGRATION_20261211\\wheel-local-final-env\\Scripts\\aletheia-nexus.exe",
+            "--version"
+          ],
+          "returncode": 0,
+          "stdout": "aletheia-nexus 0.8.3.dev0\n",
+          "stderr": ""
+        },
+        {
+          "name": "wheel_doctor",
+          "command": [
+            "F:\\AI4S\\outputs\\WORKBENCH_MAIN_INTEGRATION_20261211\\wheel-local-final-env\\Scripts\\aletheia-nexus.exe",
+            "doctor",
+            "--json"
+          ],
+          "returncode": 0,
+          "stdout": "{\n  \"python_version\": \"3.11.18\",\n  \"platform\": \"Windows-10-10.0.26200-SP0\",\n  \"sys_platform\": \"win32\",\n  \"browser_extra_installed\": false,\n  \"playwright_chromium_present\": false,\n  \"fixed_runtime_available\": true,\n  \"fixed_runtime_path\": \"C:\\\\Program Files (x86)\\\\Microsoft\\\\Edge\\\\Application\\\\msedge.exe\",\n  \"poppler_ready\": true,\n  \"tesseract_ready\": false,\n  \"recommendations\": [\n    \"Install optional browser support: python -m pip install \\\"aletheia-nexus[browser]\\\" && python -m playwright install chromium\",\n    \"Install Poppler (pdftoppm) and Tesseract (tesseract) on PATH to enable parse --ocr.\"\n  ]\n}\n",
+          "stderr": ""
+        },
+        {
+          "name": "main_is_ancestor",
+          "command": [
+            "git",
+            "merge-base",
+            "--is-ancestor",
+            "public/main",
+            "HEAD"
+          ],
+          "returncode": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "name": "source_is_ancestor",
+          "command": [
+            "git",
+            "merge-base",
+            "--is-ancestor",
+            "feat/si-independent-acquisition",
+            "HEAD"
+          ],
+          "returncode": 0,
+          "stdout": "",
+          "stderr": ""
+        },
+        {
+          "name": "code_unchanged",
+          "command": [
+            "git",
+            "diff",
+            "--exit-code",
+            "af94a5513a58b356fdfaf67dd33747b4e890d3b6",
+            "--",
+            "src",
+            "tests",
+            "scripts"
+          ],
+          "returncode": 0,
+          "stdout": "",
+          "stderr": ""
+        }
+      ]
+    },
+    "offline_workbench": {
+      "status": "PASS",
+      "checks": {
+        "category_shared_si": true,
+        "selection_collection_filter_view": true,
+        "parse_search_evidence": true,
+        "actual_chinese_rename_move_immutable_evidence": true,
+        "frozen_task_runs_after_move": true,
+        "restart_persistence": true
+      }
+    },
+    "ocr_cache_and_immutable_versions": {
+      "paid_api_calls": 0,
+      "network_blocked": true,
+      "doctor": {
+        "poppler_ready": true,
+        "tesseract_ready": true
+      },
+      "workbench": {
+        "status": "PARSED",
+        "parser_version": "3.10.25",
+        "ocr_supplemented_blocks": 5,
+        "cache_reused": true,
+        "old_artifact_unchanged": true,
+        "first_artifact": "F:\\AI4S\\outputs\\WORKBENCH_MAIN_INTEGRATION_20261211\\ocr-local-final-evidence\\workbench\\ws\\research-workspace\\m\\ea9aa408b6710bfbbbed31c2\\parsed-0c6824f98a8d459dba2abda26bdc157b.parsed.json",
+        "new_artifact": "F:\\AI4S\\outputs\\WORKBENCH_MAIN_INTEGRATION_20261211\\ocr-local-final-evidence\\workbench\\ws\\research-workspace\\m\\ea9aa408b6710bfbbbed31c2\\parsed-e48321237b914a9985fe076ff4742c23.parsed.json",
+        "fixture_sha256": "ea9aa408b6710bfbbbed31c24674820cca036a41fad743c503041d240fc36183"
+      },
+      "mixed_rapidocr": {
+        "status": "PARTIAL",
+        "manual_review_required": true,
+        "measurement_recovered": true,
+        "ocr_supplemented_blocks": 3,
+        "errors": [],
+        "warning_codes": [
+          "IMAGE_DOMINANT_PAGE",
+          "OCR_TRIGGERED",
+          "OCR_TEXT_SUPPLEMENTED"
+        ],
+        "artifact": "F:\\AI4S\\outputs\\WORKBENCH_MAIN_INTEGRATION_20261211\\ocr-local-final-evidence\\mixed.parsed.json"
+      }
+    }
+  },
+  "remaining_limitations": [
+    "Windows local acceptance only; Linux and Python 3.12/3.13 CI were not executed.",
+    "Some dynamic symlink tests skipped because the Windows account cannot create symlinks. Python 3.14's reused dependency environment lacks pywintypes for some MCP tests; MCP was validated in the independent Python 3.11 environment. Lean-wheel Pillow-dependent tests are skipped intentionally and are covered in the full environment.",
+    "Tesseract eng/osd only; chi_sim Chinese raster OCR was not verified.",
+    "Historical paid-call source artifacts were not located; usage/cost/secret-scan summaries remain reported, and provider settlement is unreconciled. No paid model calls were repeated.",
+    "Browser checks use synthetic/offline/loopback fixtures and do not establish real publisher entitlement or scientific accuracy."
+  ],
+  "evidence_index": {
+    "path": "docs/validation/workbench-main-integration-20261211-evidence.json",
+    "sha256": "41c21f2209c1be2a86593d829a106c9c6bd35eea8bf6463e1503a954d7845f84"
+  },
+  "evidence_bundle": {
+    "path": "F:\\AI4S\\outputs\\WORKBENCH_MAIN_INTEGRATION_20261211\\local-integration-evidence-final-20261211.zip",
+    "sha256": "2fc3ad34e7c89ff9934c1c14d33a4549bcb446c66d8807695954ef66a2595047",
+    "bytes": 4548596
+  },
+  "paid_model_calls_in_this_task": 0,
+  "pushed_at_snapshot": false,
+  "remote_pr_created_at_snapshot": false,
+  "internal_main_modified": false,
+  "public_main_updated_at_snapshot": false,
+  "published": false,
+  "publication_receipt_expected": "F:\\AI4S\\outputs\\WORKBENCH_MAIN_INTEGRATION_20261211\\public-main-push-receipt.json",
+  "prior_diagnostic_runs": "See integration-baseline.json and TASK_CHECKPOINT.json in the evidence bundle; failing diagnostic and harness runs are not counted as passing acceptance results."
+}

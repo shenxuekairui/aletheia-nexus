@@ -1,0 +1,543 @@
+{
+  "code_commit": "af94a5513a58b356fdfaf67dd33747b4e890d3b6",
+  "artifact_root": "F:\\AI4S\\outputs\\WORKBENCH_MAIN_INTEGRATION_20261211",
+  "files": [
+    {
+      "path": "browser-local-final.junit.xml",
+      "sha256": "5cfd0b4ae9a8a7f3e9f99b9bc1ba93b298d5ae991facf392c2eb52fe2736b4ad",
+      "bytes": 25822
+    },
+    {
+      "path": "browser-local-final.log",
+      "sha256": "75e0b735d3c68439a0f04a8ecba6ea4850973bea77ddc87813b8e5f3c800820b",
+      "bytes": 22285
+    },
+    {
+      "path": "browser-py314.junit.xml",
+      "sha256": "a0bf48e15481c47727ab96d3c32428e0c7ec3c80170541731ef7a66f1f788831",
+      "bytes": 44492
+    },
+    {
+      "path": "browser-py314.log",
+      "sha256": "8d9bc98a47326107a84630045dcae77c18c99ea7c72964c2c7b6042f1d1c74fc",
+      "bytes": 17933
+    },
+    {
+      "path": "build-local-final.log",
+      "sha256": "383a56c2dcc531eb4f92a33e4a73e5e0457c19acbf029bdc042cb32aee2e10df",
+      "bytes": 186745
+    },
+    {
+      "path": "checks-local-final.json",
+      "sha256": "cdd2140577dcf7250e9b88d62bb6815f815defb5effbcaebdc7c22527311f0a3",
+      "bytes": 8543
+    },
+    {
+      "path": "conflict-resolutions.json",
+      "sha256": "76c8bb290be16ccc2c4066214889dbccfd0d4404bbd4e36cfea0eba8925dd3e3",
+      "bytes": 4274
+    },
+    {
+      "path": "dist-local-final/aletheia_nexus-0.8.3.dev0-py3-none-any.whl",
+      "sha256": "12cca1fdcfcb708ceb33fea169ad0d482533158f2d2398f966da2e32661c696e",
+      "bytes": 1109420
+    },
+    {
+      "path": "dist-local-final/aletheia_nexus-0.8.3.dev0.tar.gz",
+      "sha256": "fb2f4ca923e33339b3331137a5fd91bf1c5e40bceaecf14422cfba6fbfe604df",
+      "bytes": 2797985
+    },
+    {
+      "path": "environment-py311.json",
+      "sha256": "9493476b99d1998ce866898fea57bc32a929c4c364e4aa4b5711484c9a5be42a",
+      "bytes": 5691
+    },
+    {
+      "path": "environment-py314.json",
+      "sha256": "ae839a51fd609e9ab7d3dd9555e05612eb4700341791a9c539bbbc747662513d",
+      "bytes": 8633
+    },
+    {
+      "path": "environment-wheel-local-final.json",
+      "sha256": "53bd087b3a1db38b13da89c2788bc117bc01f4fe85dcd1b0f8c31e22cd00429d",
+      "bytes": 993
+    },
+    {
+      "path": "formatter-changes.json",
+      "sha256": "5fb0d450b534d64744ddd3bb536ad5a9db68894af77957bef0c190f34d47cdae",
+      "bytes": 4278
+    },
+    {
+      "path": "full-py311-accepted.junit.xml",
+      "sha256": "785793df07613a809ac74ad00a2a95e8951e97d494b2f65c92f58bedbccdc9bc",
+      "bytes": 766732
+    },
+    {
+      "path": "full-py311-accepted.log",
+      "sha256": "eb55c279a4950ab45bf9861779816c53afc366400303d55797ffae613e001bfd",
+      "bytes": 7526
+    },
+    {
+      "path": "full-py311-local-final.junit.xml",
+      "sha256": "8238d3799f12a29d3d35523d390bacc477b32eb1278ea7c6d51b17c12fb5e760",
+      "bytes": 766282
+    },
+    {
+      "path": "full-py311-local-final.log",
+      "sha256": "5845e641a0822810c1e9c8aee5fb0e6e3d177f2156ee70b95761e996419d31c0",
+      "bytes": 7110
+    },
+    {
+      "path": "full-py314-final-v2.junit.xml",
+      "sha256": "2bd90e5881b99b4eb46c5a43387ffaf5485542c0855dd65d895829c8d5439085",
+      "bytes": 489104
+    },
+    {
+      "path": "full-py314-final-v2.log",
+      "sha256": "b061f699a14035c110736fa9632a1b3e21769f31387071efe77673209959b39b",
+      "bytes": 4114
+    },
+    {
+      "path": "full-py314-local-final.junit.xml",
+      "sha256": "378916136dc80662189bdcbb159ebfe01232fbd6d313f8f06d3e41dc5f950823",
+      "bytes": 767378
+    },
+    {
+      "path": "full-py314-local-final.log",
+      "sha256": "f569d60eba5b6c38a2eb6a94b395f3955d87902da4e5b3f2701dde2f01d36ab6",
+      "bytes": 5978
+    },
+    {
+      "path": "full-py314.junit.xml",
+      "sha256": "73fa70391801e42e68798fefd03a35516f7f0bdddcfa150d40c84177f5814be7",
+      "bytes": 771141
+    },
+    {
+      "path": "full-py314.log",
+      "sha256": "da32e1a13ace0cd86889cc0efdad5957412d578268e47dfd6aed1fcbf785acd2",
+      "bytes": 9671
+    },
+    {
+      "path": "integration-baseline.json",
+      "sha256": "92baef979b1fa0373686cf68eb96aec50c2400704979d004cab408071ff9aa8b",
+      "bytes": 2804
+    },
+    {
+      "path": "ocr-local-final-evidence/mixed.parsed.json",
+      "sha256": "3fd48aa130202d92a3f05b51b366344fd2170570a542157b54ca09a2cfb57ab1",
+      "bytes": 8996
+    },
+    {
+      "path": "ocr-local-final-evidence/mixed.pdf",
+      "sha256": "67d6b279c61e315a881610f30b5bb5dd30531c27c5447b7d856971519a6eadd5",
+      "bytes": 1939965
+    },
+    {
+      "path": "ocr-local-final-evidence/registered/json/mixed.acquisition.json",
+      "sha256": "ba664837148082b0718384e290f37aa39d205a3c42f20c4a3ea03a7608277e70",
+      "bytes": 599
+    },
+    {
+      "path": "ocr-local-final-evidence/registered/mixed.pdf",
+      "sha256": "67d6b279c61e315a881610f30b5bb5dd30531c27c5447b7d856971519a6eadd5",
+      "bytes": 1939965
+    },
+    {
+      "path": "ocr-local-final-evidence/summary.json",
+      "sha256": "b16ecc2a3b1829ab9395c0a97a347d5a04ea4d7ff470b6c6e7a5808ced997885",
+      "bytes": 1271
+    },
+    {
+      "path": "ocr-local-final-evidence/workbench/lib/.an-workbench/library.json",
+      "sha256": "72be1a16eec79a3eed52f866309d5b3f4a19f11cd63371d7931edc77398fe411",
+      "bytes": 5643
+    },
+    {
+      "path": "ocr-local-final-evidence/workbench/lib/json/sparse_scan.acquisition.json",
+      "sha256": "20e8c88c3009748ba7d148457c51fb099806e5d67c3c5dc9dab88d7a9aa54c07",
+      "bytes": 486
+    },
+    {
+      "path": "ocr-local-final-evidence/workbench/lib/sparse_scan.pdf",
+      "sha256": "ea9aa408b6710bfbbbed31c24674820cca036a41fad743c503041d240fc36183",
+      "bytes": 1939833
+    },
+    {
+      "path": "ocr-local-final-evidence/workbench/ws/drafts/58860b3da88b7e98/selection_basket.json",
+      "sha256": "c545a4e4de51967d5851cbaaf794d0928ff439371026fd6936b7014c95a2e344",
+      "bytes": 260
+    },
+    {
+      "path": "ocr-local-final-evidence/workbench/ws/research-workspace/active-parsed-versions.json",
+      "sha256": "a04df3d514450a38b188bf5aa45a591a94a2e951939c1540cca724416d5eea8f",
+      "bytes": 339
+    },
+    {
+      "path": "ocr-local-final-evidence/workbench/ws/research-workspace/document-index.json",
+      "sha256": "fe7bfd910c201928fe7845da5288dde8ca43abcb7d22f14ecebf5e3a1a0f65ea",
+      "bytes": 2981
+    },
+    {
+      "path": "ocr-local-final-evidence/workbench/ws/research-workspace/m/ea9aa408b6710bfbbbed31c2/json/20e8c88c3009748ba7d148457c51fb099806e5d67c3c5dc9dab88d7a9aa54c07.acquisition.json",
+      "sha256": "20e8c88c3009748ba7d148457c51fb099806e5d67c3c5dc9dab88d7a9aa54c07",
+      "bytes": 486
+    },
+    {
+      "path": "ocr-local-final-evidence/workbench/ws/research-workspace/m/ea9aa408b6710bfbbbed31c2/paper.pdf",
+      "sha256": "ea9aa408b6710bfbbbed31c24674820cca036a41fad743c503041d240fc36183",
+      "bytes": 1939833
+    },
+    {
+      "path": "ocr-local-final-evidence/workbench/ws/research-workspace/m/ea9aa408b6710bfbbbed31c2/parsed-0c6824f98a8d459dba2abda26bdc157b.parsed.json",
+      "sha256": "fa12fc6ed652f91ea064379e4225b47d5819c7c47d3494d7742ac84adc4f7af4",
+      "bytes": 10930
+    },
+    {
+      "path": "ocr-local-final-evidence/workbench/ws/research-workspace/m/ea9aa408b6710bfbbbed31c2/parsed-e48321237b914a9985fe076ff4742c23.parsed.json",
+      "sha256": "50b78c13bbe163d02f0e0426693d8d6194fe254f20d06db0b2c5253b1748ad7b",
+      "bytes": 10930
+    },
+    {
+      "path": "ocr-local-final-evidence/workbench/ws/settings.json",
+      "sha256": "d1ffa9db781f8d202ef4a5ae96779b6ab6a7594e73485dd2cea087418c9283ec",
+      "bytes": 2448
+    },
+    {
+      "path": "ocr-local-final-evidence.log",
+      "sha256": "9b9fe1f3498ff34a8d0b13d695eb772148295020358b9e20bccc9701e7cdbe05",
+      "bytes": 1125
+    },
+    {
+      "path": "ocr-local-final.junit.xml",
+      "sha256": "bb16699399e01b7d12851199abe201ba2094da1838635ab70da8fbb1a8f99a45",
+      "bytes": 517
+    },
+    {
+      "path": "ocr-local-final.log",
+      "sha256": "599644805db766cc3956d90177df14f686d8aab8535181582f5ed66b692fe307",
+      "bytes": 101
+    },
+    {
+      "path": "parser-evaluation-local-final.json",
+      "sha256": "26c0d09ffccd0891a6c23e95b359c550284b8521afd8a735a3d406e153eb609e",
+      "bytes": 3192
+    },
+    {
+      "path": "publication-plan.json",
+      "sha256": "27d07dddd0d94a92d9357e2580cde31d13a481e494746be071eb7c0f8f9c0fc3",
+      "bytes": 775
+    },
+    {
+      "path": "PULL_REQUEST_DRAFT.md",
+      "sha256": "05e27054bee97337d5e299621537fba58356d2b170cd5f7b793ecc854b8c3a13",
+      "bytes": 2122
+    },
+    {
+      "path": "TASK_CHECKPOINT.json",
+      "sha256": "588c4e649a4fb52abcd21cf59e96df8eb866914f7503f9e713108f9bd0e563b7",
+      "bytes": 5372
+    },
+    {
+      "path": "twine-local-final.log",
+      "sha256": "79f23a89dc40d4977666a173f45a3c03c25c98591ebd1144e65908a74b564da6",
+      "bytes": 258
+    },
+    {
+      "path": "verify_integration_ocr.py",
+      "sha256": "7276815d82bc3cddc184f2a34ee2c5abbfd3e33688c1bc0a7cf1ef98e8034e34",
+      "bytes": 4220
+    },
+    {
+      "path": "wheel-import-local-final.json",
+      "sha256": "d4251879a2334a5ca8af864862960ddb8e462d3a6c05f9ddf8a1e7be8923bb5a",
+      "bytes": 187
+    },
+    {
+      "path": "wheel-local-final-install.log",
+      "sha256": "b2a33ec274be780cc341c312735c3611617a25178b74642635d9be85f4d7b9eb",
+      "bytes": 4910
+    },
+    {
+      "path": "wheel-local-final.junit.xml",
+      "sha256": "e48223b60094859bcb66fa789c7fb08b9e26e43e497ac535f231ea8f18c98a4d",
+      "bytes": 218651
+    },
+    {
+      "path": "wheel-local-final.log",
+      "sha256": "a4fbff082f211060bc5dfb6f68a3d463491d73a633dcebbc2034a772dd35af65",
+      "bytes": 1585
+    },
+    {
+      "path": "workbench-local-final/acceptance.json",
+      "sha256": "30e093da3a8dfa81dcfeee1b14e81c0e4c31620b858e3a6b1b4bc8b084f36e58",
+      "bytes": 46928
+    },
+    {
+      "path": "workbench-local-final/incoming/paper-1.pdf",
+      "sha256": "b68a39f22b0cd0911fd5783978e2c7542400f459acd5df141057ed2539709ab2",
+      "bytes": 1047
+    },
+    {
+      "path": "workbench-local-final/incoming/paper-1__SI-01.pdf",
+      "sha256": "7e699c525c279a1d1424d3c6e6eb14d54a07446333a84b5d9dfa2fb416500e5c",
+      "bytes": 911
+    },
+    {
+      "path": "workbench-local-final/incoming/paper-2.pdf",
+      "sha256": "ce8b08055b8f31db0d35580e7f8a1c66819d3e25163dc331c78250e3e648c7ac",
+      "bytes": 1013
+    },
+    {
+      "path": "workbench-local-final/incoming/paper-2__SI-01.pdf",
+      "sha256": "c9a66e56227e425c2c2d3b6c5be613e07c89a2e0aa6aab99f30862c301f52476",
+      "bytes": 911
+    },
+    {
+      "path": "workbench-local-final/incoming/paper-3.pdf",
+      "sha256": "13d407642959bac649c58236cb5de22b809aa4c81e130f3ca50500f95bab1f50",
+      "bytes": 1061
+    },
+    {
+      "path": "workbench-local-final/incoming/paper-3__SI-01.pdf",
+      "sha256": "60d767d7b04393dc5528271f20b11e3a2a7085ff76198733273fdd95dbcaaeea",
+      "bytes": 911
+    },
+    {
+      "path": "workbench-local-final/library/.an-workbench/library.json",
+      "sha256": "19816b9c37a37cf49055a2d1950fe712c3e8eebf0a0a8adce2cd6461452d671f",
+      "bytes": 11766
+    },
+    {
+      "path": "workbench-local-final/library/.an-workbench/operations/rename_a330074b149a41eca76163f6cf20b5d5.json",
+      "sha256": "61b558de30469ac2579840bcfcc4ee55f20198fb8eb87767478b1662dc03ceb2",
+      "bytes": 36636
+    },
+    {
+      "path": "workbench-local-final/library/已整理/羧酸还原/2026-Fixture Journal-Cu(I)上CO2选择性还原验收.pdf",
+      "sha256": "13d407642959bac649c58236cb5de22b809aa4c81e130f3ca50500f95bab1f50",
+      "bytes": 1061
+    },
+    {
+      "path": "workbench-local-final/library/已整理/羧酸还原/2026-Fixture Journal-注意力模型验收.pdf",
+      "sha256": "ce8b08055b8f31db0d35580e7f8a1c66819d3e25163dc331c78250e3e648c7ac",
+      "bytes": 1013
+    },
+    {
+      "path": "workbench-local-final/library/已整理/羧酸还原/2026-Fixture Journal-蛋白质结构预测验收.pdf",
+      "sha256": "b68a39f22b0cd0911fd5783978e2c7542400f459acd5df141057ed2539709ab2",
+      "bytes": 1047
+    },
+    {
+      "path": "workbench-local-final/library/已整理/羧酸还原/json/2026-Fixture Journal-Cu(I)上CO2选择性还原验收.acquisition.json",
+      "sha256": "af37a635456ea749877aac9a3ed382ff8313e40b1e93f65fc8efacfd6ea69e28",
+      "bytes": 643
+    },
+    {
+      "path": "workbench-local-final/library/已整理/羧酸还原/json/2026-Fixture Journal-Cu(I)上CO2选择性还原验收.library.json",
+      "sha256": "3c79e0b464f208b6cbb842d0873f6cd624a1c14f6bcec6235ecebde35f9ca3fc",
+      "bytes": 190
+    },
+    {
+      "path": "workbench-local-final/library/已整理/羧酸还原/json/2026-Fixture Journal-注意力模型验收.acquisition.json",
+      "sha256": "e692281459f38f5cc9e05b4ed31fcdaea2589e31bbd568b92d3976d6e613d0f6",
+      "bytes": 604
+    },
+    {
+      "path": "workbench-local-final/library/已整理/羧酸还原/json/2026-Fixture Journal-注意力模型验收.library.json",
+      "sha256": "2982a52b81515a9efbc088ec2a1dfdb834a2b9f3c5d1608d64db0e9499f0d5f1",
+      "bytes": 190
+    },
+    {
+      "path": "workbench-local-final/library/已整理/羧酸还原/json/2026-Fixture Journal-蛋白质结构预测验收.acquisition.json",
+      "sha256": "f938e62da5a6eab994262ceabe38f693e5e84075b0b4e6c4daabad9927bc530e",
+      "bytes": 638
+    },
+    {
+      "path": "workbench-local-final/library/已整理/羧酸还原/json/2026-Fixture Journal-蛋白质结构预测验收.library.json",
+      "sha256": "92df669023cb0227d0ad8a0cd446761bb368b3a57da164602d6f722077eddc88",
+      "bytes": 190
+    },
+    {
+      "path": "workbench-local-final/library/已整理/羧酸还原/SI/2026-Fixture Journal-Cu(I)上CO2选择性还原验收__SI-01.pdf",
+      "sha256": "60d767d7b04393dc5528271f20b11e3a2a7085ff76198733273fdd95dbcaaeea",
+      "bytes": 911
+    },
+    {
+      "path": "workbench-local-final/library/已整理/羧酸还原/SI/2026-Fixture Journal-注意力模型验收__SI-01.pdf",
+      "sha256": "c9a66e56227e425c2c2d3b6c5be613e07c89a2e0aa6aab99f30862c301f52476",
+      "bytes": 911
+    },
+    {
+      "path": "workbench-local-final/library/已整理/羧酸还原/SI/2026-Fixture Journal-蛋白质结构预测验收__SI-01.pdf",
+      "sha256": "7e699c525c279a1d1424d3c6e6eb14d54a07446333a84b5d9dfa2fb416500e5c",
+      "bytes": 911
+    },
+    {
+      "path": "workbench-local-final/library/已整理/羧酸还原/SI/json/2026-Fixture Journal-Cu(I)上CO2选择性还原验收__SI-01.acquisition.json",
+      "sha256": "8c524be3a0a197d8aeb98d413f73e25511b1b8b20f049d5c515cb6da29b1c085",
+      "bytes": 886
+    },
+    {
+      "path": "workbench-local-final/library/已整理/羧酸还原/SI/json/2026-Fixture Journal-注意力模型验收__SI-01.acquisition.json",
+      "sha256": "a79da68b1e6991fcafb15a1667800708feace521ce6119187e1119079ec772cd",
+      "bytes": 847
+    },
+    {
+      "path": "workbench-local-final/library/已整理/羧酸还原/SI/json/2026-Fixture Journal-蛋白质结构预测验收__SI-01.acquisition.json",
+      "sha256": "89564e8ff5b2cb1cebc5c5bea66eb3707a732ca95c3253b83cbe0eb744cbd64d",
+      "bytes": 881
+    },
+    {
+      "path": "workbench-local-final/workspace/research-workspace/active-parsed-versions.json",
+      "sha256": "1ec72d1fb15e92039029f65b93ba781cbe48e682c1ebd5e0c99f35c1d1b55e39",
+      "bytes": 1977
+    },
+    {
+      "path": "workbench-local-final/workspace/research-workspace/document-index.json",
+      "sha256": "2146f0bb57738dde2d752999526dcb093005cd1a297b1bdb9f67096ccfa22b40",
+      "bytes": 9258
+    },
+    {
+      "path": "workbench-local-final/workspace/research-workspace/exports/evidence-69c2109ff65c/evidence.json",
+      "sha256": "69dd7a6cc3384fcbde74058fe49493d7e2fe53d3ff87998b0a7d82121b40dcc5",
+      "bytes": 13499
+    },
+    {
+      "path": "workbench-local-final/workspace/research-workspace/jobs/634d1aab0c8247bbb13dbb8bb5f21bc9/status.json",
+      "sha256": "b871afeb277f5ec6176d7f7ded68a0d6f4dc0484f5fa0210e6a44c7188e3dabf",
+      "bytes": 850
+    },
+    {
+      "path": "workbench-local-final/workspace/research-workspace/jobs/634d1aab0c8247bbb13dbb8bb5f21bc9/task.json",
+      "sha256": "149caaaa4d183b6cc2831a1fc8b29d6a2ec672de552359df3567c38dc78fd2a7",
+      "bytes": 1703
+    },
+    {
+      "path": "workbench-local-final/workspace/research-workspace/jobs/634d1aab0c8247bbb13dbb8bb5f21bc9/workbench-live.json",
+      "sha256": "2a8679427ea15b7e401433c90b34fa9db0d604e56122b353b11652ab199bd9c3",
+      "bytes": 1425
+    },
+    {
+      "path": "workbench-local-final/workspace/research-workspace/m/13d407642959bac649c58236/json/af37a635456ea749877aac9a3ed382ff8313e40b1e93f65fc8efacfd6ea69e28.acquisition.json",
+      "sha256": "af37a635456ea749877aac9a3ed382ff8313e40b1e93f65fc8efacfd6ea69e28",
+      "bytes": 643
+    },
+    {
+      "path": "workbench-local-final/workspace/research-workspace/m/13d407642959bac649c58236/paper.pdf",
+      "sha256": "13d407642959bac649c58236cb5de22b809aa4c81e130f3ca50500f95bab1f50",
+      "bytes": 1061
+    },
+    {
+      "path": "workbench-local-final/workspace/research-workspace/m/13d407642959bac649c58236/parsed-afb2fc4aed33418cb9d16a91758a30db.parsed.json",
+      "sha256": "aebce04f08b1604779d17ea37e55d7dd2c9ec7204fbaf52876fe55b30fed97f0",
+      "bytes": 5730
+    },
+    {
+      "path": "workbench-local-final/workspace/research-workspace/m/60d767d7b04393dc5528271f/json/8c524be3a0a197d8aeb98d413f73e25511b1b8b20f049d5c515cb6da29b1c085.acquisition.json",
+      "sha256": "8c524be3a0a197d8aeb98d413f73e25511b1b8b20f049d5c515cb6da29b1c085",
+      "bytes": 886
+    },
+    {
+      "path": "workbench-local-final/workspace/research-workspace/m/60d767d7b04393dc5528271f/paper.pdf",
+      "sha256": "60d767d7b04393dc5528271f20b11e3a2a7085ff76198733273fdd95dbcaaeea",
+      "bytes": 911
+    },
+    {
+      "path": "workbench-local-final/workspace/research-workspace/m/60d767d7b04393dc5528271f/parsed-d9588a5d07574071b002940e7719232a.parsed.json",
+      "sha256": "efdc3878cca948f94910ae2a66d7366eb80f649d0d8c70224c2c7680bf85ebca",
+      "bytes": 5857
+    },
+    {
+      "path": "workbench-local-final/workspace/research-workspace/m/7e699c525c279a1d1424d3c6/json/89564e8ff5b2cb1cebc5c5bea66eb3707a732ca95c3253b83cbe0eb744cbd64d.acquisition.json",
+      "sha256": "89564e8ff5b2cb1cebc5c5bea66eb3707a732ca95c3253b83cbe0eb744cbd64d",
+      "bytes": 881
+    },
+    {
+      "path": "workbench-local-final/workspace/research-workspace/m/7e699c525c279a1d1424d3c6/paper.pdf",
+      "sha256": "7e699c525c279a1d1424d3c6e6eb14d54a07446333a84b5d9dfa2fb416500e5c",
+      "bytes": 911
+    },
+    {
+      "path": "workbench-local-final/workspace/research-workspace/m/7e699c525c279a1d1424d3c6/parsed-7c3e6b8a5614431787b265b9b76b7a2e.parsed.json",
+      "sha256": "9dc6d8553622998196170167e97dcbb00232fadad3e83a331178016a9f9dc8df",
+      "bytes": 5852
+    },
+    {
+      "path": "workbench-local-final/workspace/research-workspace/m/b68a39f22b0cd0911fd57839/json/f938e62da5a6eab994262ceabe38f693e5e84075b0b4e6c4daabad9927bc530e.acquisition.json",
+      "sha256": "f938e62da5a6eab994262ceabe38f693e5e84075b0b4e6c4daabad9927bc530e",
+      "bytes": 638
+    },
+    {
+      "path": "workbench-local-final/workspace/research-workspace/m/b68a39f22b0cd0911fd57839/paper.pdf",
+      "sha256": "b68a39f22b0cd0911fd5783978e2c7542400f459acd5df141057ed2539709ab2",
+      "bytes": 1047
+    },
+    {
+      "path": "workbench-local-final/workspace/research-workspace/m/b68a39f22b0cd0911fd57839/parsed-e3dd970558d14faf8da0b654f07ba9f1.parsed.json",
+      "sha256": "78152323002b4e65ab0e39c664b567de37d23ececd8256ae0134d5bb244b3c60",
+      "bytes": 5725
+    },
+    {
+      "path": "workbench-local-final/workspace/research-workspace/m/c9a66e56227e425c2c2d3b6c/json/a79da68b1e6991fcafb15a1667800708feace521ce6119187e1119079ec772cd.acquisition.json",
+      "sha256": "a79da68b1e6991fcafb15a1667800708feace521ce6119187e1119079ec772cd",
+      "bytes": 847
+    },
+    {
+      "path": "workbench-local-final/workspace/research-workspace/m/c9a66e56227e425c2c2d3b6c/paper.pdf",
+      "sha256": "c9a66e56227e425c2c2d3b6c5be613e07c89a2e0aa6aab99f30862c301f52476",
+      "bytes": 911
+    },
+    {
+      "path": "workbench-local-final/workspace/research-workspace/m/c9a66e56227e425c2c2d3b6c/parsed-ece1f111071944db9487868ff4e410c7.parsed.json",
+      "sha256": "d1a9cd78c3a595ed5dcbc284f1cf70e1d68647c63a394e95cc7881af506e7878",
+      "bytes": 5818
+    },
+    {
+      "path": "workbench-local-final/workspace/research-workspace/m/ce8b08055b8f31db0d35580e/json/e692281459f38f5cc9e05b4ed31fcdaea2589e31bbd568b92d3976d6e613d0f6.acquisition.json",
+      "sha256": "e692281459f38f5cc9e05b4ed31fcdaea2589e31bbd568b92d3976d6e613d0f6",
+      "bytes": 604
+    },
+    {
+      "path": "workbench-local-final/workspace/research-workspace/m/ce8b08055b8f31db0d35580e/paper.pdf",
+      "sha256": "ce8b08055b8f31db0d35580e7f8a1c66819d3e25163dc331c78250e3e648c7ac",
+      "bytes": 1013
+    },
+    {
+      "path": "workbench-local-final/workspace/research-workspace/m/ce8b08055b8f31db0d35580e/parsed-b42d222849f34e7d8e659c0a99869a76.parsed.json",
+      "sha256": "5e53e2773433ad34858cc98ff532dc5c1654e779bf8ec360094f9ff903d2a998",
+      "bytes": 5691
+    },
+    {
+      "path": "workbench-local-final/workspace/research-workspace/research/runs/20261211T140334Z-3de24200/manifest.json",
+      "sha256": "0f39cdbd47f0f7ac80d69b00e68e7486fb66eea1007fa299be0fe9fe74e9501f",
+      "bytes": 2049
+    },
+    {
+      "path": "workbench-local-final/workspace/research-workspace/research/runs/20261211T140334Z-3de24200/paper_dd9070868d755ef472342406.package.0.json",
+      "sha256": "e2ba618a960dd5d96968e513430ccafff6a943e5e6acd52ec5954f0fdfb9711a",
+      "bytes": 6775
+    },
+    {
+      "path": "workbench-local-final/workspace/research-workspace/research/runs/20261211T140334Z-3de24200/task.json",
+      "sha256": "149caaaa4d183b6cc2831a1fc8b29d6a2ec672de552359df3567c38dc78fd2a7",
+      "bytes": 1703
+    },
+    {
+      "path": "workbench-local-final/workspace/settings.json",
+      "sha256": "51fa537ad74cb510a214880a9a41847b286c41a78ddb7634117130d593efa14d",
+      "bytes": 2438
+    },
+    {
+      "path": "workbench-local-final.log",
+      "sha256": "1765f015539a059502ea289ec20caf1991dda2a3129dd242aa126c9c9d21d464",
+      "bytes": 364
+    }
+  ],
+  "configured_secret_values_checked": 1,
+  "note": "Only the listed current-task artifacts were scanned. This does not verify missing historical paid-call artifacts.",
+  "bundle": {
+    "path": "F:\\AI4S\\outputs\\WORKBENCH_MAIN_INTEGRATION_20261211\\local-integration-evidence-final-20261211.zip",
+    "sha256": "2fc3ad34e7c89ff9934c1c14d33a4549bcb446c66d8807695954ef66a2595047",
+    "bytes": 4548596
+  }
+}
