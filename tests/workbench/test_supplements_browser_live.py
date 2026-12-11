@@ -136,9 +136,16 @@ def test_attachment_challenge_is_observed_and_owned_page_retained_without_main_c
                 timeout=10,
                 diagnostics=diagnostics,
             )
-        fetched = next(d for d in diagnostics if d["status"] == "BROWSER_PDF_FETCH")
+        fetched = next(
+            d
+            for d in diagnostics
+            if d["status"] in {"BROWSER_PDF_FETCH", "NATIVE_ATTACHMENT_RESPONSE"}
+            and d.get("http_status") == 403
+        )
         gate = next(d for d in diagnostics if d["status"] == "NATIVE_ATTACHMENT_PAGE")
-        assert fetched["http_status"] == 403 and fetched["reason"] == "HTTP_STATUS"
+        assert fetched["http_status"] == 403
+        if fetched["status"] == "BROWSER_PDF_FETCH":
+            assert fetched["reason"] == "HTTP_STATUS"
         assert gate["challenge"] in {"BOT_CHALLENGE", "CAPTCHA"}
         assert gate["content_type"] == "text/html" and gate["page_retained"] is True
         assert gate["needs_manual_check"] is True

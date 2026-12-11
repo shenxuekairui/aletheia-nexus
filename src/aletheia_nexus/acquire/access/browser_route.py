@@ -2953,12 +2953,19 @@ def _attempt_browser_route(
         # HTTP clients can be challenged while the browser is already entitled.
         # Navigate the observed endpoint once and use the normal visible
         # challenge wait and native delivery, without another HTTP replay.
-        capture = _create_download_capture(
-            _CdpDownloadCapture,
-            context,
-            output_dir,
-            page=page,
-            max_bytes=config.max_bytes,
+        borrowed_capture = control_capture is not None and getattr(
+            control_capture, "active", False
+        )
+        capture = (
+            control_capture
+            if borrowed_capture
+            else _create_download_capture(
+                _CdpDownloadCapture,
+                context,
+                output_dir,
+                page=page,
+                max_bytes=config.max_bytes,
+            )
         )
         try:
             recovered = attempt_browser_route(
@@ -2978,7 +2985,8 @@ def _attempt_browser_route(
                 _navigation_referrer=str(page.url),
             )
         finally:
-            capture.close()
+            if not borrowed_capture:
+                capture.close()
         merged = list(challenge_history)
         for report in recovered.challenge_history:
             _append_report(merged, report)

@@ -94,6 +94,13 @@ def test_edge_manifest_cdn_final_url_is_bound_to_exact_file_and_owned_frame(
                 )
             elif request.url == supplement_figshare.API + "/123":
                 route.fulfill(content_type="application/json", body=json.dumps(record))
+            elif request.url == "https://doi.org/" + doi:
+                # The shared acquisition workflow now considers the original
+                # DOI seed as well as repository metadata. Keep that optional
+                # article lookup offline and scoped to this exact identifier.
+                route.fulfill(
+                    status=404, content_type="text/html", body="No article page"
+                )
             elif request.url == file:
                 # A local same-frame navigation fixture reproduces a native
                 # event carrying only the final CDN URL, without URL adoption.
