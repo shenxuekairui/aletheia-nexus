@@ -707,9 +707,21 @@ def test_supports_playwright_page_downloads_distinguishes_managed_and_shared_cdp
         is_incognito=True,
     )
     # Preexisting default context attached over connect_over_cdp has no launch options
-    # and no selectorEngines key; native viewer save must remain unavailable there.
+    # even when Playwright injects selectorEngines; native save remains unavailable.
     assert not _supports_playwright_page_downloads(
         _ctx({"noDefaultViewport": True, "acceptDownloads": "accept"}, {}),
+        is_incognito=False,
+    )
+    attached = _ctx(
+        {"noDefaultViewport": True, "acceptDownloads": "accept", "selectorEngines": []},
+        {"tracesDir": "client-default-traces"},
+    )
+    assert not _supports_playwright_page_downloads(attached, is_incognito=False)
+    assert _supports_playwright_page_downloads(attached, is_incognito=True)
+    attached._impl_obj._browser._options = {}
+    assert not _supports_playwright_page_downloads(attached, is_incognito=False)
+    assert _supports_playwright_page_downloads(
+        _ctx({"acceptDownloads": "accept"}, {"executable_path": "owned-chrome.exe"}),
         is_incognito=False,
     )
     assert not _supports_playwright_page_downloads(SimpleNamespace(), is_incognito=True)

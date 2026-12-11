@@ -291,7 +291,20 @@ def _supports_playwright_page_downloads(context, *, is_incognito: bool = False) 
         return True
     browser_impl = getattr(impl, "_browser", None)
     browser_opts = getattr(browser_impl, "_options", None)
-    return bool(browser_opts) or "selectorEngines" in opts
+    # CDP default contexts also receive selectorEngines in current Playwright.
+    # Require actual launch parameters rather than incidental client defaults.
+    return isinstance(browser_opts, dict) and any(
+        name in browser_opts
+        for name in (
+            "headless",
+            "executable_path",
+            "executablePath",
+            "channel",
+            "args",
+            "user_data_dir",
+            "userDataDir",
+        )
+    )
 
 
 class CdpDownloadCapture:
