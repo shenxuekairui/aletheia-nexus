@@ -52,10 +52,79 @@
     },
     "ruff_and_diff_check": "PASS"
   },
+  "followup_limitations_verified": {
+    "base_commit": "393cd6f4cb87b29b099f30728289f08e175f63b3",
+    "business_code_changed": false,
+    "real_ocr": {
+      "poppler_version": "26.09.0-0",
+      "tesseract_version": "5.4.0.20240606",
+      "tesseract_langs": ["eng", "osd"],
+      "rapidocr_version": "3.10.0",
+      "onnxruntime_version": "1.32.0",
+      "doctor_ready": {
+        "poppler_ready": true,
+        "tesseract_ready": true
+      },
+      "official_integration_tests": {
+        "command": "AN_RUN_OCR_SMOKE=1 AN_RUN_IMAGE_OCR_SMOKE=1 pytest -q -rs tests/content/test_ocr_integration.py tests/content/test_image_ocr_integration.py",
+        "passed": 2,
+        "failed": 0,
+        "seconds": 6.18
+      },
+      "workbench_tesseract_parse": {
+        "fixture": "benchmarks/v07_fixtures/sparse_scan.pdf",
+        "status": "PARSED",
+        "parser_version": "3.10.25",
+        "ocr_supplemented_blocks": 5,
+        "text_characters": 138,
+        "warning_codes": ["OCR_TRIGGERED", "OCR_TEXT_SUPPLEMENTED"],
+        "second_run_reused": true,
+        "new_version_distinct": true
+      },
+      "rapidocr_mixed_figure_parse": {
+        "status": "PARTIAL",
+        "manual_review_required": true,
+        "ocr_supplemented_blocks": 3,
+        "contains_12_5": true,
+        "warning_codes": ["IMAGE_DOMINANT_PAGE", "OCR_TRIGGERED", "OCR_TEXT_SUPPLEMENTED"]
+      },
+      "post_install_sanity_pytest": {
+        "tests": [
+          "tests/content/test_parse_status_classification.py",
+          "tests/workbench/test_research_parse_versions.py",
+          "tests/test_cli.py"
+        ],
+        "passed": 66,
+        "failed": 0,
+        "seconds": 6.92
+      }
+    },
+    "real_paid_llm": {
+      "provider": "deepseek",
+      "model": "deepseek-flash",
+      "total_calls": 2,
+      "total_accounted_cost_cny": 0.00207,
+      "billing_uncertain": false,
+      "secret_leak_found": false,
+      "scenario_1_direct_translation": {
+        "p1_status": "TRANSLATED",
+        "p1_title_zh": "Cu(I)催化剂上的电催化CO2还原",
+        "p2_status": "PRESERVED_MANUAL",
+        "p3_status": "SKIPPED",
+        "accounted_cost_cny": 0.001034,
+        "second_call_cache_hit": true,
+        "second_call_remote_calls": 0
+      },
+      "scenario_2_auto_translate_missing_english": {
+        "q1_title_zh": "用于析氧反应的高熵合金催化剂",
+        "q2_manual_preserved": true,
+        "accounted_cost_cny": 0.001036
+      }
+    }
+  },
   "remaining_limitations": [
-    "Real OCR execution paths (Tesseract / RapidOCR) are not installed in this environment, remain skipped, and are not counted as passed.",
-    "Automated title translation tests use mocked HTTP transports; no live paid LLM API calls were made.",
-    "Local commit only; no push, merge, or release performed."
+    "Local Tesseract tessdata provides eng and osd (chi_sim not separately installed); English raster PDFs were verified via Tesseract and offline figure OCR via RapidOCR bundled models.",
+    "Local commits only; no push, merge, or release performed."
   ],
   "docs": {
     "zh": "docs/WORKBENCH_PARSE_TRANSLATION_ACCEPTANCE_20261211.md",

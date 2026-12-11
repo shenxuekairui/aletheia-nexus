@@ -51,8 +51,28 @@
 - Playwright 真实浏览器端到端回归（上一轮独立验证，含合并来源解析消歧与 51 篇跨页选择）：`5 passed`。
 - 本轮因未修改任何业务代码且定向回归与 lint 全部通过，未机械重复上述全量套件；历史基线与本轮实跑分别列示，不合并计数。
 
-## 4. 跳过项说明与剩余限制
+### 3.3 补测实跑结果（真实 OCR + 真实付费 DeepSeek API）
 
-- **真实 OCR 路径未验收（不计为通过）**：当前测试环境未找到 `Tesseract` 可执行程序，且可选依赖 `RapidOCR` 未安装，相关真实 OCR 用例处于跳过状态。本轮未安装 OCR 依赖，也未扩展 OCR 功能。
-- **外部付费模型未实调**：标题翻译及自动补译测试均使用本地 `httpx.MockTransport` 模拟响应，未产生真实外部付费调用。
-- **提交边界**：本轮仅创建本地修复提交，不推送远端、不合并其他分支、不打标签或发布。
+在本地提交 `393cd6f4cb87b29b099f30728289f08e175f63b3` 之上（未改动业务源码），按用户授权补测全部可测试限制项：
+
+1. **真实 OCR 路径（Poppler 26.09.0-0 + Tesseract 5.4.0 + RapidOCR 3.10.0 / onnxruntime 1.32.0）**：
+   - 环境就绪：`aletheia-nexus doctor --json`（临时会话 `PATH` 挂载 Poppler 与 Tesseract）返回 `poppler_ready: true`、`tesseract_ready: true`、`recommendations: []`。
+   - 官方集成测试：`AN_RUN_OCR_SMOKE=1` + `AN_RUN_IMAGE_OCR_SMOKE=1` 运行 `tests/content/test_ocr_integration.py` 与 `tests/content/test_image_ocr_integration.py`（后者阻断网络 socket 验证离线内置模型）：**2 passed**（`6.18s`）。
+   - 工作台端到端验证：
+     - `WorkbenchResearch.parse(..., options={"ocr": True})` 解析 `benchmarks/v07_fixtures/sparse_scan.pdf`：`status="PARSED"`、`parser.version="3.10.25"`、`ocr_supplemented_blocks=5`、`text_characters=138`，仅记录过程类警告 `OCR_TRIGGERED` / `OCR_TEXT_SUPPLEMENTED`；二次解析命中版本缓存（`reused=True`），`new_version=True` 生成独立新工件。
+     - `AdaptiveOcrBackend` + `TesseractOcrConfig(image_ocr="rapidocr")` 解析混合原生文本与整页栅格读数 PDF：成功恢复图内读数 `"Current 12.5 mA"`（`ocr_supplemented_blocks=3`、`errors=[]`），同时按保守策略保留 `IMAGE_DOMINANT_PAGE`（`status="PARTIAL"`、`manual_review_required=True`）。
+   - 安装依赖后的回归核查：`tests/content/test_parse_status_classification.py`、`tests/workbench/test_research_parse_versions.py`、`tests/test_cli.py`：**66 passed**（`6.92s`）。
+
+2. **真实付费模型路径（DeepSeek `deepseek-flash`，严格微预算约束 `max_calls=1` / `max_cost=0.05 CNY`）**：
+   - 场景 1（`TranslationService.translate` + 保护规则 + 本地缓存复用）：
+     - 英文原题 `Electrocatalytic CO2 Reduction on Cu(I) Catalysts` 实调译为 `Cu(I)催化剂上的电催化CO2还原`（`TRANSLATED`）；已确认人工英文标题记为 `PRESERVED_MANUAL` 未外发；中文原题记为 `SKIPPED`（`chinese_original_title`）未外发。
+     - 实际 1 次调用，计费 `0.001034 CNY`（`billing_uncertain=False`）；二次无授权调用命中有效本地缓存（`CACHED`、`reused=True`、0 次外发、0 费用）。
+   - 场景 2（`translate_missing_english` 自动补译）：
+     - 预置非人工英文污染 `title_zh` 的 `High-Entropy Alloy Catalysts for Oxygen Evolution` 被 `needs_chinese_title()` 识别并实调译为 `用于析氧反应的高熵合金催化剂`；同批已确认人工英文标题保持原样未被覆盖。
+     - 实际 1 次调用，计费 `0.001036 CNY`（`billing_uncertain=False`）。
+   - 两次实调合计计费 **`0.002070 CNY`**，全部生成的回执与缓存 JSON 均已校验无 `DEEPSEEK_API_KEY` 泄漏。
+
+## 4. 剩余边界与说明
+
+- **Tesseract 语言包范围**：本机 `C:\Program Files\Tesseract-OCR\tessdata` 仅包含 `eng` 与 `osd`（未额外安装 `chi_sim`），故 Tesseract 实测覆盖英文扫描页，离线图内识别由 RapidOCR 内置模型覆盖。
+- **提交边界**：本轮仅创建本地修复与验收提交，不推送远端、不合并其他分支、不打标签或发布。

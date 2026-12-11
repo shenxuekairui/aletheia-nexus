@@ -51,8 +51,28 @@ To keep the local commit self-contained and runnable, it also includes the requi
 - Real-browser Playwright E2E suite (prior independent run, including merged-source parse disambiguation and 51-paper cross-page selection): `5 passed`.
 - Because no business code changed in this turn and all targeted tests and lint checks passed, the full suite was not mechanically re-run; historical baseline numbers are recorded separately and not merged with this turn's executed results.
 
-## 4. Skipped Items and Remaining Limitations
+### 3.3 Follow-Up Verification Pass (Real OCR + Real Paid DeepSeek API)
 
-- **Real OCR paths not verified (not counted as passed)**: Neither `Tesseract` nor optional `RapidOCR` dependencies are installed in this environment, so real OCR tests remain skipped. No OCR installation or feature expansion was performed.
-- **No live paid LLM calls**: Automated translation tests use local `httpx.MockTransport` mocks.
-- **Local commit boundary**: Local commit only — no push, no merge, no release.
+On top of local commit `393cd6f4cb87b29b099f30728289f08e175f63b3` (with zero production code changes), all testable limitations were verified under user authorization:
+
+1. **Real OCR paths (Poppler 26.09.0-0 + Tesseract 5.4.0 + RapidOCR 3.10.0 / onnxruntime 1.32.0)**:
+   - Readiness: `aletheia-nexus doctor --json` (with Poppler and Tesseract on session `PATH`) reported `poppler_ready: true`, `tesseract_ready: true`, and `recommendations: []`.
+   - Official integration tests: `AN_RUN_OCR_SMOKE=1` + `AN_RUN_IMAGE_OCR_SMOKE=1` on `tests/content/test_ocr_integration.py` and `tests/content/test_image_ocr_integration.py` (the latter with sockets blocked to verify bundled offline models): **2 passed** (`6.18s`).
+   - End-to-end workbench verification:
+     - `WorkbenchResearch.parse(..., options={"ocr": True})` on `benchmarks/v07_fixtures/sparse_scan.pdf`: `status="PARSED"`, `parser.version="3.10.25"`, `ocr_supplemented_blocks=5`, `text_characters=138`, only process warnings (`OCR_TRIGGERED`, `OCR_TEXT_SUPPLEMENTED`); second run reused the versioned artifact (`reused=True`) and `new_version=True` produced a distinct immutable artifact.
+     - `AdaptiveOcrBackend` + `TesseractOcrConfig(image_ocr="rapidocr")` on a mixed native-text + full-page raster measurement PDF recovered `"Current 12.5 mA"` (`ocr_supplemented_blocks=3`, `errors=[]`) while conservatively retaining `IMAGE_DOMINANT_PAGE` (`status="PARTIAL"`, `manual_review_required=True`).
+   - Post-install regression sanity check (`test_parse_status_classification.py`, `test_research_parse_versions.py`, `test_cli.py`): **66 passed** (`6.92s`).
+
+2. **Real paid LLM path (DeepSeek `deepseek-flash`, strictly bounded micro-budget `max_calls=1` / `max_cost=0.05 CNY`)**:
+   - Scenario 1 (`TranslationService.translate` + manual/Chinese protection + cache reuse):
+     - `"Electrocatalytic CO2 Reduction on Cu(I) Catalysts"` translated live to `"Cu(I)催化剂上的电催化CO2还原"` (`TRANSLATED`); confirmed manual English title recorded `PRESERVED_MANUAL` (not sent); Chinese original recorded `SKIPPED` (`chinese_original_title`, not sent).
+     - 1 live call, `accounted_cost=0.001034 CNY` (`billing_uncertain=False`); second call with `consent=False` hit valid local cache (`CACHED`, `reused=True`, 0 remote calls, 0 cost).
+   - Scenario 2 (`translate_missing_english` auto-translation workflow):
+     - Polluted non-manual English `title_zh` on `"High-Entropy Alloy Catalysts for Oxygen Evolution"` was detected by `needs_chinese_title()` and translated live to `"用于析氧反应的高熵合金催化剂"`; confirmed manual English sibling remained untouched.
+     - 1 live call, `accounted_cost=0.001036 CNY` (`billing_uncertain=False`).
+   - Total real API spend across both scenarios: **`0.002070 CNY`** (2 calls); all generated receipt and cache JSON files were verified free of `DEEPSEEK_API_KEY` leakage.
+
+## 4. Remaining Boundaries and Notes
+
+- **Tesseract language data**: Local `C:\Program Files\Tesseract-OCR\tessdata` contains `eng` and `osd` (`chi_sim` not separately installed); real Tesseract tests covered English raster PDFs while RapidOCR covered offline bundled figure-OCR models.
+- **Local commit boundary**: Local commits only — no push, no merge, no release.
