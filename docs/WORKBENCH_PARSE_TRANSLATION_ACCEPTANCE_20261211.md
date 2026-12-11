@@ -53,7 +53,7 @@
 
 ### 3.3 补测实跑结果（真实 OCR + 真实付费 DeepSeek API）
 
-在本地提交 `393cd6f4cb87b29b099f30728289f08e175f63b3` 之上（未改动业务源码），按用户授权补测全部可测试限制项：
+以下保留在本地提交 `393cd6f4cb87b29b099f30728289f08e175f63b3` 之上执行的补测报告（未改动业务源码）。真实模型调用的原始验证脚本、脱敏回执、usage 与缓存校验工件未归档至本记录，也未在本轮定位到可复核副本；相关调用次数、输出及密钥扫描结论属于历史报告摘要，不作为本轮独立确认的结果。真实 OCR 的独立复核见 3.4。
 
 1. **真实 OCR 路径（Poppler 26.09.0-0 + Tesseract 5.4.0 + RapidOCR 3.10.0 / onnxruntime 1.32.0）**：
    - 环境就绪：`aletheia-nexus doctor --json`（临时会话 `PATH` 挂载 Poppler 与 Tesseract）返回 `poppler_ready: true`、`tesseract_ready: true`、`recommendations: []`。
@@ -66,11 +66,18 @@
 2. **真实付费模型路径（DeepSeek `deepseek-flash`，严格微预算约束 `max_calls=1` / `max_cost=0.05 CNY`）**：
    - 场景 1（`TranslationService.translate` + 保护规则 + 本地缓存复用）：
      - 英文原题 `Electrocatalytic CO2 Reduction on Cu(I) Catalysts` 实调译为 `Cu(I)催化剂上的电催化CO2还原`（`TRANSLATED`）；已确认人工英文标题记为 `PRESERVED_MANUAL` 未外发；中文原题记为 `SKIPPED`（`chinese_original_title`）未外发。
-     - 实际 1 次调用，计费 `0.001034 CNY`（`billing_uncertain=False`）；二次无授权调用命中有效本地缓存（`CACHED`、`reused=True`、0 次外发、0 费用）。
+     - 历史报告记载 1 次调用，按返回 token 用量与配置单价计算的估算费用为 `0.001034 CNY`（报告中的 `billing_uncertain=False`）；二次调用以 `consent=False` 命中有效本地缓存（`CACHED`、`reused=True`、0 次外发、0 费用）。
    - 场景 2（`translate_missing_english` 自动补译）：
      - 预置非人工英文污染 `title_zh` 的 `High-Entropy Alloy Catalysts for Oxygen Evolution` 被 `needs_chinese_title()` 识别并实调译为 `用于析氧反应的高熵合金催化剂`；同批已确认人工英文标题保持原样未被覆盖。
-     - 实际 1 次调用，计费 `0.001036 CNY`（`billing_uncertain=False`）。
-   - 两次实调合计计费 **`0.002070 CNY`**，全部生成的回执与缓存 JSON 均已校验无 `DEEPSEEK_API_KEY` 泄漏。
+     - 历史报告记载 1 次调用，按返回 token 用量与配置单价计算的估算费用为 `0.001036 CNY`（报告中的 `billing_uncertain=False`）。
+   - 两次调用的报告估算费用合计 **`0.002070 CNY`**，未与供应商账单核对。`accounted_cost()` 优先读取调用账本的 `estimated_cost`，无法由 `billing_uncertain=False` 推导供应商实际扣款已确认。历史报告称回执与缓存 JSON 未发现 `DEEPSEEK_API_KEY` 泄漏；因原始文件及扫描清单未留存至验收记录，本轮不能独立确认扫描覆盖范围。
+
+### 3.4 独立复核与证据留存修正
+
+- 独立复核基线：`c1b11eba31aea26c1c2837d35f5995f369a5beaa`。本轮修正仅涉及验收记录；不修改业务代码，也不重复付费调用。
+- 上一轮独立复核实际执行了真实 OCR、任务日志和相关回归：**97 passed**（`20.58s`）。工作台英文扫描页真实解析、同参缓存复用、独立新版本和旧工件不变均已验证；离线 RapidOCR 混合图文样例恢复 `12.5 mA`，保留 `PARTIAL` 与人工复核标记。这些结果与 3.3 中执行方报告分开记录，不相加计数。
+- 真实付费调用的证据状态为 **仅有历史汇总，原始工件未定位**：验证脚本、脱敏请求/响应回执、usage、缓存校验结果及密钥扫描清单均没有可供本记录索引的路径或哈希。保留历史摘要，不补造工件或哈希；若后续找回原文件，再经脱敏校验后补充索引。
+- 费用计算依据可核对 `src/aletheia_nexus/processing/provider.py` 中的 `accounted_cost()` 与 `estimated_cost` 计算，以及 `src/aletheia_nexus/workbench/translation.py` 的账本汇总。供应商结算状态为 **未核对**，密钥扫描结论为 **执行方报告，未独立复核**。
 
 ## 4. 剩余边界与说明
 

@@ -102,10 +102,23 @@
     "real_paid_llm": {
       "provider": "deepseek",
       "model": "deepseek-flash",
+      "verification_status": "historical_summary_only_original_artifacts_not_located",
+      "cost_basis": "estimated_from_reported_response_token_usage_and_configured_prices",
+      "provider_settlement_verified": false,
       "total_calls": 2,
       "total_accounted_cost_cny": 0.00207,
       "billing_uncertain": false,
-      "secret_leak_found": false,
+      "secret_leak_found": null,
+      "reported_secret_leak_found": false,
+      "secret_scan_verification_status": "reported_not_independently_verifiable_without_artifacts",
+      "evidence_index": [],
+      "missing_evidence": [
+        "verification_scripts",
+        "sanitized_request_response_receipts",
+        "provider_usage_records",
+        "cache_verification_artifacts",
+        "secret_scan_manifest"
+      ],
       "scenario_1_direct_translation": {
         "p1_status": "TRANSLATED",
         "p1_title_zh": "Cu(I)催化剂上的电催化CO2还原",
@@ -122,7 +135,20 @@
       }
     }
   },
+  "record_correction": {
+    "date": "2026-12-11",
+    "review_baseline": "c1b11eba31aea26c1c2837d35f5995f369a5beaa",
+    "production_code_changed": false,
+    "paid_api_calls_repeated": 0,
+    "note": "Preserve historical reported results, distinguish estimated cost from provider settlement, and explicitly record unavailable original paid-call evidence. No artifacts or hashes were fabricated.",
+    "prior_independent_review": {
+      "targeted_pytest": {"passed": 97, "failed": 0, "skipped": 0, "seconds": 20.58},
+      "real_workbench_ocr_cache_and_immutable_versions": "PASS",
+      "offline_mixed_rapidocr_measurement_and_manual_review": "PASS"
+    }
+  },
   "remaining_limitations": [
+    "Original live-model scripts, sanitized receipts, usage, cache checks and secret-scan manifest were not located; live-call summaries remain reported rather than independently verified, and provider settlement was not reconciled.",
     "Local Tesseract tessdata provides eng and osd (chi_sim not separately installed); English raster PDFs were verified via Tesseract and offline figure OCR via RapidOCR bundled models.",
     "Local commits only; no push, merge, or release performed."
   ],

@@ -53,7 +53,7 @@ To keep the local commit self-contained and runnable, it also includes the requi
 
 ### 3.3 Follow-Up Verification Pass (Real OCR + Real Paid DeepSeek API)
 
-On top of local commit `393cd6f4cb87b29b099f30728289f08e175f63b3` (with zero production code changes), all testable limitations were verified under user authorization:
+The following preserves the follow-up report executed on top of local commit `393cd6f4cb87b29b099f30728289f08e175f63b3` (with zero production code changes). Original live-model verification scripts, sanitized receipts, usage, and cache-verification artifacts were not archived with this record, and no reviewable copies were located in this round. The reported call counts, outputs, and secret-scan conclusions remain historical summaries rather than independently confirmed results of this round. Independent OCR verification is recorded in 3.4.
 
 1. **Real OCR paths (Poppler 26.09.0-0 + Tesseract 5.4.0 + RapidOCR 3.10.0 / onnxruntime 1.32.0)**:
    - Readiness: `aletheia-nexus doctor --json` (with Poppler and Tesseract on session `PATH`) reported `poppler_ready: true`, `tesseract_ready: true`, and `recommendations: []`.
@@ -66,11 +66,18 @@ On top of local commit `393cd6f4cb87b29b099f30728289f08e175f63b3` (with zero pro
 2. **Real paid LLM path (DeepSeek `deepseek-flash`, strictly bounded micro-budget `max_calls=1` / `max_cost=0.05 CNY`)**:
    - Scenario 1 (`TranslationService.translate` + manual/Chinese protection + cache reuse):
      - `"Electrocatalytic CO2 Reduction on Cu(I) Catalysts"` translated live to `"Cu(I)催化剂上的电催化CO2还原"` (`TRANSLATED`); confirmed manual English title recorded `PRESERVED_MANUAL` (not sent); Chinese original recorded `SKIPPED` (`chinese_original_title`, not sent).
-     - 1 live call, `accounted_cost=0.001034 CNY` (`billing_uncertain=False`); second call with `consent=False` hit valid local cache (`CACHED`, `reused=True`, 0 remote calls, 0 cost).
+     - The historical report records 1 call and an estimated cost of `0.001034 CNY`, calculated from returned token usage and configured prices (reported `billing_uncertain=False`); a second call with `consent=False` hit valid local cache (`CACHED`, `reused=True`, 0 remote calls, 0 cost).
    - Scenario 2 (`translate_missing_english` auto-translation workflow):
      - Polluted non-manual English `title_zh` on `"High-Entropy Alloy Catalysts for Oxygen Evolution"` was detected by `needs_chinese_title()` and translated live to `"用于析氧反应的高熵合金催化剂"`; confirmed manual English sibling remained untouched.
-     - 1 live call, `accounted_cost=0.001036 CNY` (`billing_uncertain=False`).
-   - Total real API spend across both scenarios: **`0.002070 CNY`** (2 calls); all generated receipt and cache JSON files were verified free of `DEEPSEEK_API_KEY` leakage.
+     - The historical report records 1 call and an estimated cost of `0.001036 CNY`, calculated from returned token usage and configured prices (reported `billing_uncertain=False`).
+   - Total reported estimated cost: **`0.002070 CNY`** across 2 calls; no provider invoice reconciliation was performed. `accounted_cost()` prefers the call ledger's `estimated_cost`; `billing_uncertain=False` does not establish the provider's actual settled charge. The historical report states that receipt and cache JSON files contained no `DEEPSEEK_API_KEY` leakage, but the source artifacts and scan manifest are unavailable in the acceptance record, so scan coverage cannot be independently confirmed in this round.
+
+### 3.4 Independent Review and Evidence Retention Correction
+
+- Independent review baseline: `c1b11eba31aea26c1c2837d35f5995f369a5beaa`. This correction changes acceptance records only; it changes no production code and repeats no paid API calls.
+- The previous independent review actually executed real OCR, task-log, and related regression checks: **97 passed** (`20.58s`). Real workbench English raster parsing, same-options cache reuse, distinct new versions, and unchanged historical artifacts passed. An offline RapidOCR mixed-content sample recovered `12.5 mA` while retaining `PARTIAL` and manual review. These independent results are separate from the execution report in 3.3 and are not added together.
+- Live paid-call evidence status: **historical summary only; original artifacts not located**. No reviewable paths or hashes are available for verification scripts, sanitized request/response receipts, usage, cache checks, or the secret-scan manifest. Preserve the historical summary without fabricating artifacts or hashes. If originals are recovered later, sanitize and verify them before adding an index.
+- The cost basis is inspectable in `accounted_cost()` and `estimated_cost` calculations in `src/aletheia_nexus/processing/provider.py`, and the ledger aggregation in `src/aletheia_nexus/workbench/translation.py`. Provider settlement is **not reconciled**; the secret-scan conclusion is **reported by the executing agent, not independently verified**.
 
 ## 4. Remaining Boundaries and Notes
 
