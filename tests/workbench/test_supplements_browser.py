@@ -1090,7 +1090,7 @@ def test_root_request_url_normalizes_fragment_and_trailing_slash_without_cross_o
 
     class Capture:
         active = True
-        uses_browser_download_behavior = False
+        uses_browser_download_behavior = True
         too_large_detected = False
 
         def __init__(self, context, output_dir, **kwargs):
@@ -1225,7 +1225,7 @@ def test_normal_mode_inline_pdf_captured_via_per_page_cdp_fetch_without_download
 
     class Capture:
         active = True
-        uses_browser_download_behavior = False
+        uses_browser_download_behavior = True
         too_large_detected = False
 
         def __init__(self, context, output_dir, **kwargs):
@@ -1365,7 +1365,7 @@ def test_normal_mode_inline_pdf_falls_back_to_network_get_response_body(
 
     class Capture:
         active = True
-        uses_browser_download_behavior = False
+        uses_browser_download_behavior = True
         too_large_detected = False
 
         def __init__(self, context, output_dir, **kwargs):
@@ -1515,3 +1515,305 @@ def test_sso_renavigation_guard_skips_oauth_urls_and_allows_fake_ip_forwarding()
         allow_fake_ip=True,
     )
     assert forwarded_transport._validate_url(fake_url) == fake_url
+
+
+def test_open_article_page_allow_download_intercepts_attachment_via_cdp_fetch_without_native_download(
+    monkeypatch,
+):
+    from aletheia_nexus.acquire.access.models import BrowserAccessConfig
+
+    cdp_calls = []
+
+    class ProbeCdpSession:
+        def __init__(self):
+            self.handlers = {}
+            self.detached = False
+
+        def on(self, event, cb):
+            self.handlers[event] = cb
+
+        def remove_listener(self, event, cb):
+            self.handlers.pop(event, None)
+
+        def send(self, method, params=None):
+            cdp_calls.append((method, params))
+            if method == "Page.getFrameTree":
+                return {"frameTree": {"frame": {"id": "main-frame"}}}
+            return {}
+
+        def detach(self):
+            self.detached = True
+            cdp_calls.append(("detach", None))
+
+    def run_probe(url, *, final_url, headers, expected_error=None):
+        cdp_calls.clear()
+        sessions = []
+        native_downloads = []
+
+        class ProbePage:
+            def __init__(self):
+                self.url = "about:blank"
+                self.main_frame = object()
+                self.handlers = {}
+                self._closed = False
+
+            def route(self, *a):
+                pass
+
+            def on(self, ev, cb):
+                self.handlers[ev] = cb
+
+            def remove_listener(self, ev, cb):
+                self.handlers.pop(ev, None)
+
+            def goto(self, target_url, **kwargs):
+                cb = sessions[-1].handlers["Fetch.requestPaused"]
+                cb(
+                    {
+                        "requestId": "probe-req-1",
+                        "responseStatusCode": 200,
+                        "resourceType": "Document",
+                        "frameId": "main-frame",
+                        "request": {"url": final_url},
+                        "responseHeaders": headers,
+                    }
+                )
+                raise RuntimeError("Page.goto: net::ERR_BLOCKED_BY_CLIENT")
+
+            def wait_for_timeout(self, ms):
+                pass
+
+            def is_closed(self):
+                return self._closed
+
+            def close(self):
+                self._closed = True
+
+        def new_cdp_session(_page):
+            s = ProbeCdpSession()
+            sessions.append(s)
+            return s
+
+        context = SimpleNamespace(
+            pages=[],
+            new_page=ProbePage,
+            new_cdp_session=new_cdp_session,
+        )
+        session = SimpleNamespace(
+            _context=context,
+            _ensure_started=lambda: context,
+            _register_controlled_page=lambda p: None,
+            _unregister_controlled_page=lambda p: None,
+            pump_events=lambda *a, **kw: None,
+            config=BrowserAccessConfig(launch_mode="normal", auto_challenge_grace=0),
+        )
+        transport = supplements_browser.SupplementBrowserTransport(
+            session, doi="10.3390/molecules29071518"
+        )
+        if expected_error is not None:
+            with pytest.raises(supplements_browser.SupplementBrowserError, match=expected_error):
+                transport.supplement_page_fetch(url, timeout=5, max_bytes=1024 * 1024)
+            return None, sessions, native_downloads
+        result = transport.supplement_page_fetch(url, timeout=5, max_bytes=1024 * 1024)
+        return result, sessions, native_downloads
+
+    res, sessions, native_downloads = run_probe(
+        "https://www.mdpi.com/article/10.3390/molecules29071518/s1",
+        final_url="https://www.mdpi.com/article/10.3390/molecules29071518/s1",
+        headers=[
+            {"name": "Content-Type", "value": "application/zip"},
+            {
+                "name": "Content-Disposition",
+                "value": 'attachment; filename="molecules-29-01518-s001.zip"',
+            },
+        ],
+    )
+    assert res is not None
+    assert res.transport == "browser_download_headers"
+    assert res.download_hint == {"extension": ".zip"}
+    assert native_downloads == []
+    assert sessions[-1].detached is True
+    assert ("Fetch.failRequest", {"requestId": "probe-req-1", "errorReason": "BlockedByClient"}) in cdp_calls
+    assert ("Fetch.disable", None) in cdp_calls
+
+    # Uncovered redirect host and unsupported extension fail closed after aborting native download
+    run_probe(
+        "https://www.mdpi.com/article/10.3390/molecules29071518/s1",
+        final_url="https://evil.example/payload.zip",
+        headers=[
+            {"name": "Content-Type", "value": "application/zip"},
+            {"name": "Content-Disposition", "value": 'attachment; filename="si.zip"'},
+        ],
+        expected_error="attachment_redirect_host_not_covered",
+    )
+    assert ("Fetch.failRequest", {"requestId": "probe-req-1", "errorReason": "BlockedByClient"}) in cdp_calls
+
+    run_probe(
+        "https://www.mdpi.com/article/10.3390/molecules29071518/s1",
+        final_url="https://www.mdpi.com/article/10.3390/molecules29071518/s1",
+        headers=[
+            {"name": "Content-Type", "value": "application/octet-stream"},
+            {"name": "Content-Disposition", "value": 'attachment; filename="bad.exe"'},
+        ],
+        expected_error="attachment_extension_not_supported",
+    )
+    assert ("Fetch.failRequest", {"requestId": "probe-req-1", "errorReason": "BlockedByClient"}) in cdp_calls
+
+
+def test_native_file_skips_competing_fetch_session_when_capture_owns_fetch(
+    tmp_path, monkeypatch
+):
+    from aletheia_nexus.acquire.access.models import (
+        BrowserAccessConfig,
+        ChallengeKind,
+        ChallengeReport,
+    )
+
+    attachment_url = "https://pubs.rsc.org/en/content/articlepdf/2024/sc/d4sc01841a-si.zip"
+    attachment_bytes = b"PK\x03\x04rsc-zip-bytes"
+    pdf_url = "https://pubs.rsc.org/en/content/articlepdf/2024/sc/d4sc01841a-si.pdf"
+    pdf_bytes = b"%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\n%%EOF\n"
+    cdp_methods = []
+
+    class CaptureOwningFetch:
+        active = True
+        uses_browser_download_behavior = False
+        too_large_detected = False
+        inline_pdf_started = False
+
+        def __init__(self, context, output_dir, **kwargs):
+            self.staging_dir = tmp_path / "staging"
+            self.staging_dir.mkdir(exist_ok=True)
+            self.handlers = {}
+            self.completed_path = None
+            self.inline_path = None
+            self.session = SimpleNamespace(
+                on=lambda ev, cb: self.handlers.setdefault(ev, []).append(cb),
+                send=lambda *a: pytest.fail("Must not send Browser.* commands"),
+            )
+            captures.append(self)
+
+        def poll(self):
+            pass
+
+        def wait(self, page, timeout, *, expected_url=None, expected_guid=None, expected_frame_ids=None):
+            if self.completed_path is not None:
+                return self.completed_path, expected_url
+            return None
+
+        def wait_inline_pdf(self, page, timeout=0.0, *, expected_url=None, expected_frame_ids=None):
+            if self.inline_path is not None:
+                return self.inline_path, pdf_url
+            return None
+
+        def close(self, *, remove_files=True):
+            pass
+
+    class FrameOnlyCdp:
+        def on(self, *a):
+            pass
+
+        def send(self, method, params=None):
+            cdp_methods.append(method)
+            if method == "Fetch.enable":
+                pytest.fail("_native_file must NOT open competing Fetch.enable when capture owns Fetch")
+            if method == "Page.getFrameTree":
+                return {"frameTree": {"frame": {"id": "owned-frame"}}}
+            return {}
+
+        def detach(self):
+            pass
+
+    def make_page(mode):
+        class Page:
+            url = attachment_url if mode == "attachment" else pdf_url
+            main_frame = object()
+
+            def on(self, *a):
+                pass
+
+            def route(self, *a):
+                pass
+
+            def goto(self, target, **kwargs):
+                cap = captures[-1]
+                if mode == "attachment":
+                    dest = cap.staging_dir / "dl-rsc"
+                    dest.write_bytes(attachment_bytes)
+                    cap.completed_path = dest
+                    for cb in cap.handlers.get("Browser.downloadWillBegin", ()):
+                        cb({"guid": "dl-rsc", "url": target, "frameId": "owned-frame"})
+                    for cb in cap.handlers.get("Browser.downloadProgress", ()):
+                        cb({"guid": "dl-rsc", "state": "completed", "receivedBytes": len(attachment_bytes), "filePath": str(dest)})
+                    raise RuntimeError("Page.goto: net::ERR_BLOCKED_BY_CLIENT")
+                dest = cap.staging_dir / "inline-rsc.pdf"
+                dest.write_bytes(pdf_bytes)
+                cap.inline_path = dest
+                cap.inline_pdf_started = True
+                return SimpleNamespace(status=200, headers={"content-type": "application/pdf"}, url=target)
+
+            def wait_for_timeout(self, ms):
+                pass
+
+            def is_closed(self):
+                return False
+
+            def close(self):
+                pass
+
+        return Page()
+
+    monkeypatch.setattr(supplements_browser, "CdpDownloadCapture", CaptureOwningFetch)
+    monkeypatch.setattr(
+        supplements_browser,
+        "_resolve_page_challenge",
+        lambda *a, **kw: (ChallengeReport(ChallengeKind.NONE), (), False),
+    )
+
+    # Case 1: Attachment download via CdpDownloadCapture without competing Fetch.enable
+    captures = []
+    ctx_att = SimpleNamespace(
+        pages=[],
+        new_page=lambda: make_page("attachment"),
+        new_cdp_session=lambda _p: FrameOnlyCdp(),
+    )
+    sess_att = SimpleNamespace(
+        _context=ctx_att,
+        config=BrowserAccessConfig(launch_mode="normal", auto_challenge_grace=0),
+    )
+    transport_att = supplements_browser.SupplementBrowserTransport(sess_att, doi="10.1039/d4sc01841a")
+    res_att = transport_att._native_file(
+        attachment_url,
+        source_page="https://pubs.rsc.org/en/content/articlelanding/2024/sc/d4sc01841a",
+        output_dir=tmp_path / "out_att",
+        max_bytes=1024 * 1024,
+        timeout=1,
+    )
+    assert res_att.local_path.read_bytes() == attachment_bytes
+    assert "Fetch.enable" not in cdp_methods
+
+    # Case 2: Inline PDF captured by CdpDownloadCapture.wait_inline_pdf without competing Fetch.enable
+    cdp_methods.clear()
+    captures.clear()
+    ctx_pdf = SimpleNamespace(
+        pages=[],
+        new_page=lambda: make_page("inline_pdf"),
+        new_cdp_session=lambda _p: FrameOnlyCdp(),
+    )
+    sess_pdf = SimpleNamespace(
+        _context=ctx_pdf,
+        config=BrowserAccessConfig(launch_mode="normal", auto_challenge_grace=0),
+    )
+    transport_pdf = supplements_browser.SupplementBrowserTransport(sess_pdf, doi="10.1039/d4sc01841a")
+    res_pdf = transport_pdf._native_file(
+        pdf_url,
+        source_page="https://pubs.rsc.org/en/content/articlelanding/2024/sc/d4sc01841a",
+        output_dir=tmp_path / "out_pdf",
+        max_bytes=1024 * 1024,
+        timeout=1,
+    )
+    assert res_pdf.local_path.read_bytes() == pdf_bytes
+    assert "Fetch.enable" not in cdp_methods
+    assert any(
+        d.get("capture_method") == "cdp_capture_inline_pdf" for d in transport_pdf.diagnostics
+    )
