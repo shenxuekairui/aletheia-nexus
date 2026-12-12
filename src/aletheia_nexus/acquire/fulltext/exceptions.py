@@ -40,3 +40,7 @@ class AcquisitionRateLimitError(AcquisitionError):
 
 class AcquisitionServiceError(AcquisitionError):
     """The remote server failed with a transient service error."""
+
+
+class AcquisitionCancelledError(AcquisitionError):
+    """The acquisition request was cooperatively cancelled."""

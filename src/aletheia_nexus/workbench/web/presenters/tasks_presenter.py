@@ -170,19 +170,69 @@ def allowed_job_controls(job: dict[str, Any] | None) -> dict[str, bool]:
 def extract_job_inventories(job: dict[str, Any]) -> list[dict[str, Any]]:
     """Collect any supplement_inventory reconciliation dicts stored in a job receipt."""
     out: list[dict[str, Any]] = []
-    if isinstance(job.get("inventory"), dict):
-        out.append(job["inventory"])
+    seen_keys: set[tuple[Any, ...]] = set()
+
+    def _add(inv: Any) -> None:
+        if not isinstance(inv, dict) or not inv:
+            return
+        raw_delivery = inv.get("delivery")
+        delivery: dict[str, Any] = raw_delivery if isinstance(raw_delivery, dict) else {}
+        raw_counts = inv.get("counts")
+        counts: dict[str, Any] = raw_counts if isinstance(raw_counts, dict) else {}
+        raw_entries = inv.get("entries")
+        entries: list[Any] = raw_entries if isinstance(raw_entries, list) else []
+        sig = (
+            str(inv.get("doi") or ""),
+            str(delivery.get("status") or ""),
+            str(delivery.get("stop_reason") or ""),
+            int(counts.get("discovered_candidates") or len(entries)),
+            int(counts.get("unique_delivered_files") or 0),
+            tuple(
+                (
+                    str(e.get("id") or ""),
+                    str((e.get("delivery") or {}).get("status") or ""),
+                )
+                for e in entries
+                if isinstance(e, dict)
+            ),
+        )
+        if sig not in seen_keys:
+            seen_keys.add(sig)
+            out.append(inv)
+
+    _add(job.get("inventory"))
     result = job.get("result")
+    has_result_items = isinstance(result, dict) and isinstance(result.get("items"), list)
     if isinstance(result, dict):
-        if isinstance(result.get("inventory"), dict):
-            out.append(result["inventory"])
+        _add(result.get("inventory"))
         for item in result.get("items") or []:
             if isinstance(item, dict):
-                if isinstance(item.get("inventory"), dict):
-                    out.append(item["inventory"])
+                _add(item.get("inventory"))
                 supp = item.get("supplements")
-                if isinstance(supp, dict) and isinstance(supp.get("inventory"), dict):
-                    out.append(supp["inventory"])
+                if isinstance(supp, dict):
+                    _add(supp.get("inventory"))
+
+    if not has_result_items:
+        latest_records: dict[object, dict[str, Any]] = {}
+        for idx, rec in enumerate(job.get("records") or []):
+            if not isinstance(rec, dict):
+                continue
+            key = rec.get("item_id", f"__idx_{idx}")
+            latest_records[key] = rec
+        for rec in latest_records.values():
+            _add(rec.get("inventory"))
+            supp = rec.get("supplements")
+            if isinstance(supp, dict):
+                _add(supp.get("inventory"))
+            rec_res = rec.get("result")
+            if isinstance(rec_res, dict):
+                _add(rec_res.get("inventory"))
+                for sub in rec_res.get("items") or []:
+                    if isinstance(sub, dict):
+                        _add(sub.get("inventory"))
+                        sub_supp = sub.get("supplements")
+                        if isinstance(sub_supp, dict):
+                            _add(sub_supp.get("inventory"))
     return out
 
 
@@ -301,10 +351,14 @@ class TasksPresenter:
     @staticmethod
     def summarize_item_diagnostics(row: dict[str, Any]) -> dict[str, Any]:
         """Project structured diagnostics for a single per-paper task detail modal."""
-        raw = row.get("raw_item") if isinstance(row.get("raw_item"), dict) else {}
-        quality = row.get("quality") if isinstance(row.get("quality"), dict) else {}
-        warnings = row.get("warnings") if isinstance(row.get("warnings"), list) else []
-        errors = row.get("errors") if isinstance(row.get("errors"), list) else []
+        raw_item = row.get("raw_item")
+        raw: dict[str, Any] = raw_item if isinstance(raw_item, dict) else {}
+        raw_quality = row.get("quality")
+        quality: dict[str, Any] = raw_quality if isinstance(raw_quality, dict) else {}
+        raw_warnings = row.get("warnings")
+        warnings: list[Any] = raw_warnings if isinstance(raw_warnings, list) else []
+        raw_errors = row.get("errors")
+        errors: list[Any] = raw_errors if isinstance(raw_errors, list) else []
 
         parsed_pages = None
         total_pages = None
@@ -327,8 +381,10 @@ class TasksPresenter:
         }
         no_text_count = len(no_text_pages) if no_text_pages else len(no_text_warnings)
 
-        parser_meta = raw.get("parser") if isinstance(raw.get("parser"), dict) else {}
-        doc_meta = raw.get("document") if isinstance(raw.get("document"), dict) else {}
+        raw_parser = raw.get("parser")
+        parser_meta: dict[str, Any] = raw_parser if isinstance(raw_parser, dict) else {}
+        raw_doc = raw.get("document")
+        doc_meta: dict[str, Any] = raw_doc if isinstance(raw_doc, dict) else {}
 
         coverage = {
             "parsed_pages": parsed_pages,
@@ -461,6 +517,16 @@ class TasksPresenter:
         lineage = task_lineage(job)
         st = str(job.get("status") or "QUEUED")
         dim = job_status_dimension(job.get("kind"), st)
+        raw_result = job.get("result")
+        result_dict: dict[str, Any] = raw_result if isinstance(raw_result, dict) else {}
+        has_needs_review = bool(result_dict.get("needs_review")) or any(
+            r.get("status") == "NEEDS_REVIEW" for r in rows
+        )
+        needs_review_notice = (
+            "正文依据在排队或执行前发生变化，需要重新核对；请刷新文库或重新打开恢复预览。"
+            if has_needs_review
+            else None
+        )
         return {
             "job": job,
             "status_spec": status_spec(dim, st),
@@ -476,6 +542,8 @@ class TasksPresenter:
             "costs": costs,
             "browser_cards": browser_connection_summaries(job),
             "inventories": extract_job_inventories(job),
+            "needs_review": has_needs_review,
+            "needs_review_notice": needs_review_notice,
         }
 
     def validate_and_control(self, job_id: str, action: str) -> dict[str, Any]:

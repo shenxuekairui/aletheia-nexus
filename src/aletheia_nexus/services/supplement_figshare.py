@@ -15,6 +15,7 @@ from urllib.parse import unquote, urlsplit
 
 import httpx
 
+from aletheia_nexus.acquire.fulltext.exceptions import AcquisitionCancelledError
 from aletheia_nexus.acquire.fulltext.http import build_user_agent, raise_for_http_status
 from aletheia_nexus.acquire.fulltext.resolution.parser import parse_html
 from aletheia_nexus.acquire.fulltext.safety import validate_safe_url
@@ -392,6 +393,10 @@ def _discover_attachments(
             else "NOT_FOUND"
         )
     except Exception as exc:
+        from aletheia_nexus.workbench.jobs import TaskCancelled
+
+        if isinstance(exc, (TaskCancelled, AcquisitionCancelledError)):
+            raise
         result["status"] = "FAILED"
         result["errors"].append({"status": "FAILED", "error": type(exc).__name__})
     result["diagnostics"].append(

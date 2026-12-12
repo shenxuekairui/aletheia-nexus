@@ -47,13 +47,26 @@ def open_recovery_dialog(
         retryable_rows = [r for r in rows if r.get("can_retry")]
         if chosen_rows and all(r.get("category") == "SI_INCOMPLETE" for r in chosen_rows):
             return "si_only"
-        if chosen_rows and all(r.get("category") == "MAIN_FAILED" for r in chosen_rows):
+        if chosen_rows and all(
+            r.get("category") in {"MAIN_FAILED", "NOT_STARTED"} for r in chosen_rows
+        ):
             return "main_failed"
         if retryable_rows and len(chosen_rows) == len(retryable_rows):
             return "all"
         return "selected_subset"
 
     scope_state = {"mode": _infer_scope(selected)}
+
+    def _needs_si_override() -> bool:
+        if bool(parameters.get("include_si", True)):
+            return False
+        if scope_state["mode"] == "si_only":
+            return True
+        return any(
+            r.get("category") == "SI_INCOMPLETE"
+            for r in rows
+            if r["id"] in selected
+        )
 
     with ui.dialog() as dialog, ui.card().classes("an-modal-card w-[820px] max-w-[96vw] p-5 gap-3"):
         ui.label("部分失败重试 / 仅补取 SI 预览").classes("text-lg font-bold")
@@ -70,11 +83,29 @@ def open_recovery_dialog(
             ).classes("an-muted break-all")
             scope_label = ui.label("").classes("text-xs font-semibold")
 
+        banner_box = ui.column().classes("w-full gap-1")
+        submit_btn = None
+
         def update_scope_label() -> None:
             mode = scope_state["mode"]
             scope_label.set_text(
                 f"当前恢复范围：{SCOPE_LABELS.get(mode, mode)}（已选 {len(selected)} / {len(rows)} 篇）"
             )
+            banner_box.clear()
+            with banner_box:
+                if _needs_si_override():
+                    ui.label(
+                        "提示：获取页当前已关闭“同步获取补充材料 (SI)”。提交包含仅缺 SI 条目的恢复任务时，将为本次恢复任务强制启用 SI 获取（不会更改获取页默认开关）。"
+                    ).classes("an-warn-banner w-full text-xs")
+                if not selected:
+                    ui.label(
+                        "当前未选择任何可重试条目；请至少勾选一篇论文后再提交恢复任务。"
+                    ).classes("an-warn-banner w-full text-xs")
+            if submit_btn is not None:
+                if selected:
+                    submit_btn.enable()
+                else:
+                    submit_btn.disable()
 
         update_scope_label()
 
@@ -124,7 +155,10 @@ def open_recovery_dialog(
                     continue
                 if mode == "si_only" and r["category"] == "SI_INCOMPLETE":
                     selected.add(r["id"])
-                elif mode == "main_failed" and r["category"] == "MAIN_FAILED":
+                elif mode == "main_failed" and r["category"] in {
+                    "MAIN_FAILED",
+                    "NOT_STARTED",
+                }:
                     selected.add(r["id"])
                 elif mode == "all":
                     selected.add(r["id"])
@@ -149,10 +183,18 @@ def open_recovery_dialog(
         render_rows()
 
         def submit():
+            if not selected:
+                ui.notify("请至少选择一篇可重试论文", type="warning")
+                return
+            submit_parameters = (
+                {**parameters, "include_si": True}
+                if _needs_si_override()
+                else parameters
+            )
             job = presenter.submit_retry(
                 preview,
                 [r["id"] for r in rows if r["id"] in selected],
-                parameters=parameters,
+                parameters=submit_parameters,
                 workflow=workflow,
                 recovery_scope=scope_state["mode"],
             )
@@ -163,11 +205,13 @@ def open_recovery_dialog(
 
         with ui.row().classes("w-full justify-end gap-2 mt-2"):
             ui.button("取消", on_click=dialog.close).props("flat")
-            ui.button(
+            submit_btn = ui.button(
                 "提交所选恢复任务",
                 icon="replay",
                 on_click=action_guard(submit),
             ).props("color=primary")
+            if not selected:
+                submit_btn.disable()
 
     dialog.open()
 

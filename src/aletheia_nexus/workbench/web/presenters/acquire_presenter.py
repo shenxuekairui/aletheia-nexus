@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Sequence
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -15,6 +16,8 @@ from aletheia_nexus.workbench.acquisition_recovery import (
     recovery_checkpoint,
     recovery_preview,
     recovery_requests,
+    validate_bound_main_source,
+    validate_recovery_scope,
 )
 from aletheia_nexus.workbench.acquisition_workflow import (
     acquisition_postprocess_snapshot,
@@ -160,9 +163,9 @@ class AcquirePresenter:
         folder_action: str = "keep",
         folder: str = "",
         tag_action: str = "keep",
-        tags: list[str] | str = (),
+        tags: Sequence[str] | str = (),
         default_folder: str = "",
-        default_tags: list[str] = (),
+        default_tags: Sequence[str] = (),
     ) -> list[dict[str, Any]]:
         clean_tags = split_tags(tags) if isinstance(tags, str) else list(tags)
         updated = apply_assignment(
@@ -173,7 +176,7 @@ class AcquirePresenter:
             tag_action=tag_action,
             tags=clean_tags,
             default_folder=default_folder or None,
-            default_tags=default_tags,
+            default_tags=list(default_tags),
         )
         return decorate_preview_rows(self.ctx.library, updated, default_folder=default_folder)
 
@@ -183,7 +186,7 @@ class AcquirePresenter:
         request_map: dict[str, Any],
         *,
         default_folder: str = "",
-        default_tags: list[str] | str = (),
+        default_tags: Sequence[str] | str = (),
         parameters: dict[str, Any],
         workflow: dict[str, Any],
         preview_dirty: bool = False,
@@ -394,7 +397,7 @@ class AcquirePresenter:
         paths: list[str | Path],
         *,
         folder: str = "",
-        tags: list[str] | str = (),
+        tags: Sequence[str] | str = (),
         title: str | None = None,
     ) -> dict[str, Any]:
         if not paths:
@@ -423,9 +426,10 @@ class AcquirePresenter:
         report = svc.list(pending_only=False)
         if isinstance(report, dict):
             entries = [e for e in (report.get("items") or []) if isinstance(e, dict)]
-            pending_count = int(
-                report.get("pending")
-                if report.get("pending") is not None
+            raw_pending = report.get("pending")
+            pending_count = (
+                int(raw_pending)
+                if raw_pending is not None
                 else sum(
                     1
                     for e in entries
@@ -475,16 +479,64 @@ class AcquirePresenter:
         workflow: dict[str, Any],
         recovery_scope: str | None = None,
     ) -> dict[str, Any]:
+        explicit_scope = (
+            validate_recovery_scope(recovery_scope)
+            if recovery_scope is not None
+            else None
+        )
         reqs = recovery_requests(preview, selected_ids)
-        child_job_id = uuid4().hex
-        ckpt_target = (
-            Path(self.ctx.acquisition.state_dir).resolve()
-            / "checkpoints"
-            / f"{child_job_id}.checkpoint.json"
-        )
-        ckpt = recovery_checkpoint(
-            preview, self.ctx.acquisition, checkpoint_path=ckpt_target
-        )
+        rows_by_id = {
+            r["id"]: r for r in (preview.get("rows") or []) if isinstance(r, dict)
+        }
+        chosen_rows = [rows_by_id[rid] for rid in selected_ids if rid in rows_by_id]
+        if explicit_scope is not None:
+            effective_scope = explicit_scope
+        else:
+            retryable_rows = [
+                r for r in preview.get("rows") or [] if r.get("can_retry")
+            ]
+            if chosen_rows and all(
+                r.get("category") == "SI_INCOMPLETE" for r in chosen_rows
+            ):
+                effective_scope = "si_only"
+            elif chosen_rows and all(
+                r.get("category") in {"MAIN_FAILED", "NOT_STARTED"}
+                for r in chosen_rows
+            ):
+                effective_scope = "main_failed"
+            elif retryable_rows and len(chosen_rows) == len(retryable_rows):
+                effective_scope = "all"
+            else:
+                effective_scope = "selected_subset"
+        validated_scope = validate_recovery_scope(effective_scope)
+        if validated_scope is None:
+            raise ValueError(
+                "recovery_scope must be None or one of: si_only, main_failed, all, selected_subset"
+            )
+        effective_scope = validated_scope
+
+        if effective_scope == "si_only":
+            for row in chosen_rows:
+                cat = row.get("category")
+                allowed_complete_recheck = cat == "COMPLETE" and bool(row.get("can_retry"))
+                if row.get("main_verified") is not True or (
+                    cat != "SI_INCOMPLETE" and not allowed_complete_recheck
+                ):
+                    raise ValueError(
+                        "仅补取 SI（si_only）只能选择正文已核验且仅缺 SI（或强制重查 SI）的论文，不能包含正文失败、未开始或需重新核对项。"
+                    )
+            if isinstance(parameters, dict) and parameters.get("refresh") is True:
+                raise ValueError("si_only recovery cannot be combined with refresh=True")
+        elif effective_scope == "main_failed":
+            for row in chosen_rows:
+                if (
+                    row.get("category") not in {"MAIN_FAILED", "NOT_STARTED"}
+                    or row.get("main_verified") is not False
+                ):
+                    raise ValueError(
+                        "仅重试失败正文（main_failed）只能选择正文尚未核验成功的论文，不能包含仅缺 SI 或已完成项。"
+                    )
+
         trans_defaults = self.ctx.settings.get("translation") or {}
         safe_wf = deepcopy(workflow)
         if isinstance(safe_wf.get("title_translation"), dict):
@@ -499,12 +551,83 @@ class AcquirePresenter:
                 "recovery_scope",
                 "checkpoint_source",
                 "lineage_root_id",
+                "main_bindings",
             }
         }
-        merged_params = {**(preview.get("options") or {}), **clean_params}
+        preview_opts = preview.get("options") or {}
+        merged_params = {**preview_opts, **clean_params}
+        if isinstance(preview_opts.get("browser"), dict) and isinstance(
+            clean_params.get("browser"), dict
+        ):
+            merged_params["browser"] = {
+                **preview_opts["browser"],
+                **clean_params["browser"],
+            }
         recipe = acquisition_recipe(
             merged_params, safe_wf, translation_defaults=trans_defaults
         )
+        effective_include_si = bool(recipe["parameters"].get("include_si", True))
+        if effective_scope == "si_only" and not effective_include_si:
+            raise ValueError(
+                "仅补取 SI（si_only）必须启用补充材料获取（include_si=True）；当前参数已关闭 SI，已拒绝空操作提交。"
+            )
+        if (
+            effective_scope in {"all", "selected_subset"}
+            and any(r.get("category") == "SI_INCOMPLETE" for r in chosen_rows)
+            and not effective_include_si
+        ):
+            raise ValueError(
+                "所选恢复条目包含仅缺 SI 论文，但当前未启用同步获取 SI；请开启 SI 或仅选择正文失败项。"
+            )
+
+        bound_rows = [
+            row
+            for row in chosen_rows
+            if effective_scope == "si_only"
+            or row.get("category") == "SI_INCOMPLETE"
+            or row.get("main_verified") is True
+        ]
+        main_bindings: dict[str, dict[str, Any]] = {}
+        for row in bound_rows:
+            binding = row.get("main_binding")
+            if not isinstance(binding, dict) or not binding:
+                raise ValueError(
+                    "所选正文、来源记录、哈希或保存位置在预览后发生变化，需要重新核对；已停止提交，不会自动重新下载正文。"
+                )
+            req_model = normalize_request(row["request"])
+            try:
+                validate_bound_main_source(
+                    binding,
+                    self.ctx.acquisition,
+                    request=req_model,
+                    check_checkpoint=True,
+                )
+            except (ValueError, OSError) as exc:
+                raise ValueError(
+                    "所选正文、来源记录、哈希或保存位置在预览后发生变化，需要重新核对；已停止提交，不会自动重新下载正文。"
+                ) from exc
+            frozen = deepcopy(binding)
+            main_bindings[row["id"]] = frozen
+            main_bindings[req_model.batch_key] = deepcopy(frozen)
+            main_bindings[req_model.key] = deepcopy(frozen)
+
+        child_job_id = uuid4().hex
+        ckpt_target = (
+            Path(self.ctx.acquisition.state_dir).resolve()
+            / "checkpoints"
+            / f"{child_job_id}.checkpoint.json"
+        )
+        try:
+            ckpt = recovery_checkpoint(
+                preview, self.ctx.acquisition, checkpoint_path=ckpt_target
+            )
+        except (ValueError, OSError) as exc:
+            if bound_rows:
+                raise ValueError(
+                    "所选正文、来源记录、哈希或保存位置在预览后发生变化，需要重新核对；已停止提交，不会自动重新下载正文。"
+                ) from exc
+            raise
+
         postprocess = acquisition_postprocess_snapshot(
             recipe["workflow"], self.ctx.research.parser_options()
         )
@@ -549,28 +672,19 @@ class AcquirePresenter:
                 or parent_job.get("checkpoint")
                 or (parent_job.get("parameters") or {}).get("checkpoint")
             )
-        if recovery_scope:
-            effective_scope = str(recovery_scope)
-        else:
-            chosen_set = set(selected_ids)
-            chosen_rows = [
-                r for r in preview.get("rows") or [] if r.get("id") in chosen_set
-            ]
-            retryable_rows = [
-                r for r in preview.get("rows") or [] if r.get("can_retry")
-            ]
-            if chosen_rows and all(
-                r.get("category") == "SI_INCOMPLETE" for r in chosen_rows
-            ):
-                effective_scope = "si_only"
-            elif chosen_rows and all(
-                r.get("category") == "MAIN_FAILED" for r in chosen_rows
-            ):
-                effective_scope = "main_failed"
-            elif retryable_rows and len(chosen_rows) == len(retryable_rows):
-                effective_scope = "all"
-            else:
-                effective_scope = "selected_subset"
+        submit_params: dict[str, Any] = {
+            **recipe["parameters"],
+            "library": str(self.ctx.library.root),
+            "requests": reqs,
+            "workflow": postprocess,
+            "checkpoint": str(ckpt),
+            "source_job_id": parent_id,
+            "recovery_scope": effective_scope,
+            "checkpoint_source": checkpoint_source,
+            "lineage_root_id": lineage_root_id,
+        }
+        if main_bindings:
+            submit_params["main_bindings"] = main_bindings
         return self.ctx.jobs.submit(
             "acquisition",
             f"恢复获取（{len(reqs)} 篇）",
@@ -581,18 +695,10 @@ class AcquirePresenter:
                 recipe["parameters"],
                 postprocess,
                 checkpoint_path=str(ckpt),
+                recovery_scope=effective_scope,
+                main_bindings=main_bindings or None,
             ),
-            parameters={
-                **recipe["parameters"],
-                "library": str(self.ctx.library.root),
-                "requests": reqs,
-                "workflow": postprocess,
-                "checkpoint": str(ckpt),
-                "source_job_id": parent_id,
-                "recovery_scope": effective_scope,
-                "checkpoint_source": checkpoint_source,
-                "lineage_root_id": lineage_root_id,
-            },
+            parameters=submit_params,
             resume_of=parent_id,
             job_id=child_job_id,
         )

@@ -1658,15 +1658,24 @@ class CdpDownloadCapture:
         expected_guid: str | None = None,
         expected_frame_ids: set[str] | None = None,
         wait_for_start: bool = False,
+        cancel_check=None,
     ) -> tuple[Path, str] | None:
         # A viewer click can acknowledge before downloadWillBegin is delivered.
         # Only an explicit save action opts into waiting for that first event;
         # passive delivery checks must still return immediately when idle.
+        if callable(cancel_check) and cancel_check():
+            from aletheia_nexus.workbench.jobs import TaskCancelled
+
+            raise TaskCancelled("cancelled_during_browser_download")
         self._drain_page_downloads()
         if not self.active or (not self.started and not wait_for_start):
             return None
         deadline = time.monotonic() + max(0.0, timeout)
         while True:
+            if callable(cancel_check) and cancel_check():
+                from aletheia_nexus.workbench.jobs import TaskCancelled
+
+                raise TaskCancelled("cancelled_during_browser_download")
             self._drain_page_downloads()
             with self._get_state_lock():
                 selected = [
@@ -1716,13 +1725,22 @@ class CdpDownloadCapture:
         *,
         expected_url: str | None = None,
         expected_frame_ids: set[str] | None = None,
+        cancel_check=None,
     ) -> tuple[Path, str] | None:
         """Return a captured inline application/pdf file for this owned page."""
+        if callable(cancel_check) and cancel_check():
+            from aletheia_nexus.workbench.jobs import TaskCancelled
+
+            raise TaskCancelled("cancelled_during_browser_download")
         captures = getattr(self, "_inline_pdf_captures", None)
         if not self.active or captures is None:
             return None
         deadline = time.monotonic() + max(0.0, timeout)
         while True:
+            if callable(cancel_check) and cancel_check():
+                from aletheia_nexus.workbench.jobs import TaskCancelled
+
+                raise TaskCancelled("cancelled_during_browser_download")
             with self._get_state_lock():
                 snapshot = list(captures.values())
             for item in snapshot:

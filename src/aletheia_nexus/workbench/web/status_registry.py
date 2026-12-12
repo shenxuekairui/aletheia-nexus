@@ -107,6 +107,7 @@ for _code, _label, _tone, _icon, _exp in (
     ("COMPLETED", "已完成", "acquisition", "task_alt", "本任务执行范围已完成（不等于覆盖整篇全部潜在附件或科学正确）"),
     ("PARTIAL", "部分完成", "warn", "donut_large", "部分文献或后处理阶段未完成，可查看明细或选择重试"),
     ("FAILED", "失败", "danger", "error", "执行失败，未伪造成功结果"),
+    ("NEEDS_REVIEW", "需要重新核对", "warn", "rate_review", "正文来源、文件字节、哈希或位置已发生变化，需要重新核对；未自动重新下载正文"),
     ("PREPARED", "材料已准备", "acquisition", "inventory", "任务输入与材料范围已就绪"),
     ("RESTORED", "已恢复原路径", "acquisition", "restore", "文件已恢复到原位置"),
     ("MOVED", "已移动", "acquisition", "drive_file_move", "文件已按事务移动"),

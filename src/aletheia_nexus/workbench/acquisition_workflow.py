@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 from copy import deepcopy
 from dataclasses import fields
@@ -222,15 +223,44 @@ class _PostprocessContext:
         return False
 
 
-def acquisition_worker(ctx, requests, options, postprocess, *, checkpoint_path=None, refresh=False):
+def acquisition_worker(
+    ctx,
+    requests,
+    options,
+    postprocess,
+    *,
+    checkpoint_path=None,
+    refresh=False,
+    recovery_scope: str | None = None,
+    main_bindings: dict[str, dict] | None = None,
+):
     """One application path for initial acquisition and reviewed recovery."""
+    from .acquisition import _accepts_kwarg
+    from .acquisition_recovery import validate_recovery_scope
+
     if type(refresh) is not bool:
         raise ValueError("refresh must be boolean")
+    recovery_scope = validate_recovery_scope(recovery_scope)
+    if main_bindings is not None and not isinstance(main_bindings, dict):
+        raise ValueError("正文绑定信息（main_bindings）必须是映射字典。")
+    if recovery_scope == "si_only":
+        if isinstance(options, dict) and not bool(options.get("include_si", True)):
+            raise ValueError(
+                "仅补取 SI（si_only）必须启用补充材料获取（include_si=True）；当前参数已关闭 SI，已拒绝空操作提交。"
+            )
+        if refresh:
+            raise ValueError("仅补取 SI（si_only）不能与强制刷新（refresh=True）同时使用。")
+    if recovery_scope in {"all", "selected_subset"} and main_bindings:
+        if isinstance(options, dict) and not bool(options.get("include_si", True)):
+            raise ValueError(
+                "所选恢复条目包含仅缺 SI 论文，但当前未启用同步获取 SI；请开启 SI 或仅选择正文失败项。"
+            )
     requests, options, postprocess = (
         deepcopy(requests),
         deepcopy(options),
         deepcopy(postprocess),
     )
+    frozen_bindings = deepcopy(main_bindings) if main_bindings is not None else None
 
     def worker(context):
         from .acquisition import normalize_request
@@ -240,7 +270,7 @@ def acquisition_worker(ctx, requests, options, postprocess, *, checkpoint_path=N
 
         if context is not None:
             context = _AcquisitionProgressContext(context, len(requests))
-        reports = {"translation": [], "organization": [], "parsing": []}
+        reports: dict[str, list[dict]] = {"translation": [], "organization": [], "parsing": []}
         budget, budget_path = None, None
         warnings = []
         partial = False
@@ -389,8 +419,13 @@ def acquisition_worker(ctx, requests, options, postprocess, *, checkpoint_path=N
                         pass
             if paper_id:
                 preserve_candidates.add(str(paper_id))
+            skip_rename_for_si_only = recovery_scope == "si_only" or bool(
+                frozen_bindings
+                and (preserve_candidates & set(frozen_bindings.keys()))
+            )
             if (
-                template
+                not skip_rename_for_si_only
+                and template
                 and not request.get("filename")
                 and not (preserve & preserve_candidates)
             ):
@@ -465,6 +500,15 @@ def acquisition_worker(ctx, requests, options, postprocess, *, checkpoint_path=N
                 record(row)
                 return row
 
+        run_kwargs: dict[str, object] = {}
+        if recovery_scope is not None or _accepts_kwarg(
+            ctx.acquisition.run, "recovery_scope"
+        ):
+            run_kwargs["recovery_scope"] = recovery_scope
+        if frozen_bindings is not None or _accepts_kwarg(
+            ctx.acquisition.run, "main_bindings"
+        ):
+            run_kwargs["main_bindings"] = frozen_bindings
         report = ctx.acquisition.run(
             requests,
             options,
@@ -472,6 +516,7 @@ def acquisition_worker(ctx, requests, options, postprocess, *, checkpoint_path=N
             checkpoint_path=checkpoint_path,
             on_item=on_item,
             refresh=refresh,
+            **run_kwargs,
         )
         for name, values in reports.items():
             if not values:
@@ -506,6 +551,15 @@ def acquisition_worker(ctx, requests, options, postprocess, *, checkpoint_path=N
             report.setdefault("warnings", []).extend(warnings)
         if partial and report.get("status") == "COMPLETED":
             report["status"] = "PARTIAL"
+        if report.get("needs_review"):
+            review_stage = "需要重新核对；未自动重新下载正文"
+            report.setdefault("stage", review_stage)
+            if context is not None and hasattr(context, "progress"):
+                context.progress(
+                    len(requests),
+                    len(requests),
+                    stage=review_stage,
+                )
         return report
 
     return worker
@@ -538,7 +592,7 @@ def import_papers_worker(
     )
 
     def worker(context):
-        rows = []
+        rows: list[dict] = []
         for index, incoming in enumerate(paths):
             context.checkpoint()
             context.progress(
@@ -662,7 +716,17 @@ class AcquisitionPostprocessor:
     def translate_missing_english(self, ids, configuration, context):
         return translate_missing_english(self.ctx, ids, configuration, context)
 
-    def worker(self, requests, options, postprocess, *, checkpoint_path=None, refresh=False):
+    def worker(
+        self,
+        requests,
+        options,
+        postprocess,
+        *,
+        checkpoint_path=None,
+        refresh=False,
+        recovery_scope: str | None = None,
+        main_bindings: dict[str, dict] | None = None,
+    ):
         return acquisition_worker(
             self.ctx,
             requests,
@@ -670,6 +734,8 @@ class AcquisitionPostprocessor:
             postprocess,
             checkpoint_path=checkpoint_path,
             refresh=refresh,
+            recovery_scope=recovery_scope,
+            main_bindings=main_bindings,
         )
 
 
@@ -681,6 +747,7 @@ def reacquire_supplements_for_papers(
     browser_profile: str | None = None,
     max_files: int = 20,
     max_bytes: int = 100 * 1024 * 1024,
+    timeout: float | None = None,
     interaction_timeout: float = 0,
     auto_resume_interaction: bool = True,
     allow_fake_ip: bool | None = None,
@@ -713,6 +780,13 @@ def reacquire_supplements_for_papers(
         raise ValueError("SI file limit must be 1..100")
     if type(max_bytes) is not int or max_bytes < 1:
         raise ValueError("max_bytes must be a positive integer")
+    if timeout is not None and (
+        isinstance(timeout, bool)
+        or not isinstance(timeout, (int, float))
+        or not math.isfinite(timeout)
+        or timeout <= 0
+    ):
+        raise ValueError("补充材料（SI）获取超时时间（timeout）必须为大于零的有限数值。")
     if (
         isinstance(interaction_timeout, bool)
         or not isinstance(interaction_timeout, (int, float))
@@ -743,8 +817,9 @@ def reacquire_supplements_for_papers(
     )
     if settings_acq is None:
         acq_obj = getattr(ctx, "acquisition", None)
-        if isinstance(getattr(acq_obj, "defaults", None), dict):
-            settings_acq = acq_obj.defaults
+        acq_defaults = getattr(acq_obj, "defaults", None)
+        if isinstance(acq_defaults, dict):
+            settings_acq = acq_defaults
     use_browser = browser_profile is not None or (
         isinstance(settings_acq, dict)
         and bool(settings_acq.get("browser_enabled"))
@@ -753,13 +828,11 @@ def reacquire_supplements_for_papers(
 
     if use_browser:
         valid_fields = {f.name for f in fields(BrowserAccessConfig)}
-        defaults_browser = ui_acquisition_defaults()["browser"]
-        raw_browser = (
-            settings_acq.get("browser")
-            if isinstance(settings_acq, dict)
-            and isinstance(settings_acq.get("browser"), dict)
-            else {}
+        defaults_browser: dict = dict(ui_acquisition_defaults()["browser"])
+        raw_browser_val = (
+            settings_acq.get("browser") if isinstance(settings_acq, dict) else None
         )
+        raw_browser: dict = raw_browser_val if isinstance(raw_browser_val, dict) else {}
         browser_opts = {
             k: v
             for k, v in {**defaults_browser, **raw_browser}.items()
@@ -783,6 +856,16 @@ def reacquire_supplements_for_papers(
             bool(settings_acq.get("allow_fake_ip", False))
             if isinstance(settings_acq, dict)
             else False
+        )
+    )
+    effective_timeout = (
+        float(timeout)
+        if timeout is not None
+        else (
+            float(settings_acq["timeout"])
+            if isinstance(settings_acq, dict)
+            and settings_acq.get("timeout") is not None
+            else 30.0
         )
     )
     total = len(prepared)
@@ -943,12 +1026,36 @@ def reacquire_supplements_for_papers(
                     browser_session=session,
                     max_files=max_files,
                     max_bytes=max_bytes,
+                    timeout=effective_timeout,
                     context=pumped_context,
                     auto_resume_interaction=auto_resume_interaction,
                     interaction_timeout=interaction_timeout,
                     **({"allow_fake_ip": True} if effective_allow_fake_ip else {}),
                 )
             except TaskCancelled:
+                if context is not None:
+                    inv_path = (
+                        main.pdf_path.parent
+                        / "SI"
+                        / "json"
+                        / f"{main.pdf_path.stem}.si-inventory.json"
+                    )
+                    inv_data = None
+                    if inv_path.is_file():
+                        try:
+                            inv_data = json.loads(inv_path.read_text("utf-8"))
+                        except (OSError, UnicodeError, json.JSONDecodeError):
+                            inv_data = None
+                    context.record(
+                        paper_id,
+                        "CANCELLED",
+                        doi=main.doi,
+                        title=paper_title,
+                        pdf_path=str(main.pdf_path),
+                        inventory_path=str(inv_path) if inv_data is not None else None,
+                        inventory=inv_data,
+                        main_status_unchanged=True,
+                    )
                 raise
             except Exception as exc:
                 si = {

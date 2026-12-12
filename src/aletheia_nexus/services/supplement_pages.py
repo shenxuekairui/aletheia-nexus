@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import httpx
 
+from aletheia_nexus.acquire.fulltext.exceptions import AcquisitionCancelledError
 from aletheia_nexus.acquire.fulltext.resolution.transport import retrieve_page
 from aletheia_nexus.core.urls import redact_url_for_record
 
@@ -215,6 +216,10 @@ def expand_supplement_pages(discovery, *, fetch, doi, title, timeout):
                         }
                     )
         except Exception as exc:
+            from aletheia_nexus.workbench.jobs import TaskCancelled
+
+            if isinstance(exc, (TaskCancelled, AcquisitionCancelledError)):
+                raise
             record_source(
                 sources,
                 key,
