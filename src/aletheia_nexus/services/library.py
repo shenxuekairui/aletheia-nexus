@@ -6,10 +6,12 @@ locator, never an assertion that an unverified file is a verified paper.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
 import shutil
+import stat
 from collections import Counter
 from contextlib import contextmanager
 from copy import deepcopy
@@ -29,10 +31,11 @@ from aletheia_nexus.core.artifact_paths import (
 )
 from aletheia_nexus.core.identifiers.doi import normalize_doi
 from aletheia_nexus.core.organization import destination, filename_stem
-from aletheia_nexus.library import scan_library, update_tags
+from aletheia_nexus.library import _labels, scan_library, update_tags
 from aletheia_nexus.workbench.title_rules import needs_chinese_title
 
 from .scientific_text import scientific_filename_text
+from .settings import atomic_replace
 
 SCHEMA = "aletheia-nexus/workbench-library/v1"
 TEMPLATES = {
@@ -96,7 +99,110 @@ def _now():
     return datetime.now(timezone.utc).isoformat()
 
 
+_LINK_FALLBACK_ERRNOS = frozenset(
+    code
+    for code in (
+        getattr(errno, "EPERM", None),
+        getattr(errno, "EXDEV", None),
+        getattr(errno, "ENOTSUP", None),
+        getattr(errno, "EOPNOTSUPP", None),
+        getattr(errno, "EACCES", None),
+    )
+    if code is not None
+)
+_LINK_FALLBACK_WINERRORS = frozenset({1, 17, 50})
+
+
+def _is_reparse_point(path: Path) -> bool:
+    if path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction()):
+        return True
+    return bool(
+        getattr(path.lstat(), "st_file_attributes", 0)
+        & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    )
+
+
+def _link_or_verified_copy(
+    src: str | Path,
+    dst: str | Path,
+    *,
+    expected_sha256: str | None = None,
+) -> str:
+    """Create a hard link when supported, or fall back to an fsynced verified copy."""
+    src_path = Path(src)
+    dst_path = Path(dst)
+    if src_path.is_symlink() or (
+        hasattr(src_path, "is_junction") and src_path.is_junction()
+    ):
+        raise ValueError("symbolic links are not permitted for library files")
+    if dst_path.is_symlink() or (
+        hasattr(dst_path, "is_junction") and dst_path.is_junction()
+    ):
+        raise ValueError("symbolic links are not permitted for library files")
+    try:
+        if _is_reparse_point(src_path):
+            raise ValueError("symbolic links are not permitted for library files")
+    except FileNotFoundError:
+        raise
+    try:
+        if _is_reparse_point(dst_path):
+            raise ValueError("symbolic links are not permitted for library files")
+    except FileNotFoundError:
+        pass
+    try:
+        if _is_reparse_point(dst_path.parent):
+            raise ValueError("symbolic links are not permitted for library files")
+    except FileNotFoundError:
+        pass
+
+    expected = expected_sha256 or sha256_file(src_path)
+    try:
+        os.link(src_path, dst_path)
+        if sha256_file(dst_path) != expected:
+            dst_path.unlink(missing_ok=True)
+            raise ValueError("linked file hash verification failed")
+        return expected
+    except OSError as exc:
+        if (
+            exc.errno not in _LINK_FALLBACK_ERRNOS
+            and getattr(exc, "winerror", None) not in _LINK_FALLBACK_WINERRORS
+        ):
+            raise
+
+    created = False
+    try:
+        src_hasher = hashlib.sha256()
+        dst_hasher = hashlib.sha256()
+        with src_path.open("rb") as incoming, dst_path.open("xb") as outgoing:
+            created = True
+            while True:
+                chunk = incoming.read(1024 * 1024)
+                if not chunk:
+                    break
+                src_hasher.update(chunk)
+                outgoing.write(chunk)
+            outgoing.flush()
+            os.fsync(outgoing.fileno())
+        if src_hasher.hexdigest() != expected:
+            raise ValueError("source file changed during copy")
+        with dst_path.open("rb") as verify_handle:
+            while True:
+                chunk = verify_handle.read(1024 * 1024)
+                if not chunk:
+                    break
+                dst_hasher.update(chunk)
+        if dst_hasher.hexdigest() != expected:
+            raise ValueError("copied file hash verification failed")
+        return expected
+    except Exception:
+        if created:
+            dst_path.unlink(missing_ok=True)
+        raise
+
+
 def _write(path: Path, value):
+    if path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction()):
+        raise ValueError("library files cannot be symbolic links")
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(path.name + "." + uuid4().hex + ".part")
     try:
@@ -105,7 +211,7 @@ def _write(path: Path, value):
             handle.write("\n")
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temporary, path)
+        atomic_replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -115,6 +221,9 @@ def _read(path: Path):
 
 
 def _write_bytes(path, content):
+    path = Path(path)
+    if path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction()):
+        raise ValueError("library files cannot be symbolic links")
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(path.name + "." + uuid4().hex + ".part")
     try:
@@ -122,7 +231,7 @@ def _write_bytes(path, content):
             handle.write(content)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temporary, path)
+        atomic_replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -380,85 +489,11 @@ class LibraryService:
                         supplements.append(row)
                         continue
                     paper_id = self._id(row)
-                    stored = state["papers"].setdefault(
+                    state["papers"].setdefault(
                         paper_id, {"metadata": {}, "aliases": []}
                     )
                     source, _ = self._source_payload(row["sidecar_path"])
-                    meta = stored.get("metadata", {})
-                    target = source.get("target", {})
-                    org = source.get("organization", {})
-                    authors = (
-                        meta.get("authors")
-                        or target.get("authors")
-                        or org.get("authors")
-                        or []
-                    )
-                    if isinstance(authors, str):
-                        authors = [authors]
-                    first = authors[0] if authors else ""
-                    if isinstance(first, dict):
-                        first = (
-                            first.get("name")
-                            or " ".join(
-                                str(first.get(k) or "") for k in ("given", "family")
-                            ).strip()
-                        )
-                    path = Path(row["pdf_path"])
-                    rows.append(
-                        {
-                            **row,
-                            "id": paper_id,
-                            "title_original": row["title"],
-                            "title_zh": meta.get("title_zh", ""),
-                            "translation": deepcopy(meta.get("translation", {})),
-                            "custom_name": meta.get("custom_name", ""),
-                            "metadata": deepcopy(meta),
-                            "authors": authors,
-                            "first_author": first,
-                            "year": meta.get("year")
-                            or target.get("year")
-                            or org.get("year")
-                            or "",
-                            "journal": meta.get("journal")
-                            or target.get("journal")
-                            or org.get("journal")
-                            or "",
-                            "filename": path.name,
-                            "path": str(path),
-                            "size": path.stat().st_size if path.is_file() else None,
-                            "pdf_sha256": source["retrieval"]["sha256"],
-                            "article_id": target.get("article_id")
-                            or (
-                                "doi:" + row["doi"]
-                                if row["doi"]
-                                else "an:source:sha256:" + source["retrieval"]["sha256"]
-                            ),
-                            "download_source": source.get("retrieval", {}).get(
-                                "final_url"
-                            )
-                            or source.get("retrieval", {}).get("url")
-                            or source.get("retrieval", {}).get("transport", ""),
-                            "download_time": source.get("retrieval", {}).get(
-                                "retrieved_at"
-                            )
-                            or source.get("retrieved_at")
-                            or source.get("created_at")
-                            or "",
-                            "parse_status": meta.get("parse_status", "UNPARSED"),
-                            "parse_manual_review_required": bool(
-                                meta.get("parse_manual_review_required", False)
-                            ),
-                            "ocr_status": meta.get("ocr_status", "UNKNOWN"),
-                            "reading_status": meta.get("reading_status", "未读"),
-                            "research_tasks": meta.get("research_tasks", []),
-                            "collections": [
-                                name
-                                for name, members in state["collections"].items()
-                                if paper_id in members
-                            ],
-                            "attachments": [],
-                        }
-                    )
+                    rows.append(self._build_paper_row(state, paper_id, row, source))
                 except (OSError, ValueError, KeyError) as exc:
                     result["warnings"].append(
                         {"sidecar": row["sidecar_path"], "error": str(exc)}
@@ -560,34 +595,12 @@ class LibraryService:
                 attached = {}
                 for attachment_id, info in state["attachments"].items():
                     if info.get("parent_id") == row["id"]:
-                        item = deepcopy(info)
-                        item["id"] = attachment_id
-                        item["path"] = str(self.path(info["path"]))
-                        item["pdf_path"] = (
-                            item["path"]
-                            if Path(item["path"]).suffix.lower() == ".pdf"
-                            else None
+                        item = self._resolve_attachment(
+                            attachment_id,
+                            info,
+                            paper_id=row["id"],
+                            warnings=result["warnings"],
                         )
-                        if item.get("sidecar"):
-                            item["sidecar_path"] = str(self.path(item["sidecar"]))
-                        item["exists"] = Path(item["path"]).is_file()
-                        if isinstance(info.get("source"), str):
-                            try:
-                                source_receipt = self.path(info["source"])
-                                item["source_status"] = (
-                                    "PRESENT" if source_receipt.is_file() else "MISSING"
-                                )
-                            except ValueError:
-                                item["source_status"] = "UNSAFE"
-                            if item["source_status"] != "PRESENT":
-                                result["warnings"].append(
-                                    {
-                                        "sidecar": info["source"],
-                                        "paper_id": row["id"],
-                                        "attachment_path": item["path"],
-                                        "error": "附件的独立来源记录缺失或路径不安全。请恢复原始来源记录；正文状态保持独立，不会因此降级或伪造附件来源。",
-                                    }
-                                )
                         attached[info["sha256"] + ":" + info["role"]] = item
                 for supplement in legacy_by_parent[row["id"]]:
                     path = Path(supplement["pdf_path"])
@@ -687,85 +700,300 @@ class LibraryService:
                 "filtered": len(filtered),
             }
 
+    def _get_cached_unlocked(self, state: dict, paper_id: str) -> dict | None:
+        cached = self._last_rows.get(paper_id)
+        stored = state["papers"].get(paper_id)
+        valid = bool(cached and stored)
+        if valid:
+            valid = (
+                str(self.root / stored["pdf"]) == cached["pdf_path"]
+                and state["attachments"] == self._last_attachments
+            )
+        if valid:
+            for path, expected in self._last_row_stats.get(paper_id, {}).items():
+                try:
+                    st = Path(path).stat()
+                    actual = (st.st_mtime_ns, st.st_size, st.st_ino)
+                except OSError:
+                    actual = None
+                if actual != expected:
+                    valid = False
+                    break
+        if not valid:
+            return None
+        row = deepcopy(cached)
+        meta = deepcopy(stored.get("metadata", {}))
+        source, _ = self._source_payload(row["sidecar_path"])
+        target, org = source.get("target", {}), source.get("organization", {})
+        authors = (
+            meta.get("authors") or target.get("authors") or org.get("authors") or []
+        )
+        if isinstance(authors, str):
+            authors = [authors]
+        first = authors[0] if authors else ""
+        if isinstance(first, dict):
+            first = (
+                first.get("name")
+                or " ".join(
+                    str(first.get(k) or "") for k in ("given", "family")
+                ).strip()
+            )
+        row.update(
+            metadata=meta,
+            title_zh=meta.get("title_zh", ""),
+            translation=deepcopy(meta.get("translation", {})),
+            custom_name=meta.get("custom_name", ""),
+            authors=authors,
+            first_author=first,
+            year=meta.get("year") or target.get("year") or org.get("year") or "",
+            journal=meta.get("journal")
+            or target.get("journal")
+            or org.get("journal")
+            or "",
+            parse_status=meta.get("parse_status", "UNPARSED"),
+            parse_manual_review_required=bool(
+                meta.get("parse_manual_review_required", False)
+            ),
+            ocr_status=meta.get("ocr_status", "UNKNOWN"),
+            reading_status=meta.get("reading_status", "未读"),
+            research_tasks=deepcopy(meta.get("research_tasks", [])),
+            collections=[
+                name
+                for name, members in state["collections"].items()
+                if paper_id in members
+            ],
+        )
+        for attachment in row["attachments"]:
+            attachment["exists"] = Path(attachment["path"]).is_file()
+        return row
+
     def get(self, paper_id):
         # Per-title translation and selection actions must not rescan every PDF.
         # A row cache only serves metadata; file mutations and research material
         # loading always perform their own full source/hash validation.
         with self._locked():
             state = self._load()
-            cached = self._last_rows.get(paper_id)
-            stored = state["papers"].get(paper_id)
-            valid = bool(cached and stored)
-            if valid:
-                valid = (
-                    str(self.root / stored["pdf"]) == cached["pdf_path"]
-                    and state["attachments"] == self._last_attachments
-                )
-            if valid:
-                for path, expected in self._last_row_stats.get(paper_id, {}).items():
-                    try:
-                        stat = Path(path).stat()
-                        actual = (stat.st_mtime_ns, stat.st_size, stat.st_ino)
-                    except OSError:
-                        actual = None
-                    if actual != expected:
-                        valid = False
-                        break
-            if valid:
-                row = deepcopy(cached)
-                meta = deepcopy(stored.get("metadata", {}))
-                source, _ = self._source_payload(row["sidecar_path"])
-                target, org = source.get("target", {}), source.get("organization", {})
-                authors = (
-                    meta.get("authors")
-                    or target.get("authors")
-                    or org.get("authors")
-                    or []
-                )
-                if isinstance(authors, str):
-                    authors = [authors]
-                first = authors[0] if authors else ""
-                if isinstance(first, dict):
-                    first = (
-                        first.get("name")
-                        or " ".join(
-                            str(first.get(k) or "") for k in ("given", "family")
-                        ).strip()
-                    )
-                row.update(
-                    metadata=meta,
-                    title_zh=meta.get("title_zh", ""),
-                    translation=deepcopy(meta.get("translation", {})),
-                    custom_name=meta.get("custom_name", ""),
-                    authors=authors,
-                    first_author=first,
-                    year=meta.get("year")
-                    or target.get("year")
-                    or org.get("year")
-                    or "",
-                    journal=meta.get("journal")
-                    or target.get("journal")
-                    or org.get("journal")
-                    or "",
-                    parse_status=meta.get("parse_status", "UNPARSED"),
-                    parse_manual_review_required=bool(
-                        meta.get("parse_manual_review_required", False)
-                    ),
-                    ocr_status=meta.get("ocr_status", "UNKNOWN"),
-                    reading_status=meta.get("reading_status", "未读"),
-                    research_tasks=deepcopy(meta.get("research_tasks", [])),
-                    collections=[
-                        name
-                        for name, members in state["collections"].items()
-                        if paper_id in members
-                    ],
-                )
-                for attachment in row["attachments"]:
-                    attachment["exists"] = Path(attachment["path"]).is_file()
-                return row
+            cached = self._get_cached_unlocked(state, paper_id)
+            if cached is not None:
+                return cached
         return next((r for r in self.scan()["items"] if r["id"] == paper_id), None)
 
-    def update_metadata(self, paper_id, **fields):
+    def _resolve_attachment(
+        self,
+        attachment_id: str,
+        info: dict,
+        *,
+        paper_id: str | None = None,
+        warnings: list | None = None,
+    ) -> dict:
+        item = deepcopy(info)
+        item["id"] = attachment_id
+        item["path"] = str(self.path(info["path"]))
+        item["pdf_path"] = (
+            item["path"] if Path(item["path"]).suffix.lower() == ".pdf" else None
+        )
+        if item.get("sidecar"):
+            item["sidecar_path"] = str(self.path(item["sidecar"]))
+        item["exists"] = Path(item["path"]).is_file()
+        if isinstance(info.get("source"), str):
+            try:
+                source_receipt = self.path(info["source"])
+                item["source"] = str(source_receipt)
+                item["source_status"] = (
+                    "PRESENT" if source_receipt.is_file() else "MISSING"
+                )
+            except ValueError:
+                item["source_status"] = "UNSAFE"
+            if item["source_status"] != "PRESENT" and warnings is not None:
+                warnings.append(
+                    {
+                        "sidecar": item["source"],
+                        "paper_id": paper_id,
+                        "attachment_path": item["path"],
+                        "error": "附件的独立来源记录缺失或路径不安全。请恢复原始来源记录；正文状态保持独立，不会因此降级或伪造附件来源。",
+                    }
+                )
+        return item
+
+    def _build_paper_row(
+        self, state: dict, paper_id: str, row: dict, source: dict
+    ) -> dict:
+        stored = state["papers"].setdefault(paper_id, {"metadata": {}, "aliases": []})
+        meta = stored.get("metadata", {})
+        target = source.get("target", {})
+        org = source.get("organization", {})
+        authors = (
+            meta.get("authors") or target.get("authors") or org.get("authors") or []
+        )
+        if isinstance(authors, str):
+            authors = [authors]
+        first = authors[0] if authors else ""
+        if isinstance(first, dict):
+            first = (
+                first.get("name")
+                or " ".join(
+                    str(first.get(k) or "") for k in ("given", "family")
+                ).strip()
+            )
+        path = Path(row["pdf_path"])
+        return {
+            **row,
+            "id": paper_id,
+            "title_original": row["title"],
+            "title_zh": meta.get("title_zh", ""),
+            "translation": deepcopy(meta.get("translation", {})),
+            "custom_name": meta.get("custom_name", ""),
+            "metadata": deepcopy(meta),
+            "authors": authors,
+            "first_author": first,
+            "year": meta.get("year") or target.get("year") or org.get("year") or "",
+            "journal": meta.get("journal")
+            or target.get("journal")
+            or org.get("journal")
+            or "",
+            "filename": path.name,
+            "path": str(path),
+            "size": path.stat().st_size if path.is_file() else None,
+            "pdf_sha256": source["retrieval"]["sha256"],
+            "article_id": target.get("article_id")
+            or (
+                "doi:" + row["doi"]
+                if row["doi"]
+                else "an:source:sha256:" + source["retrieval"]["sha256"]
+            ),
+            "download_source": source.get("retrieval", {}).get("final_url")
+            or source.get("retrieval", {}).get("url")
+            or source.get("retrieval", {}).get("transport", ""),
+            "download_time": source.get("retrieval", {}).get("retrieved_at")
+            or source.get("retrieved_at")
+            or source.get("created_at")
+            or "",
+            "parse_status": meta.get("parse_status", "UNPARSED"),
+            "parse_manual_review_required": bool(
+                meta.get("parse_manual_review_required", False)
+            ),
+            "ocr_status": meta.get("ocr_status", "UNKNOWN"),
+            "reading_status": meta.get("reading_status", "未读"),
+            "research_tasks": meta.get("research_tasks", []),
+            "collections": [
+                name
+                for name, members in state["collections"].items()
+                if paper_id in members
+            ],
+            "attachments": [],
+        }
+
+    def find_by_pdf_path(self, pdf_path: str | Path) -> dict | None:
+        """Look up a single verified/registered article row without scanning the whole library."""
+        with self._locked():
+            state = self._load()
+            return self._find_by_pdf_path_unlocked(state, pdf_path)
+
+    def _find_by_pdf_path_unlocked(
+        self, state: dict, pdf_path: str | Path
+    ) -> dict | None:
+        try:
+            pdf = self.path(pdf_path)
+        except (OSError, ValueError):
+            return None
+        if not pdf.is_file() or pdf.is_relative_to(self.state_dir):
+            return None
+        sidecar = acquisition_sidecar_path(pdf)
+        try:
+            sidecar = self.path(sidecar, existing=True)
+        except (OSError, ValueError):
+            return None
+        try:
+            payload, source_hash = self._source_payload(sidecar)
+        except (OSError, ValueError):
+            return None
+        if not isinstance(payload, dict):
+            return None
+        local = payload.get("schema") == "aletheia-nexus/local-document/v1"
+        if payload.get("status") != ("REGISTERED" if local else "VERIFIED"):
+            return None
+        if not local and not is_verified_record(payload):
+            return None
+        try:
+            if local:
+                validate_parser_input(pdf, sidecar_path=sidecar)
+            role = payload.get("identity_validation", {}).get(
+                "document_role", "ARTICLE"
+            )
+            if role != "ARTICLE":
+                return None
+            expected_sha256 = payload["retrieval"]["sha256"]
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+        paper_id = (
+            "paper_"
+            + hashlib.sha256(
+                (expected_sha256 + ":" + source_hash).encode()
+            ).hexdigest()[:24]
+        )
+        stored_entry = state["papers"].get(paper_id)
+        rel_pdf = self._relative(pdf)
+        if (
+            stored_entry is not None
+            and stored_entry.get("pdf") == rel_pdf
+            and paper_id in self._last_rows
+        ):
+            fast = self._get_cached_unlocked(state, paper_id)
+            if fast is not None and Path(fast["pdf_path"]) == pdf:
+                return fast
+        organization = payload.get("organization") or {}
+        title = (
+            organization.get("title")
+            or payload.get("target", {}).get("expected_title")
+            or payload.get("target", {}).get("title")
+            or ""
+        )
+        doi = payload.get("target", {}).get("doi")
+        tags = organization.get("tags", [])
+        if not isinstance(tags, list) or any(not isinstance(t, str) for t in tags):
+            return None
+        try:
+            tags = _labels(pdf, expected_sha256, tags)
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
+        relative_folder = pdf.parent.relative_to(self.root).as_posix()
+        relative_folder = "" if relative_folder == "." else relative_folder
+        digest = sha256_file(pdf)
+        integrity = "verified" if digest == expected_sha256 else "hash_mismatch"
+        base_row = {
+            "doi": doi,
+            "title": title,
+            "folder": relative_folder,
+            "tags": tags,
+            "pdf_path": str(pdf),
+            "sidecar_path": str(sidecar),
+            "integrity": integrity,
+            "document_role": role,
+            "identity_basis": "local_declared" if local else "acquisition_verified",
+            "parent": payload.get("parent"),
+        }
+        stored = state["papers"].setdefault(paper_id, {"metadata": {}, "aliases": []})
+        if stored.get("pdf") != rel_pdf or stored.get("sidecar") != self._relative(
+            sidecar
+        ):
+            stored.update(pdf=rel_pdf, sidecar=self._relative(sidecar))
+            _write(self.state_path, state)
+            self._catalog_fingerprint = None
+        row = self._build_paper_row(state, paper_id, base_row, payload)
+        attached = {}
+        for attachment_id, info in state["attachments"].items():
+            if info.get("parent_id") == paper_id:
+                item = self._resolve_attachment(attachment_id, info, paper_id=paper_id)
+                attached[info["sha256"] + ":" + info["role"]] = item
+        row["attachments"] = list(attached.values())
+        row["si_count"] = sum(a["role"] == "SUPPLEMENT" for a in attached.values())
+        return row
+
+    def update_metadata(
+        self, paper_id, *, allow_manual_replacement: bool = False, **fields
+    ):
+        if type(allow_manual_replacement) is not bool:
+            raise ValueError("allow_manual_replacement must be a boolean")
         if any(
             k in fields
             for k in ("title", "title_original", "doi", "pdf_sha256", "article_id")
@@ -780,7 +1008,8 @@ class LibraryService:
             old_translation = meta.get("translation") or {}
             new_translation = fields.get("translation") or {}
             if (
-                (
+                not allow_manual_replacement
+                and (
                     old_translation.get("confirmed")
                     or old_translation.get("source") == "manual"
                 )
@@ -1132,7 +1361,7 @@ class LibraryService:
                     _key(p) == _key(target) for p in target.parent.iterdir()
                 ):
                     raise FileExistsError(target)
-                os.link(source, target)
+                _link_or_verified_copy(source, target, expected_sha256=digest)
                 created.append((target, digest))
                 if sha256_file(target) != digest:
                     raise ValueError("import changed during publication")
@@ -1392,7 +1621,7 @@ class LibraryService:
                     "sidecar": self._relative(sidecar)
                     if staged_sidecar.exists()
                     else None,
-                    "source": str(record),
+                    "source": self._relative(record),
                     "registered_at": _now(),
                 }
                 if standalone is not None:
@@ -1461,7 +1690,7 @@ class LibraryService:
                     "attachment source record has a different parent or role"
                 )
         if isinstance(source_record, (str, Path)):
-            source_record = str(self.path(source_record, existing=True))
+            source_record = self._relative(self.path(source_record, existing=True))
         identity = main["id"] + ":" + digest + ":" + role
         attachment_id = (
             "attachment_" + hashlib.sha256(identity.encode()).hexdigest()[:24]
@@ -1754,6 +1983,17 @@ class LibraryService:
                     ):
                         # Immutable SI discovery/delivery inventory receipts.
                         continue
+                    if (
+                        path.name.endswith(".attachment.json")
+                        and isinstance(value, dict)
+                        and value.get("schema")
+                        in {
+                            "aletheia-nexus/local-attachment/v1",
+                            "aletheia-nexus/attachment-source/v1",
+                        }
+                    ):
+                        # Immutable attachment source records move alongside attachments.
+                        continue
                     if isinstance(value, dict) and any(
                         value.get("schema") == adapter["schema"]
                         and path.is_relative_to(Path(adapter["directory"]))
@@ -2001,6 +2241,24 @@ class LibraryService:
                                         "role": "SI_INVENTORY",
                                     }
                                 )
+                    if role != "ARTICLE":
+                        attachment_record = find_json_path(
+                            original.with_name(original.name + ".attachment.json")
+                        )
+                        if attachment_record.exists() or attachment_record.is_symlink():
+                            self.path(attachment_record, existing=True)
+                            new_attachment_record = json_output_path(
+                                final.with_name(final.name + ".attachment.json")
+                            )
+                            self.path(new_attachment_record)
+                            item["moves"].append(
+                                {
+                                    "source": str(attachment_record),
+                                    "target": str(new_attachment_record),
+                                    "sha256": sha256_file(attachment_record),
+                                    "role": "ATTACHMENT_RECORD",
+                                }
+                            )
                     if len(str(final)) > 240:
                         item["errors"].append(
                             "target path exceeds the portable 240-character limit"
@@ -2161,9 +2419,11 @@ class LibraryService:
                         raise FileExistsError(target)
                     move["state"] = "PROMOTING"
                     _write(journal_path, journal)
-                    # Hard-link promotion fails closed on collisions on both NTFS
-                    # and POSIX; no overwrite-permitting rename semantics.
-                    os.link(move["stage"], target)
+                    # Hard-link promotion (with verified fsynced copy fallback on
+                    # exFAT/cross-device filesystems) fails closed on collisions.
+                    _link_or_verified_copy(
+                        move["stage"], target, expected_sha256=move["sha256"]
+                    )
                     Path(move["stage"]).unlink()
                     if sha256_file(target) != move["sha256"]:
                         raise ValueError("file changed during move")
@@ -2183,10 +2443,19 @@ class LibraryService:
                     )
                 for attachment in state["attachments"].values():
                     for move in moves:
-                        if attachment["path"] == self._relative(move["source"]):
-                            attachment["path"] = self._relative(move["target"])
-                        if attachment.get("sidecar") == self._relative(move["source"]):
-                            attachment["sidecar"] = self._relative(move["target"])
+                        rel_move_src = self._relative(move["source"])
+                        rel_move_dst = self._relative(move["target"])
+                        if attachment["path"] == rel_move_src:
+                            attachment["path"] = rel_move_dst
+                        if attachment.get("sidecar") == rel_move_src:
+                            attachment["sidecar"] = rel_move_dst
+                        if isinstance(attachment.get("source"), str):
+                            try:
+                                rel_att_src = self._relative(attachment["source"])
+                            except ValueError:
+                                rel_att_src = None
+                            if rel_att_src == rel_move_src:
+                                attachment["source"] = rel_move_dst
                 _write(self.state_path, state)
                 journal.update(status="COMPLETED", completed_at=_now())
                 _write(journal_path, journal)
@@ -2226,7 +2495,9 @@ class LibraryService:
                 original = Path(move["source"])
                 if source:
                     original.parent.mkdir(parents=True, exist_ok=True)
-                    os.link(source, original)
+                    _link_or_verified_copy(
+                        source, original, expected_sha256=move["sha256"]
+                    )
                     source.unlink()
                 for p in redundant:
                     p.unlink()
@@ -2245,7 +2516,7 @@ class LibraryService:
                         state["papers"][item["id"]][key] = deepcopy(old.get(key))
             for attachment_id, old in before["attachments"].items():
                 if attachment_id in state["attachments"]:
-                    for key in ("path", "sidecar"):
+                    for key in ("path", "sidecar", "source"):
                         state["attachments"][attachment_id][key] = old.get(key)
             _write(self.state_path, state)
             journal.update(status="ROLLED_BACK", rolled_back_at=_now())

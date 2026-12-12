@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import math
 from copy import deepcopy
@@ -236,10 +237,38 @@ class TranslationService:
             "scope": "original titles only; no PDF or full text",
         }
 
-    def edit(self, paper_id, title, confirmed=False):
-        if not isinstance(title, str) or not title.strip() or len(title) > 5000:
-            raise ValueError("translation must contain 1–5000 characters")
+    def clear(self, paper_id: str) -> dict:
         item = self.library.get(paper_id)
+        if item is None:
+            raise KeyError(paper_id)
+        translation = {
+            "original": self._original(item),
+            "source": "manual",
+            "confirmed": False,
+            "updated_at": now(),
+            "target_language": "zh-CN",
+        }
+        kwargs: dict[str, object] = {
+            "title_zh": "",
+            "translation": translation,
+        }
+        if (
+            "allow_manual_replacement"
+            in inspect.signature(self.library.update_metadata).parameters
+        ):
+            kwargs["allow_manual_replacement"] = True
+        return self.library.update_metadata(paper_id, **kwargs)
+
+    def edit(self, paper_id, title, confirmed=False):
+        if not isinstance(title, str) or len(title) > 5000:
+            raise ValueError("translation must contain 1–5000 characters")
+        if not title.strip():
+            if confirmed:
+                raise ValueError("translation must contain 1–5000 characters")
+            return self.clear(paper_id)
+        item = self.library.get(paper_id)
+        if item is None:
+            raise KeyError(paper_id)
         translation = {
             "original": self._original(item),
             "source": "manual",
@@ -247,9 +276,16 @@ class TranslationService:
             "updated_at": now(),
             "target_language": "zh-CN",
         }
-        return self.library.update_metadata(
-            paper_id, title_zh=title.strip(), translation=translation
-        )
+        kwargs: dict[str, object] = {
+            "title_zh": title.strip(),
+            "translation": translation,
+        }
+        if (
+            "allow_manual_replacement"
+            in inspect.signature(self.library.update_metadata).parameters
+        ):
+            kwargs["allow_manual_replacement"] = True
+        return self.library.update_metadata(paper_id, **kwargs)
 
     def _store(
         self,

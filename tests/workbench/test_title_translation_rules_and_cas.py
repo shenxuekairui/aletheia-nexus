@@ -803,3 +803,39 @@ def test_auto_translation_import_and_acquisition_postprocess_reuse_needs_chinese
         assert seen_ids_b == [r1["id"]]
         assert ctx.library.get(r1["id"])["title_zh"] == "获取后自动补译中文标题"
         assert ctx.library.get(r2["id"])["title_zh"] == "Acquired Manual English Title"
+
+
+def test_translation_clear_and_empty_edit_reset_manual_title(tmp_path):
+    lib = LibraryService(tmp_path / "lib")
+    pdf = tmp_path / "clear_me.pdf"
+    write_pdf(pdf, width=205, height=300)
+    paper = lib.import_pdf(pdf, title="Electrocatalytic Nitrogen Reduction")
+
+    svc = TranslationService(lib, tmp_path / "ws")
+    svc.edit(paper["id"], "电催化固氮", confirmed=True)
+    assert lib.get(paper["id"])["title_zh"] == "电催化固氮"
+    assert lib.get(paper["id"])["translation"]["confirmed"] is True
+
+    cleared = svc.clear(paper["id"])
+    assert cleared["title_zh"] == ""
+    assert cleared["translation"]["source"] == "manual"
+    assert cleared["translation"]["confirmed"] is False
+    assert cleared["translation"]["original"] == "Electrocatalytic Nitrogen Reduction"
+    assert cleared["translation"]["target_language"] == "zh-CN"
+    assert "allow_manual_replacement" not in cleared
+
+    reopened = LibraryService(lib.root).get(paper["id"])
+    assert reopened["title_zh"] == ""
+    assert needs_chinese_title(reopened) is True
+    assert paper["id"] in svc.estimate([paper["id"]])["pending"]
+
+    # Re-set confirmed manual title and clear via edit(paper_id, "", confirmed=False)
+    svc.edit(paper["id"], "人工确认名称", confirmed=True)
+    svc.edit(paper["id"], "   ", confirmed=False)
+    after_empty_edit = LibraryService(lib.root).get(paper["id"])
+    assert after_empty_edit["title_zh"] == ""
+    assert after_empty_edit["translation"]["confirmed"] is False
+    assert after_empty_edit["translation"]["source"] == "manual"
+
+    with pytest.raises(ValueError, match="1–5000"):
+        svc.edit(paper["id"], "", confirmed=True)

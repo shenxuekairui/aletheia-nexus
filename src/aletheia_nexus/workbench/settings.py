@@ -10,6 +10,7 @@ from aletheia_nexus.services.settings import (
     SECRET_KEY,
     SettingsStore,
     atomic_json,
+    atomic_replace,
     check_preferences,
     state_directory,
 )
@@ -19,6 +20,7 @@ __all__ = [
     "SECRET_KEY",
     "SettingsStore",
     "atomic_json",
+    "atomic_replace",
     "check_preferences",
     "state_directory",
 ]

@@ -1281,3 +1281,136 @@ def test_acquisition_worker_on_item_uses_pump_bound_context_and_reacquire_pumps_
     assert len(reacq_pumps) == 2
     assert all(p is not None and p.__name__ == "pump_events" for p in reacq_pumps)
     assert si_kwargs and si_kwargs[0]["allow_fake_ip"] is True
+
+
+def test_process_item_uses_targeted_lookup_without_full_library_scan(
+    tmp_path, monkeypatch
+):
+    from an_testkit.library import make_verified_paper
+
+    library = LibraryService(tmp_path / "library")
+    papers = [
+        make_verified_paper(
+            library.root,
+            doi=f"10.1000/batch-{idx}",
+            title=f"Batch Paper {idx}",
+            folder="催化",
+        )
+        for idx in range(3)
+    ]
+
+    monkeypatch.setattr(
+        library,
+        "scan",
+        lambda *a, **kw: (_ for _ in ()).throw(
+            AssertionError("process_item must not call library.scan()")
+        ),
+    )
+
+    from aletheia_nexus.workbench.acquisition_workflow import acquisition_worker
+
+    def fake_acq_run(requests, options, *, context=None, on_item=None, **kwargs):
+        out = []
+        for p in papers:
+            row = {
+                "id": p["id"],
+                "status": "VERIFIED",
+                "main_status": "VERIFIED",
+                "pdf_path": p["pdf_path"],
+                "request": {"title": p["title"]},
+            }
+            out.append(on_item(row, context=context) if on_item else row)
+        return {"status": "COMPLETED", "items": out}
+
+    class StubCtx:
+        def checkpoint(self):
+            pass
+
+        def progress(self, *args, **kwargs):
+            pass
+
+        def record(self, *args, **kwargs):
+            pass
+
+        def should_skip(self, *_args):
+            return False
+
+    ctx = SimpleNamespace(
+        library=library,
+        acquisition=SimpleNamespace(run=fake_acq_run),
+        translation=SimpleNamespace(),
+        research=SimpleNamespace(),
+    )
+    report = acquisition_worker(
+        ctx,
+        [{"title": p["title"]} for p in papers],
+        {"include_si": False},
+        {"auto_parse": False, "title_translation": {"enabled": False}},
+    )(StubCtx())
+    assert report["status"] == "COMPLETED"
+    assert [r["paper_id"] for r in report["items"]] == [p["id"] for p in papers]
+
+
+def test_import_papers_worker_cleans_staged_uploads_and_respects_symlink_safety(
+    tmp_path, monkeypatch
+):
+    workspace = tmp_path / "workspace"
+    uploads_root = workspace / "uploads"
+    stage_ok = uploads_root / "batch-1"
+    stage_fail = uploads_root / "batch-2"
+    stage_ok.mkdir(parents=True)
+    stage_fail.mkdir(parents=True)
+
+    staged_pdf = _write_blank_pdf(stage_ok / "uploaded.pdf")
+    staged_bad = stage_fail / "corrupt.pdf"
+    staged_bad.write_bytes(b"not a pdf")
+    external_pdf = _write_blank_pdf(tmp_path / "external_user_file.pdf")
+
+    library = LibraryService(tmp_path / "library")
+    ctx = SimpleNamespace(
+        library=library,
+        workspace=workspace,
+        translation=SimpleNamespace(),
+    )
+
+    class Ctx:
+        def checkpoint(self):
+            pass
+
+        def progress(self, *args, **kwargs):
+            pass
+
+        def should_skip(self, *_args):
+            return False
+
+        def record(self, *args, **kwargs):
+            pass
+
+    # Mixed success + failure cleans up both staged files & empty UUID dirs, preserves external & uploads root
+    report = import_papers_worker(
+        ctx, [staged_pdf, staged_bad, external_pdf], folder="导入"
+    )(Ctx())
+    assert report["status"] == "PARTIAL"
+    assert not staged_pdf.exists()
+    assert not staged_bad.exists()
+    assert not stage_ok.exists()
+    assert not stage_fail.exists()
+    assert uploads_root.is_dir()
+    assert external_pdf.is_file()
+
+    # Symlink / reparse safety: never follow symlinked dir/file to unlink outside uploads_root
+    stage_link_dir = uploads_root / "linked-dir"
+    stage_link_dir.mkdir()
+    secret_outside = tmp_path / "outside-secret.pdf"
+    _write_blank_pdf(secret_outside)
+    linked_staged = stage_link_dir / "trap.pdf"
+    linked_staged.write_bytes(b"placeholder")
+    orig_is_symlink = Path.is_symlink
+    monkeypatch.setattr(
+        Path,
+        "is_symlink",
+        lambda self: True if self == stage_link_dir else orig_is_symlink(self),
+    )
+    import_papers_worker(ctx, [linked_staged], folder="导入")(Ctx())
+    assert linked_staged.exists()
+    assert secret_outside.is_file()

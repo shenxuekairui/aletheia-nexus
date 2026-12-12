@@ -29,6 +29,24 @@ def _is_transient_replace_error(exc: OSError) -> bool:
     )
 
 
+def atomic_replace(src: str | Path, dst: str | Path) -> None:
+    """Replace ``dst`` with ``src``, retrying transient Windows file locks."""
+    src_path = Path(src)
+    dst_path = Path(dst)
+    for attempt in range(_MAX_REPLACE_ATTEMPTS):
+        try:
+            os.replace(src_path, dst_path)
+            return
+        except OSError as exc:
+            if (
+                attempt + 1 >= _MAX_REPLACE_ATTEMPTS
+                or not _is_transient_replace_error(exc)
+                or not src_path.exists()
+            ):
+                raise
+            time.sleep(min(0.05, 0.005 * (attempt + 1)))
+
+
 def atomic_json(path: Path, payload: object) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     if any(
@@ -43,18 +61,7 @@ def atomic_json(path: Path, payload: object) -> None:
             handle.write("\n")
             handle.flush()
             os.fsync(handle.fileno())
-        for attempt in range(_MAX_REPLACE_ATTEMPTS):
-            try:
-                os.replace(temporary, path)
-                break
-            except OSError as exc:
-                if (
-                    attempt + 1 >= _MAX_REPLACE_ATTEMPTS
-                    or not _is_transient_replace_error(exc)
-                    or not temporary.exists()
-                ):
-                    raise
-                time.sleep(min(0.05, 0.005 * (attempt + 1)))
+        atomic_replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -134,6 +141,7 @@ class SettingsStore:
 __all__ = [
     "SCHEMA",
     "SECRET_KEY",
+    "atomic_replace",
     "atomic_json",
     "state_directory",
     "check_preferences",

@@ -57,6 +57,19 @@ class Corpus:
         }
 
 
+def _is_ignored_corpus_path(path: Path, root: Path) -> bool:
+    try:
+        rel_parts = tuple(part.casefold() for part in path.relative_to(root).parts[:-1])
+    except ValueError:
+        return False
+    if any(part in {".an-workbench", ".aletheia-nexus"} for part in rel_parts):
+        return True
+    return any(
+        rel_parts[index] == "si" and rel_parts[index + 1] == "independent"
+        for index in range(len(rel_parts) - 1)
+    )
+
+
 def load_corpus(root: str | Path) -> Corpus:
     directory = Path(root).resolve()
     if not directory.is_dir():
@@ -64,6 +77,8 @@ def load_corpus(root: str | Path) -> Corpus:
     pdfs: dict[str, list[Path]] = {}
     unsearched: list[dict[str, object]] = []
     for pdf in sorted(directory.rglob("*.pdf")):
+        if _is_ignored_corpus_path(pdf, directory):
+            continue
         if not pdf.resolve().is_relative_to(directory):
             unsearched.append(
                 {
@@ -81,6 +96,8 @@ def load_corpus(root: str | Path) -> Corpus:
     candidates: dict[str, list[CorpusDocument]] = {}
     seen: set[str] = set()
     for path in sorted(directory.rglob("*.parsed.json")):
+        if _is_ignored_corpus_path(path, directory):
+            continue
         if not path.resolve().is_relative_to(directory):
             continue
         try:

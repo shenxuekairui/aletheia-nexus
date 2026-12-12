@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import stat
 from copy import deepcopy
 from dataclasses import fields
 from pathlib import Path
@@ -253,8 +254,9 @@ def acquisition_worker(
                     **{k: v for k, v in row.items() if k not in {"id", "status"}},
                 )
 
-        def update_paths(row, paper_id):
-            current = ctx.library.get(paper_id)
+        def update_paths(row, paper_id, *, current=None):
+            if current is None:
+                current = ctx.library.get(paper_id)
             if not current:
                 return
             row.update(
@@ -292,14 +294,19 @@ def acquisition_worker(
             )
             if row.get("status") != "VERIFIED":
                 return row
-            paper = next(
-                (
-                    p
-                    for p in ctx.library.scan()["items"]
-                    if p["pdf_path"] == row.get("pdf_path", row.get("pdf"))
-                ),
-                None,
-            )
+            target_pdf = row.get("pdf_path", row.get("pdf"))
+            finder = getattr(ctx.library, "find_by_pdf_path", None)
+            if callable(finder) and target_pdf:
+                paper = finder(target_pdf)
+            else:
+                paper = next(
+                    (
+                        p
+                        for p in ctx.library.scan()["items"]
+                        if p["pdf_path"] == target_pdf
+                    ),
+                    None,
+                )
             row["postprocess"] = details = {"status": "RUNNING"}
             # A later paid/local failure cannot hide the delivered main.
             record(row)
@@ -391,6 +398,7 @@ def acquisition_worker(
                         pass
             if paper_id:
                 preserve_candidates.add(str(paper_id))
+            current_paper = paper
             if (
                 template
                 and not request.get("filename")
@@ -408,8 +416,20 @@ def acquisition_worker(
                         result = {**result, "status": "PARTIAL"}
                     return result
 
-                step("organization", rename)
-            update_paths(row, paper_id)
+                org_result = step("organization", rename)
+                new_pdf = next(
+                    (
+                        item.get("new_path")
+                        for item in org_result.get("preview", {}).get("items", [])
+                        if item.get("id") == paper_id and item.get("status") == "READY"
+                    ),
+                    None,
+                )
+                if callable(finder) and new_pdf:
+                    current_paper = finder(new_pdf) or ctx.library.get(paper_id)
+                else:
+                    current_paper = ctx.library.get(paper_id)
+            update_paths(row, paper_id, current=current_paper)
             record(row)  # Persist new locators before parsing or cancellation.
             collection = postprocess.get("collection")
             if collection:
@@ -530,6 +550,83 @@ class _ImportPostprocessContext:
         return False
 
 
+def _is_reparse_point(path: Path) -> bool:
+    if path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction()):
+        return True
+    return bool(
+        getattr(path.lstat(), "st_file_attributes", 0)
+        & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    )
+
+
+def _cleanup_staged_uploads(ctx, paths) -> None:
+    workspace = getattr(ctx, "workspace", None)
+    if workspace is None:
+        storage = getattr(ctx, "storage", None)
+        workspace = getattr(getattr(storage, "paths", None), "workspace", None)
+    if not workspace:
+        return
+    ws_path = Path(workspace)
+    uploads_dir = ws_path / "uploads"
+    try:
+        for part in (uploads_dir, ws_path):
+            if _is_reparse_point(part):
+                return
+        if not uploads_dir.is_dir():
+            return
+        uploads_root = uploads_dir.resolve(strict=True)
+        ws_root = ws_path.resolve(strict=True)
+    except OSError:
+        return
+    if not uploads_root.is_relative_to(ws_root) or not uploads_root.is_dir():
+        return
+
+    for incoming in paths:
+        candidate = Path(incoming)
+        unsafe = False
+        for part in (candidate, *candidate.parents):
+            try:
+                if _is_reparse_point(part):
+                    unsafe = True
+                    break
+            except FileNotFoundError:
+                if part.is_symlink():
+                    unsafe = True
+                    break
+            except OSError:
+                unsafe = True
+                break
+            if part == uploads_dir or part == uploads_root:
+                break
+        if unsafe:
+            continue
+        try:
+            resolved = candidate.resolve()
+        except OSError:
+            continue
+        if (
+            resolved == uploads_root
+            or not resolved.is_relative_to(uploads_root)
+            or resolved.parent == uploads_root
+            or not resolved.parent.is_relative_to(uploads_root)
+        ):
+            continue
+        try:
+            if resolved.is_file():
+                resolved.unlink(missing_ok=True)
+        except OSError:
+            pass
+        parent = resolved.parent
+        while parent != uploads_root and parent.is_relative_to(uploads_root):
+            try:
+                if _is_reparse_point(parent):
+                    break
+                parent.rmdir()
+            except OSError:
+                break
+            parent = parent.parent
+
+
 def import_papers_worker(
     ctx, paths, *, title=None, folder="", tags=(), translation=None
 ):
@@ -541,66 +638,71 @@ def import_papers_worker(
 
     def worker(context):
         rows = []
-        for index, incoming in enumerate(paths):
-            context.checkpoint()
+        try:
+            for index, incoming in enumerate(paths):
+                context.checkpoint()
+                context.progress(
+                    index,
+                    len(paths),
+                    item=str(incoming),
+                    stage="导入文件",
+                    import_phase="files",
+                )
+                if context.should_skip(str(incoming)):
+                    rows.append(
+                        {
+                            "path": str(incoming),
+                            "status": "SKIPPED",
+                            "reason": "按用户请求在文件边界跳过，原始文件未改变。",
+                        }
+                    )
+                    context.record(
+                        str(incoming), "SKIPPED", reason="按用户请求跳过下一份文件"
+                    )
+                    continue
+                try:
+                    row = ctx.library.import_pdf(
+                        incoming, title=title or None, folder=folder, tags=tags
+                    )
+                    rows.append(
+                        {"path": str(incoming), "status": "REGISTERED", "paper": row}
+                    )
+                    context.record(str(incoming), "REGISTERED", path=row["pdf_path"])
+                except Exception as exc:
+                    rows.append(
+                        {
+                            "path": str(incoming),
+                            "status": "FAILED",
+                            "error": str(exc)[:500],
+                        }
+                    )
+                    context.record(str(incoming), "FAILED", error=str(exc)[:500])
+            unused_skip = context.should_skip()
             context.progress(
-                index,
                 len(paths),
-                item=str(incoming),
-                stage="导入文件",
-                import_phase="files",
+                len(paths),
+                stage="导入后处理",
+                import_phase="postprocess",
+                import_skip_notice="已无待导入文件，跳过请求未撤销已登记文件。"
+                if unused_skip
+                else None,
             )
-            if context.should_skip(str(incoming)):
-                rows.append(
-                    {
-                        "path": str(incoming),
-                        "status": "SKIPPED",
-                        "reason": "按用户请求在文件边界跳过，原始文件未改变。",
-                    }
-                )
-                context.record(
-                    str(incoming), "SKIPPED", reason="按用户请求跳过下一份文件"
-                )
-                continue
-            try:
-                row = ctx.library.import_pdf(
-                    incoming, title=title or None, folder=folder, tags=tags
-                )
-                rows.append(
-                    {"path": str(incoming), "status": "REGISTERED", "paper": row}
-                )
-                context.record(str(incoming), "REGISTERED", path=row["pdf_path"])
-            except Exception as exc:
-                rows.append(
-                    {
-                        "path": str(incoming),
-                        "status": "FAILED",
-                        "error": str(exc)[:500],
-                    }
-                )
-                context.record(str(incoming), "FAILED", error=str(exc)[:500])
-        unused_skip = context.should_skip()
-        context.progress(
-            len(paths),
-            len(paths),
-            stage="导入后处理",
-            import_phase="postprocess",
-            import_skip_notice="已无待导入文件，跳过请求未撤销已登记文件。"
-            if unused_skip
-            else None,
-        )
-        imported = [row["paper"]["id"] for row in rows if row["status"] == "REGISTERED"]
-        translated = translate_missing_english(
-            ctx, imported, translation, _ImportPostprocessContext(context)
-        )
-        return {
-            "items": rows,
-            "translation": translated,
-            "status": "COMPLETED"
-            if all(row["status"] == "REGISTERED" for row in rows)
-            and translated["status"] in {"COMPLETED", "NOT_REQUESTED"}
-            else "PARTIAL",
-        }
+            imported = [
+                row["paper"]["id"] for row in rows if row["status"] == "REGISTERED"
+            ]
+            translated = translate_missing_english(
+                ctx, imported, translation, _ImportPostprocessContext(context)
+            )
+            return {
+                "items": rows,
+                "translation": translated,
+                "status": "COMPLETED"
+                if all(row["status"] == "REGISTERED" for row in rows)
+                and translated["status"] in {"COMPLETED", "NOT_REQUESTED"}
+                else "PARTIAL",
+            }
+        finally:
+            _cleanup_staged_uploads(ctx, paths)
 
     return worker
 

@@ -543,7 +543,11 @@ def test_manual_si_import_uses_shared_category_and_explicit_parent(library, tmp_
     assert all(
         Path(a["path"]).parent == library.root / "new/SI" for a in moved["attachments"]
     )
-    assert Path(data["source"]).is_file()
+    assert not Path(data["source"]).exists()
+    moved_csv = next(a for a in moved["attachments"] if a["path"].endswith(".csv"))
+    assert Path(moved_csv["source"]).is_file()
+    assert Path(moved_csv["source"]).parent == library.root / "new/SI/json"
+    assert moved_csv["source_status"] == "PRESENT"
 
 
 def test_local_non_si_attachment_is_saved_but_never_parsed(library, tmp_path):
@@ -700,3 +704,236 @@ def test_execute_rename_moves_si_inventory_atomically_and_rolls_back(library, tm
     assert not new_inv.exists()
     assert old_inv.is_file()
     assert old_inv.read_bytes() == before_bytes
+
+
+def test_attachment_source_relative_storage_legacy_compat_and_rename_rollback(
+    library, tmp_path
+):
+    import zipfile
+
+    from an_testkit.library import _minimal_xlsx_bytes
+
+    row = add(library, tmp_path, name="multi_att")
+    si_pdf = pdf(tmp_path / "ext_si.pdf", width=110)
+
+    xlsx_src = tmp_path / "data.xlsx"
+    xlsx_src.write_bytes(_minimal_xlsx_bytes())
+
+    csv_src = tmp_path / "table.csv"
+    csv_src.write_text("col1,col2\nx,1\n", encoding="utf-8")
+
+    tsv_src = tmp_path / "table.tsv"
+    tsv_src.write_text("col1\tcol2\ny\t2\n", encoding="utf-8")
+
+    zip_src = tmp_path / "bundle.zip"
+    with zipfile.ZipFile(zip_src, "w") as zf:
+        zf.writestr("readme.txt", "data archive")
+
+    imported = [
+        library.import_attachment(row["id"], src)
+        for src in (si_pdf, xlsx_src, csv_src, tsv_src, zip_src)
+    ]
+
+    # Persisted library.json must store relative POSIX paths for source
+    state = library._load()
+    for att in imported:
+        stored = state["attachments"][att["id"]]
+        assert not Path(stored["source"]).is_absolute()
+        assert stored["source"] == library._relative(att["source"])
+
+    # Simulate legacy absolute "source" path for one attachment and ensure scan/get resolve it
+    first_id = imported[0]["id"]
+    state["attachments"][first_id]["source"] = str(
+        library.path(state["attachments"][first_id]["source"])
+    )
+    from aletheia_nexus.services.library import _write
+
+    _write(library.state_path, state)
+    reopened = LibraryService(library.root)
+    loaded_row = reopened.get(row["id"])
+    assert all(a["source_status"] == "PRESENT" for a in loaded_row["attachments"])
+
+    # Also test legacy flat .attachment.json location (via find_json_path)
+    last_att = imported[-1]
+    last_json = Path(last_att["source"])
+    flat_json = Path(last_att["path"]).with_name(
+        Path(last_att["path"]).name + ".attachment.json"
+    )
+    last_json.rename(flat_json)
+    state_for_flat = reopened._load()
+    state_for_flat["attachments"][last_att["id"]]["source"] = reopened._relative(
+        flat_json
+    )
+    _write(reopened.state_path, state_for_flat)
+    reopened = LibraryService(library.root)
+    loaded_row = reopened.get(row["id"])
+
+    before_sources = {
+        a["id"]: (
+            Path(a["source"]).read_bytes()
+            if Path(a["source"]).exists()
+            else flat_json.read_bytes()
+        )
+        for a in loaded_row["attachments"]
+    }
+
+    preview = reopened.preview_rename([row["id"]], "重命名论文", folder="目标分类")
+    assert preview["executable"] == 1
+    att_record_moves = [
+        m for m in preview["items"][0]["moves"] if m["role"] == "ATTACHMENT_RECORD"
+    ]
+    assert len(att_record_moves) == 5
+
+    executed = reopened.execute_rename(preview)
+    assert executed["status"] == "COMPLETED"
+    moved_row = reopened.get(row["id"])
+    assert len(moved_row["attachments"]) == 5
+    for att in moved_row["attachments"]:
+        assert att["source_status"] == "PRESENT"
+        new_rec = Path(att["source"])
+        assert new_rec.is_file()
+        assert new_rec.parent == reopened.root / "目标分类/SI/json"
+        assert new_rec.name == Path(att["path"]).name + ".attachment.json"
+        assert new_rec.read_bytes() == before_sources[att["id"]]
+    assert not flat_json.exists()
+
+    # Rollback must symmetrically restore files and attachment["source"] in library.json
+    rb = reopened.rollback(executed["id"])
+    assert rb["status"] == "ROLLED_BACK"
+    restored_row = LibraryService(library.root).get(row["id"])
+    assert all(a["source_status"] == "PRESENT" for a in restored_row["attachments"])
+    restored_state = LibraryService(library.root)._load()
+    for att in imported:
+        assert Path(att["source"]).is_file() or flat_json.is_file()
+        if att["id"] == last_att["id"]:
+            assert flat_json.read_bytes() == before_sources[att["id"]]
+        else:
+            assert Path(att["source"]).read_bytes() == before_sources[att["id"]]
+        if att["id"] == first_id:
+            assert (
+                restored_state["attachments"][att["id"]]["source"]
+                == state["attachments"][first_id]["source"]
+            )
+        else:
+            assert not Path(
+                restored_state["attachments"][att["id"]]["source"]
+            ).is_absolute()
+
+
+@pytest.mark.parametrize(
+    "err_factory",
+    [
+        lambda: OSError(__import__("errno").EXDEV, "cross-device link"),
+        lambda: PermissionError(__import__("errno").EPERM, "operation not permitted"),
+        lambda: PermissionError(__import__("errno").EACCES, "access denied"),
+        lambda: (
+            OSError(1, "WinError 1 exfat", None, 1)
+            if hasattr(OSError, "winerror")
+            else OSError(__import__("errno").EXDEV, "exdev")
+        ),
+    ],
+)
+def test_link_or_verified_copy_exfat_fallback_and_cleanup(
+    library, tmp_path, monkeypatch, err_factory
+):
+    import aletheia_nexus.services.library as lib_mod
+
+    src = tmp_path / "src.bin"
+    src.write_bytes(b"exfat-payload-bytes-12345")
+    dst = library.root / "dst.bin"
+
+    def raise_link_error(s, d):
+        exc = OSError("link unsupported")
+        sample = err_factory()
+        exc.errno = sample.errno
+        if hasattr(sample, "winerror") and sample.winerror is not None:
+            exc.winerror = sample.winerror
+        raise exc
+
+    monkeypatch.setattr(lib_mod.os, "link", raise_link_error)
+    digest = lib_mod._link_or_verified_copy(src, dst)
+    assert digest == sha256_file(src)
+    assert dst.read_bytes() == src.read_bytes()
+
+    # Existing target must fail closed without overwriting or deleting dst
+    with pytest.raises(FileExistsError):
+        lib_mod._link_or_verified_copy(src, dst)
+    assert dst.read_bytes() == src.read_bytes()
+
+    # Hash mismatch during fallback copy must unlink partial dst
+    bad_dst = library.root / "bad_dst.bin"
+    with pytest.raises(ValueError, match="source file changed|hash verification"):
+        lib_mod._link_or_verified_copy(src, bad_dst, expected_sha256="0" * 64)
+    assert not bad_dst.exists()
+
+
+def test_exfat_import_rename_and_rollback_succeed_via_verified_copy(
+    library, tmp_path, monkeypatch
+):
+    import errno
+
+    import aletheia_nexus.services.library as lib_mod
+
+    def exfat_link_denied(s, d):
+        exc = OSError(errno.EXDEV, "simulated exFAT no hardlinks")
+        exc.winerror = 50
+        raise exc
+
+    monkeypatch.setattr(lib_mod.os, "link", exfat_link_denied)
+    row = add(library, tmp_path, name="exfat_paper")
+    preview = library.preview_rename([row["id"]], "exfat_moved", folder="移动目录")
+    executed = library.execute_rename(preview)
+    assert executed["status"] == "COMPLETED"
+    moved_pdf = Path(preview["items"][0]["new_path"])
+    assert moved_pdf.is_file()
+    rb = library.rollback(executed["id"])
+    assert rb["status"] == "ROLLED_BACK"
+    assert Path(row["pdf_path"]).is_file()
+    assert not moved_pdf.exists()
+
+
+def test_library_write_and_find_by_pdf_path_retry_and_targeted_lookup(
+    library, tmp_path, monkeypatch
+):
+    import errno
+
+    from an_testkit.library import make_verified_paper
+
+    import aletheia_nexus.services.settings as settings_mod
+
+    paper = make_verified_paper(
+        library.root, doi="10.1000/find-me", title="Targeted Lookup", folder="催化"
+    )
+    # Force scan() to fail so we prove find_by_pdf_path does not invoke full scan()
+    monkeypatch.setattr(
+        library,
+        "scan",
+        lambda *a, **kw: (_ for _ in ()).throw(AssertionError("scan called")),
+    )
+    found = library.find_by_pdf_path(paper["pdf_path"])
+    assert found is not None
+    assert found["id"] == paper["id"]
+    assert found["pdf_path"] == paper["pdf_path"]
+    assert library.find_by_pdf_path(tmp_path / "missing.pdf") is None
+
+    # Transient WinError 32 retry in _write / update_tags
+    target = library.root / "retry.json"
+    real_replace = settings_mod.os.replace
+    attempts = 0
+
+    def flaky_replace(src, dst):
+        nonlocal attempts
+        attempts += 1
+        if attempts < 3:
+            err = OSError(errno.EACCES, "sharing violation")
+            err.winerror = 32
+            raise err
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(settings_mod.os, "replace", flaky_replace)
+    monkeypatch.setattr(settings_mod.time, "sleep", lambda _: None)
+    import aletheia_nexus.services.library as lib_mod
+
+    lib_mod._write(target, {"ok": True})
+    assert attempts == 3
+    assert json.loads(target.read_text(encoding="utf-8")) == {"ok": True}
