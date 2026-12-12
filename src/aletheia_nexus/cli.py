@@ -1296,6 +1296,11 @@ def entrypoint(argv: list[str] | None = None) -> int:
             metavar="HEX",
             help="Expected 64-character hex SHA-256 checksum for the downloaded browser archive.",
         )
+        parser.add_argument(
+            "--allow-fake-ip",
+            action="store_true",
+            help="Permit RFC 2544/5180 TUN proxy fake-IP ranges (198.18.0.0/15, 2001:2::/48) during browser provisioning.",
+        )
         parsed = parser.parse_args(args[1:])
         from aletheia_nexus.acquire.access.browser_engine.installer import (
             main as install,
@@ -1306,13 +1311,17 @@ def entrypoint(argv: list[str] | None = None) -> int:
                 parsed.proxy is None
                 and parsed.mirror_base_url is None
                 and parsed.sha256 is None
+                and not parsed.allow_fake_ip
             ):
                 return install()
-            return install(
-                proxy=parsed.proxy,
-                mirror_base_url=parsed.mirror_base_url,
-                expected_sha256=parsed.sha256,
-            )
+            kwargs = {
+                "proxy": parsed.proxy,
+                "mirror_base_url": parsed.mirror_base_url,
+                "expected_sha256": parsed.sha256,
+            }
+            if parsed.allow_fake_ip:
+                kwargs["allow_fake_ip"] = True
+            return install(**kwargs)
         except (
             OSError,
             ValueError,

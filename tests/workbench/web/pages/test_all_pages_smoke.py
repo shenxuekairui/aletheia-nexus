@@ -220,3 +220,10 @@ def test_render_acquire_page_renders_browser_profile_select_with_options(
                 "human-handoff": "human-handoff",
             }
             assert sel.value == "default"
+
+
+def test_shell_brand_subtitle_displays_v09():
+    from aletheia_nexus.workbench.web.copy import BRAND_SUBTITLE
+
+    assert "v0.9" in BRAND_SUBTITLE
+    assert "v0.8" not in BRAND_SUBTITLE

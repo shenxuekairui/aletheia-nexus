@@ -274,3 +274,173 @@ def test_installer_authenticode_helper_is_safe_on_non_pe_and_rejects_tampered(tm
         fake_mz.write_bytes(b"MZ" + b"\x00" * 128)
         with pytest.raises(ValueError, match="Authenticode"):
             installer._verify_windows_authenticode(fake_mz)
+
+
+@pytest.mark.parametrize("fake_ip", ["198.18.0.1", "2001:2::1"])
+def test_installer_fake_ip_requires_opt_in_while_private_ips_remain_blocked(
+    monkeypatch, fake_ip
+):
+    family = socket.AF_INET6 if ":" in fake_ip else socket.AF_INET
+    monkeypatch.setattr(
+        installer.socket,
+        "getaddrinfo",
+        lambda host, port, type=0: [
+            (family, socket.SOCK_STREAM, 6, "", (fake_ip, port))
+        ],
+    )
+    # Blocked by default
+    with pytest.raises(ValueError, match="non-public"):
+        installer._validate_https_public_url(
+            "https://googlechromelabs.github.io/chrome-for-testing/x.json"
+        )
+
+    # Permitted when allow_fake_ip=True
+    assert (
+        installer._validate_https_public_url(
+            "https://googlechromelabs.github.io/chrome-for-testing/x.json",
+            allow_fake_ip=True,
+        )
+        == "https://googlechromelabs.github.io/chrome-for-testing/x.json"
+    )
+    literal_host = f"[{fake_ip}]" if ":" in fake_ip else fake_ip
+    assert (
+        installer._validate_https_public_url(
+            f"https://{literal_host}/cft",
+            resolve_dns=False,
+            allow_fake_ip=True,
+        )
+        == f"https://{literal_host}/cft"
+    )
+
+    # Loopback, RFC1918, CGNAT, link-local, metadata, and ULA remain strictly blocked even with allow_fake_ip=True
+    for blocked in (
+        "127.0.0.1",
+        "10.0.0.1",
+        "172.16.0.1",
+        "192.168.1.1",
+        "169.254.169.254",
+        "100.64.0.1",
+        "::1",
+        "fc00::1",
+        "fe80::1",
+        "::ffff:127.0.0.1",
+    ):
+        b_host = f"[{blocked}]" if ":" in blocked else blocked
+        with pytest.raises(ValueError, match="non-public"):
+            installer._validate_https_public_url(
+                f"https://{b_host}/cft",
+                resolve_dns=False,
+                allow_fake_ip=True,
+            )
+
+
+def test_installer_proxy_delegates_dns_while_blocking_literal_ssrf_and_redirects(
+    monkeypatch, tmp_path
+):
+    platform_name, binary_suffix = installer._runtime_platform()
+    mirror_base = "https://mirror.example.edu/cft"
+    archive_url = f"{mirror_base}/155.0.2.3/{platform_name}/chrome-{platform_name}.zip"
+
+    # Simulate TUN/proxy environment where local DNS returns fake IP or would fail
+    def fail_local_dns(*args, **kwargs):
+        raise AssertionError("proxy mode must delegate hostname DNS to the proxy")
+
+    monkeypatch.setattr(installer.socket, "getaddrinfo", fail_local_dns)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+
+    # Literal blocked IPs and local hostnames are STILL rejected in proxy mode even with allow_fake_ip=True
+    for bad_mirror in (
+        "https://127.0.0.1/cft",
+        "https://169.254.169.254/cft",
+        "https://localhost/cft",
+        "https://internal.local/cft",
+    ):
+        with pytest.raises(ValueError):
+            installer.main(
+                proxy="http://127.0.0.1:7890",
+                mirror_base_url=bad_mirror,
+                allow_fake_ip=True,
+            )
+
+    # Unsafe redirect to literal metadata IP is still rejected before connecting
+    class _RedirectResponse(BytesIO):
+        def __init__(self, body, url, status=200, headers=None):
+            super().__init__(body)
+            self._url = url
+            self.status = status
+            self.headers = headers or {}
+
+        def geturl(self):
+            return self._url
+
+    visited = []
+
+    def redirect_to_metadata(address, **kw):
+        visited.append(address)
+        if address.endswith(".json"):
+            return _RedirectResponse(
+                b"",
+                address,
+                status=302,
+                headers={"Location": "https://169.254.169.254/latest/meta-data"},
+            )
+        pytest.fail(f"Must not connect to metadata IP: {address}")
+
+    monkeypatch.setattr(installer, "urlopen", redirect_to_metadata)
+    with pytest.raises(ValueError, match="non-public"):
+        installer.main(
+            proxy="http://127.0.0.1:7890",
+            mirror_base_url=mirror_base,
+            allow_fake_ip=True,
+        )
+    assert visited == [f"{mirror_base}/last-known-good-versions-with-downloads.json"]
+
+    # Valid proxy download succeeds without local DNS blocking
+    buffer = BytesIO()
+    with ZipFile(buffer, "w") as archive:
+        archive.writestr(binary_suffix, b"proxied binary")
+    good_bytes = buffer.getvalue()
+    good_sha = hashlib.sha256(good_bytes).hexdigest()
+    manifest_bytes = json.dumps(
+        {
+            "channels": {
+                "Stable": {
+                    "version": "155.0.2.3",
+                    "downloads": {
+                        "chrome": [
+                            {
+                                "platform": platform_name,
+                                "url": archive_url,
+                                "sha256": good_sha,
+                            }
+                        ]
+                    },
+                }
+            }
+        }
+    ).encode("utf-8")
+
+    monkeypatch.setattr(
+        installer,
+        "urlopen",
+        lambda address, **kw: _Response(
+            manifest_bytes if address.endswith(".json") else good_bytes,
+            address,
+        ),
+    )
+    if platform_name == "win64":
+        monkeypatch.setattr(installer, "windows_browser_major", lambda path: 155)
+    else:
+        monkeypatch.setattr(installer, "_runtime_major", lambda path, plat: 155)
+
+    assert (
+        installer.install_browser(
+            proxy="http://127.0.0.1:7890",
+            mirror_base_url=mirror_base,
+            allow_fake_ip=True,
+        )
+        == 0
+    )
+    assert (
+        tmp_path / f".aletheia-nexus/browser-runtimes/chrome-155.0.2.3/{binary_suffix}"
+    ).read_bytes() == b"proxied binary"

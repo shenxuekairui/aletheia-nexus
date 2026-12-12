@@ -183,6 +183,38 @@ def test_browser_install_cli_passes_proxy_mirror_and_sha256(monkeypatch, capsys)
     err = capsys.readouterr().err
     assert "Browser provisioning failed: ValueError" in err
 
+    captured.clear()
+    monkeypatch.setattr(
+        installer,
+        "main",
+        lambda **kw: captured.append(kw) or 0,
+    )
+    assert (
+        cli.entrypoint(
+            [
+                "browser-install",
+                "--proxy",
+                "http://127.0.0.1:7890",
+                "--allow-fake-ip",
+            ]
+        )
+        == 0
+    )
+    assert captured == [
+        {
+            "proxy": "http://127.0.0.1:7890",
+            "mirror_base_url": None,
+            "expected_sha256": None,
+            "allow_fake_ip": True,
+        }
+    ]
+    with pytest.raises(SystemExit) as exc_info:
+        cli.entrypoint(["browser-install", "--help"])
+    assert exc_info.value.code == 0
+    help_out = capsys.readouterr().out
+    assert "--allow-fake-ip" in help_out
+    assert not any("\u4e00" <= ch <= "\u9fff" for ch in help_out)
+
 
 @pytest.mark.parametrize(
     "flags",

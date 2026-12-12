@@ -4,7 +4,7 @@ from __future__ import annotations
 
 BRAND_SHORT = "溯光"
 BRAND_EN = "Aletheia Nexus"
-BRAND_SUBTITLE = "本地科研工作台 · v0.8"
+BRAND_SUBTITLE = "本地科研工作台 · v0.9"
 
 NAV_GROUPS = (
     {

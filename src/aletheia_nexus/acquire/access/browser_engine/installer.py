@@ -38,6 +38,9 @@ _MAX_CHECKSUM_BYTES = 4096
 _MAX_REDIRECTS = 8
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 _CGNAT_NETWORK = ipaddress.ip_network("100.64.0.0/10")
+_FAKE_IP_NETWORK = ipaddress.ip_network("198.18.0.0/15")
+_FAKE_IPV6_NETWORK = ipaddress.ip_network("2001:2::/48")
+_FAKE_IP_NETWORKS = (_FAKE_IP_NETWORK, _FAKE_IPV6_NETWORK)
 _SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 _LOCAL_HOST_SUFFIXES = (".localhost", ".local")
 _AMBIGUOUS_NUMERIC_HOST = re.compile(
@@ -195,9 +198,18 @@ def _resolve_proxy(proxy: str | None) -> str | None:
     return urlunsplit((scheme, parts.netloc, parts.path, "", ""))
 
 
-def _check_public_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> None:
+def _check_public_ip(
+    ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address,
+    *,
+    allow_fake_ip: bool = False,
+) -> None:
     if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
-        _check_public_ip(ip_obj.ipv4_mapped)
+        _check_public_ip(ip_obj.ipv4_mapped, allow_fake_ip=allow_fake_ip)
+        return
+    if allow_fake_ip and any(
+        ip_obj.version == net.version and ip_obj in net for net in _FAKE_IP_NETWORKS
+    ):
+        return
     if (
         ip_obj.is_loopback
         or ip_obj.is_private
@@ -211,7 +223,12 @@ def _check_public_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> N
         raise ValueError(f"Refusing non-public network address: {ip_obj}")
 
 
-def _validate_https_public_url(url: str, *, resolve_dns: bool = True) -> str:
+def _validate_https_public_url(
+    url: str,
+    *,
+    resolve_dns: bool = True,
+    allow_fake_ip: bool = False,
+) -> str:
     if not isinstance(url, str) or not url.strip():
         raise ValueError("URL must be a non-empty string")
     parts = urlsplit(url.strip())
@@ -246,7 +263,7 @@ def _validate_https_public_url(url: str, *, resolve_dns: bool = True) -> str:
                 f"Refusing ambiguous numeric hostname: {hostname}"
             ) from None
     else:
-        _check_public_ip(literal)
+        _check_public_ip(literal, allow_fake_ip=allow_fake_ip)
         return normalized
 
     if resolve_dns:
@@ -258,13 +275,22 @@ def _validate_https_public_url(url: str, *, resolve_dns: bool = True) -> str:
         if not addresses:
             raise ValueError(f"Host resolved to no addresses: {hostname}")
         for address in addresses:
-            _check_public_ip(ipaddress.ip_address(address))
+            _check_public_ip(ipaddress.ip_address(address), allow_fake_ip=allow_fake_ip)
 
     return normalized
 
 
-def _validate_mirror_base_url(mirror_base_url: str) -> str:
-    validated = _validate_https_public_url(mirror_base_url, resolve_dns=True)
+def _validate_mirror_base_url(
+    mirror_base_url: str,
+    *,
+    resolve_dns: bool = True,
+    allow_fake_ip: bool = False,
+) -> str:
+    validated = _validate_https_public_url(
+        mirror_base_url,
+        resolve_dns=resolve_dns,
+        allow_fake_ip=allow_fake_ip,
+    )
     parts = urlsplit(validated)
     if parts.query:
         raise ValueError("Mirror base URL must not contain query parameters")
@@ -459,12 +485,20 @@ def main(
     proxy: str | None = None,
     mirror_base_url: str | None = None,
     expected_sha256: str | None = None,
+    allow_fake_ip: bool = False,
 ) -> int:
     platform_name, binary_suffix = _runtime_platform()
     proxy_url = _resolve_proxy(proxy)
+    # When an explicit proxy is configured, httpx delegates DNS resolution to the proxy;
+    # literal IPs, local hostnames, and scheme/origin rules are still enforced on every hop.
+    should_resolve_dns = proxy_url is None
     explicit_sha = _validate_sha256_hex(expected_sha256, label="--sha256")
     mirror_base = (
-        _validate_mirror_base_url(mirror_base_url)
+        _validate_mirror_base_url(
+            mirror_base_url,
+            resolve_dns=should_resolve_dns,
+            allow_fake_ip=allow_fake_ip,
+        )
         if mirror_base_url is not None and str(mirror_base_url).strip()
         else None
     )
@@ -472,14 +506,30 @@ def main(
 
     def validate_manifest_hop(hop: str) -> str:
         if mirror_base is not None:
-            return _validate_https_public_url(hop, resolve_dns=True)
-        checked = _validate_https_public_url(hop, resolve_dns=is_real_network)
+            return _validate_https_public_url(
+                hop,
+                resolve_dns=should_resolve_dns,
+                allow_fake_ip=allow_fake_ip,
+            )
+        checked = _validate_https_public_url(
+            hop,
+            resolve_dns=is_real_network and should_resolve_dns,
+            allow_fake_ip=allow_fake_ip,
+        )
         return _trusted_manifest_url(checked)
 
     def validate_archive_hop(hop: str) -> str:
         if mirror_base is not None:
-            return _validate_https_public_url(hop, resolve_dns=True)
-        checked = _validate_https_public_url(hop, resolve_dns=is_real_network)
+            return _validate_https_public_url(
+                hop,
+                resolve_dns=should_resolve_dns,
+                allow_fake_ip=allow_fake_ip,
+            )
+        checked = _validate_https_public_url(
+            hop,
+            resolve_dns=is_real_network and should_resolve_dns,
+            allow_fake_ip=allow_fake_ip,
+        )
         return _trusted_archive_url(checked)
 
     manifest_url = (
@@ -529,7 +579,9 @@ def main(
                 checksum_url,
                 proxy_url=proxy_url,
                 validate_hop=lambda hop: _validate_https_public_url(
-                    hop, resolve_dns=True
+                    hop,
+                    resolve_dns=should_resolve_dns,
+                    allow_fake_ip=allow_fake_ip,
                 ),
                 max_bytes=_MAX_CHECKSUM_BYTES,
             )
@@ -608,3 +660,6 @@ def main(
         unpacked.rename(destination)
     print(f"AN runtime ready: {executable}")
     return 0
+
+
+install_browser = main
