@@ -738,3 +738,261 @@ def test_allow_fake_ip_passthrough_for_runtime_pdf_and_reader_login(
     assert runtime_calls[1][1].get("allow_fake_ip") is True
     assert "https://198.18.0.5/article.pdf" in article_page.goto_calls
     assert result.status == BrowserAttemptStatus.RETRIEVAL_FAILED
+
+
+def _fake_link_locator(links):
+    class _LinkItem:
+        def __init__(self, spec):
+            self._spec = spec
+
+        def is_visible(self):
+            return self._spec.get("visible", True)
+
+        def inner_text(self, **kw):
+            return self._spec.get("text", "")
+
+        def text_content(self, **kw):
+            return self._spec.get("text", "")
+
+        def get_attribute(self, attr, **kw):
+            return self._spec.get(attr)
+
+        def evaluate(self, script, **kw):
+            return False
+
+    class _LinkLocator:
+        def count(self):
+            return len(links)
+
+        def nth(self, idx):
+            return _LinkItem(links[idx])
+
+    return _LinkLocator()
+
+
+def test_doaj_index_page_follows_read_online_without_manual_takeover(
+    monkeypatch, tmp_path
+):
+    from an_testkit.browser_fakes import _RouteContext, _RoutePage
+
+    doaj_url = "https://doaj.org/article/5de6633f63e746af90b11b2e0f848897"
+    publisher_url = "https://zjdl.cbpt.cnki.net/WKE/WebPublication/wkTextContent.aspx?colType=4"
+    page = _RoutePage(doaj_url)
+    page.locator = lambda selector: (
+        _fake_link_locator(
+            [
+                {"text": "Login", "href": "https://doaj.org/account/login"},
+                {"text": "READ ONLINE", "href": publisher_url},
+            ]
+        )
+        if selector == "a[href]"
+        else _fake_link_locator([])
+    )
+    context = _RouteContext(page)
+
+    def goto_spy(target_url, **kwargs):
+        page.goto_calls.append(target_url)
+        page.url = target_url
+        return SimpleNamespace(status=200, headers={}, url=target_url)
+
+    page.goto = goto_spy
+
+    monkeypatch.setattr(
+        browser_route, "validate_browser_network_url", lambda value, **kw: value
+    )
+    monkeypatch.setattr(
+        browser_route, "_report_for_page", lambda p: ChallengeReport(ChallengeKind.NONE)
+    )
+    monkeypatch.setattr(
+        browser_route,
+        "_resolve_page_challenge",
+        lambda p, **kw: (ChallengeReport(ChallengeKind.NONE), (), False),
+    )
+    monkeypatch.setattr(browser_route, "parse_html", lambda html: object())
+    monkeypatch.setattr(
+        browser_route,
+        "validate_page_identity",
+        lambda **kw: SimpleNamespace(status=SimpleNamespace(value="MATCH"), evidence=()),
+    )
+    monkeypatch.setattr(browser_route, "derive_pdf_candidates", lambda **kw: ())
+    monkeypatch.setattr(browser_route, "_has_visible_pdf_control", lambda p: False)
+    monkeypatch.setattr(browser_route, "_click_semantic_pdf_control", lambda p: False)
+    monkeypatch.setattr(
+        browser_route, "_runtime_publisher_pdf_candidate", lambda *a, **kw: None
+    )
+    monkeypatch.setattr(
+        browser_route,
+        "_run_institution_handoff",
+        lambda *a, **kw: pytest.fail(
+            "DOAJ public index follow must never enter institutional login / manual takeover"
+        ),
+    )
+
+    callback_events = []
+    result = browser_route.attempt_browser_route(
+        context,
+        page,
+        source=FullTextCandidate(
+            doi="10.19585/j.zjdl.202512007",
+            url=doaj_url,
+            provenance=(),
+        ),
+        output_dir=tmp_path / "articles",
+        expected_title="Zhejiang Electric Power Article",
+        config=BrowserAccessConfig(
+            profile_root=tmp_path / "profiles",
+            interactive=True,
+            interaction_timeout=0.1,
+            poll_interval=0.01,
+            interaction_callback=lambda report, url: callback_events.append(
+                (report, url)
+            ),
+        ),
+        session_blocked_urls=[],
+        session_pdf_responses=[],
+        session_downloads=[],
+        _navigate_source=False,
+    )
+
+    assert publisher_url in page.goto_calls
+    assert result.status == BrowserAttemptStatus.NO_FILE_CANDIDATES
+    assert result.interaction_used is False
+    assert callback_events == []
+    assert "Followed visible full-text landing link" in result.evidence
+
+
+def test_doaj_index_page_without_pdf_or_landing_link_returns_no_file_candidates(
+    monkeypatch, tmp_path
+):
+    from an_testkit.browser_fakes import _RouteContext, _RoutePage
+
+    doaj_url = "https://doaj.org/article/5de6633f63e746af90b11b2e0f848897"
+    page = _RoutePage(doaj_url)
+    page.locator = lambda selector: _fake_link_locator([])
+    context = _RouteContext(page)
+
+    monkeypatch.setattr(
+        browser_route, "validate_browser_network_url", lambda value, **kw: value
+    )
+    monkeypatch.setattr(
+        browser_route, "_report_for_page", lambda p: ChallengeReport(ChallengeKind.NONE)
+    )
+    monkeypatch.setattr(
+        browser_route,
+        "_resolve_page_challenge",
+        lambda p, **kw: (ChallengeReport(ChallengeKind.NONE), (), False),
+    )
+    monkeypatch.setattr(browser_route, "parse_html", lambda html: object())
+    monkeypatch.setattr(
+        browser_route,
+        "validate_page_identity",
+        lambda **kw: SimpleNamespace(status=SimpleNamespace(value="MATCH"), evidence=()),
+    )
+    monkeypatch.setattr(browser_route, "derive_pdf_candidates", lambda **kw: ())
+    monkeypatch.setattr(browser_route, "_click_semantic_pdf_control", lambda p: False)
+    monkeypatch.setattr(
+        browser_route, "_runtime_publisher_pdf_candidate", lambda *a, **kw: None
+    )
+
+    callback_events = []
+    result = browser_route.attempt_browser_route(
+        context,
+        page,
+        source=FullTextCandidate(
+            doi="10.19585/j.zjdl.202512007",
+            url=doaj_url,
+            provenance=(),
+        ),
+        output_dir=tmp_path / "articles",
+        expected_title="Zhejiang Electric Power Article",
+        config=BrowserAccessConfig(
+            profile_root=tmp_path / "profiles",
+            interactive=True,
+            interaction_timeout=0.1,
+            poll_interval=0.01,
+            interaction_callback=lambda report, url: callback_events.append(
+                (report, url)
+            ),
+        ),
+        session_blocked_urls=[],
+        session_pdf_responses=[],
+        session_downloads=[],
+        _navigate_source=False,
+    )
+
+    assert result.status == BrowserAttemptStatus.NO_FILE_CANDIDATES
+    assert result.interaction_used is False
+    assert callback_events == []
+
+
+@pytest.mark.parametrize(
+    "unsafe_href",
+    [
+        "http://127.0.0.1/secret",
+        "javascript:alert(1)",
+    ],
+)
+def test_read_online_landing_link_rejects_unsafe_ssrf_or_script_urls(
+    monkeypatch, tmp_path, unsafe_href
+):
+    from an_testkit.browser_fakes import _RouteContext, _RoutePage
+
+    doaj_url = "https://doaj.org/article/5de6633f63e746af90b11b2e0f848897"
+    page = _RoutePage(doaj_url)
+    page.locator = lambda selector: (
+        _fake_link_locator([{"text": "READ ONLINE", "href": unsafe_href}])
+        if selector == "a[href]"
+        else _fake_link_locator([])
+    )
+    context = _RouteContext(page)
+
+    def fake_validate(value, *, allow_fake_ip=False):
+        if "127.0.0.1" in str(value) or str(value).lower().startswith("javascript:"):
+            raise ValueError(f"Blocked unsafe URL: {value}")
+        return value
+
+    monkeypatch.setattr(browser_route, "validate_browser_network_url", fake_validate)
+    monkeypatch.setattr(
+        browser_route, "_report_for_page", lambda p: ChallengeReport(ChallengeKind.NONE)
+    )
+    monkeypatch.setattr(
+        browser_route,
+        "_resolve_page_challenge",
+        lambda p, **kw: (ChallengeReport(ChallengeKind.NONE), (), False),
+    )
+    monkeypatch.setattr(browser_route, "parse_html", lambda html: object())
+    monkeypatch.setattr(
+        browser_route,
+        "validate_page_identity",
+        lambda **kw: SimpleNamespace(status=SimpleNamespace(value="MATCH"), evidence=()),
+    )
+    monkeypatch.setattr(browser_route, "derive_pdf_candidates", lambda **kw: ())
+    monkeypatch.setattr(browser_route, "_click_semantic_pdf_control", lambda p: False)
+    monkeypatch.setattr(
+        browser_route, "_runtime_publisher_pdf_candidate", lambda *a, **kw: None
+    )
+
+    result = browser_route.attempt_browser_route(
+        context,
+        page,
+        source=FullTextCandidate(
+            doi="10.19585/j.zjdl.202512007",
+            url=doaj_url,
+            provenance=(),
+        ),
+        output_dir=tmp_path / "articles",
+        expected_title="Zhejiang Electric Power Article",
+        config=BrowserAccessConfig(
+            profile_root=tmp_path / "profiles",
+            interactive=True,
+            interaction_timeout=0.1,
+            poll_interval=0.01,
+        ),
+        session_blocked_urls=[],
+        session_pdf_responses=[],
+        session_downloads=[],
+        _navigate_source=False,
+    )
+
+    assert page.goto_calls == []
+    assert result.status == BrowserAttemptStatus.NO_FILE_CANDIDATES
