@@ -438,3 +438,188 @@ def test_tasks_presenter_keeps_main_historical_timeout_out_of_si_access_failure(
     assert [(n["code"], n.get("stage")) for n in same_diag["historical_notes"]] == [
         ("browser_cdp_attach_timeout", "main")
     ]
+
+
+def test_lifecycle_controls_filtering_grouping_progress_and_lineage(tmp_path):
+    from an_testkit.workbench import workbench_app_context
+
+    from aletheia_nexus.workbench.web.presenters.tasks_presenter import (
+        compute_job_progress,
+        group_tasks_for_queue,
+    )
+    from aletheia_nexus.workbench.web.shell import format_shell_task_indicator
+
+    # 1. Exact control key contract across lifecycle states
+    expected_keys = {
+        "pause",
+        "resume",
+        "continue",
+        "skip",
+        "cancel",
+        "retry_acq",
+        "refresh_acq",
+        "is_atomic_rename",
+    }
+    assert set(allowed_job_controls(None)) == expected_keys
+
+    inter_ctrl = allowed_job_controls(
+        {"id": "j-int", "kind": "acquisition", "status": "INTERACTION_REQUIRED"}
+    )
+    assert inter_ctrl["pause"] is True
+    assert inter_ctrl["resume"] is False
+    assert inter_ctrl["continue"] is True
+    assert inter_ctrl["skip"] is True
+    assert inter_ctrl["retry_acq"] is False
+
+    rename_inter = allowed_job_controls(
+        {"id": "j-ren-int", "kind": "rename", "status": "INTERACTION_REQUIRED"}
+    )
+    assert rename_inter["pause"] is False
+
+    paused_ctrl = allowed_job_controls(
+        {"id": "j-paused", "kind": "acquisition", "status": "PAUSED"}
+    )
+    assert paused_ctrl["pause"] is False
+    assert paused_ctrl["resume"] is True
+    assert paused_ctrl["cancel"] is True
+    assert paused_ctrl["retry_acq"] is False
+
+    pause_req_ctrl = allowed_job_controls(
+        {"id": "j-preq", "kind": "acquisition", "status": "PAUSE_REQUESTED"}
+    )
+    assert pause_req_ctrl["pause"] is False
+    assert pause_req_ctrl["resume"] is False
+    assert pause_req_ctrl["retry_acq"] is False
+
+    cancel_req_ctrl = allowed_job_controls(
+        {"id": "j-creq", "kind": "acquisition", "status": "CANCEL_REQUESTED"}
+    )
+    assert cancel_req_ctrl["pause"] is False
+    assert cancel_req_ctrl["cancel"] is False
+    assert cancel_req_ctrl["retry_acq"] is False
+
+    cancelled_ctrl = allowed_job_controls(
+        {"id": "j-can", "kind": "acquisition", "status": "CANCELLED"}
+    )
+    assert cancelled_ctrl["retry_acq"] is True
+    assert cancelled_ctrl["resume"] is False
+
+    # 2. Progress computation from progress dict vs current_index/total
+    assert compute_job_progress(
+        {"status": "RUNNING", "current_index": 2, "total": 4}
+    ) == {
+        "current": 2,
+        "total": 4,
+        "pct": 50,
+        "text": "2/4",
+    }
+    assert compute_job_progress(
+        {"status": "QUEUED", "current_index": 0, "total": 0}
+    ) == {
+        "current": 0,
+        "total": 0,
+        "pct": 0,
+        "text": "0/0",
+    }
+    assert compute_job_progress(
+        {"status": "PAUSED", "progress": {"index": 3, "total": 5}}
+    ) == {"current": 3, "total": 5, "pct": 60, "text": "3/5"}
+    assert compute_job_progress(
+        {"status": "PAUSED", "current_index": 9, "total": 4}
+    ) == {
+        "current": 4,
+        "total": 4,
+        "pct": 100,
+        "text": "4/4",
+    }
+
+    # 3. Grouping & filtering never put PAUSED/PAUSE_REQUESTED/CANCEL_REQUESTED/CANCELLED under 已完成
+    sample_jobs = [
+        {"id": "q1", "kind": "acquisition", "status": "QUEUED"},
+        {"id": "r1", "kind": "acquisition", "status": "RUNNING"},
+        {"id": "p1", "kind": "acquisition", "status": "PAUSED"},
+        {"id": "pr1", "kind": "acquisition", "status": "PAUSE_REQUESTED"},
+        {"id": "cr1", "kind": "acquisition", "status": "CANCEL_REQUESTED"},
+        {"id": "i1", "kind": "acquisition", "status": "INTERACTION_REQUIRED"},
+        {"id": "c1", "kind": "acquisition", "status": "CANCELLED"},
+        {"id": "ok1", "kind": "acquisition", "status": "COMPLETED"},
+    ]
+    grouped = dict(group_tasks_for_queue(sample_jobs))
+    done_ids = {j["id"] for j in grouped.get("已完成", [])}
+    cancelled_ids = {j["id"] for j in grouped.get("已取消", [])}
+    assert done_ids == {"ok1"}
+    assert cancelled_ids == {"c1"}
+    assert {"p1", "pr1", "cr1"} <= {j["id"] for j in grouped["已暂停 / 过渡中"]}
+
+    # Shell topbar indicator counts all non-terminal states
+    ind = format_shell_task_indicator({"jobs": sample_jobs})
+    assert ind["active_count"] == 6
+    assert ind["interaction_count"] == 1
+    assert ind["paused_count"] == 2
+
+    # 4. Real workbench_app_context integration for filtering & lineage display
+    with workbench_app_context(tmp_path) as app_ctx:
+        p = TasksPresenter(app_ctx.lease)
+        assert [
+            j["id"] for j in p.filter_jobs(sample_jobs, status_filter="paused")
+        ] == [
+            "p1",
+            "pr1",
+        ]
+        assert [
+            j["id"] for j in p.filter_jobs(sample_jobs, status_filter="completed")
+        ] == ["ok1"]
+        assert [
+            j["id"] for j in p.filter_jobs(sample_jobs, status_filter="cancelled")
+        ] == ["c1"]
+        assert {
+            j["id"] for j in p.filter_jobs(sample_jobs, status_filter="attention")
+        } == {
+            "p1",
+            "pr1",
+            "cr1",
+            "i1",
+        }
+        assert {
+            j["id"] for j in p.filter_jobs(sample_jobs, status_filter="running")
+        } == {
+            "q1",
+            "r1",
+            "p1",
+            "pr1",
+            "cr1",
+            "i1",
+        }
+        assert {j["id"] for j in p.filter_jobs(sample_jobs, status_filter="done")} == {
+            "c1",
+            "ok1",
+        }
+
+        parent = app_ctx.lease.jobs.submit(
+            "acquisition",
+            "Parent Job",
+            [{"doi": "10.1000/p"}],
+            lambda _ctx: {"status": "FAILED"},
+        )
+        child = app_ctx.lease.jobs.submit(
+            "acquisition",
+            "Child Recovery",
+            [{"doi": "10.1000/p"}],
+            lambda _ctx: {"status": "COMPLETED"},
+            resume_of=parent["id"],
+            parameters={
+                "lineage_root_id": parent["id"],
+                "recovery_scope": "selected_subset",
+                "checkpoint_source": str(tmp_path / "parent.checkpoint.json"),
+            },
+        )
+        card = p.job_summary_card(child)
+        assert card["resume_of"] == parent["id"]
+        assert card["lineage_root_id"] == parent["id"]
+        assert card["recovery_scope"] == "selected_subset"
+        assert card["checkpoint_source"].endswith("parent.checkpoint.json")
+
+        det = p.job_details(child)
+        assert det["lineage"]["resume_of"] == parent["id"]
+        assert det["lineage"]["recovery_scope_label"] == "所选子集恢复"
+        assert det["progress"]["total"] == 1

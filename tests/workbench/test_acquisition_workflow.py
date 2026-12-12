@@ -1159,3 +1159,125 @@ def test_reacquire_supplements_task_manager_rejects_legacy_corrupt_si_and_preser
         )
         assert {p: p.read_bytes() for p in snapshots} == snapshots
         validate_parser_input(p_pdf)
+
+
+def test_acquisition_worker_on_item_uses_pump_bound_context_and_reacquire_pumps_checkpoints(
+    tmp_path, monkeypatch
+):
+    from an_testkit.library import make_verified_paper
+
+    from aletheia_nexus.acquire.access import browser as browser_mod
+    from aletheia_nexus.workbench import acquisition as acq_mod
+    from aletheia_nexus.workbench import supplements as sup_mod
+    from aletheia_nexus.workbench.acquisition_workflow import (
+        reacquire_supplements_for_papers,
+    )
+
+    library = LibraryService(tmp_path / "library")
+    paper = make_verified_paper(
+        library, doi="10.1000/pump-wf", title="Pump Workflow Paper", folder="催化"
+    )
+    acq_service = acq_mod.AcquisitionService(library.root, library=library)
+
+    pumps_seen = []
+
+    class FakeSession:
+        def __init__(self, config):
+            self.config = config
+            self.connection_diagnostic = None
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+        def pump_events(self, seconds=0.25):
+            return None
+
+    class FakeContext:
+        def checkpoint(self, *, pump=None):
+            pumps_seen.append(pump)
+
+        def should_skip(self, *_):
+            return False
+
+        def progress(self, *args, **kwargs):
+            pass
+
+        def record(self, *args, **kwargs):
+            pass
+
+    monkeypatch.setattr(acq_mod, "BrowserSession", FakeSession)
+    monkeypatch.setattr(
+        acq_mod,
+        "acquire_full_text_batch_maximized",
+        lambda papers, **kw: SimpleNamespace(
+            items=[
+                SimpleNamespace(
+                    status="VERIFIED",
+                    result=None,
+                    verified_path=paper["pdf_path"],
+                    attempts=1,
+                    error=None,
+                    resumed=False,
+                    elapsed_seconds=0.01,
+                    doi=papers[0].doi,
+                )
+            ]
+        ),
+    )
+
+    ctx = SimpleNamespace(
+        library=library,
+        acquisition=acq_service,
+        translation=SimpleNamespace(),
+        research=SimpleNamespace(),
+    )
+    processor = AcquisitionPostprocessor(ctx)
+    report = processor.worker(
+        [{"doi": "10.1000/pump-wf", "folder": "催化"}],
+        {"include_si": False},
+        {"template": ""},
+    )(FakeContext())
+    assert report["status"] == "COMPLETED"
+    # Includes AcquisitionService boundary checkpoints AND acquisition_workflow on_item checkpoint!
+    assert len(pumps_seen) >= 3
+    assert all(p is not None and p.__name__ == "pump_events" for p in pumps_seen)
+
+    # Also verify reacquire_supplements_for_papers passes session.pump_events & allow_fake_ip
+    reacq_pumps = []
+    si_kwargs = []
+
+    class ReacqContext:
+        def checkpoint(self, *, pump=None):
+            reacq_pumps.append(pump)
+
+        def should_skip(self, *_):
+            return False
+
+        def progress(self, *args, **kwargs):
+            pass
+
+        def record(self, *args, **kwargs):
+            pass
+
+    monkeypatch.setattr(browser_mod, "BrowserSession", FakeSession)
+    monkeypatch.setattr(
+        sup_mod,
+        "acquire_supplements",
+        lambda *a, **kw: (
+            si_kwargs.append(kw)
+            or {"status": "SI_NOT_FOUND", "items": [], "errors": []}
+        ),
+    )
+    reacquire_supplements_for_papers(
+        ctx,
+        [paper["id"]],
+        browser_profile="reacq-profile",
+        allow_fake_ip=True,
+        context=ReacqContext(),
+    )
+    assert len(reacq_pumps) == 2
+    assert all(p is not None and p.__name__ == "pump_events" for p in reacq_pumps)
+    assert si_kwargs and si_kwargs[0]["allow_fake_ip"] is True

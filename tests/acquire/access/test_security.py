@@ -118,3 +118,35 @@ def test_browser_network_url_allows_canonical_public_ip():
         validate_browser_network_url("https://8.8.8.8/article")
         == "https://8.8.8.8/article"
     )
+
+
+def test_browser_network_url_allows_ipv6_fake_ip_only_for_https_when_enabled():
+    with pytest.raises(ValueError):
+        validate_browser_network_url("https://[2001:2::1]/article")
+    with pytest.raises(ValueError):
+        validate_browser_network_url("https://[2001:2:0:ffff::42]/paper.pdf")
+
+    assert (
+        validate_browser_network_url("https://[2001:2::1]/article", allow_fake_ip=True)
+        == "https://[2001:2::1]/article"
+    )
+    assert (
+        validate_browser_network_url(
+            "https://[2001:2:0:ffff::42]/paper.pdf", allow_fake_ip=True
+        )
+        == "https://[2001:2:0:ffff::42]/paper.pdf"
+    )
+
+    with pytest.raises(ValueError):
+        validate_browser_network_url("http://[2001:2::1]/article", allow_fake_ip=True)
+
+    for blocked in (
+        "https://[::1]/article",
+        "https://[fe80::1]/article",
+        "https://[fc00::1]/article",
+        "https://127.0.0.1/article",
+        "https://10.0.0.1/article",
+        "https://169.254.169.254/latest/meta-data",
+    ):
+        with pytest.raises(ValueError):
+            validate_browser_network_url(blocked, allow_fake_ip=True)

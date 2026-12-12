@@ -143,7 +143,7 @@ def test_library_presenter_query_and_six_dim_badges(tmp_path):
         assert res["counts"]["matched_papers"] == 1
         row = res["grid_rows"][0]
         assert row["source_badge"]["text"] == "正文 · 本地声明身份"
-        assert row["si_badge"]["text"] == "SI · 暂无"
+        assert row["si_badge"]["text"] == "SI · 未请求"
         assert row["parse_badge"]["text"] == "解析 · 未解析"
         assert row["source_badge"]["tone"] == "neutral"
         assert res["tree"]["collections"] == [{"name": "催化", "count": 1}]
@@ -484,3 +484,218 @@ def test_prune_scoped_selection_for_current_page_preserves_other_pages():
     # Selecting all on page 1 clears page 1's key while preserving page 2's key
     after_p1 = prune_scoped_selection_for_keys(scoped, [page1_key])
     assert after_p1 == {page2_key: ["s51"]}
+
+
+def test_library_presenter_si_reconciliation_semantics_and_missing_jobs_guard(tmp_path):
+    import json
+    from types import SimpleNamespace
+
+    from aletheia_nexus.workbench.supplement_inventory import (
+        candidate_id,
+        reconcile_delivery,
+        reconcile_inventory,
+        record_source,
+    )
+    from aletheia_nexus.workbench.web.presenters.library_presenter import (
+        reconcile_paper_si_status,
+    )
+
+    def _build_inv(
+        doi, *, candidate_statuses=(), discovery_status="DISCOVERED", route_errors=()
+    ):
+        sources = []
+        items = []
+        deliveries = []
+        for idx, st in enumerate(candidate_statuses):
+            cand = {"role": "SUPPLEMENT", "url": f"https://example.org/si_{idx}.pdf"}
+            items.append(cand)
+            if st is not None:
+                deliveries.append(
+                    {
+                        "candidate_id": candidate_id(cand),
+                        "status": st,
+                        "sha256": f"{idx}" * 64 if st in {"SAVED", "REUSED"} else None,
+                    }
+                )
+        record_source(
+            sources,
+            "publisher:html",
+            "publisher_html",
+            {"status": discovery_status, "errors": list(route_errors), "manifests": []},
+            items=items,
+        )
+        inv = reconcile_inventory(doi, sources, items)
+        return reconcile_delivery(inv, deliveries=deliveries)
+
+    with workbench_app_context(tmp_path) as app_ctx:
+        ctx = app_ctx.raw_context
+        p_unreq = tmp_path / "unreq.pdf"
+        p_checked_empty = tmp_path / "checked_empty.pdf"
+        p_delivered = tmp_path / "delivered.pdf"
+        p_partial = tmp_path / "partial.pdf"
+        p_failed = tmp_path / "failed.pdf"
+        for idx, p in enumerate(
+            (p_unreq, p_checked_empty, p_delivered, p_partial, p_failed)
+        ):
+            write_pdf(p, width=210 + idx, height=297)
+
+        r_unreq = ctx.library.import_pdf(
+            p_unreq, title="Unrequested SI", doi="10.1000/si-unreq"
+        )
+        r_checked = ctx.library.import_pdf(
+            p_checked_empty, title="Checked Empty SI", doi="10.1000/si-empty"
+        )
+        r_deliv = ctx.library.import_pdf(
+            p_delivered, title="Delivered SI", doi="10.1000/si-deliv"
+        )
+        r_part = ctx.library.import_pdf(
+            p_partial, title="Partial SI", doi="10.1000/si-partial"
+        )
+        r_fail = ctx.library.import_pdf(
+            p_failed, title="Failed SI", doi="10.1000/si-fail"
+        )
+
+        # Write .si-inventory.json sidecars for checked-empty, delivered, partial, failed
+        for row, inv in (
+            (r_checked, _build_inv("10.1000/si-empty", discovery_status="NOT_FOUND")),
+            (
+                r_deliv,
+                _build_inv("10.1000/si-deliv", candidate_statuses=("SAVED", "REUSED")),
+            ),
+            (
+                r_part,
+                _build_inv(
+                    "10.1000/si-partial", candidate_statuses=("SAVED", "FAILED")
+                ),
+            ),
+            (
+                r_fail,
+                _build_inv(
+                    "10.1000/si-fail",
+                    discovery_status="FAILED",
+                    route_errors=[{"code": "NETWORK_ERROR"}],
+                ),
+            ),
+        ):
+            pdf = Path_from_row(row["pdf_path"])
+            inv_dir = pdf.parent / "SI" / "json"
+            inv_dir.mkdir(parents=True, exist_ok=True)
+            (inv_dir / f"{pdf.stem}.si-inventory.json").write_text(
+                json.dumps(inv, ensure_ascii=False), encoding="utf-8"
+            )
+
+        # Register local SI files for delivered (2) and partial (1)
+        si_a = tmp_path / "si_a.pdf"
+        si_b = tmp_path / "si_b.pdf"
+        si_c = tmp_path / "si_c.pdf"
+        for idx, sp in enumerate((si_a, si_b, si_c)):
+            write_pdf(sp, width=100 + idx, height=100)
+        ctx.library.import_attachment(r_deliv["id"], si_a, role="SUPPLEMENT")
+        ctx.library.import_attachment(r_deliv["id"], si_b, role="SUPPLEMENT")
+        ctx.library.import_attachment(r_part["id"], si_c, role="SUPPLEMENT")
+
+        presenter = LibraryPresenter(app_ctx.lease)
+        res = presenter.query({})
+        by_doi = {row["doi"]: row for row in res["grid_rows"]}
+        assert by_doi["10.1000/si-unreq"]["si_badge"]["text"] == "SI · 未请求"
+        assert by_doi["10.1000/si-empty"]["si_badge"]["text"] == "SI · 已查路线未见"
+        assert by_doi["10.1000/si-deliv"]["si_badge"]["text"] == "SI · 已交付 2 份"
+        assert (
+            by_doi["10.1000/si-partial"]["si_badge"]["text"] == "SI · 部分交付 (1 份)"
+        )
+        assert by_doi["10.1000/si-fail"]["si_badge"]["text"] == "SI · 获取失败"
+
+        det_deliv = presenter.paper_details(r_deliv["id"])
+        assert det_deliv["si_spec"].code == "MAIN_LINKED"
+        assert det_deliv["si_inventory"] is not None
+        assert det_deliv["si_inventory_summary"]["unique_delivered_files"] == 2
+        assert "MATCHED ≠ 整篇已穷尽" in det_deliv["si_completeness_notice"]
+
+        # Job-receipt reconciliation for waiting human, paused, running, queued & multi-paper isolation
+        wait_res = reconcile_paper_si_status(
+            {"id": r_unreq["id"], "doi": "10.1000/si-unreq", "si_count": 0},
+            jobs=[
+                {
+                    "id": "job-wait",
+                    "kind": "si_acquisition",
+                    "status": "INTERACTION_REQUIRED",
+                    "interaction": {"paper": {"doi": "10.1000/si-unreq"}},
+                }
+            ],
+        )
+        assert wait_res["code"] == "INTERACTION_REQUIRED"
+        assert wait_res["badge"]["text"] == "SI · 待人工验证"
+
+        paused_res = reconcile_paper_si_status(
+            {"id": r_unreq["id"], "doi": "10.1000/si-unreq", "si_count": 0},
+            jobs=[
+                {
+                    "id": "job-paused",
+                    "kind": "acquisition",
+                    "status": "PAUSED",
+                    "parameters": {
+                        "include_si": True,
+                        "requests": [
+                            {"doi": "10.1000/other-done"},
+                            {"doi": "10.1000/si-unreq"},
+                        ],
+                    },
+                    "records": [
+                        {
+                            "request": {"doi": "10.1000/other-done"},
+                            "main_status": "VERIFIED",
+                            "si_status": "COMPLETED",
+                        }
+                    ],
+                }
+            ],
+        )
+        assert paused_res["code"] == "PAUSED"
+        assert paused_res["badge"]["text"] == "SI · 已暂停"
+
+        running_res = reconcile_paper_si_status(
+            {"id": r_unreq["id"], "doi": "10.1000/si-unreq", "si_count": 0},
+            jobs=[
+                {
+                    "id": "job-run",
+                    "kind": "si_acquisition",
+                    "status": "RUNNING",
+                    "parameters": {"requests": [{"doi": "10.1000/si-unreq"}]},
+                }
+            ],
+        )
+        assert running_res["code"] == "RUNNING"
+        assert running_res["badge"]["text"] == "SI · 获取中"
+
+        queued_res = reconcile_paper_si_status(
+            {"id": r_unreq["id"], "doi": "10.1000/si-unreq", "si_count": 0},
+            jobs=[
+                {
+                    "id": "job-q",
+                    "kind": "si_acquisition",
+                    "status": "QUEUED",
+                    "parameters": {"requests": [{"doi": "10.1000/si-unreq"}]},
+                }
+            ],
+        )
+        assert queued_res["code"] == "QUEUED"
+        assert queued_res["badge"]["text"] == "SI · 待调度"
+
+        # Guard: stub context without .jobs MUST NOT fail
+        stub_ctx = SimpleNamespace(
+            library=app_ctx.lease.library,
+            settings=app_ctx.lease.settings,
+        )
+        stub_presenter = LibraryPresenter(stub_ctx)
+        stub_res = stub_presenter.query({})
+        assert stub_res["counts"]["matched_papers"] == 5
+        assert (
+            stub_presenter.paper_details(r_unreq["id"])["si_spec"].code
+            == "NOT_REQUESTED"
+        )
+
+
+def Path_from_row(raw: str):
+    from pathlib import Path
+
+    return Path(raw)

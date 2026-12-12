@@ -6,9 +6,12 @@ import hashlib
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
+from aletheia_nexus.workbench.acquisition import normalize_request
 from aletheia_nexus.workbench.acquisition_batch import apply_assignment, build_requests
 from aletheia_nexus.workbench.acquisition_recovery import (
+    _resolve_lineage_root_id,
     recovery_checkpoint,
     recovery_preview,
     recovery_requests,
@@ -276,10 +279,12 @@ class AcquirePresenter:
             )
 
         params = recipe["parameters"]
+        job_id = uuid4().hex
         ckpt = str(
             (
-                self.ctx.library.state_dir
-                / f"acq_{text_fingerprint(str(len(requests)))}.checkpoint.json"
+                Path(self.ctx.acquisition.state_dir).resolve()
+                / "checkpoints"
+                / f"{job_id}.checkpoint.json"
             )
         )
         submit_params = {
@@ -308,6 +313,7 @@ class AcquirePresenter:
                 refresh=refresh,
             ),
             parameters=submit_params,
+            job_id=job_id,
         )
 
     def submit_refresh_acquisition(self, job_id: str) -> dict[str, Any]:
@@ -358,11 +364,20 @@ class AcquirePresenter:
             recipe["workflow"], self.ctx.research.parser_options()
         )
         params = recipe["parameters"]
+        new_job_id = uuid4().hex
+        ckpt = str(
+            (
+                Path(self.ctx.acquisition.state_dir).resolve()
+                / "checkpoints"
+                / f"{new_job_id}.checkpoint.json"
+            )
+        )
         submit_params = {
             **params,
             "library": str(self.ctx.library.root),
             "requests": requests,
             "workflow": postprocess,
+            "checkpoint": ckpt,
             "refresh": True,
             "source_job_id": job_id,
         }
@@ -375,10 +390,11 @@ class AcquirePresenter:
                 requests,
                 params,
                 postprocess,
-                checkpoint_path=None,
+                checkpoint_path=ckpt,
                 refresh=True,
             ),
             parameters=submit_params,
+            job_id=new_job_id,
         )
 
     def load_preset_for_ui(self, preset_name: str) -> dict[str, Any]:
@@ -509,9 +525,22 @@ class AcquirePresenter:
             "status_spec": status_spec("supplement", "DOI_ONLY"),
         }
 
-    def retry_preview(self, job_id: str) -> dict[str, Any]:
+    def _lookup_job(self, job_id: str) -> dict[str, Any] | None:
+        try:
+            return self.ctx.jobs.get(job_id)
+        except (KeyError, LookupError, ValueError):
+            return None
+
+    def retry_preview(
+        self, job_id: str, *, force_recheck_si: bool = False
+    ) -> dict[str, Any]:
         job = self.ctx.jobs.get(job_id)
-        return recovery_preview(job, self.ctx.library)
+        return recovery_preview(
+            job,
+            self.ctx.acquisition,
+            force_recheck_si=force_recheck_si,
+            job_lookup=self._lookup_job,
+        )
 
     def submit_retry(
         self,
@@ -520,19 +549,106 @@ class AcquirePresenter:
         *,
         parameters: dict[str, Any],
         workflow: dict[str, Any],
+        recovery_scope: str | None = None,
     ) -> dict[str, Any]:
         reqs = recovery_requests(preview, selected_ids)
-        ckpt = recovery_checkpoint(preview, self.ctx.library)
+        child_job_id = uuid4().hex
+        ckpt_target = (
+            Path(self.ctx.acquisition.state_dir).resolve()
+            / "checkpoints"
+            / f"{child_job_id}.checkpoint.json"
+        )
+        ckpt = recovery_checkpoint(
+            preview, self.ctx.acquisition, checkpoint_path=ckpt_target
+        )
         trans_defaults = self.ctx.settings.get("translation") or {}
         safe_wf = deepcopy(workflow)
         if isinstance(safe_wf.get("title_translation"), dict):
             safe_wf["title_translation"]["consent"] = False
+        clean_params = {
+            k: v
+            for k, v in (parameters or {}).items()
+            if k
+            not in {
+                "refresh",
+                "source_job_id",
+                "recovery_scope",
+                "checkpoint_source",
+                "lineage_root_id",
+            }
+        }
+        merged_params = {**(preview.get("options") or {}), **clean_params}
         recipe = acquisition_recipe(
-            parameters, safe_wf, translation_defaults=trans_defaults
+            merged_params, safe_wf, translation_defaults=trans_defaults
         )
         postprocess = acquisition_postprocess_snapshot(
             recipe["workflow"], self.ctx.research.parser_options()
         )
+        preserve_tokens: list[str] = list(
+            postprocess.get("preserve_existing_names_for") or ()
+        )
+        for row in preview.get("rows") or []:
+            if not row.get("main_verified"):
+                continue
+            req_data = row.get("request")
+            if isinstance(req_data, dict):
+                norm = normalize_request(req_data)
+                preserve_tokens.append(norm.key)
+                if norm.doi:
+                    preserve_tokens.append(norm.doi)
+            if row.get("pdf"):
+                preserve_tokens.append(str(Path(row["pdf"]).resolve()))
+                preserve_tokens.append(str(row["pdf"]))
+        if preserve_tokens:
+            postprocess["preserve_existing_names_for"] = list(
+                dict.fromkeys(preserve_tokens)
+            )
+        parent_id = preview.get("source_job_id") or (
+            parameters.get("source_job_id") if isinstance(parameters, dict) else None
+        )
+        parent_id = str(parent_id) if parent_id else None
+        parent_job = self._lookup_job(parent_id) if parent_id else None
+        lineage_root_id = (
+            (
+                _resolve_lineage_root_id(parent_job, job_lookup=self._lookup_job)
+                if parent_job is not None
+                else None
+            )
+            or preview.get("lineage_root_id")
+            or parent_id
+            or child_job_id
+        )
+        checkpoint_source = preview.get("checkpoint") or preview.get(
+            "checkpoint_source"
+        )
+        if not checkpoint_source and parent_job is not None:
+            checkpoint_source = (
+                (parent_job.get("result") or {}).get("checkpoint")
+                or parent_job.get("checkpoint")
+                or (parent_job.get("parameters") or {}).get("checkpoint")
+            )
+        if recovery_scope:
+            effective_scope = str(recovery_scope)
+        else:
+            chosen_set = set(selected_ids)
+            chosen_rows = [
+                r for r in preview.get("rows") or [] if r.get("id") in chosen_set
+            ]
+            retryable_rows = [
+                r for r in preview.get("rows") or [] if r.get("can_retry")
+            ]
+            if chosen_rows and all(
+                r.get("category") == "SI_INCOMPLETE" for r in chosen_rows
+            ):
+                effective_scope = "si_only"
+            elif chosen_rows and all(
+                r.get("category") == "MAIN_FAILED" for r in chosen_rows
+            ):
+                effective_scope = "main_failed"
+            elif retryable_rows and len(chosen_rows) == len(retryable_rows):
+                effective_scope = "all"
+            else:
+                effective_scope = "selected_subset"
         return self.ctx.jobs.submit(
             "acquisition",
             f"恢复获取（{len(reqs)} 篇）",
@@ -550,7 +666,13 @@ class AcquirePresenter:
                 "requests": reqs,
                 "workflow": postprocess,
                 "checkpoint": str(ckpt),
+                "source_job_id": parent_id,
+                "recovery_scope": effective_scope,
+                "checkpoint_source": checkpoint_source,
+                "lineage_root_id": lineage_root_id,
             },
+            resume_of=parent_id,
+            job_id=child_job_id,
         )
 
     def active_or_recent_acquisition_jobs(

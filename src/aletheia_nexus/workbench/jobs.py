@@ -110,9 +110,17 @@ class TaskContext:
                     waiting = (
                         manager._receipts[self.job_id].get("interaction") is not None
                     )
+                    queued_for_resource = (
+                        manager._receipts[self.job_id].get("waiting_reason")
+                        == "materials_lock"
+                    )
                     manager._update(
                         self.job_id,
-                        status="INTERACTION_REQUIRED" if waiting else "RUNNING",
+                        status=(
+                            "INTERACTION_REQUIRED"
+                            if waiting
+                            else ("QUEUED" if queued_for_resource else "RUNNING")
+                        ),
                         stage=control.pop("stage_before_pause", previous_stage),
                     )
                     return
@@ -206,6 +214,18 @@ class TaskContext:
                 status = "RUNNING"
             manager._update(self.job_id, status=status, **values)
 
+    def _finish_cancelled_interaction(self) -> None:
+        try:
+            self.finish_interaction("cancelled")
+        except OSError as exc:
+            self.manager._log_job_event(
+                "task_receipt_save_failed",
+                self.job_id,
+                level="WARNING",
+                error_code=type(exc).__name__,
+                details={"phase": "finish_interaction_cancelled"},
+            )
+
     def poll_interaction(self, *, pump=None) -> str | None:
         """Cooperate with controls; a recheck request never proves verification.
 
@@ -237,7 +257,7 @@ class TaskContext:
                         return "continue"
                     return None
         except TaskCancelled:
-            self.finish_interaction("cancelled")
+            self._finish_cancelled_interaction()
             raise
 
     def wait_interaction(self, details, timeout=None, *, pump=None) -> str:
@@ -255,7 +275,7 @@ class TaskContext:
             with manager._condition:
                 control = manager._controls[self.job_id]
                 if control["cancel"]:
-                    self.finish_interaction("cancelled")
+                    self._finish_cancelled_interaction()
                     raise TaskCancelled("cancelled_during_interaction")
                 if control["continue"] or control["skip"]:
                     action = "skip" if control["skip"] else "continue"
@@ -280,7 +300,7 @@ class TaskContext:
             except Exception as exc:
                 with manager._condition:
                     if control["cancel"]:
-                        self.finish_interaction("cancelled")
+                        self._finish_cancelled_interaction()
                         raise TaskCancelled("cancelled_during_interaction") from None
                     self.finish_interaction("event_processing_failed")
                     manager._update(
@@ -399,7 +419,7 @@ class TaskManager:
         receipt["updated_at"] = now()
         atomic_json(self.directory / (receipt["id"] + ".json"), safe_data(receipt))
 
-    def _update(self, job_id, **values):
+    def _apply_update(self, job_id, **values):
         with self._condition:
             receipt = self._receipts[job_id]
             if "status" in values and values["status"] != receipt["status"]:
@@ -411,19 +431,50 @@ class TaskManager:
                     )
                 )
             receipt.update(safe_data(values))
+            return receipt
+
+    def _update(self, job_id, **values):
+        with self._condition:
+            receipt = self._apply_update(job_id, **values)
             self._save(receipt)
 
     def submit(
-        self, kind, label, items, worker, *, parameters=None, resume_of=None
+        self,
+        kind,
+        label,
+        items,
+        worker,
+        *,
+        parameters=None,
+        resume_of=None,
+        job_id: str | None = None,
     ) -> dict:
         with self._condition:
             if self.storage_blocked:
                 raise ValueError("存储位置正在切换，请完成后重新启动工作台")
             if self._closed:
                 raise RuntimeError("task manager is closed")
+            if resume_of is not None and resume_of == job_id:
+                raise ValueError("resume_of cannot reference self")
             if resume_of is not None and resume_of not in self._receipts:
                 raise ValueError("unknown previous task")
-            job_id = uuid4().hex
+            if job_id is None:
+                job_id = uuid4().hex
+            else:
+                if (
+                    not isinstance(job_id, str)
+                    or not job_id.strip()
+                    or job_id in {".", ".."}
+                    or any(c in job_id for c in ("/", "\\", "\x00"))
+                    or any(ord(c) < 32 for c in job_id)
+                ):
+                    raise ValueError("invalid job_id")
+                if (
+                    self.directory / (job_id + ".json")
+                ).resolve().parent != self.directory.resolve():
+                    raise ValueError("invalid job_id")
+                if job_id in self._receipts:
+                    raise ValueError("duplicate job_id")
             receipt = {
                 "schema": "aletheia-nexus/workbench-task/v1",
                 "id": job_id,
@@ -466,11 +517,25 @@ class TaskManager:
                 "organize",
                 "rollback",
             }:
-                while not self._materials.acquire(timeout=0.25):
-                    context.checkpoint()
+                if not self._materials.acquire(blocking=False):
+                    with self._condition:
+                        control = self._controls[job_id]
+                        if not control["pause"] and not control["cancel"]:
+                            self._update(
+                                job_id,
+                                stage="排队等待文献库与浏览器资源空闲（不会抢占正在运行的任务）",
+                                waiting_reason="materials_lock",
+                            )
+                    while not self._materials.acquire(timeout=0.25):
+                        context.checkpoint()
                 owns_materials = True
                 context.checkpoint()
-            self._update(job_id, status="RUNNING")
+            running_updates = {"status": "RUNNING"}
+            with self._condition:
+                if self._receipts[job_id].get("waiting_reason") == "materials_lock":
+                    running_updates["waiting_reason"] = None
+                    running_updates["stage"] = None
+            self._update(job_id, **running_updates)
             result = worker(context)
             if callable(result):
                 error = {
@@ -523,12 +588,23 @@ class TaskManager:
                 )
             self._update(job_id, status=state, result=result, finished_at=now())
         except TaskCancelled:
-            self._update(
-                job_id,
-                status="CANCELLED",
-                finished_at=now(),
-                stage="已在安全边界取消；已完成结果保留",
-            )
+            with self._condition:
+                receipt = self._apply_update(
+                    job_id,
+                    status="CANCELLED",
+                    finished_at=now(),
+                    stage="已在安全边界取消；已完成结果保留",
+                )
+                try:
+                    self._save(receipt)
+                except OSError as exc:
+                    self._log_job_event(
+                        "task_receipt_save_failed",
+                        job_id,
+                        level="WARNING",
+                        error_code=type(exc).__name__,
+                        details={"phase": "task_cancelled_finalize"},
+                    )
         except Exception as exc:
             error: dict | None = None
             try:
@@ -595,7 +671,7 @@ class TaskManager:
                 if not controls["pause"]:
                     controls["stage_before_pause"] = receipt.get("stage")
                 controls["pause"] = True
-                self._update(
+                self._apply_update(
                     job_id,
                     status="PAUSE_REQUESTED",
                     stage="将在当前操作结束后的安全边界暂停",
@@ -607,7 +683,7 @@ class TaskManager:
                     and receipt.get("interaction") is not None
                     and receipt["status"] in {"PAUSED", "PAUSE_REQUESTED"}
                 ):
-                    self._update(
+                    self._apply_update(
                         job_id,
                         status="INTERACTION_REQUIRED",
                         stage=controls.get("stage_before_pause"),
@@ -616,7 +692,7 @@ class TaskManager:
                 from .task_view import task_stage_text
 
                 controls["cancel"] = True
-                self._update(
+                self._apply_update(
                     job_id,
                     status="CANCEL_REQUESTED",
                     stage=task_stage_text({**receipt, "status": "CANCEL_REQUESTED"}),
@@ -626,8 +702,20 @@ class TaskManager:
             else:
                 raise ValueError("unsupported task control")
             receipt["events"].append({"at": now(), "action": action})
-            self._save(receipt)
-            self._condition.notify_all()
+            try:
+                self._save(receipt)
+            except OSError as exc:
+                if action != "cancel":
+                    raise
+                self._log_job_event(
+                    "task_receipt_save_failed",
+                    job_id,
+                    level="WARNING",
+                    error_code=type(exc).__name__,
+                    details={"phase": "control_cancel"},
+                )
+            finally:
+                self._condition.notify_all()
             return deepcopy(receipt)
 
     def close(self, wait=False):

@@ -11,6 +11,13 @@ _TERMINAL_WARN_STATES = {
     "INTERRUPTED": "已中断",
 }
 
+_CONTROL_STAGE_STATES = {
+    "QUEUED": ("排队中", "neutral"),
+    "PAUSE_REQUESTED": ("等待暂停", "warn"),
+    "PAUSED": ("已暂停", "warn"),
+    "CANCEL_REQUESTED": ("等待取消", "warn"),
+}
+
 
 def _dict(value: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
@@ -30,6 +37,9 @@ def _single_stage_state(
         return base_pct, _TERMINAL_WARN_STATES[status], "warn"
     if status == "INTERACTION_REQUIRED":
         return max(base_pct, 25), "待完成验证", "warn"
+    if status in _CONTROL_STAGE_STATES:
+        ctrl_label, ctrl_tone = _CONTROL_STAGE_STATES[status]
+        return (0 if status == "QUEUED" else base_pct), ctrl_label, ctrl_tone
     active_pct = max(base_pct, 25 if status == "RUNNING" else 0)
     return active_pct, stage_text or status, tone
 
@@ -97,7 +107,14 @@ def compute_task_stages(job: dict[str, Any]) -> list[dict[str, Any]]:
             },
         ]
 
-    if kind in {"rename", "rollback", "translate", "translation"}:
+    if kind in {
+        "rename",
+        "organization_rename",
+        "organize",
+        "rollback",
+        "translate",
+        "translation",
+    }:
         done_name = (
             "已翻译"
             if kind in {"translate", "translation"}
@@ -118,7 +135,7 @@ def compute_task_stages(job: dict[str, Any]) -> list[dict[str, Any]]:
             {"name": "解析", "pct": 0, "state": "未请求", "tone": "neutral"},
         ]
 
-    if kind == "research":
+    if kind in {"research", "research_plan", "input_normalization"}:
         res_pct, res_state, res_tone = _single_stage_state(
             status, base_pct, stage_text, done_label="已完成", tone="secondary"
         )
@@ -209,7 +226,10 @@ def compute_task_stages(job: dict[str, Any]) -> list[dict[str, Any]]:
     )
 
     is_terminal = status == "COMPLETED" or status in _TERMINAL_WARN_STATES
-    is_postprocess = (not is_terminal) and phase == "postprocess"
+    is_control_hold = status in _CONTROL_STAGE_STATES
+    is_postprocess = (
+        (not is_terminal) and (not is_control_hold) and phase == "postprocess"
+    )
     parsing_active = (
         job.get("postprocess_stage") == "parsing"
         or stage_text == "parse"
@@ -250,6 +270,14 @@ def compute_task_stages(job: dict[str, Any]) -> list[dict[str, Any]]:
             "pct": base_pct,
             "state": _TERMINAL_WARN_STATES[status],
             "tone": "warn",
+        }
+    elif status in _CONTROL_STAGE_STATES:
+        ctrl_label, ctrl_tone = _CONTROL_STAGE_STATES[status]
+        main_stage = {
+            "name": "正文",
+            "pct": 0 if status == "QUEUED" else base_pct,
+            "state": ctrl_label,
+            "tone": ctrl_tone,
         }
     elif is_postprocess:
         main_stage = {
@@ -304,6 +332,13 @@ def compute_task_stages(job: dict[str, Any]) -> list[dict[str, Any]]:
             si_stage = {"name": "SI", "pct": 0, "state": "未尝试", "tone": "neutral"}
         elif status == "COMPLETED":
             si_stage = {"name": "SI", "pct": 100, "state": "已完成", "tone": "primary"}
+        elif status == "CANCELLED":
+            si_stage = {
+                "name": "SI",
+                "pct": base_pct,
+                "state": "已取消",
+                "tone": "warn",
+            }
         else:
             si_stage = {
                 "name": "SI",
@@ -311,6 +346,14 @@ def compute_task_stages(job: dict[str, Any]) -> list[dict[str, Any]]:
                 "state": "未完成",
                 "tone": "warn",
             }
+    elif status in _CONTROL_STAGE_STATES:
+        ctrl_label, ctrl_tone = _CONTROL_STAGE_STATES[status]
+        si_stage = {
+            "name": "SI",
+            "pct": 0 if status == "QUEUED" else base_pct,
+            "state": ctrl_label,
+            "tone": ctrl_tone,
+        }
     elif is_postprocess:
         si_stage = {
             "name": "SI",
@@ -370,6 +413,16 @@ def compute_task_stages(job: dict[str, Any]) -> list[dict[str, Any]]:
                 "pct": 0,
                 "state": "未执行",
                 "tone": "neutral",
+            }
+        elif status in _CONTROL_STAGE_STATES:
+            ctrl_label, ctrl_tone = _CONTROL_STAGE_STATES[status]
+            naming_stage = {
+                "name": "翻译命名",
+                "pct": 0
+                if status == "QUEUED"
+                else (base_pct if phase == "postprocess" else 0),
+                "state": ctrl_label,
+                "tone": ctrl_tone,
             }
         elif is_postprocess:
             is_parse = parsing_active
@@ -454,6 +507,16 @@ def compute_task_stages(job: dict[str, Any]) -> list[dict[str, Any]]:
                 "pct": 0,
                 "state": "未执行",
                 "tone": "neutral",
+            }
+        elif status in _CONTROL_STAGE_STATES:
+            ctrl_label, ctrl_tone = _CONTROL_STAGE_STATES[status]
+            parse_stage = {
+                "name": "解析",
+                "pct": 0
+                if status == "QUEUED"
+                else (base_pct if phase == "postprocess" else 0),
+                "state": ctrl_label,
+                "tone": ctrl_tone,
             }
         elif is_postprocess:
             is_parse = parsing_active

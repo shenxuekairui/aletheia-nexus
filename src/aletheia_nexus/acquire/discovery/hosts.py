@@ -8,6 +8,8 @@ _RESOLVER_HOSTS = {
     "dx.doi.org",
     "hdl.handle.net",
     "handle.net",
+    "chndoi.org",
+    "www.chndoi.org",
 }
 
 _INDEX_HOSTS = {

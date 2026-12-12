@@ -57,3 +57,46 @@ def test_si_only_postprocess_keeps_existing_name_and_source_bytes(
     assert Path(paper["pdf_path"]).name == incoming.name
     assert Path(paper["pdf_path"]).read_bytes() == before_pdf
     assert Path(paper["sidecar_path"]).read_bytes() == before_source
+
+
+def test_preserve_existing_names_for_accepts_doi_and_canonical_path_aliases(
+    tmp_path, monkeypatch
+):
+    import pytest
+
+    incoming = tmp_path / "已改名论文.pdf"
+    writer = PdfWriter()
+    writer.add_blank_page(width=100, height=100)
+    with incoming.open("wb") as handle:
+        writer.write(handle)
+    library = LibraryService(tmp_path / "library")
+    paper = library.import_pdf(incoming, title="Renamed Title", folder="分类")
+    request = {"doi": "10.1000/si-alias", "folder": "原分类"}
+
+    def must_not_rename(*_args, **_kwargs):
+        raise AssertionError("preserve_existing_names_for alias must block rename")
+
+    monkeypatch.setattr(library, "preview_rename", must_not_rename)
+    for alias in (paper["pdf_path"], "10.1000/si-alias", paper["id"]):
+        row = {"status": "VERIFIED", "pdf": paper["pdf_path"], "request": request}
+
+        def run(*args, on_item=None, _row=row, **kwargs):
+            return {
+                "status": "COMPLETED",
+                "items": [on_item(_row) or _row if on_item else _row],
+            }
+
+        processor = AcquisitionPostprocessor(
+            SimpleNamespace(library=library, acquisition=SimpleNamespace(run=run))
+        )
+        report = processor.worker(
+            [request],
+            {"include_si": False},
+            {
+                "template": "{year}-{title_zh}",
+                "preserve_existing_names_for": [alias],
+            },
+        )(SimpleNamespace(progress=lambda *a, **k: None))
+        assert report["status"] == "COMPLETED"
+        assert Path(paper["pdf_path"]).name == incoming.name
+    assert pytest is not None

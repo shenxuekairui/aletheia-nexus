@@ -12,9 +12,10 @@ from uuid import uuid4
 
 from aletheia_nexus.content.gate import sha256_file, validate_parser_input
 from aletheia_nexus.core.artifact_paths import acquisition_sidecar_path
+from aletheia_nexus.core.identifiers.doi import normalize_doi
 from aletheia_nexus.services.supplements import _SUFFIXES, _validate_attachment
 
-from .acquisition import _options, normalize_request
+from .acquisition import _options, get_acquisition_defaults, normalize_request
 from .settings import atomic_json
 
 CHECKPOINT_SCHEMA = "aletheia-nexus/access-batch-checkpoint/v1"
@@ -58,7 +59,56 @@ def _valid_saved_si_item(item: dict, root: Path) -> bool:
     return True
 
 
-def recovery_preview(job, service, *, force_recheck_si: bool = False):
+def _doi_key(value: str | None) -> str | None:
+    if not value or not isinstance(value, str):
+        return None
+    return normalize_doi(value)
+
+
+def _resolve_lineage_root_id(job: dict, *, job_lookup=None) -> str | None:
+    if not isinstance(job, dict):
+        return None
+    cur: dict | None = job
+    visited: set[str] = set()
+    last_id: str | None = None
+    while isinstance(cur, dict):
+        cur_id = cur.get("id")
+        if isinstance(cur_id, str) and cur_id:
+            if cur_id in visited:
+                break
+            visited.add(cur_id)
+            last_id = cur_id
+        parent_id = cur.get("resume_of")
+        if not isinstance(parent_id, str) or not parent_id:
+            break
+        if parent_id in visited:
+            break
+        if job_lookup is not None:
+            try:
+                parent = job_lookup(parent_id)
+            except (KeyError, LookupError, ValueError):
+                parent = None
+            if isinstance(parent, dict):
+                cur = parent
+                continue
+        params = cur.get("parameters")
+        if (
+            isinstance(params, dict)
+            and isinstance(params.get("lineage_root_id"), str)
+            and params["lineage_root_id"]
+        ):
+            return params["lineage_root_id"]
+        return parent_id
+    return last_id
+
+
+def recovery_preview(
+    job,
+    service,
+    *,
+    force_recheck_si: bool = False,
+    job_lookup=None,
+):
     """Read current bytes, never trust a previous VERIFIED display by itself."""
     if type(force_recheck_si) is not bool:
         raise ValueError("force_recheck_si must be boolean")
@@ -76,6 +126,11 @@ def recovery_preview(job, service, *, force_recheck_si: bool = False):
         )
     parameters = job.get("parameters") or {}
     root = service.root.resolve()
+    library_root = (
+        service.library.root.resolve()
+        if getattr(service, "library", None) is not None
+        else root
+    )
     if parameters.get("library") and Path(parameters["library"]).resolve() != root:
         raise ValueError("原获取任务属于另一文库，请切回原文库后重试。")
     requests = [normalize_request(r) for r in parameters.get("requests", [])]
@@ -85,9 +140,26 @@ def recovery_preview(job, service, *, force_recheck_si: bool = False):
         raise ValueError(
             "历史批次包含重复论文身份，请先在获取页核对并只保留一份保存安排。"
         )
-    options = _options(parameters.get("options", {}))
+    default_keys = get_acquisition_defaults().keys()
+    top_level_engine_opts = {k: parameters[k] for k in default_keys if k in parameters}
+    nested_opts = parameters.get("options") or {}
+    if not isinstance(nested_opts, dict):
+        raise ValueError("acquisition options must be an object")
+    merged_opts = {**top_level_engine_opts, **nested_opts}
+    if isinstance(top_level_engine_opts.get("browser"), dict) and isinstance(
+        nested_opts.get("browser"), dict
+    ):
+        merged_opts["browser"] = {
+            **top_level_engine_opts["browser"],
+            **nested_opts["browser"],
+        }
+    options = _options(merged_opts)
     result = job.get("result") or {}
-    raw_checkpoint = result.get("checkpoint") or job.get("checkpoint")
+    raw_checkpoint = (
+        result.get("checkpoint")
+        or job.get("checkpoint")
+        or parameters.get("checkpoint")
+    )
     checkpoint, checkpoint_hash, records, warnings = None, None, {}, []
     if raw_checkpoint:
         path = Path(raw_checkpoint).resolve()
@@ -119,36 +191,77 @@ def recovery_preview(job, service, *, force_recheck_si: bool = False):
             delivered[normalize_request(item["request"]).key] = item
     catalog = None
 
+    def _safe_within_root(raw_path: Path) -> Path | None:
+        if raw_path.is_symlink() or (
+            hasattr(raw_path, "is_junction") and raw_path.is_junction()
+        ):
+            return None
+        try:
+            resolved = raw_path.resolve()
+            sidecar_raw = acquisition_sidecar_path(resolved)
+            if sidecar_raw.is_symlink() or (
+                hasattr(sidecar_raw, "is_junction") and sidecar_raw.is_junction()
+            ):
+                return None
+            sidecar_resolved = sidecar_raw.resolve()
+        except OSError:
+            return None
+        if (
+            not resolved.is_relative_to(root)
+            or not resolved.is_relative_to(library_root)
+            or not sidecar_resolved.is_relative_to(root)
+            or not sidecar_resolved.is_relative_to(library_root)
+        ):
+            return None
+        try:
+            cur = library_root
+            for part in resolved.relative_to(library_root).parts[:-1]:
+                cur = cur / part
+                if cur.is_symlink() or (
+                    hasattr(cur, "is_junction") and cur.is_junction()
+                ):
+                    return None
+        except ValueError:
+            return None
+        return resolved
+
     def current_source(request, record):
         nonlocal catalog
         old = record.get("verified_path")
         if record.get("status") != "VERIFIED" or not isinstance(old, str):
             return None
-        original = Path(old).resolve()
-        if not original.is_relative_to(root):
-            raise ValueError("检查点记录的正文位于当前文库之外，不能恢复。")
+        original = _safe_within_root(Path(old))
+        if original is None:
+            return None
         candidates = [original]
-        if not original.is_file() and service.library is not None:
+        if not original.is_file() and getattr(service, "library", None) is not None:
             if catalog is None:
                 catalog = service.library.scan()["items"]
-            candidates = [
-                Path(row["pdf_path"]).resolve()
-                for row in catalog
-                if row.get("pdf_sha256") == record.get("sha256")
-            ]
+            candidates = []
+            for row in catalog:
+                if row.get("pdf_sha256") != record.get("sha256"):
+                    continue
+                raw_candidate = row.get("pdf_path")
+                if not isinstance(raw_candidate, str):
+                    continue
+                safe_cand = _safe_within_root(Path(raw_candidate))
+                if safe_cand is not None:
+                    candidates.append(safe_cand)
+        expected_doi = _doi_key(request.doi)
         matched = []
         for path in candidates:
-            if not path.is_relative_to(root) or not acquisition_sidecar_path(
-                path
-            ).resolve().is_relative_to(root):
-                continue
             try:
                 checked = validate_parser_input(path, requested_doi=request.doi)
                 if (
-                    checked.document_role == "ARTICLE"
+                    checked.pdf_path.resolve().is_relative_to(library_root)
+                    and checked.sidecar_path.resolve().is_relative_to(library_root)
+                    and checked.document_role == "ARTICLE"
                     and checked.identity_basis == "acquisition_verified"
+                    and isinstance(record.get("sha256"), str)
                     and checked.pdf_sha256 == record.get("sha256")
+                    and isinstance(record.get("sidecar_sha256"), str)
                     and checked.sidecar_sha256 == record.get("sidecar_sha256")
+                    and (not expected_doi or _doi_key(checked.doi) == expected_doi)
                 ):
                     matched.append(checked)
             except (OSError, ValueError):
@@ -244,6 +357,9 @@ def recovery_preview(job, service, *, force_recheck_si: bool = False):
         "options": options,
         "checkpoint": checkpoint,
         "checkpoint_sha256": checkpoint_hash,
+        "checkpoint_source": str(raw_checkpoint) if raw_checkpoint else None,
+        "source_job_id": job.get("id"),
+        "lineage_root_id": _resolve_lineage_root_id(job, job_lookup=job_lookup),
         "warnings": warnings,
         "library": str(root),
     }
@@ -261,9 +377,16 @@ def recovery_requests(preview, selected_ids):
     return [deepcopy(row["request"]) for row in preview["rows"] if row["id"] in chosen]
 
 
-def recovery_checkpoint(preview, service):
+def recovery_checkpoint(preview, service, *, checkpoint_path=None):
     """Use a new checkpoint per retry; preserve the original receipt bytes."""
-    target = service.state_dir / (uuid4().hex + ".retry.checkpoint.json")
+    state_dir = service.state_dir.resolve()
+    if checkpoint_path is not None:
+        target = Path(checkpoint_path).resolve()
+        if not target.is_relative_to(state_dir):
+            raise ValueError("恢复检查点目标路径必须在获取工作区内。")
+        target.parent.mkdir(parents=True, exist_ok=True)
+    else:
+        target = state_dir / (uuid4().hex + ".retry.checkpoint.json")
     source = preview.get("checkpoint")
     if source:
         path = Path(source).resolve()

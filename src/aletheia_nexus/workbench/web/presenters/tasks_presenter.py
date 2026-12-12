@@ -15,6 +15,7 @@ from aletheia_nexus.workbench.task_view import (
     sanitize_ordinary_text,
     task_costs,
     task_counts,
+    task_lineage,
     task_rows,
     task_stage_text,
 )
@@ -24,7 +25,85 @@ from aletheia_nexus.workbench.web.status_registry import (
     status_spec,
 )
 
-ATTENTION_STATUSES = {"INTERACTION_REQUIRED", "PARTIAL", "FAILED", "INTERRUPTED"}
+ATTENTION_STATUSES = {
+    "INTERACTION_REQUIRED",
+    "PAUSE_REQUESTED",
+    "PAUSED",
+    "CANCEL_REQUESTED",
+    "PARTIAL",
+    "FAILED",
+    "INTERRUPTED",
+}
+
+
+def compute_job_progress(job: dict[str, Any]) -> dict[str, Any]:
+    """Compute bounded progress from `progress` if present, else `current_index`/`total`."""
+    status = str(job.get("status") or "")
+    raw_progress = job.get("progress")
+    if isinstance(raw_progress, dict) and (
+        raw_progress.get("total") is not None
+        or raw_progress.get("index") is not None
+        or raw_progress.get("current") is not None
+    ):
+        raw_total = (
+            raw_progress.get("total")
+            if raw_progress.get("total") is not None
+            else (job.get("total") or 0)
+        )
+        total = max(0, int(raw_total or 0))
+        raw_cur = (
+            raw_progress.get("index")
+            if raw_progress.get("index") is not None
+            else raw_progress.get("current")
+            if raw_progress.get("current") is not None
+            else (job.get("current_index") or 0)
+        )
+        current = max(0, min(int(raw_cur or 0), total)) if total > 0 else 0
+    else:
+        raw_total = job.get("total")
+        if raw_total is None:
+            items = job.get("items")
+            raw_total = len(items) if isinstance(items, list) else 0
+        total = max(0, int(raw_total or 0))
+        raw_cur = int(job.get("current_index") or 0)
+        current = max(0, min(raw_cur, total)) if total > 0 else 0
+
+    if total == 0:
+        pct = 0
+    elif status in {"COMPLETED", "DONE"}:
+        current = total
+        pct = 100
+    else:
+        pct = max(0, min(100, round(100 * current / total)))
+    return {
+        "current": current,
+        "total": total,
+        "pct": pct,
+        "text": f"{current}/{total}",
+    }
+
+
+def group_tasks_for_queue(
+    jobs: list[dict[str, Any]],
+) -> list[tuple[str, list[dict[str, Any]]]]:
+    """Group jobs into explicit lifecycle buckets without misclassifying non-terminal or cancelled jobs."""
+    attention_set = {"INTERACTION_REQUIRED", "FAILED", "PARTIAL", "INTERRUPTED"}
+    paused_hold_set = {"PAUSED", "PAUSE_REQUESTED", "CANCEL_REQUESTED"}
+    running_set = {"RUNNING", "QUEUED"}
+    completed_set = {"COMPLETED"}
+    cancelled_set = {"CANCELLED"}
+    known = (
+        attention_set | paused_hold_set | running_set | completed_set | cancelled_set
+    )
+    buckets = [
+        ("需人工处理", [j for j in jobs if j.get("status") in attention_set]),
+        ("已暂停 / 过渡中", [j for j in jobs if j.get("status") in paused_hold_set]),
+        ("运行中", [j for j in jobs if j.get("status") in running_set]),
+        ("已完成", [j for j in jobs if j.get("status") in completed_set]),
+        ("已取消", [j for j in jobs if j.get("status") in cancelled_set]),
+        ("其他", [j for j in jobs if j.get("status") not in known]),
+    ]
+    return [(title, rows) for title, rows in buckets if rows]
 
 
 def allowed_job_controls(job: dict[str, Any] | None) -> dict[str, bool]:
@@ -38,7 +117,7 @@ def allowed_job_controls(job: dict[str, Any] | None) -> dict[str, bool]:
             "cancel": False,
             "retry_acq": False,
             "refresh_acq": False,
-            "rollback_safe": False,
+            "is_atomic_rename": False,
         }
     status = str(job.get("status") or "")
     kind = str(job.get("kind") or "")
@@ -57,8 +136,10 @@ def allowed_job_controls(job: dict[str, Any] | None) -> dict[str, bool]:
         or inter_stage == "paper_boundary"
         or inter_kind == "paper_boundary"
     )
-    can_pause = status in {"RUNNING", "QUEUED"} and not is_atomic_rename
-    can_resume = status in {"PAUSED", "PAUSE_REQUESTED"}
+    can_pause = (
+        status in {"RUNNING", "QUEUED", "INTERACTION_REQUIRED"} and not is_atomic_rename
+    )
+    can_resume = status == "PAUSED"
     can_cancel = (
         status not in TERMINAL
         and status != "CANCEL_REQUESTED"
@@ -131,14 +212,36 @@ class TasksPresenter:
             st = str(job.get("status") or "")
             if status_filter == "running" and st in TERMINAL:
                 continue
+            if status_filter == "paused" and st not in {"PAUSED", "PAUSE_REQUESTED"}:
+                continue
             if status_filter == "attention" and st not in ATTENTION_STATUSES:
+                continue
+            if status_filter == "completed" and st != "COMPLETED":
+                continue
+            if status_filter == "cancelled" and st != "CANCELLED":
                 continue
             if status_filter == "done" and st not in TERMINAL:
                 continue
             if needle:
+                lineage = task_lineage(job)
                 hay = " ".join(
-                    str(job.get(k) or "")
-                    for k in ("id", "label", "kind", "stage", "current_item", "status")
+                    str(v or "")
+                    for v in (
+                        *(
+                            job.get(k)
+                            for k in (
+                                "id",
+                                "label",
+                                "kind",
+                                "stage",
+                                "current_item",
+                                "status",
+                            )
+                        ),
+                        lineage.get("resume_of"),
+                        lineage.get("lineage_root_id"),
+                        lineage.get("recovery_scope"),
+                    )
                 ).casefold()
                 if needle not in hay:
                     continue
@@ -149,6 +252,7 @@ class TasksPresenter:
         st = str(job.get("status") or "QUEUED")
         dim = job_status_dimension(job.get("kind"), st)
         spec = status_spec(dim, st)
+        lineage = task_lineage(job)
         return {
             "id": str(job.get("id") or ""),
             "label": str(job.get("label") or job.get("kind") or "未命名任务"),
@@ -157,6 +261,12 @@ class TasksPresenter:
             "status_spec": spec,
             "stage_text": task_stage_text(job),
             "stages": compute_task_stages(job),
+            "progress": compute_job_progress(job),
+            "resume_of": lineage["resume_of"],
+            "lineage_root_id": lineage["lineage_root_id"],
+            "recovery_scope": lineage["recovery_scope"],
+            "checkpoint_source": lineage["checkpoint_source"],
+            "lineage": lineage,
             "updated_at": job.get("updated_at") or "",
         }
 
@@ -373,6 +483,7 @@ class TasksPresenter:
         counts = task_counts(rows)
         costs = task_costs(job)
         controls = allowed_job_controls(job)
+        lineage = task_lineage(job)
         st = str(job.get("status") or "QUEUED")
         dim = job_status_dimension(job.get("kind"), st)
         return {
@@ -380,6 +491,8 @@ class TasksPresenter:
             "status_spec": status_spec(dim, st),
             "stage_text": task_stage_text(job),
             "stages": compute_task_stages(job),
+            "progress": compute_job_progress(job),
+            "lineage": lineage,
             "controls": controls,
             "rows": rows,
             "reused_summary": self.reused_summary(job.get("kind"), rows),

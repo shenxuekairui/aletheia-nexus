@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from aletheia_nexus.workbench.file_delivery import FileRegistry
+from aletheia_nexus.workbench.jobs import TERMINAL
 
 from .components.action_guard import action_guard
 from .components.command_palette import CommandPalette
@@ -52,6 +53,43 @@ _ROUTE_SUBTITLES: dict[str, str] = {
     "/settings": "偏好配置与本地环境诊断",
     "/guide": "连续阅读协议手册",
 }
+
+
+def format_shell_task_indicator(snapshot: dict[str, Any]) -> dict[str, Any]:
+    """Compute topbar/sidebar active task counts across all non-terminal states."""
+    jobs = snapshot.get("jobs")
+    job_list = (
+        [j for j in jobs if isinstance(j, dict)] if isinstance(jobs, list) else []
+    )
+    non_terminal = [j for j in job_list if j.get("status") not in TERMINAL]
+    active = (
+        int(snapshot["active_count"])
+        if snapshot.get("active_count") is not None
+        else len(non_terminal)
+    )
+    interaction = (
+        int(snapshot["interaction_count"])
+        if snapshot.get("interaction_count") is not None
+        else sum(1 for j in non_terminal if j.get("status") == "INTERACTION_REQUIRED")
+    )
+    paused = sum(
+        1 for j in non_terminal if j.get("status") in {"PAUSED", "PAUSE_REQUESTED"}
+    )
+    if interaction > 0:
+        suffix = f"（{interaction} 待确认）"
+    elif paused > 0:
+        suffix = f"（{paused} 已暂停）"
+    else:
+        suffix = ""
+    return {
+        "active_count": active,
+        "interaction_count": interaction,
+        "paused_count": paused,
+        "visible": active > 0,
+        "attention": interaction > 0,
+        "badge_text": str(active),
+        "chip_text": f"任务 {active}{suffix}" if active > 0 else "运行任务 0",
+    }
 
 
 class AppShell:
@@ -288,24 +326,22 @@ class AppShell:
             )
 
     def _on_task_snapshot(self, snapshot: dict[str, Any]) -> None:
-        active = int(snapshot.get("active_count") or 0)
-        interaction = int(snapshot.get("interaction_count") or 0)
+        info = format_shell_task_indicator(snapshot)
         if self.task_badge is not None:
-            if active > 0:
-                self.task_badge.set_text(str(active))
+            if info["visible"]:
+                self.task_badge.set_text(info["badge_text"])
                 self.task_badge.set_visibility(True)
-                if interaction > 0:
+                if info["attention"]:
                     self.task_badge.classes(add="is-attention")
                 else:
                     self.task_badge.classes(remove="is-attention")
             else:
                 self.task_badge.set_visibility(False)
         if self.topbar_task_chip is not None:
-            if active > 0:
-                suffix = f"（{interaction} 待确认）" if interaction > 0 else ""
-                self.topbar_task_chip.set_text(f"任务 {active}{suffix}")
+            if info["visible"]:
+                self.topbar_task_chip.set_text(info["chip_text"])
                 self.topbar_task_chip.set_visibility(True)
-                if interaction > 0:
+                if info["attention"]:
                     self.topbar_task_chip.props("outline dense")
                     self.topbar_task_chip.classes(add="is-attention")
                 else:

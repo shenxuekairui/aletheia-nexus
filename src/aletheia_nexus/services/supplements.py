@@ -885,9 +885,17 @@ def _attachment_url_allowed(source_page, url, attachment=None):
 
 
 def _retrieve_official_file(
-    url, *, source_page, attachment=None, diagnostics=None, **kwargs
+    url,
+    *,
+    source_page,
+    attachment=None,
+    diagnostics=None,
+    allow_fake_ip: bool = False,
+    **kwargs,
 ):
     """Reuse the streaming transport, rejecting off-publisher redirects before HTTP."""
+    if type(allow_fake_ip) is not bool:
+        raise ValueError("allow_fake_ip must be boolean")
 
     class OfficialClient(httpx.Client):
         def stream(self, method, target, *args, **request_options):
@@ -923,26 +931,43 @@ def _retrieve_official_file(
     with OfficialClient(
         follow_redirects=False, event_hooks={"response": [response_observed]}
     ) as client:
-        return retrieve_to_temp(url, client=client, **kwargs)
+        return retrieve_to_temp(
+            url,
+            client=client,
+            **({"allow_fake_ip": True} if allow_fake_ip else {}),
+            **kwargs,
+        )
 
 
 def _source_page_candidates(sidecar, doi):
-    from .supplements_browser import _looks_like_pdf_url
+    from .supplements_browser import _is_sso_or_auth_url, _looks_like_pdf_url
 
     pages = []
     for url in (
         sidecar.get("access", {}).get("source_page_url"),
         sidecar.get("candidate", {}).get("url"),
     ):
-        if not url:
+        if not url or _is_sso_or_auth_url(url):
             continue
         parsed = urlsplit(url)
         host = (parsed.hostname or "").casefold()
         if parsed.scheme not in {"https", "http"} or not host:
             continue
         pii = re.fullmatch(r"/retrieve/pii/(S(?:\d+|\d{7}X\d{8}))", parsed.path)
+        elsevier_pii = re.search(
+            r"(?:1-s2\.0-|/pii/)(S(?:\d+|\d{7}X\d{8}))(?:/|$)", parsed.path
+        )
         if host == "linkinghub.elsevier.com" and pii:
             pages.append("https://www.sciencedirect.com/science/article/pii/" + pii[1])
+        elif elsevier_pii and (
+            _under(host, "sciencedirect.com")
+            or _under(host, "sciencedirectassets.com")
+            or _under(host, "elsevier.com")
+            or _under(host, "els-cdn.com")
+        ):
+            pages.append(
+                "https://www.sciencedirect.com/science/article/pii/" + elsevier_pii[1]
+            )
         elif any(_under(host, d) for d in ("wiley.com", "acs.org", "science.org")):
             pages.append(f"{parsed.scheme}://{parsed.netloc}/doi/{doi}")
         elif _under(host, "nature.com") and parsed.path.endswith(".pdf"):
@@ -1102,8 +1127,11 @@ def discover_supplement_candidates(
     timeout=30.0,
     page_fetch=None,
     browser=None,
+    allow_fake_ip: bool = False,
 ):
     """Shared DOI-bound discovery, independent of possession of a main PDF."""
+    if type(allow_fake_ip) is not bool:
+        raise ValueError("allow_fake_ip must be boolean")
     sidecar = source_record or {}
     candidates = (
         list(page_urls)
@@ -1113,7 +1141,13 @@ def discover_supplement_candidates(
     discoveries, errors, diagnostics = [], [], []
     inventory_sources = []
     parent_title = title
-    page_fetch = page_fetch or retrieve_page
+    if page_fetch is None:
+        if allow_fake_ip:
+
+            def page_fetch(target_url, **fetch_kwargs):
+                return retrieve_page(target_url, allow_fake_ip=True, **fetch_kwargs)
+        else:
+            page_fetch = retrieve_page
     from .supplement_pages import expand_supplement_pages
 
     discovery_truncated = False
@@ -1126,7 +1160,11 @@ def discover_supplement_candidates(
             from .supplement_repositories import discover_pmc_version_attachments
 
             repository = discover_pmc_version_attachments(
-                prefix=pmc_version_prefix, doi=doi, title=title, timeout=timeout
+                prefix=pmc_version_prefix,
+                doi=doi,
+                title=title,
+                timeout=timeout,
+                allow_fake_ip=allow_fake_ip,
             )
             if browser is not None and repository["status"] == "FAILED":
                 record_source(
@@ -1145,11 +1183,16 @@ def discover_supplement_candidates(
                     evidence_fetch=partial(
                         read_pmc_evidence, browser, pmc_version_prefix
                     ),
+                    allow_fake_ip=allow_fake_ip,
                 )
                 repository_transport = "browser"
         else:
             repository = discover_pmc_attachments(
-                sidecar, doi=doi, title=title, timeout=timeout
+                sidecar,
+                doi=doi,
+                title=title,
+                timeout=timeout,
+                allow_fake_ip=allow_fake_ip,
             )
             if browser is not None and repository["status"] == "FAILED":
                 record_source(
@@ -1173,6 +1216,7 @@ def discover_supplement_candidates(
                         timeout=timeout,
                         source_record=sidecar,
                         evidence_fetch=partial(read_pmc_evidence, browser, prefix),
+                        allow_fake_ip=allow_fake_ip,
                     )
                     repository_transport = "browser"
         record_source(
@@ -1598,6 +1642,7 @@ def acquire_supplements(
     context=None,
     auto_resume_interaction=False,
     interaction_timeout=0,
+    allow_fake_ip: bool = False,
 ) -> dict:
     """Save attachments in one classification-level SI directory.
 
@@ -1607,6 +1652,8 @@ def acquire_supplements(
     """
     if type(include_peer_review) is not bool:
         raise ValueError("include_peer_review must be boolean")
+    if type(allow_fake_ip) is not bool:
+        raise ValueError("allow_fake_ip must be boolean")
     main = validate_parser_input(main_pdf)
     browser = None
     interaction = (
@@ -1622,6 +1669,7 @@ def acquire_supplements(
             doi=main.doi,
             title=main.title,
             **({"interaction": interaction} if interaction is not None else {}),
+            **({"allow_fake_ip": True} if allow_fake_ip else {}),
         )
     result = None
     try:
@@ -1636,6 +1684,7 @@ def acquire_supplements(
             page_fetch=page_fetch,
             file_fetch=file_fetch,
             browser=browser,
+            **({"allow_fake_ip": True} if allow_fake_ip else {}),
         )
     except SIWaitStopped as exc:
         if exc.error is not None:
@@ -1672,6 +1721,7 @@ def _acquire_supplements(
     page_fetch,
     file_fetch,
     browser,
+    allow_fake_ip: bool = False,
 ):
     if type(include_peer_review) is not bool:
         raise ValueError("include_peer_review must be boolean")
@@ -1709,6 +1759,7 @@ def _acquire_supplements(
         timeout=timeout,
         page_fetch=page_fetch,
         browser=browser,
+        **({"allow_fake_ip": True} if allow_fake_ip else {}),
     )
     discoveries, errors, diagnostics = (
         discovery[k] for k in ("items", "errors", "diagnostics")
@@ -1792,6 +1843,7 @@ def _acquire_supplements(
                         max_bytes=max_bytes,
                         timeout=timeout,
                         diagnostics=file_diagnostics,
+                        **({"allow_fake_ip": True} if allow_fake_ip else {}),
                     )
                 temporary = resource.local_path
                 validation = validate_downloaded_attachment(
@@ -2020,7 +2072,11 @@ def _acquire_supplements(
         else None,
     )
     inv_path = None
-    if discoveries or items:
+    discovery_executed = any(
+        source.get("status") != "NOT_CHECKED"
+        for source in reconciled_inventory.get("sources", ())
+    )
+    if discoveries or items or discovery_executed:
         inv_path = records / f"{main.pdf_path.stem}.si-inventory.json"
         if not inv_path.resolve().is_relative_to(records.resolve()):
             raise ValueError("unsafe_SI_inventory_path")

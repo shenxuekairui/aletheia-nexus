@@ -5,7 +5,9 @@ from aletheia_nexus.workbench.task_view import (
     attachment_rows,
     task_costs,
     task_counts,
+    task_lineage,
     task_rows,
+    task_stage_text,
 )
 
 
@@ -689,3 +691,32 @@ def test_same_connection_code_in_main_history_and_active_si_preserves_both():
     blob = json.dumps(row, ensure_ascii=False)
     for forbidden in ("ws://", "private-uuid", "PrivateInternalSDKClass", "/devtools/"):
         assert forbidden not in blob
+
+
+def test_task_lineage_and_non_terminal_stage_text():
+    child_job = {
+        "id": "child-1",
+        "kind": "acquisition",
+        "status": "PAUSED",
+        "resume_of": "parent-1",
+        "parameters": {
+            "lineage_root_id": "root-0",
+            "recovery_scope": "si_only",
+            "checkpoint_source": "D:/ws/acquisition/checkpoints/parent-1.checkpoint.json",
+        },
+    }
+    lin = task_lineage(child_job)
+    assert lin["has_lineage"] is True
+    assert lin["resume_of"] == "parent-1"
+    assert lin["lineage_root_id"] == "root-0"
+    assert lin["recovery_scope"] == "si_only"
+    assert lin["recovery_scope_label"] == "仅补取 SI"
+    assert lin["checkpoint_source"].endswith("parent-1.checkpoint.json")
+
+    assert task_stage_text(child_job) == "已暂停"
+    assert task_stage_text({"kind": "acquisition", "status": "CANCELLED"}) == "已取消"
+    assert task_stage_text({"kind": "acquisition", "status": "QUEUED"}) == "待执行"
+
+    plain = task_lineage({"id": "plain-1", "kind": "acquisition", "status": "RUNNING"})
+    assert plain["has_lineage"] is False
+    assert plain["resume_of"] is None

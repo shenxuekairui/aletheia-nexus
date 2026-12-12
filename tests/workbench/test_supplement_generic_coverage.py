@@ -672,3 +672,156 @@ def test_extensionless_legacy_file_uses_header_without_saving_remote_filename(
     inv_path = main.parent / "SI" / "json" / f"{main.stem}.si-inventory.json"
     assert inv_path.is_file()
     assert result["inventory_path"] == str(inv_path)
+
+
+@pytest.mark.parametrize(
+    "change,allowed",
+    [
+        ("", True),
+        ("uppercase_host", True),
+        ("wrong_parent", False),
+        ("wrong_file", False),
+        ("arbitrary_gcs_bucket", False),
+        ("nested_gcs_host", False),
+        ("http", False),
+        ("traversal", False),
+        ("unknown_format", False),
+    ],
+)
+def test_plos_gcs_storage_url_allowed_and_rejects_arbitrary_buckets_or_paths(
+    change, allowed
+):
+    source = "https://journals.plos.org/plosone/article/file?type=supplementary&id=10.1371/journal.pone.0293734.s001"
+    target = (
+        "https://plos-corpus-prod.storage.googleapis.com/"
+        "10.1371/journal.pone.0293734/1/pone.0293734.s001.xls"
+        "?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=fixture"
+    )
+    if change == "uppercase_host":
+        target = target.replace(
+            "plos-corpus-prod.storage.googleapis.com",
+            "PLOS-CORPUS-PROD.STORAGE.GOOGLEAPIS.COM",
+        )
+    elif change == "wrong_parent":
+        target = target.replace("/journal.pone.0293734/", "/journal.pone.9999999/")
+    elif change == "wrong_file":
+        target = target.replace("s001.xls", "s002.xls")
+    elif change == "arbitrary_gcs_bucket":
+        target = target.replace("plos-corpus-prod.", "other-bucket.")
+    elif change == "nested_gcs_host":
+        target = target.replace(
+            "plos-corpus-prod.storage.googleapis.com",
+            "plos-corpus-prod.storage.googleapis.com.evil.example",
+        )
+    elif change == "http":
+        target = target.replace("https://", "http://")
+    elif change == "traversal":
+        target = target.replace("/1/", "/1/../")
+    elif change == "unknown_format":
+        target = target.replace(".xls?", ".exe?")
+    assert storage_url_allowed(source, target) == allowed
+    assert (
+        supplements._attachment_url_allowed(
+            "https://journals.plos.org/plosone/article", target, {"url": source}
+        )
+        == allowed
+    )
+
+
+def test_allow_fake_ip_forwarded_to_si_http_page_and_file_retrieval(
+    tmp_path, monkeypatch
+):
+    main = tmp_path / "main.pdf"
+    main.write_bytes(pdf())
+    register_local_pdf(main, output_dir=tmp_path, doi=DOI, title="FakeIP fixture")
+    seen_page_flags: list[bool] = []
+    seen_file_flags: list[bool] = []
+
+    def fake_retrieve_page(url, *, allow_fake_ip=False, **kwargs):
+        seen_page_flags.append(allow_fake_ip)
+        return SimpleNamespace(
+            text=html('<a href="/si.csv">Supplementary Data</a>'),
+            requested_url=url,
+            final_url=PAGE,
+            body_truncated=False,
+            redirects=(),
+        )
+
+    def fake_retrieve_to_temp(url, *, output_dir, allow_fake_ip=False, **kwargs):
+        seen_file_flags.append(allow_fake_ip)
+        part = Path(output_dir) / "dl.part"
+        part.write_bytes(b"a,b\n1,2\n")
+        return SimpleNamespace(
+            local_path=part,
+            sha256=sha256_file(part),
+            final_url=url,
+            content_type="text/csv",
+            redirects=(),
+        )
+
+    monkeypatch.setattr(supplements, "retrieve_page", fake_retrieve_page)
+    monkeypatch.setattr(supplements, "retrieve_to_temp", fake_retrieve_to_temp)
+
+    # Default stays False
+    res_default = supplements.acquire_supplements(main, page_urls=[PAGE])
+    assert res_default["status"] == "COMPLETED"
+    assert seen_page_flags == [False]
+    assert seen_file_flags == [False]
+
+    # Explicit allow_fake_ip=True propagates to both retrieve_page and retrieve_to_temp
+    sub = tmp_path / "fakeip_dir"
+    sub.mkdir()
+    main2 = sub / "main2.pdf"
+    main2.write_bytes(pdf())
+    register_local_pdf(main2, output_dir=sub, doi=DOI, title="FakeIP fixture 2")
+    seen_page_flags.clear()
+    seen_file_flags.clear()
+    res_fake = supplements.acquire_supplements(
+        main2,
+        page_urls=[PAGE],
+        allow_fake_ip=True,
+    )
+    assert res_fake["status"] == "COMPLETED"
+    assert seen_page_flags == [True]
+    assert seen_file_flags == [True]
+
+
+@pytest.mark.parametrize(
+    "case,expected_status,expected_article_status",
+    [
+        ("failed", "FAILED", "PAGE_FAILED"),
+        ("empty", "SI_NOT_FOUND", "NOT_FOUND"),
+    ],
+)
+def test_failed_and_empty_discovery_persist_si_inventory_json(
+    tmp_path, case, expected_status, expected_article_status
+):
+    main = tmp_path / "paper.pdf"
+    main.write_bytes(pdf())
+    register_local_pdf(main, output_dir=tmp_path, doi=DOI, title="Empty SI paper")
+
+    def fake_page_fetch(url, **kwargs):
+        if case == "failed":
+            raise RuntimeError("network error")
+        return SimpleNamespace(
+            text=html("<p>No supplements listed</p>"),
+            final_url=PAGE,
+            body_truncated=False,
+            redirects=(),
+        )
+
+    result = supplements.acquire_supplements(
+        main,
+        page_urls=[PAGE],
+        page_fetch=fake_page_fetch,
+        file_fetch=lambda *a, **k: pytest.fail("no files expected"),
+    )
+    assert result["status"] == expected_status
+    inv_path = main.parent / "SI" / "json" / f"{main.stem}.si-inventory.json"
+    assert result["inventory_path"] == str(inv_path)
+    assert inv_path.is_file()
+    payload = json.loads(inv_path.read_text(encoding="utf-8"))
+    assert payload["schema"] == "aletheia-nexus/supplement-inventory/v1"
+    article_source = next(s for s in payload["sources"] if s["id"] == "article")
+    assert article_source["status"] == expected_article_status
+    assert payload["counts"]["discovered_candidates"] == 0

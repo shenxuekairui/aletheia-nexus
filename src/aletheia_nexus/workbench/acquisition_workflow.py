@@ -245,8 +245,6 @@ def acquisition_worker(
         warnings = []
         partial = False
 
-        post_context = _PostprocessContext(context) if context is not None else None
-
         def record(row):
             if hasattr(context, "record"):
                 context.record(
@@ -284,8 +282,14 @@ def acquisition_worker(
                     Path(current["pdf_path"]).parent / "SI"
                 )
 
-        def process_item(row):
+        def process_item(row, *, item_context=None):
             nonlocal budget, budget_path, partial
+            active_context = item_context or context
+            active_post_context = (
+                _PostprocessContext(active_context)
+                if active_context is not None
+                else None
+            )
             if row.get("status") != "VERIFIED":
                 return row
             paper = next(
@@ -308,9 +312,9 @@ def acquisition_worker(
                 return row
             paper_id = paper["id"]
             row["paper_id"] = paper_id
-            if hasattr(context, "checkpoint"):
-                context.checkpoint()
-            context.progress(
+            if hasattr(active_context, "checkpoint"):
+                active_context.checkpoint()
+            active_context.progress(
                 stage="逐篇整理已入库论文",
                 task_phase="postprocess",
                 item=row,
@@ -319,7 +323,7 @@ def acquisition_worker(
 
             def step(name, operation):
                 nonlocal partial
-                context.progress(postprocess_stage=name)
+                active_context.progress(postprocess_stage=name)
                 try:
                     result = operation()
                 except TaskCancelled:
@@ -343,29 +347,59 @@ def acquisition_worker(
                     return {"status": "COMPLETED", "items": [], "calls": []}
                 if budget is None:
                     budget, budget_path = ctx.translation.create_budget(
-                        configuration.get("options"), context=post_context
+                        configuration.get("options"), context=active_post_context
                     )
                 return ctx.translation.translate(
                     [paper_id],
                     configuration.get("options"),
                     consent=bool(configuration.get("consent")),
-                    context=post_context,
+                    context=active_post_context,
                     budget=budget,
                 )
 
             step("translation", translate)
             template = postprocess.get("template")
-            preserve = set(postprocess.get("preserve_existing_names_for", []))
+            preserve = {
+                str(entry).strip()
+                for entry in postprocess.get("preserve_existing_names_for", ())
+                if entry is not None and str(entry).strip()
+            }
             request = row.get("request") or {}
+            preserve_candidates = set()
+            if request:
+                req_model = normalize_request(request)
+                preserve_candidates.add(req_model.key)
+                preserve_candidates.add(req_model.batch_key)
+                if req_model.doi:
+                    preserve_candidates.add(req_model.doi)
+                    preserve_candidates.add(req_model.doi.casefold())
+            if row.get("id"):
+                preserve_candidates.add(str(row["id"]).strip())
+            if paper.get("doi"):
+                preserve_candidates.add(str(paper["doi"]).strip())
+                preserve_candidates.add(str(paper["doi"]).strip().casefold())
+            for raw_path in (
+                row.get("pdf_path"),
+                row.get("pdf"),
+                paper.get("pdf_path"),
+            ):
+                if raw_path:
+                    preserve_candidates.add(str(raw_path))
+                    try:
+                        preserve_candidates.add(str(Path(raw_path).resolve()))
+                    except OSError:
+                        pass
+            if paper_id:
+                preserve_candidates.add(str(paper_id))
             if (
                 template
                 and not request.get("filename")
-                and (not preserve or normalize_request(request).key not in preserve)
+                and not (preserve & preserve_candidates)
             ):
 
                 def rename():
-                    context.checkpoint()
-                    context.progress(stage="自动命名当前正文与关联SI")
+                    active_context.checkpoint()
+                    active_context.progress(stage="自动命名当前正文与关联SI")
                     preview = ctx.library.preview_rename(
                         [paper_id], template, missing_translation="fallback"
                     )
@@ -391,7 +425,7 @@ def acquisition_worker(
             if postprocess.get("auto_parse"):
 
                 def parse():
-                    context.checkpoint()
+                    active_context.checkpoint()
                     parse_options = deepcopy(postprocess.get("parse_options"))
                     if parse_options is None:
                         warning = "历史任务未记录解析配置；本次仅使用内置解析默认，不读取运行中的全局设置。"
@@ -400,7 +434,7 @@ def acquisition_worker(
                     return ctx.research.parse(
                         [paper_id],
                         options=parse_options,
-                        context=post_context,
+                        context=active_post_context,
                         include_si=options["include_si"],
                     )
 
@@ -416,11 +450,11 @@ def acquisition_worker(
             )
             return row
 
-        def on_item(value):
+        def on_item(value, *, context=None):
             nonlocal partial
             row = deepcopy(value)
             try:
-                return process_item(row)
+                return process_item(row, item_context=context)
             except TaskCancelled:
                 record(row)
                 raise
@@ -653,6 +687,7 @@ def reacquire_supplements_for_papers(
     max_bytes: int = 100 * 1024 * 1024,
     interaction_timeout: float = 0,
     auto_resume_interaction: bool = True,
+    allow_fake_ip: bool | None = None,
     context=None,
 ) -> dict:
     """Re-acquire SI for already-imported library papers into their shared SI/ folder."""
@@ -668,6 +703,7 @@ def reacquire_supplements_for_papers(
     from aletheia_nexus.content.gate import validate_parser_input
 
     from . import supplements
+    from .acquisition import _call_checkpoint, _PumpBoundContext
     from .defaults import ui_acquisition_defaults
     from .jobs import TaskCancelled
 
@@ -675,6 +711,8 @@ def reacquire_supplements_for_papers(
         raise ValueError("include_peer_review must be boolean")
     if type(auto_resume_interaction) is not bool:
         raise ValueError("auto_resume_interaction must be boolean")
+    if allow_fake_ip is not None and type(allow_fake_ip) is not bool:
+        raise ValueError("allow_fake_ip must be boolean")
     if type(max_files) is not int or not 1 <= max_files <= 100:
         raise ValueError("SI file limit must be 1..100")
     if type(max_bytes) is not int or max_bytes < 1:
@@ -742,15 +780,32 @@ def reacquire_supplements_for_papers(
     else:
         session_cm = nullcontext(None)
 
+    effective_allow_fake_ip = (
+        allow_fake_ip
+        if allow_fake_ip is not None
+        else (
+            bool(settings_acq.get("allow_fake_ip", False))
+            if isinstance(settings_acq, dict)
+            else False
+        )
+    )
     total = len(prepared)
     items = []
     with session_cm as session:
+        session_pump = (
+            getattr(session, "pump_events", None) if session is not None else None
+        )
+        pumped_context = (
+            _PumpBoundContext(context, session_pump)
+            if context is not None and callable(session_pump)
+            else context
+        )
         if context is not None:
-            context.checkpoint()
+            _call_checkpoint(context, session_pump)
             context.progress(0, total, stage="独立 SI 获取")
         for index, paper_id in enumerate(prepared, 1):
             if context is not None:
-                context.checkpoint()
+                _call_checkpoint(context, session_pump)
             paper = ctx.library.get(paper_id)
             if paper is None:
                 if context is not None:
@@ -892,9 +947,10 @@ def reacquire_supplements_for_papers(
                     browser_session=session,
                     max_files=max_files,
                     max_bytes=max_bytes,
-                    context=context,
+                    context=pumped_context,
                     auto_resume_interaction=auto_resume_interaction,
                     interaction_timeout=interaction_timeout,
+                    **({"allow_fake_ip": True} if effective_allow_fake_ip else {}),
                 )
             except TaskCancelled:
                 raise

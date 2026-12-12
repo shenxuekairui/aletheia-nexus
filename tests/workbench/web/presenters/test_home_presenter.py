@@ -112,3 +112,90 @@ def test_summarize_tasks_for_home_limits_to_four():
     summary = summarize_tasks_for_home(jobs)
     assert summary["active_count"] == 6
     assert len(summary["cards"]) == 4
+
+
+def test_home_presenter_reconciles_si_states_and_guards_missing_jobs(tmp_path):
+    import json
+    from pathlib import Path
+
+    from an_testkit.pdf import write_pdf
+    from an_testkit.workbench import workbench_app_context
+
+    from aletheia_nexus.workbench.supplement_inventory import (
+        candidate_id,
+        reconcile_delivery,
+        reconcile_inventory,
+        record_source,
+    )
+
+    with workbench_app_context(tmp_path) as app_ctx:
+        p1 = tmp_path / "home_unreq.pdf"
+        p2 = tmp_path / "home_checked.pdf"
+        p3 = tmp_path / "home_partial.pdf"
+        for idx, p in enumerate((p1, p2, p3)):
+            write_pdf(p, width=200 + idx, height=280)
+
+        r1 = app_ctx.raw_context.library.import_pdf(
+            p1, title="Home Unreq", doi="10.1000/h1"
+        )
+        r2 = app_ctx.raw_context.library.import_pdf(
+            p2, title="Home Checked", doi="10.1000/h2"
+        )
+        r3 = app_ctx.raw_context.library.import_pdf(
+            p3, title="Home Partial", doi="10.1000/h3"
+        )
+
+        # r2: checked route found 0 -> SI · 已查路线未见
+        src2 = []
+        record_source(src2, "pub", "publisher_html", {"status": "NOT_FOUND"}, items=[])
+        inv2 = reconcile_delivery(
+            reconcile_inventory("10.1000/h2", src2, []), deliveries=[]
+        )
+        pdf2 = Path(r2["pdf_path"])
+        (pdf2.parent / "SI" / "json").mkdir(parents=True, exist_ok=True)
+        (pdf2.parent / "SI" / "json" / f"{pdf2.stem}.si-inventory.json").write_text(
+            json.dumps(inv2, ensure_ascii=False), encoding="utf-8"
+        )
+
+        # r3: 1 local SI + 1 failed candidate -> SI · 部分交付 (1 份)
+        c_ok = {"role": "SUPPLEMENT", "url": "https://example.org/ok.pdf"}
+        c_bad = {"role": "SUPPLEMENT", "url": "https://example.org/bad.pdf"}
+        src3 = []
+        record_source(
+            src3, "pub", "publisher_html", {"status": "DISCOVERED"}, items=[c_ok, c_bad]
+        )
+        inv3 = reconcile_delivery(
+            reconcile_inventory("10.1000/h3", src3, [c_ok, c_bad]),
+            deliveries=[
+                {
+                    "candidate_id": candidate_id(c_ok),
+                    "status": "SAVED",
+                    "sha256": "a" * 64,
+                },
+                {"candidate_id": candidate_id(c_bad), "status": "FAILED"},
+            ],
+        )
+        pdf3 = Path(r3["pdf_path"])
+        (pdf3.parent / "SI" / "json").mkdir(parents=True, exist_ok=True)
+        (pdf3.parent / "SI" / "json" / f"{pdf3.stem}.si-inventory.json").write_text(
+            json.dumps(inv3, ensure_ascii=False), encoding="utf-8"
+        )
+        si_local = tmp_path / "h3_si.pdf"
+        write_pdf(si_local, width=110, height=110)
+        app_ctx.raw_context.library.import_attachment(
+            r3["id"], si_local, role="SUPPLEMENT"
+        )
+
+        snap = HomePresenter(app_ctx.lease).snapshot()
+        by_id = {p["id"]: p for p in snap["recent_papers"]}
+        assert by_id[r1["id"]]["si_label"] == "SI · 未请求"
+        assert by_id[r2["id"]]["si_label"] == "SI · 已查路线未见"
+        assert by_id[r3["id"]]["si_label"] == "SI · 部分交付 (1 份)"
+
+        # Guard without .jobs attribute
+        no_jobs_ctx = SimpleNamespace(
+            library=app_ctx.lease.library,
+            research=app_ctx.lease.research,
+        )
+        no_jobs_snap = HomePresenter(no_jobs_ctx).snapshot()
+        assert len(no_jobs_snap["recent_papers"]) == 3

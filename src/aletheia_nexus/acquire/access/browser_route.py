@@ -83,7 +83,30 @@ _SAFE_INTERNAL_SCHEMES = (
     "chrome-extension:",
     "chrome://resources/",
     "chrome://pdf/",
+    "chrome://theme/",
 )
+_SSO_BOUNCE_HOSTS = frozenset({"id.elsevier.com"})
+_SSO_BOUNCE_PATH_RE = re.compile(
+    r"/(?:as/authorization\.oauth2|shibboleth\.sso|idp/profile|wayf|oauth2/authorize|saml2)(?:/|$)",
+    re.IGNORECASE,
+)
+
+
+def _is_secondary_sso_bounce_url(url: str) -> bool:
+    try:
+        parts = urlsplit(str(url or ""))
+    except ValueError:
+        return False
+    host = (parts.hostname or "").casefold()
+    if not host:
+        return False
+    if host in _SSO_BOUNCE_HOSTS or host.startswith(
+        ("wayf.", "idp.", "shibboleth.", "openathens.")
+    ):
+        return True
+    return bool(_SSO_BOUNCE_PATH_RE.search(parts.path or ""))
+
+
 _CURRENT_TARGET_DOI: ContextVar[str | None] = ContextVar(
     "_CURRENT_TARGET_DOI", default=None
 )
@@ -101,6 +124,21 @@ _REFERENCE_LINK_MARKERS = (
 )
 _SEMANTIC_PDF_CONTROL = re.compile(
     r"(?:download|view|read|open)?\s*(?:full[- ]?text\s*)?(?:article\s*)?pdf",
+    re.IGNORECASE,
+)
+_FULLTEXT_LANDING_CONTROL = re.compile(
+    r"(?:^|\b)(?:read\s+online|read\s+full[- ]?text|view\s+full[- ]?text"
+    r"|read\s+(?:this\s+)?article|full[- ]?text(?:\s+html|\s+article)?)(?:\b|$)"
+    r"|阅读全文|在线阅读|查看全文",
+    re.IGNORECASE,
+)
+_NON_FULLTEXT_LANDING_CONTROL = re.compile(
+    r"\b(?:log\s*in|sign\s*in|register|sign\s*up|buy|purchase|checkout|cart|subscribe|rent)\b"
+    r"|登录|注册|购买|购物车|付费|结算",
+    re.IGNORECASE,
+)
+_NON_FULLTEXT_LANDING_PATH = re.compile(
+    r"/(?:login|signin|sign-in|register|signup|checkout|cart|subscribe|purchase)(?:/|$)",
     re.IGNORECASE,
 )
 _PURCHASE_CONTROL = re.compile(
@@ -2557,6 +2595,124 @@ def _is_repository_route(source: FullTextCandidate, page) -> bool:
     )
 
 
+def _is_open_index_route(source: FullTextCandidate, page) -> bool:
+    # Public OA index aggregators (e.g., DOAJ, PubMed) are never institutional
+    # paywalls. Check against HostType.UNKNOWN so CNKI detail metadata (which
+    # passes HostType.INDEX for kns.cnki.net) is not misclassified.
+    return (
+        refine_host_type(source.url, HostType.UNKNOWN) == HostType.INDEX
+        or refine_host_type(str(getattr(page, "url", "")), HostType.UNKNOWN)
+        == HostType.INDEX
+    )
+
+
+def _is_open_resolver_page(page) -> bool:
+    # Only inspect the landed page.url (never source.url): a doi.org source
+    # that redirects to a real publisher (e.g. Wiley) must keep institutional
+    # handoff enabled, while landing on a static resolver page (chndoi.org)
+    # must never manufacture a fake institutional takeover prompt.
+    return (
+        refine_host_type(str(getattr(page, "url", "")), HostType.UNKNOWN)
+        == HostType.RESOLVER
+    )
+
+
+def _control_label_text(item) -> str:
+    values: list[str] = []
+    for method_name in ("inner_text", "text_content"):
+        reader = getattr(item, method_name, None)
+        if callable(reader):
+            try:
+                text = reader(timeout=500)
+            except Exception:
+                text = None
+            if text:
+                values.append(str(text))
+                break
+    getter = getattr(item, "get_attribute", None)
+    if callable(getter):
+        for attribute in ("aria-label", "title"):
+            try:
+                value = getter(attribute, timeout=500)
+            except Exception:
+                value = None
+            if value:
+                values.append(str(value))
+    return " ".join(" ".join(v.split()) for v in values if v).strip()[:500]
+
+
+def _find_fulltext_landing_candidate(
+    page,
+    *,
+    source: FullTextCandidate,
+    allow_fake_ip: bool = False,
+) -> FullTextCandidate | None:
+    """Locate one safe, visible full-text landing link (e.g. READ ONLINE)."""
+    try:
+        locator = page.locator("a[href]")
+        count = min(locator.count(), 120)
+    except Exception:
+        return None
+    if not count:
+        return None
+
+    page_url = str(getattr(page, "url", "") or source.url or "")
+    current_base = page_url.split("#", 1)[0]
+    deadline = time.monotonic() + 5.0
+    for index in range(count):
+        if time.monotonic() >= deadline:
+            break
+        item = locator.nth(index)
+        try:
+            if not item.is_visible():
+                continue
+        except Exception:
+            continue
+        if (
+            _control_is_inside_modal(item)
+            or _control_is_in_references(item)
+            or _control_points_to_other_doi(item, source.doi)
+        ):
+            continue
+        label = _control_label_text(item)
+        lowered_label = label.lower()
+        if (
+            not label
+            or len(label) > 120
+            or not _FULLTEXT_LANDING_CONTROL.search(label)
+            or _NON_FULLTEXT_LANDING_CONTROL.search(label)
+            or any(marker in lowered_label for marker in _REFERENCE_LINK_MARKERS)
+        ):
+            continue
+        try:
+            raw_href = item.get_attribute("href", timeout=500)
+        except Exception:
+            raw_href = None
+        if not raw_href:
+            continue
+        stripped_href = str(raw_href).strip()
+        if not stripped_href or stripped_href.startswith("#"):
+            continue
+        normalized = normalize_derived_url(stripped_href, base_url=page_url)
+        if not normalized or normalized.split("#", 1)[0] == current_base:
+            continue
+        if _is_secondary_sso_bounce_url(
+            normalized
+        ) or _NON_FULLTEXT_LANDING_PATH.search(urlsplit(normalized).path or ""):
+            continue
+        try:
+            safe_url = _validate_url(normalized, allow_fake_ip=allow_fake_ip)
+        except Exception:
+            continue
+        return replace(
+            source,
+            url=safe_url,
+            url_type=CandidateUrlType.LANDING_PAGE,
+            host_type=refine_host_type(safe_url, HostType.UNKNOWN),
+        )
+    return None
+
+
 def _observe_pdf_popups(
     context,
     *,
@@ -2596,7 +2752,11 @@ def _observe_pdf_popups(
             ),
             **(
                 {"allow_authentication": False}
-                if _is_repository_route(source, popup)
+                if (
+                    _is_repository_route(source, popup)
+                    or _is_open_index_route(source, popup)
+                    or _is_open_resolver_page(popup)
+                )
                 else {}
             ),
         )
@@ -2609,6 +2769,8 @@ def _observe_pdf_popups(
             continue
 
         popup_url = str(getattr(popup, "url", "") or "")
+        if _is_secondary_sso_bounce_url(popup_url):
+            continue
         try:
             candidates.append(
                 _candidate_for_url(
@@ -2651,6 +2813,7 @@ def attempt_browser_route(
     session_downloads: list[object] | None = None,
     _allow_access_handoff: bool = True,
     _allow_runtime_pdf_handoff: bool = True,
+    _allow_manual_takeover: bool = True,
     _navigate_source: bool = True,
     _browser_native_only: bool = False,
     _native_download_capture=None,
@@ -2671,6 +2834,7 @@ def attempt_browser_route(
             session_downloads=session_downloads,
             _allow_access_handoff=_allow_access_handoff,
             _allow_runtime_pdf_handoff=_allow_runtime_pdf_handoff,
+            _allow_manual_takeover=_allow_manual_takeover,
             _navigate_source=_navigate_source,
             _browser_native_only=_browser_native_only,
             _native_download_capture=_native_download_capture,
@@ -2692,6 +2856,7 @@ def _attempt_browser_route(
     session_downloads: list[object] | None = None,
     _allow_access_handoff: bool = True,
     _allow_runtime_pdf_handoff: bool = True,
+    _allow_manual_takeover: bool = True,
     _navigate_source: bool = True,
     _browser_native_only: bool = False,
     _native_download_capture=None,
@@ -2713,6 +2878,7 @@ def _attempt_browser_route(
     interaction_used = False
     requested_http_urls: set[str] = set()
     control_capture = None
+    nav_capture = None
     failed_native_candidate: FullTextCandidate | None = None
 
     def save_current_pdf_viewer(target_page=None) -> BrowserFileAttempt | None:
@@ -2726,6 +2892,23 @@ def _attempt_browser_route(
                 return reason + ": caller-owned Edge PDF page was activated"
             return reason
 
+        active_inline_capture = next(
+            (
+                cap
+                for cap in (control_capture, nav_capture, _native_download_capture)
+                if cap is not None
+                and not getattr(cap, "supports_native_viewer_save", True)
+                and (
+                    getattr(cap, "inline_pdf_started", False)
+                    or getattr(cap, "too_large_detected", False)
+                )
+            ),
+            None,
+        )
+        viewer_kwargs = {"diagnostics": viewer_diagnostics}
+        if active_inline_capture is not None:
+            viewer_kwargs["native_capture"] = active_inline_capture
+
         try:
             viewer_save = _trigger_pdf_viewer_save(
                 context,
@@ -2735,7 +2918,7 @@ def _attempt_browser_route(
                 expected_title=expected_title,
                 timeout=config.request_timeout,
                 max_bytes=config.max_bytes,
-                diagnostics=viewer_diagnostics,
+                **viewer_kwargs,
             )
         except NativeViewerDownloadError as exc:
             candidate = source
@@ -2841,15 +3024,24 @@ def _attempt_browser_route(
             elif failed_native_candidate is not None and not _browser_native_only:
                 return recover_pdf_endpoint(failed_native_candidate)
         if (
-            _is_repository_route(source, page)
+            (
+                _is_repository_route(source, page)
+                or _is_open_index_route(source, page)
+                or _is_open_resolver_page(page)
+            )
             and status == BrowserAttemptStatus.INTERACTION_REQUIRED
             and challenge_history
             and challenge_history[-1].kind in _AUTH_KINDS
         ):
             status = BrowserAttemptStatus.AUTH_REQUIRED
             evidence = (
-                "Repository account authentication required; not publisher institutional access. "
-                "Automatic acquisition continues with other sources without requesting repository credentials.",
+                (
+                    "Repository account authentication required; not publisher institutional access. "
+                    "Automatic acquisition continues with other sources without requesting repository credentials."
+                    if _is_repository_route(source, page)
+                    else "Public index or resolver page authentication skipped; not publisher institutional access. "
+                    "Automatic acquisition continues with other sources without requesting credentials."
+                ),
                 *evidence,
             )
         return BrowserAccessAttempt(
@@ -3100,6 +3292,32 @@ def _attempt_browser_route(
                 ):
                     delivered = captured
         if delivered is None:
+            for cap in (control_capture, nav_capture, _native_download_capture):
+                if (
+                    cap is not None
+                    and not getattr(cap, "supports_native_viewer_save", True)
+                    and getattr(cap, "inline_pdf_started", False)
+                ):
+                    inline_saved = cap.wait_inline_pdf(page, 0.0)
+                    if inline_saved is not None:
+                        path, inline_url = inline_saved
+                        captured = _download_to_file_attempt(
+                            _LocalBrowserDownload(path, inline_url or source.url),
+                            parent=source,
+                            source_page_url=page.url,
+                            output_dir=output_dir,
+                            expected_title=expected_title,
+                            config=config,
+                        )
+                        captured = replace(captured, method="cdp_inline_pdf")
+                        file_attempts.append(captured)
+                        if (
+                            captured.result is not None
+                            and captured.result.status == AcquisitionStatus.VERIFIED
+                        ):
+                            delivered = captured
+                            break
+        if delivered is None:
             delivered = process_pending_downloads()
         if delivered is None:
             for response in pending_browser_responses():
@@ -3126,7 +3344,12 @@ def _attempt_browser_route(
     ) -> BrowserAccessAttempt | None:
         nonlocal interaction_used
 
-        if not _allow_access_handoff or _is_repository_route(source, page):
+        if (
+            not _allow_access_handoff
+            or _is_repository_route(source, page)
+            or _is_open_index_route(source, page)
+            or _is_open_resolver_page(page)
+        ):
             return None
 
         if (
@@ -3351,6 +3574,7 @@ def _attempt_browser_route(
             page=page,
             max_bytes=config.max_bytes,
         )
+        nav_capture = native_download
         control_capture = native_download
         try:
             navigation_response = page.goto(
@@ -3406,6 +3630,33 @@ def _attempt_browser_route(
                         final_url=download_url or safe_source_url,
                         evidence=("Captured a completed native Chromium download",),
                     )
+            if not getattr(
+                native_download, "supports_native_viewer_save", True
+            ) and getattr(native_download, "inline_pdf_started", False):
+                inline_saved = native_download.wait_inline_pdf(page, 0.0)
+                if inline_saved is not None:
+                    saved_path, inline_url = inline_saved
+                    inline_attempt = _download_to_file_attempt(
+                        _LocalBrowserDownload(
+                            saved_path, inline_url or safe_source_url
+                        ),
+                        parent=source,
+                        source_page_url=getattr(page, "url", None) or source.url,
+                        output_dir=output_dir,
+                        expected_title=expected_title,
+                        config=config,
+                    )
+                    inline_attempt = replace(inline_attempt, method="cdp_inline_pdf")
+                    file_attempts.append(inline_attempt)
+                    if (
+                        inline_attempt.result is not None
+                        and inline_attempt.result.status == AcquisitionStatus.VERIFIED
+                    ):
+                        return finish_route(
+                            BrowserAttemptStatus.VERIFIED,
+                            final_url=inline_url or safe_source_url,
+                            evidence=("Captured inline PDF via per-page CDP Fetch",),
+                        )
         finally:
             if _native_download_capture is None:
                 # Keep native completion and staging valid through controls,
@@ -3515,7 +3766,11 @@ def _attempt_browser_route(
             return_host=challenge_return_host,
             **(
                 {"allow_authentication": False}
-                if _is_repository_route(source, page)
+                if (
+                    _is_repository_route(source, page)
+                    or _is_open_index_route(source, page)
+                    or _is_open_resolver_page(page)
+                )
                 else {}
             ),
         )
@@ -3527,7 +3782,11 @@ def _attempt_browser_route(
             return_host=challenge_return_host,
             **(
                 {"allow_authentication": False}
-                if _is_repository_route(source, page)
+                if (
+                    _is_repository_route(source, page)
+                    or _is_open_index_route(source, page)
+                    or _is_open_resolver_page(page)
+                )
                 else {}
             ),
         )
@@ -4086,7 +4345,11 @@ def _attempt_browser_route(
             return_host=challenge_return_host,
             **(
                 {"allow_authentication": False}
-                if _is_repository_route(source, page)
+                if (
+                    _is_repository_route(source, page)
+                    or _is_open_index_route(source, page)
+                    or _is_open_resolver_page(page)
+                )
                 else {}
             ),
         )
@@ -4227,9 +4490,76 @@ def _attempt_browser_route(
             elapsed_seconds=time.perf_counter() - started_at,
         )
 
-    handoff_result = run_institution_handoff_and_retry()
-    if handoff_result is not None:
-        return handoff_result
+    if (
+        _allow_runtime_pdf_handoff
+        and final_report.kind == ChallengeKind.NONE
+        and not candidates
+        and not clicked
+        and not network_pdf_urls
+    ):
+        landing_candidate = _find_fulltext_landing_candidate(
+            page,
+            source=source,
+            allow_fake_ip=config.allow_fake_ip,
+        )
+        if landing_candidate is not None:
+            is_origin_index = _is_open_index_route(source, page)
+            landing_attempt = attempt_browser_route(
+                context,
+                page,
+                source=landing_candidate,
+                output_dir=output_dir,
+                expected_title=expected_title,
+                config=config,
+                session_blocked_urls=session_blocked_urls,
+                session_pdf_responses=session_pdf_responses,
+                session_downloads=session_downloads,
+                _allow_access_handoff=_allow_access_handoff and not is_origin_index,
+                _allow_runtime_pdf_handoff=False,
+                _allow_manual_takeover=_allow_manual_takeover and not is_origin_index,
+                _navigate_source=True,
+                _browser_native_only=_browser_native_only,
+                _navigation_referrer=str(page.url),
+            )
+            merged_history = list(challenge_history)
+            for report in landing_attempt.challenge_history:
+                _append_report(merged_history, report)
+            merged_file_attempts = [*file_attempts, *landing_attempt.file_attempts]
+            return replace(
+                landing_attempt,
+                source_candidate=source,
+                challenge_history=tuple(merged_history),
+                file_attempts=tuple(merged_file_attempts),
+                candidates_considered=len(merged_file_attempts),
+                interaction_used=interaction_used or landing_attempt.interaction_used,
+                evidence=(
+                    "Followed visible full-text landing link",
+                    *landing_attempt.evidence,
+                ),
+                elapsed_seconds=time.perf_counter() - started_at,
+            )
+
+    unique_doi_confirmed = bool(
+        getattr(identity, "doi_match", False)
+        and len(getattr(identity, "metadata_dois", ())) == 1
+    )
+    has_direct_routes = bool(candidates or network_pdf_urls)
+    delivery_auth_blocked = bool(
+        nav_status in {401, 403}
+        or any(attempt.error == "ACCESS_RESTRICTED_403" for attempt in file_attempts)
+        or any(c.kind in _AUTH_KINDS for c in challenge_history)
+    )
+    if not (
+        unique_doi_confirmed
+        and has_direct_routes
+        and final_report.kind == ChallengeKind.NONE
+        and not delivery_auth_blocked
+    ):
+        handoff_result = run_institution_handoff_and_retry(
+            allow_manual_takeover=_allow_manual_takeover
+        )
+        if handoff_result is not None:
+            return handoff_result
 
     any_retrieved = any(
         attempt.result is not None
@@ -4271,8 +4601,13 @@ def _attempt_browser_route(
         if any_file_work
         else BrowserAttemptStatus.NO_FILE_CANDIDATES
     )
+    final_evidence = (
+        (*identity.evidence, "UNIQUE_DOI_CONFIRMED")
+        if (unique_doi_confirmed and has_direct_routes)
+        else identity.evidence
+    )
     return finish_route(
         status,
         final_url=page.url,
-        evidence=identity.evidence,
+        evidence=final_evidence,
     )

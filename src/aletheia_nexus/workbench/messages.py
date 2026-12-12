@@ -676,6 +676,18 @@ _add(
     "找不到要恢复的历史任务。请核对工作区，并从已有记录中新建经过确认的恢复任务。",
 )
 _add(
+    ("invalid job_id",),
+    "任务编号无效；请重新发起任务或检查提交参数。",
+)
+_add(
+    ("duplicate job_id",),
+    "任务编号重复；请重新生成任务编号后再提交。",
+)
+_add(
+    ("resume_of cannot reference self",),
+    "恢复任务不能把自身作为父任务；请核对原任务编号后再提交。",
+)
+_add(
     (
         "A finished task cannot be resumed automatically; create a reviewed recovery task",
     ),

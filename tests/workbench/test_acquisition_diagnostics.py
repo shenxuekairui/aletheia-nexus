@@ -173,7 +173,9 @@ def test_acquisition_passes_same_owned_event_pump_to_wait_and_pause_checkpoint(
         ContinuingContext(),
     )
     assert result["items"][0]["status"] == "EXHAUSTED"
-    assert len(pumps) == 2 and pumps[0] == pumps[1]
+    # P1-03: Every checkpoint and wait_interaction call receives the exact same
+    # owned BrowserSession.pump_events method.
+    assert len(pumps) >= 2 and all(p == pumps[0] for p in pumps)
 
 
 def test_normal_engine_failure_projects_readable_reason_route_and_redacted_trace(
