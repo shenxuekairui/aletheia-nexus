@@ -43,6 +43,57 @@ MAX_LIST_UPLOAD_BYTES = 5 * 1024 * 1024
 MAX_PDF_UPLOAD_BYTES = 200 * 1024 * 1024
 
 
+def resolve_browser_profile_selector(params: dict[str, Any]) -> dict[str, Any]:
+    """Build browser profile dropdown options, safe initial selection, and notices."""
+    browser_cfg = (
+        params.get("browser") if isinstance(params.get("browser"), dict) else None
+    )
+    if browser_cfg:
+        try:
+            choices = browser_profile_choices(browser_cfg)
+        except TypeError:
+            choices = browser_profile_choices()
+    else:
+        choices = browser_profile_choices()
+    choices_dict = choices if isinstance(choices, dict) else {}
+    raw_options = choices_dict.get("options") or []
+    profiles = {
+        str(name): str(name)
+        for name in raw_options
+        if isinstance(name, str) and name
+    }
+    first_prof = next(iter(profiles), None)
+    saved_profile = (
+        (browser_cfg.get("profile_name") if browser_cfg else None)
+        or params.get("browser_profile")
+        or choices_dict.get("current")
+    )
+    selected = (
+        str(saved_profile)
+        if isinstance(saved_profile, str) and saved_profile in profiles
+        else first_prof
+    )
+    warnings = [str(w) for w in (choices_dict.get("warnings") or []) if w]
+    message = str(choices_dict.get("message") or "")
+    return {
+        "profiles": profiles,
+        "selected": selected,
+        "warnings": warnings,
+        "message": message,
+        "current": choices_dict.get("current"),
+    }
+
+
+def _set_browser_profile(params: dict[str, Any], value: str | None) -> None:
+    if not value:
+        return
+    browser = params.get("browser")
+    if not isinstance(browser, dict):
+        browser = {}
+        params["browser"] = browser
+    browser["profile_name"] = str(value)
+
+
 def render_acquire_page(app_ctx, query_params=None) -> None:
     """Render /acquire with Paper, Standalone SI, Local Import modes and live 4-stage monitor."""
     from nicegui import ui
@@ -315,22 +366,27 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                                         on_change=lambda e: state["params"].__setitem__("browser_enabled", bool(e.value)),
                                     ).props("dense")
 
-                                profiles = {
-                                    p["name"]: p["label"]
-                                    for p in browser_profile_choices()
-                                    if isinstance(p, dict) and "name" in p
-                                }
-                                if profiles:
-                                    first_prof = next(iter(profiles))
+                                profile_info = resolve_browser_profile_selector(state["params"])
+                                profiles = profile_info["profiles"]
+                                profile_select = None
+                                if profiles or profile_info["warnings"]:
                                     with ui.element("div").classes("an-option-row w-full items-center"):
                                         with ui.column().classes("gap-0.5 min-w-0 flex-1"):
                                             ui.label("浏览器会话").classes("text-[13px] font-medium")
-                                            ui.label("复用该会话中保存的机构登录状态，减少重复登录操作。").classes("an-field-hint")
-                                        ui.select(
-                                            profiles,
-                                            value=state["params"].get("browser_profile") or first_prof,
-                                            on_change=lambda e: state["params"].__setitem__("browser_profile", e.value),
-                                        ).props("outlined dense").classes("w-56")
+                                            ui.label(
+                                                profile_info["message"]
+                                                or "复用该会话中保存的机构登录状态，减少重复登录操作。"
+                                            ).classes("an-field-hint")
+                                            for warn in profile_info["warnings"]:
+                                                ui.label(warn).classes("an-warn-banner w-full text-xs mt-1")
+                                        if profiles:
+                                            profile_select = ui.select(
+                                                profiles,
+                                                value=profile_info["selected"],
+                                                on_change=lambda e: _set_browser_profile(
+                                                    state["params"], e.value
+                                                ),
+                                            ).props("outlined dense").classes("w-56")
 
                                 with ui.element("div").classes("an-option-row w-full"):
                                     with ui.column().classes("gap-0.5 min-w-0 flex-1"):
@@ -566,6 +622,13 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
         trans_enable_cb.set_value(t_enabled)
         trans_consent_cb.set_value(False)
         trans_consent_box.set_visibility(t_enabled)
+        if profile_select is not None:
+            refreshed_profile = resolve_browser_profile_selector(state["params"])
+            if (
+                refreshed_profile["selected"] is not None
+                and refreshed_profile["selected"] in profiles
+            ):
+                profile_select.set_value(refreshed_profile["selected"])
 
     async def _on_list_upload(e):
         raw_bytes = e.content.read()

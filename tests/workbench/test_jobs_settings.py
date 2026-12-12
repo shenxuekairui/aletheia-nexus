@@ -1115,3 +1115,91 @@ def test_multi_hop_resume_of_persists_across_task_manager_reload(tmp_path):
         assert reloaded.get("hop3")["resume_of"] == "hop2"
     finally:
         reloaded.close(wait=True)
+
+
+def test_cancel_while_paused_in_interaction_survives_save_permission_error(
+    tmp_path, monkeypatch
+):
+    from aletheia_nexus.workbench import jobs as jobs_mod
+
+    manager = TaskManager(tmp_path)
+    entered_poll = Event()
+    orig_atomic_json = jobs_mod.atomic_json
+    fail_on_cancel_interaction = {"active": False}
+
+    def flaky_atomic_json(path, payload):
+        if fail_on_cancel_interaction["active"] and (
+            payload.get("interaction_resolution") == "cancelled"
+            or (
+                payload.get("last_interaction") is not None
+                and payload.get("last_interaction", {}).get("resolution") == "cancelled"
+                and payload.get("status") == "CANCEL_REQUESTED"
+            )
+        ):
+            raise PermissionError(13, "WinError 5 simulated access denied")
+        return orig_atomic_json(path, payload)
+
+    monkeypatch.setattr(jobs_mod, "atomic_json", flaky_atomic_json)
+    try:
+
+        def worker(context):
+            context.begin_interaction({"source": "cnki", "auto_monitoring": True})
+            entered_poll.set()
+            while True:
+                context.poll_interaction(pump=lambda s: time.sleep(min(s, 0.02)))
+                time.sleep(0.01)
+
+        job = manager.submit("acquisition", "paused-interaction-cancel", ["10.1000/p"], worker)
+        assert entered_poll.wait(2)
+        wait_for(manager, job["id"], {"INTERACTION_REQUIRED"})
+        manager.control(job["id"], "pause")
+        wait_for(manager, job["id"], {"PAUSED"})
+
+        fail_on_cancel_interaction["active"] = True
+        manager.control(job["id"], "cancel")
+        receipt = wait_for(manager, job["id"], {"CANCELLED", "FAILED"})
+        assert receipt["status"] == "CANCELLED"
+        assert receipt.get("error") is None
+        assert receipt["interaction"] is None
+        assert receipt["last_interaction"]["resolution"] == "cancelled"
+    finally:
+        fail_on_cancel_interaction["active"] = False
+        manager.close(wait=True)
+
+
+def test_task_cancelled_finalize_survives_save_oserror_without_becoming_failed(
+    tmp_path, monkeypatch
+):
+    manager = TaskManager(tmp_path)
+    started = Event()
+    orig_save = manager._save
+    fail_cancelled_save = {"active": False}
+
+    def flaky_save(receipt):
+        if fail_cancelled_save["active"] and receipt.get("status") == "CANCELLED":
+            raise PermissionError(13, "WinError 5 simulated finalize lock")
+        return orig_save(receipt)
+
+    monkeypatch.setattr(manager, "_save", flaky_save)
+    try:
+
+        def worker(context):
+            context.begin_interaction({"source": "publisher", "auto_monitoring": False})
+            started.set()
+            while True:
+                context.poll_interaction(pump=lambda s: time.sleep(min(s, 0.02)))
+                time.sleep(0.01)
+
+        job = manager.submit("acquisition", "cancel-finalize-oserror", ["10.1000/c"], worker)
+        assert started.wait(2)
+        wait_for(manager, job["id"], {"INTERACTION_REQUIRED"})
+        fail_cancelled_save["active"] = True
+        manager.control(job["id"], "cancel")
+        receipt = wait_for(manager, job["id"], {"CANCELLED", "FAILED"})
+        assert receipt["status"] == "CANCELLED"
+        assert receipt.get("error") is None
+        assert receipt["interaction"] is None
+        assert receipt["last_interaction"]["resolution"] == "cancelled"
+    finally:
+        fail_cancelled_save["active"] = False
+        manager.close(wait=True)
