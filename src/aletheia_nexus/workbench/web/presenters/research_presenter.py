@@ -12,6 +12,21 @@ from aletheia_nexus.workbench.web.drafts import DraftStore, strip_sensitive_draf
 
 RESEARCH_DRAFT_SLOT = "research_task_draft"
 VALID_EXTRACTION_STRATEGIES = {"source_first", "direct"}
+RESEARCH_MODE_OPTIONS = {
+    "local": "本地规则提取（零费用）",
+    "parsed": "AI 深度文本分析（调用外部模型）",
+    "hybrid": "AI 图文混合分析（解析文本 + 关键原页图）",
+}
+
+
+def normalize_research_mode(mode: str | None) -> str:
+    """Map retired 'deepseek' draft/settings mode to 'parsed' in memory without mutating disk."""
+    raw = str(mode or "local").strip()
+    if raw == "deepseek":
+        return "parsed"
+    if raw in RESEARCH_MODE_OPTIONS or raw == "direct":
+        return raw
+    return "local"
 
 
 def default_strategy_for_task(
@@ -49,6 +64,7 @@ class ResearchPresenter:
     def __init__(self, ctx, drafts: DraftStore | None = None):
         self.ctx = ctx
         self.drafts = drafts
+        self.last_table_notices: list[dict[str, Any]] = []
 
     def default_settings(self) -> dict[str, Any]:
         return research_defaults(self.ctx.settings.get("research"))
@@ -57,8 +73,18 @@ class ResearchPresenter:
         if self.drafts is None:
             return {}
         loaded = self.drafts.load(RESEARCH_DRAFT_SLOT, existing_doc_ids=known_doc_ids)
-        data = dict((loaded or {}).get("data") or {})
-        return strip_sensitive_draft_fields(data)
+        data = strip_sensitive_draft_fields(dict((loaded or {}).get("data") or {}))
+        if "mode" in data:
+            data["mode"] = normalize_research_mode(data.get("mode"))
+        if (
+            isinstance(data.get("task"), dict)
+            and data["task"].get("mode") == "deepseek"
+        ):
+            task_copy = deepcopy(data["task"])
+            task_copy["mode"] = "parsed"
+            task_copy["allow_remote"] = True
+            data["task"] = task_copy
+        return data
 
     def save_draft(self, payload: dict[str, Any]) -> dict[str, Any] | None:
         if self.drafts is None:
@@ -89,6 +115,7 @@ class ResearchPresenter:
         query: str = "",
     ) -> dict[str, Any]:
         strat = validate_strategy(extraction_strategy)
+        resolved_mode = normalize_research_mode(mode)
         defaults = self.default_settings()
         task = self.ctx.research.local_plan(
             goal,
@@ -96,10 +123,10 @@ class ResearchPresenter:
             include_si=bool(include_si),
             model=defaults["model"],
             budget=defaults["budget"],
-            mode=mode,
+            mode=resolved_mode,
             task_type=task_type,
         )
-        task = self.ctx.research.configure_plan(
+        configured = self.ctx.research.configure_plan(
             task,
             {
                 "extraction_strategy": strat,
@@ -107,9 +134,14 @@ class ResearchPresenter:
                 "query": query or "",
                 **({"rules": rules} if rules is not None else {}),
             },
-            previous=task,
+            previous=None,
         )
-        return task
+        self.last_table_notices = list(
+            configured.get("table_notices")
+            or getattr(self.ctx.research, "last_table_notices", [])
+            or []
+        )
+        return configured["task"]
 
     def submit_remote_plan(
         self,
@@ -156,7 +188,7 @@ class ResearchPresenter:
         rules: list[str] | None = None,
     ) -> dict[str, Any]:
         strat = validate_strategy(extraction_strategy)
-        updated = self.ctx.research.configure_plan(
+        configured = self.ctx.research.configure_plan(
             deepcopy(task),
             {
                 "extraction_strategy": strat,
@@ -164,10 +196,16 @@ class ResearchPresenter:
                 "query": query or "",
                 **({"rules": list(rules)} if rules is not None else {}),
             },
-            previous=task,
+            previous=None,
         )
-        self.ctx.research.validate_plan(updated)
-        return updated
+        self.last_table_notices = list(
+            configured.get("table_notices")
+            or getattr(self.ctx.research, "last_table_notices", [])
+            or []
+        )
+        updated_task = configured["task"]
+        self.ctx.research.validate_plan(updated_task)
+        return updated_task
 
     def submit_execute(
         self,
@@ -199,8 +237,8 @@ class ResearchPresenter:
 
         return self.ctx.jobs.submit(
             "research",
-            f"科研任务 · {str(checked.get('goal') or '')[:30]}",
-            checked.get("materials") or [],
+            f"科研任务 · {str(checked.get('objective') or '')[:30]}",
+            checked.get("documents") or [],
             lambda _ctx: self.ctx.research.execute(
                 checked,
                 consent=bool(content_consent),

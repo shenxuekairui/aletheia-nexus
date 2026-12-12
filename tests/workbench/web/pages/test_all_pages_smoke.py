@@ -56,3 +56,47 @@ def test_all_nine_page_builders_render_without_exceptions(tmp_path):
                     fn(args)
                 else:
                     fn()
+
+
+def test_web_python_sources_have_no_hardcoded_colors_or_retired_deepseek_mode():
+    import re
+
+    web_root = Path("src/aletheia_nexus/workbench/web")
+    hex_or_rgb = re.compile(r"(?:#[0-9a-fA-F]{3,8}\b|\brgba?\s*\()")
+    checked_files = (
+        "__init__.py",
+        "selection.py",
+        "components/normalization_dialog.py",
+        "components/revision_dialog.py",
+        "components/translation_dialog.py",
+        "pages/acquire.py",
+        "pages/library.py",
+        "pages/research.py",
+        "pages/results.py",
+        "pages/search.py",
+        "pages/settings.py",
+        "presenters/acquire_presenter.py",
+        "presenters/research_presenter.py",
+        "presenters/results_presenter.py",
+        "presenters/translation_presenter.py",
+    )
+    for rel in checked_files:
+        text = (web_root / rel).read_text(encoding="utf-8")
+        assert not hex_or_rgb.search(text), f"Hardcoded color found in {rel}"
+
+    from aletheia_nexus.workbench.web.presenters.research_presenter import (
+        RESEARCH_MODE_OPTIONS,
+    )
+
+    assert set(RESEARCH_MODE_OPTIONS) == {"local", "parsed", "hybrid"}
+    retired_option = re.compile(r'"deepseek"\s*:\s*"')
+    for rel in ("pages/research.py", "pages/settings.py"):
+        content = (web_root / rel).read_text(encoding="utf-8")
+        assert not retired_option.search(content), (
+            f"Retired deepseek select option in {rel}"
+        )
+    assert "RESEARCH_MODE_OPTIONS" in (web_root / "pages/research.py").read_text(
+        encoding="utf-8"
+    )
+    settings_content = (web_root / "pages/settings.py").read_text(encoding="utf-8")
+    assert '"parsed"' in settings_content and '"hybrid"' in settings_content

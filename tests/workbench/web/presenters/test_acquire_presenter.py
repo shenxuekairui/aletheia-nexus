@@ -15,6 +15,7 @@ from aletheia_nexus.core.paper_request import PaperRequest
 from aletheia_nexus.workbench.acquisition import normalize_request
 from aletheia_nexus.workbench.web.presenters.acquire_presenter import (
     AcquirePresenter,
+    cleanup_staged_uploads,
     is_large_normalization_input,
 )
 
@@ -538,3 +539,66 @@ def test_cancelled_job_renamed_main_pdf_retry_preview_and_submit_retry_preserves
     finally:
         raw_ctx.jobs.close(wait=True)
         raw_ctx.research.close()
+
+
+def test_save_preset_from_ui_strips_refresh_and_consent_and_cleanup_staged_uploads(
+    tmp_path,
+):
+    with workbench_app_context(tmp_path) as app_ctx:
+        ctx = app_ctx.raw_context
+        p = AcquirePresenter(app_ctx.lease)
+        params = {
+            **p.default_parameters(),
+            "public_only": True,
+            "browser_enabled": False,
+            "max_si_files": 7,
+            "si_max_bytes": 50 * 1024 * 1024,
+            "interaction_timeout": 120,
+            "auto_resume_interaction": False,
+            "refresh": True,
+            "consent": True,
+        }
+        wf = {
+            **p.default_workflow(),
+            "template": "{year}-{title_zh}",
+            "auto_parse": False,
+            "title_translation": {
+                "enabled": True,
+                "consent": True,
+                "options": {"max_cost": 1.25},
+            },
+        }
+        saved = p.save_preset_from_ui("催化批量预设", parameters=params, workflow=wf)
+        assert "refresh" not in saved["parameters"]
+        assert "consent" not in saved["parameters"]
+        assert "consent" not in saved["workflow"]["title_translation"]
+
+        raw_saved = ctx.settings.load_preset("acquisition", "催化批量预设")
+        assert "refresh" not in raw_saved["parameters"]
+        assert "consent" not in raw_saved["workflow"]["title_translation"]
+
+        loaded = p.load_preset_for_ui("催化批量预设")
+        assert loaded["parameters"]["public_only"] is True
+        assert loaded["parameters"]["browser_enabled"] is False
+        assert loaded["parameters"]["max_si_files"] == 7
+        assert loaded["parameters"]["si_max_bytes"] == 50 * 1024 * 1024
+        assert loaded["parameters"]["interaction_timeout"] == 120
+        assert loaded["parameters"]["auto_resume_interaction"] is False
+        assert loaded["workflow"]["template"] == "{year}-{title_zh}"
+        assert loaded["workflow"]["title_translation"]["enabled"] is True
+        assert loaded["workflow"]["title_translation"]["consent"] is False
+        assert loaded["workflow"]["title_translation"]["options"]["max_cost"] == 1.25
+
+        # W-08: cleanup_staged_uploads removes staged PDFs under workspace/uploads/<uuid>/ safely
+        uploads_dir = ctx.workspace / "uploads" / "batch123"
+        uploads_dir.mkdir(parents=True, exist_ok=True)
+        staged_pdf = uploads_dir / "paper.pdf"
+        staged_pdf.write_bytes(pdf_bytes(title="Staged"))
+        outside_file = tmp_path / "keep_me.pdf"
+        outside_file.write_bytes(pdf_bytes(title="Outside"))
+
+        removed = cleanup_staged_uploads(ctx.workspace, [staged_pdf, outside_file])
+        assert removed == 1
+        assert not staged_pdf.exists()
+        assert not uploads_dir.exists()
+        assert outside_file.exists()

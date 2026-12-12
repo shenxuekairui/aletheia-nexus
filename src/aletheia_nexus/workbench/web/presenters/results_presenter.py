@@ -131,6 +131,10 @@ class ResultsPresenter:
     ) -> dict[str, Any]:
         return self.ctx.research.supplement_task(result_path, int(request_index))
 
+    def material_paper_ids(self, result_path: str) -> list[str]:
+        mapping = self.ctx.research.result_material_papers(result_path) or {}
+        return list(dict.fromkeys(str(pid) for pid in mapping.values() if pid))
+
     def export_bundle(
         self,
         result_path: str,

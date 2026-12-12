@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Callable
 from copy import deepcopy
 from typing import Any
@@ -13,6 +14,85 @@ from aletheia_nexus.workbench.revisions import revised_field
 
 from .action_guard import action_guard
 from .status_chip import status_chip
+
+_CLAIM_ALLOWED_UPDATE_KEYS = frozenset({"text", "nature"})
+_ISSUE_ALLOWED_UPDATE_KEYS = frozenset({"detail"})
+
+
+def coerce_record_field_value(
+    field_type: str,
+    raw_value: Any,
+    *,
+    status: str = "reported",
+) -> Any:
+    """Convert raw dialog input into strict contracts.py field value types."""
+    if status == "not_reported":
+        return None
+    if raw_value is None:
+        return None
+    if field_type == "number":
+        if isinstance(raw_value, bool):
+            raise ValueError("数值字段不能填写布尔值。")
+        if isinstance(raw_value, (int, float)):
+            if not math.isfinite(raw_value):
+                raise ValueError("数值字段必须是有限数值。")
+            return float(raw_value)
+        if isinstance(raw_value, str):
+            text = raw_value.strip()
+            if not text:
+                return None
+            try:
+                num = float(text)
+            except ValueError as exc:
+                raise ValueError("数值字段请输入有效的数字。") from exc
+            if not math.isfinite(num):
+                raise ValueError("数值字段必须是有限数值。")
+            return num
+        raise ValueError("数值字段请输入有效的数字。")
+    if field_type == "integer":
+        if isinstance(raw_value, bool):
+            raise ValueError("整数字段不能填写布尔值。")
+        if isinstance(raw_value, int):
+            return raw_value
+        if isinstance(raw_value, float):
+            if not math.isfinite(raw_value) or int(raw_value) != raw_value:
+                raise ValueError("整数类型不能保存小数。")
+            return int(raw_value)
+        if isinstance(raw_value, str):
+            text = raw_value.strip()
+            if not text:
+                return None
+            try:
+                return int(text)
+            except ValueError:
+                try:
+                    num = float(text)
+                except ValueError as exc:
+                    raise ValueError("整数字段请输入有效的整数。") from exc
+                if math.isfinite(num) and int(num) != num:
+                    raise ValueError("整数类型不能保存小数。")
+                raise ValueError("整数字段请输入有效的整数。") from None
+        raise ValueError("整数字段请输入有效的整数。")
+    if field_type == "boolean":
+        if isinstance(raw_value, bool):
+            return raw_value
+        if isinstance(raw_value, str):
+            text = raw_value.strip().casefold()
+            if not text:
+                return None
+            if text in {"true", "1", "yes", "是"}:
+                return True
+            if text in {"false", "0", "no", "否"}:
+                return False
+            raise ValueError("布尔字段仅支持 true/false（或 是/否、1/0）。")
+        raise ValueError("布尔字段值无效。")
+    if field_type == "string_list":
+        if isinstance(raw_value, list):
+            return [str(part).strip() for part in raw_value if str(part).strip()]
+        if isinstance(raw_value, str):
+            return [part.strip() for part in raw_value.splitlines() if part.strip()]
+        raise ValueError("文本列表字段必须是多行文本或字符串列表。")
+    return raw_value
 
 
 def prepare_revision_submission(
@@ -50,21 +130,39 @@ def prepare_revision_submission(
         replacement = deepcopy(original_item)
         fields = replacement.setdefault("fields", {})
         original_field = fields.get(field_name) or {}
-        fields[field_name] = revised_field(original_field, field_type, field_values)
-    else:
+        coerced_values = dict(field_values)
+        coerced_values["value"] = coerce_record_field_value(
+            field_type,
+            coerced_values.get("value"),
+            status=str(coerced_values.get("status") or "reported"),
+        )
+        fields[field_name] = revised_field(original_field, field_type, coerced_values)
+    elif target_kind in {"claim", "issue"}:
         replacement = deepcopy(original_item)
+        allowed_keys = (
+            _CLAIM_ALLOWED_UPDATE_KEYS
+            if target_kind == "claim"
+            else _ISSUE_ALLOWED_UPDATE_KEYS
+        )
         if field_values:
-            for key in (
-                "text",
-                "statement",
-                "summary",
-                "severity",
-                "message",
-                "status",
-                "nature",
-            ):
+            unexpected = set(field_values) - allowed_keys
+            if unexpected:
+                raise ValueError(
+                    f"目标类型 {target_kind} 不允许更新字段：{', '.join(sorted(unexpected))}"
+                )
+            for key in allowed_keys:
                 if key in field_values and field_values[key] is not None:
                     replacement[key] = field_values[key]
+        if target_kind == "claim":
+            if "text" in replacement and not str(replacement["text"]).strip():
+                raise ValueError("请填写修订后的主张内容。")
+            if "nature" in replacement and replacement["nature"] not in NATURE["enum"]:
+                raise ValueError("请选择有效的科学证据性质。")
+        else:
+            if "detail" in replacement and not str(replacement["detail"]).strip():
+                raise ValueError("请填写修订后的诊断说明。")
+    else:
+        raise ValueError("未知修订目标类型。")
 
     if target_kind == "record":
         target = {"record_id": str(target_key)}
@@ -226,18 +324,22 @@ def open_revision_dialog(
         if status_sel.value == "not_reported":
             on_status_change(type("E", (), {"value": "not_reported"})())
 
-        if target_kind != "record":
+        if target_kind == "claim":
+            status_sel.set_visibility(False)
+            nature_sel.set_visibility(True)
+            raw_input.set_visibility(False)
+            unit_input.set_visibility(False)
+            value_input.set_value(
+                str(original_item.get("text") or original_item.get("statement") or "")
+            )
+            context_input.set_visibility(False)
+        elif target_kind == "issue":
             status_sel.set_visibility(False)
             nature_sel.set_visibility(False)
             raw_input.set_visibility(False)
             unit_input.set_visibility(False)
             value_input.set_value(
-                str(
-                    original_item.get("statement")
-                    or original_item.get("text")
-                    or original_item.get("message")
-                    or json.dumps(original_item, ensure_ascii=False)
-                )
+                str(original_item.get("detail") or original_item.get("message") or "")
             )
             context_input.set_visibility(False)
 
@@ -267,27 +369,17 @@ def open_revision_dialog(
 
         async def submit():
             parsed_val: Any = value_input.value
-            if (
-                field_type == "number"
-                and isinstance(parsed_val, str)
-                and parsed_val.strip()
-            ):
-                parsed_val = float(parsed_val)
-            elif (
-                field_type == "integer"
-                and isinstance(parsed_val, str)
-                and parsed_val.strip()
-            ):
-                parsed_val = int(parsed_val)
-            elif (
-                field_type == "boolean"
-                and isinstance(parsed_val, str)
-                and parsed_val.strip()
-            ):
-                parsed_val = parsed_val.strip().lower()
+            if target_kind == "record":
+                parsed_val = coerce_record_field_value(
+                    field_type,
+                    parsed_val,
+                    status=str(status_sel.value or "reported"),
+                )
 
-            fvals = (
-                {
+            if use_raw_cb.value:
+                fvals = None
+            elif target_kind == "record":
+                fvals = {
                     "status": status_sel.value,
                     "value": parsed_val,
                     "raw_value": raw_input.value or "",
@@ -295,15 +387,13 @@ def open_revision_dialog(
                     "nature": nature_sel.value,
                     "context": context_input.value or "",
                 }
-                if target_kind == "record"
-                else {
-                    "statement": value_input.value,
+            elif target_kind == "claim":
+                fvals = {
                     "text": value_input.value,
-                    "message": value_input.value,
+                    "nature": nature_sel.value,
                 }
-                if not use_raw_cb.value
-                else None
-            )
+            else:
+                fvals = {"detail": value_input.value}
             target, replacement, safe_confirm = prepare_revision_submission(
                 target_kind,
                 target_key,

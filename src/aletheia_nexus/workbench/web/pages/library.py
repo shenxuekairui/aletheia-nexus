@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import json
+import shutil
 import uuid
 from pathlib import Path
 from urllib.parse import quote
 
-from aletheia_nexus.workbench.file_delivery import split_tags
+from aletheia_nexus.workbench.file_delivery import is_reparse_point, split_tags
 from aletheia_nexus.workbench.web.components.action_guard import action_guard
 from aletheia_nexus.workbench.web.components.ag_table import (
     SELECTION_COLUMN,
@@ -157,7 +158,7 @@ def render_library_page(app_ctx, query_params=None) -> None:
                 zh_confirm = ui.checkbox(
                     "标记中文译名为“人工已确认”",
                     value=bool(
-                        (details.get("translation") or {}).get("confirmed", True)
+                        (details.get("translation") or {}).get("confirmed", False)
                     ),
                 ).props("dense")
                 tags_in = (
@@ -194,11 +195,20 @@ def render_library_page(app_ctx, query_params=None) -> None:
                         custom_name=custom_in.value or "",
                         reading_status=reading_sel.value,
                     )
-                    if (zh_in.value or "").strip():
+                    old_zh = str(details.get("title_zh") or "").strip()
+                    old_confirmed = bool(
+                        (details.get("translation") or {}).get("confirmed", False)
+                    )
+                    new_zh = (zh_in.value or "").strip()
+                    new_confirmed = bool(zh_confirm.value)
+                    if not new_zh:
+                        if old_zh or old_confirmed:
+                            app_ctx.lease.translation.clear(paper_id)
+                    elif new_zh != old_zh or new_confirmed != old_confirmed:
                         app_ctx.lease.translation.edit(
                             paper_id,
-                            zh_in.value.strip(),
-                            confirmed=bool(zh_confirm.value),
+                            new_zh,
+                            confirmed=new_confirmed,
                         )
                     old_tags = set(details.get("tags") or [])
                     new_tags = set(split_tags(tags_in.value or ""))
@@ -245,28 +255,38 @@ def render_library_page(app_ctx, query_params=None) -> None:
                 )
 
                 def on_att_upload(e):
-                    staging = (
-                        Path(app_ctx.raw_context.workspace)
-                        / "uploads"
-                        / uuid.uuid4().hex
+                    uploads_root = (
+                        Path(app_ctx.raw_context.workspace).resolve() / "uploads"
                     )
+                    staging = uploads_root / uuid.uuid4().hex
                     staging.mkdir(parents=True, exist_ok=True)
-                    dest = staging / (Path(e.name).name or "supplement.bin")
-                    e.content.seek(0)
-                    dest.write_bytes(e.content.read())
-                    app_ctx.lease.library.import_attachment(
-                        paper_id,
-                        dest,
-                        role=att_role.value or "SUPPLEMENT",
-                        title=(att_title.value or "").strip() or None,
-                    )
-                    ui.notify("已校验并关联附件至共享 SI/ 目录", type="positive")
-                    dialog.close()
-                    ui.timer(
-                        0.01,
-                        action_guard(lambda: refresh_data(update_url=False)),
-                        once=True,
-                    )
+                    try:
+                        dest = staging / (Path(e.name).name or "supplement.bin")
+                        e.content.seek(0)
+                        dest.write_bytes(e.content.read())
+                        app_ctx.lease.library.import_attachment(
+                            paper_id,
+                            dest,
+                            role=att_role.value or "SUPPLEMENT",
+                            title=(att_title.value or "").strip() or None,
+                        )
+                        ui.notify("已校验并关联附件至共享 SI/ 目录", type="positive")
+                        dialog.close()
+                        ui.timer(
+                            0.01,
+                            action_guard(lambda: refresh_data(update_url=False)),
+                            once=True,
+                        )
+                    finally:
+                        try:
+                            if (
+                                staging.exists()
+                                and not is_reparse_point(staging)
+                                and staging.resolve().is_relative_to(uploads_root)
+                            ):
+                                shutil.rmtree(staging, ignore_errors=True)
+                        except OSError:
+                            pass
 
                 ui.upload(
                     label="选择附件（支持 .pdf/.zip/.tar.gz/.csv 等）",

@@ -53,6 +53,7 @@ def render_results_page(
             "quote": qp.get("quote") or None,
         }
 
+    result_select: Any = None
     with ui.column().classes("w-full gap-4"):
         # Canvas-native Page Header
         with ui.element("div").classes("an-page-header w-full"):
@@ -61,12 +62,22 @@ def render_results_page(
                     ui.label("研究成果与分屏核对").classes("an-page-title")
                 if summaries:
                     options = {s["path"]: s["display_label"] for s in summaries}
-                    ui.select(
-                        options,
-                        value=state["selected_path"],
-                        label="切换研究结果或修订版本",
-                        on_change=action_guard(lambda e: _select_result(e.value)),
-                    ).props("outlined dense").classes("min-w-[280px] grow max-w-xl")
+                    result_select = (
+                        ui.select(
+                            options,
+                            value=state["selected_path"],
+                            label="切换研究结果或修订版本",
+                            on_change=action_guard(
+                                lambda e: (
+                                    _select_result(e.value)
+                                    if e.value and e.value != state["selected_path"]
+                                    else None
+                                )
+                            ),
+                        )
+                        .props("outlined dense")
+                        .classes("min-w-[280px] grow max-w-xl")
+                    )
                 else:
                     ui.label("尚无已完成的研究成果。").classes("an-muted text-xs")
             if state["bundle"]:
@@ -162,6 +173,11 @@ def render_results_page(
             if not bundle:
                 return
             aliases = bundle["aliases"]
+            field_types = {
+                str(f["id"]): str(f.get("type") or "string")
+                for f in bundle["raw"].get("task", {}).get("fields", [])
+                if isinstance(f, dict) and f.get("id")
+            }
             # Source alias legend strip inside clean monograph header
             with ui.element("div").classes(
                 "an-reading-sheet w-full flex flex-col gap-3"
@@ -282,7 +298,7 @@ def render_results_page(
                                             ui.button(
                                                 icon="edit",
                                                 on_click=action_guard(
-                                                    lambda r=rec, fn=fname, rid=rec_id: (
+                                                    lambda r=rec, fn=fname, rid=rec_id, ft=field_types.get(fname, "string"): (
                                                         open_revision_dialog(
                                                             ctx,
                                                             bundle["path"],
@@ -290,6 +306,7 @@ def render_results_page(
                                                             target_key=rid,
                                                             original_item=r,
                                                             field_name=fn,
+                                                            field_type=ft,
                                                             on_saved=lambda saved: (
                                                                 _on_revision_saved(
                                                                     saved
@@ -317,7 +334,7 @@ def render_results_page(
                                     "w-full items-start justify-between gap-2"
                                 ):
                                     ui.label(
-                                        f"主张 #{idx + 1} · {claim.get('statement') or claim.get('text') or ''}"
+                                        f"主张 #{idx + 1} · {claim.get('text') or claim.get('statement') or ''}"
                                     ).classes(
                                         "an-serif text-[13.5px] font-semibold grow leading-relaxed"
                                     )
@@ -435,22 +452,46 @@ def render_results_page(
         new_path = str(saved.get("result") or state["selected_path"])
         state["summaries"] = presenter.list_results()
         _select_result(new_path)
+        if result_select is not None:
+            result_select.options = {
+                s["path"]: s["display_label"] for s in state["summaries"]
+            }
+            result_select.set_value(new_path)
+            result_select.update()
 
     def _trigger_supplement(idx: int):
-        new_plan = presenter.create_supplement_task(state["selected_path"], idx)
+        envelope = presenter.create_supplement_task(state["selected_path"], idx)
+        new_task = envelope["task"]
+        paper_ids = presenter.material_paper_ids(state["selected_path"])
+        app_ctx.basket.set_ids(paper_ids, mode="replace")
         app_ctx.drafts.save(
             "research_task_draft",
-            {"task": new_plan, "goal": new_plan.get("goal") or ""},
+            {
+                "task": new_task,
+                "goal": new_task.get("objective") or "",
+                "mode": new_task.get("mode") or "hybrid",
+                "include_si": True,
+                "document_ids": paper_ids,
+            },
         )
         ui.notify("已生成未授权补充研究计划，正在跳转研究任务页", type="positive")
         ui.navigate.to("/research")
 
     def _clone_scope_to_research():
         task = state["bundle"]["raw"].get("task")
+        paper_ids = presenter.material_paper_ids(state["selected_path"])
+        app_ctx.basket.set_ids(paper_ids, mode="replace")
         if isinstance(task, dict):
+            raw_mode = str(task.get("mode") or "local")
+            mapped_mode = "parsed" if raw_mode == "deepseek" else raw_mode
             app_ctx.drafts.save(
                 "research_task_draft",
-                {"task": task, "goal": task.get("goal") or ""},
+                {
+                    "task": task,
+                    "goal": task.get("objective") or "",
+                    "mode": mapped_mode,
+                    "document_ids": paper_ids,
+                },
             )
         ui.navigate.to("/research")
 

@@ -74,23 +74,33 @@ def open_translation_dialog(
                 .classes("w-full")
             )
             manual_confirm = ui.checkbox(
-                "标记为“人工已确认译名”（后续批译默认跳过保护）", value=True
+                "标记为“人工已确认译名”（后续批译默认跳过保护）",
+                value=bool(
+                    (first_item.get("translation") or {}).get(
+                        "confirmed", bool(first_item.get("title_zh"))
+                    )
+                ),
             ).props("dense")
+
+            def _save_manual_single() -> None:
+                clean_title = (manual_title.value or "").strip()
+                presenter.save_single_manual(
+                    unique_ids[0],
+                    clean_title,
+                    confirmed=bool(manual_confirm.value) if clean_title else False,
+                )
+                ui.notify(
+                    "已离线保存并保护中文标题" if clean_title else "已清空人工中文标题",
+                    type="positive",
+                )
+                dialog.close()
+                if on_done:
+                    on_done()
+
             ui.button(
                 "保存此篇人工中文标题",
                 icon="save",
-                on_click=action_guard(
-                    lambda: (
-                        presenter.save_single_manual(
-                            unique_ids[0],
-                            manual_title.value or "",
-                            confirmed=bool(manual_confirm.value),
-                        ),
-                        ui.notify("已离线保存并保护中文标题", type="positive"),
-                        dialog.close(),
-                        on_done() if on_done else None,
-                    )
-                ),
+                on_click=action_guard(_save_manual_single),
             ).props("outline dense color=primary")
 
         # Batch remote translation section

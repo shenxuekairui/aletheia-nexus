@@ -179,7 +179,8 @@ _SECTION_FIELDS: dict[str, list[tuple[str, str, str, str, dict[str, Any], bool]]
                 "default": "local",
                 "options": {
                     "local": "本地规则提取（零费用）",
-                    "deepseek": "AI 深度分析（调用外部模型）",
+                    "parsed": "AI 深度文本分析（调用外部模型）",
+                    "hybrid": "AI 图文混合分析（解析文本 + 关键原页图）",
                 },
             },
             False,
@@ -533,6 +534,8 @@ def render_settings_page(app_ctx, query_params=None) -> None:
                                 elif kind == "select":
                                     opts = dict(extra.get("options") or {})
                                     cur = str(raw_val or extra.get("default") or "")
+                                    if key == "mode" and cur == "deepseek":
+                                        cur = "parsed"
                                     if cur and cur not in opts:
                                         opts[cur] = cur
                                     ui.select(
@@ -574,10 +577,21 @@ def render_settings_page(app_ctx, query_params=None) -> None:
 
                         _render_controls("acquisition")
 
+                        def _normalize_section_payload(
+                            sec_name: str, raw_payload: dict[str, Any]
+                        ) -> dict[str, Any]:
+                            payload = deepcopy(raw_payload or {})
+                            if (
+                                sec_name == "research"
+                                and payload.get("mode") == "deepseek"
+                            ):
+                                payload["mode"] = "parsed"
+                            return payload
+
                         def _on_section_switch(sec_name: str) -> None:
                             edit_state["section"] = sec_name
-                            edit_state["payload"] = deepcopy(
-                                defaults_map.get(sec_name) or {}
+                            edit_state["payload"] = _normalize_section_payload(
+                                sec_name, defaults_map.get(sec_name) or {}
                             )
                             _render_controls(sec_name)
                             _sync_json_box()
@@ -685,8 +699,8 @@ def render_settings_page(app_ctx, query_params=None) -> None:
                             "存放你的正式论文 PDF、补充材料 SI 与分类目录。",
                         ),
                         (
-                            "library_state",
-                            "独立索引目录 (library_state)",
+                            "library_state_dir",
+                            "独立索引目录 (library_state_dir)",
                             "保存全文解析段落、缩略页缓存与检索索引文件。",
                         ),
                         (

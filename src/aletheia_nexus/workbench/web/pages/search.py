@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from aletheia_nexus.workbench.web.components.action_guard import action_guard, json_view
@@ -381,15 +382,13 @@ def render_search_page(app_ctx, query_params=None) -> None:
             ui.card().classes("an-modal-card w-[640px] max-w-[95vw] p-5 gap-3"),
         ):
             ui.label("已生成本地检索证据包").classes("text-lg font-bold")
-            for k in ("markdown", "json"):
-                if exported.get(k):
-                    try:
-                        href = app_ctx.files.register(exported[k])
-                        ui.link(
-                            f"下载 {k.upper()} 证据文件", href + "?download=true"
-                        ).props("download")
-                    except ValueError:
-                        pass
+            for out_path in exported.get("outputs") or []:
+                try:
+                    href = app_ctx.files.register(out_path)
+                    name = Path(out_path).name
+                    ui.link(f"下载 {name}", href + "?download=true").props("download")
+                except ValueError:
+                    pass
             json_view(exported, label="导出明细")
             ui.button("关闭", on_click=dlg.close).props("flat")
         dlg.open()

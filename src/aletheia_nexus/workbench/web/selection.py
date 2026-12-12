@@ -61,8 +61,19 @@ class SelectionBasket:
 
     def summary(self) -> dict:
         selected_ids = self.ids()
-        rows = [self.ctx.library.get(item_id) for item_id in selected_ids]
-        rows = [row for row in rows if row]
+        if not selected_ids:
+            return {
+                "paper_count": 0,
+                "source_count": 0,
+                "ids": [],
+                "groups": [],
+            }
+        by_id = {
+            row["id"]: row
+            for row in ((self.ctx.library.scan() or {}).get("items") or [])
+            if isinstance(row, dict) and row.get("id")
+        }
+        rows = [by_id[item_id] for item_id in selected_ids if item_id in by_id]
         groups = catalog_groups(rows)
         return {
             "paper_count": len(groups),

@@ -26,6 +26,7 @@ from aletheia_nexus.workbench.acquisition_workflow import (
 )
 from aletheia_nexus.workbench.defaults import ui_acquisition_defaults
 from aletheia_nexus.workbench.file_delivery import (
+    is_reparse_point,
     resolve_library_folder,
     scan_library_folders,
     split_tags,
@@ -34,6 +35,7 @@ from aletheia_nexus.workbench.input_normalization import InputNormalizationServi
 from aletheia_nexus.workbench.jobs import TERMINAL
 from aletheia_nexus.workbench.scientific_text import scientific_filename_text
 from aletheia_nexus.workbench.standalone_supplements import StandaloneSupplementService
+from aletheia_nexus.workbench.web.drafts import strip_sensitive_draft_fields
 from aletheia_nexus.workbench.web.status_registry import status_spec
 
 LARGE_TEXT_BYTES = 6000
@@ -50,6 +52,48 @@ def is_large_normalization_input(text: str) -> bool:
         len(raw.encode("utf-8")) > LARGE_TEXT_BYTES
         or len(raw.splitlines()) > LARGE_TEXT_LINES
     )
+
+
+def cleanup_staged_uploads(workspace: str | Path, paths: list[str | Path]) -> int:
+    """Safely remove staged upload files under <workspace>/uploads/<uuid>/ and empty uuid dirs."""
+    ws_root = Path(workspace).resolve()
+    uploads_root = (ws_root / "uploads").resolve()
+    removed = 0
+    candidate_dirs: set[Path] = set()
+    for raw in paths:
+        if not raw:
+            continue
+        p = Path(raw)
+        try:
+            if any(
+                is_reparse_point(part)
+                for part in (p, *p.parents)
+                if part == uploads_root or part.is_relative_to(uploads_root)
+            ):
+                continue
+            resolved = p.resolve()
+        except OSError:
+            continue
+        if resolved == uploads_root or not resolved.is_relative_to(uploads_root):
+            continue
+        if resolved.is_file():
+            resolved.unlink(missing_ok=True)
+            removed += 1
+        parent = resolved.parent
+        if parent != uploads_root and parent.is_relative_to(uploads_root):
+            candidate_dirs.add(parent)
+    for d in sorted(candidate_dirs, key=lambda item: len(item.parts), reverse=True):
+        try:
+            if (
+                d.is_dir()
+                and not is_reparse_point(d)
+                and d.resolve().is_relative_to(uploads_root)
+                and not any(d.iterdir())
+            ):
+                d.rmdir()
+        except OSError:
+            continue
+    return removed
 
 
 def decorate_preview_rows(
@@ -411,6 +455,30 @@ class AcquirePresenter:
         ):
             recipe["workflow"]["title_translation"]["consent"] = False
         return recipe
+
+    def save_preset_from_ui(
+        self,
+        name: str,
+        *,
+        parameters: dict[str, Any],
+        workflow: dict[str, Any],
+    ) -> dict[str, Any]:
+        clean_name = (name or "").strip()
+        if not clean_name:
+            raise ValueError("请填写预设名称。")
+        clean_params = strip_sensitive_draft_fields(
+            {k: deepcopy(v) for k, v in (parameters or {}).items() if k != "refresh"}
+        )
+        clean_wf = strip_sensitive_draft_fields(deepcopy(workflow or {}))
+        trans_defaults = self.ctx.settings.get("translation") or {}
+        recipe = acquisition_recipe(
+            clean_params,
+            clean_wf,
+            translation_defaults=trans_defaults,
+        )
+        sanitized_recipe = strip_sensitive_draft_fields(recipe)
+        self.ctx.settings.save_preset("acquisition", clean_name, sanitized_recipe)
+        return sanitized_recipe
 
     def normalization_service(self) -> InputNormalizationService:
         return self.ctx.input_normalization

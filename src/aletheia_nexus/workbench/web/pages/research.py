@@ -12,8 +12,10 @@ from aletheia_nexus.workbench.web.components.catalog_source_picker import (
 )
 from aletheia_nexus.workbench.web.components.status_chip import status_chip
 from aletheia_nexus.workbench.web.presenters.research_presenter import (
+    RESEARCH_MODE_OPTIONS,
     ResearchPresenter,
     default_strategy_for_task,
+    normalize_research_mode,
     task_requires_extra_pages_consent,
 )
 
@@ -35,7 +37,7 @@ def render_research_page(
     state: dict[str, Any] = {
         "goal": str(draft.get("goal") or ""),
         "include_si": bool(draft.get("include_si", False)),
-        "mode": str(draft.get("mode") or "local"),
+        "mode": normalize_research_mode(draft.get("mode") or "local"),
         "extraction_strategy": default_strategy_for_task(
             loaded_task, is_new=is_new_task
         ),
@@ -122,14 +124,19 @@ def render_research_page(
                                     ui.label(
                                         "本地模式完全免费且数据不出本机；选择 AI 深度分析会在执行前请你单独确认内容授权。"
                                     ).classes("an-field-hint")
-                                ui.select(
-                                    {
-                                        "local": "本地规则提取（零费用）",
-                                        "deepseek": "AI 深度分析（调用外部模型）",
-                                    },
-                                    value=state["mode"],
-                                    on_change=lambda e: _on_scope_change(mode=e.value),
-                                ).props("outlined dense").classes("w-64 shrink-0")
+                                mode_select = (
+                                    ui.select(
+                                        RESEARCH_MODE_OPTIONS,
+                                        value=state["mode"]
+                                        if state["mode"] in RESEARCH_MODE_OPTIONS
+                                        else "local",
+                                        on_change=lambda e: _on_scope_change(
+                                            mode=e.value
+                                        ),
+                                    )
+                                    .props("outlined dense")
+                                    .classes("w-64 shrink-0")
+                                )
 
                         with ui.expansion(
                             "高级提取策略与自定义规则",
@@ -403,7 +410,9 @@ def render_research_page(
             mode_label = (
                 "本地零费用规则提取"
                 if task_mode == "local"
-                else "AI 深度分析（需确认下方授权）"
+                else "AI 图文混合分析（需确认下方授权）"
+                if task_mode == "hybrid"
+                else "AI 深度文本分析（需确认下方授权）"
             )
 
             with ui.element("div").classes("an-protocol-step flex flex-col gap-3"):
@@ -552,9 +561,18 @@ def render_research_page(
                                         on_click=lambda t=res_task: (
                                             state.update(
                                                 task=t,
+                                                mode=normalize_research_mode(
+                                                    t.get("mode")
+                                                ),
                                                 extraction_strategy=default_strategy_for_task(
                                                     t, is_new=False
                                                 ),
+                                            ),
+                                            mode_select.set_value(
+                                                state["mode"]
+                                                if state["mode"]
+                                                in RESEARCH_MODE_OPTIONS
+                                                else "local"
                                             ),
                                             _reset_consents(),
                                             render_plan(),

@@ -110,7 +110,10 @@ class TranslationPresenter:
     def save_single_manual(
         self, paper_id: str, title_zh: str, *, confirmed: bool = True
     ) -> dict[str, Any]:
-        return self.ctx.translation.edit(paper_id, title_zh, confirmed=bool(confirmed))
+        clean = (title_zh or "").strip()
+        if not clean:
+            return self.ctx.translation.clear(paper_id)
+        return self.ctx.translation.edit(paper_id, clean, confirmed=bool(confirmed))
 
     def estimate_batch(
         self,
@@ -125,8 +128,21 @@ class TranslationPresenter:
             raise ValueError("force must be a boolean")
         if type(override_manual) is not bool:
             raise ValueError("override_manual must be a boolean")
-        rows = [self.ctx.library.get(pid) for pid in dict.fromkeys(ids)]
-        rows = [r for r in rows if r]
+        unique_ids = list(dict.fromkeys(ids))
+        if not unique_ids:
+            rows = []
+        else:
+            scan_fn = getattr(self.ctx.library, "scan", None)
+            if callable(scan_fn):
+                by_id = {
+                    row["id"]: row
+                    for row in ((scan_fn() or {}).get("items") or [])
+                    if isinstance(row, dict) and row.get("id")
+                }
+                rows = [by_id[pid] for pid in unique_ids if pid in by_id]
+            else:
+                rows = [self.ctx.library.get(pid) for pid in unique_ids]
+                rows = [r for r in rows if r]
         retranslate_flag = bool(force or mode == "all")
         scope = title_translation_scope(
             rows,

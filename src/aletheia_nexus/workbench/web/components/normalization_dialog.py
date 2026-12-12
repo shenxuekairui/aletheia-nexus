@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from aletheia_nexus.workbench.jobs import TERMINAL
@@ -12,6 +14,86 @@ from aletheia_nexus.workbench.web.presenters.acquire_presenter import (
 )
 
 from .action_guard import action_guard, json_view
+
+
+def format_normalization_preview_text(receipt_or_job: dict[str, Any] | None) -> str:
+    """Extract Adoptable preview text/JSON from a normalization job or receipt."""
+    if not isinstance(receipt_or_job, dict):
+        return ""
+    receipt = (
+        receipt_or_job.get("result")
+        if isinstance(receipt_or_job.get("result"), dict)
+        else receipt_or_job
+    )
+    if not isinstance(receipt, dict):
+        return ""
+    canonical = receipt.get("canonical")
+    papers = canonical.get("papers") if isinstance(canonical, dict) else None
+    if isinstance(papers, list) and papers:
+        valid_papers = [p for p in papers if isinstance(p, dict)]
+        if valid_papers:
+            has_rich = any(
+                bool(p.get("authors"))
+                or p.get("year") is not None
+                or bool(p.get("journal"))
+                or bool(p.get("volume"))
+                or bool(p.get("issue"))
+                or bool(p.get("pages"))
+                or (bool(p.get("doi")) and bool(p.get("title")))
+                for p in valid_papers
+            )
+            if has_rich:
+                return json.dumps(
+                    {"papers": valid_papers}, ensure_ascii=False, indent=2
+                )
+            lines: list[str] = []
+            for p in valid_papers:
+                primary = str(p.get("doi") or p.get("title") or "").strip()
+                if not primary:
+                    continue
+                parts = [primary]
+                folder = str(p.get("folder") or "").strip()
+                if folder:
+                    parts.append(f"分类={folder}")
+                tags = [str(t).strip() for t in (p.get("tags") or []) if str(t).strip()]
+                if tags:
+                    parts.append(f"标签={','.join(tags)}")
+                lines.append(" | ".join(parts))
+            if lines:
+                return "\n".join(lines)
+    fallback = receipt.get("normalized_text") or receipt.get("text") or ""
+    return str(fallback)
+
+
+def load_last_normalization_record(ctx) -> dict[str, Any]:
+    """Read-only lookup of the latest normalization job or persisted receipt on disk."""
+    jobs = [
+        j
+        for j in ctx.jobs.list()
+        if j.get("kind") in {"input_normalization", "normalization"}
+    ]
+    if jobs:
+        return jobs[0]
+    norm_dir = Path(ctx.input_normalization.directory)
+    if norm_dir.is_dir() and not norm_dir.is_symlink():
+        candidates = [
+            p for p in norm_dir.glob("*.json") if p.is_file() and not p.is_symlink()
+        ]
+        candidates.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+        for cand in candidates:
+            try:
+                raw = json.loads(cand.read_text(encoding="utf-8-sig"))
+            except (OSError, ValueError):
+                continue
+            if isinstance(raw, dict):
+                return {
+                    "id": raw.get("id") or cand.stem,
+                    "kind": "input_normalization",
+                    "status": raw.get("status") or "COMPLETED",
+                    "stage": "历史整理回执",
+                    "result": raw,
+                }
+    raise ValueError("当前工作区尚无历史输入整理记录（本次不会调用模型）。")
 
 
 def open_normalization_dialog(
@@ -67,6 +149,7 @@ def open_normalization_dialog(
             "job_id": None,
             "result_text": "",
             "fingerprint": initial_fp,
+            "submitted_fingerprint": None,
             "submitting": False,
         }
 
@@ -88,14 +171,29 @@ def open_normalization_dialog(
                     f"整理任务 {job.get('id')} · 状态：{st} · {job.get('stage') or ''}"
                 ).classes("text-xs font-semibold")
                 res = job.get("result") or {}
-                normalized_text = res.get("normalized_text") or res.get("text") or ""
+                if not isinstance(res, dict) and isinstance(job.get("canonical"), dict):
+                    res = job
+                normalized_text = format_normalization_preview_text(res or job)
                 if normalized_text:
-                    state["result_text"] = str(normalized_text)
+                    state["result_text"] = normalized_text
                     ui.textarea(
                         "整理结果预览",
                         value=state["result_text"],
                     ).props("outlined dense readonly rows=5").classes("w-full")
-                if res:
+                else:
+                    state["result_text"] = ""
+                if job.get("error"):
+                    err = job["error"]
+                    err_msg = err.get("message") if isinstance(err, dict) else str(err)
+                    if err_msg:
+                        ui.label(err_msg).classes("an-warn-banner w-full text-xs")
+                if isinstance(res, dict) and res:
+                    for diag in res.get("diagnostics") or []:
+                        msg = (
+                            diag.get("message") if isinstance(diag, dict) else str(diag)
+                        )
+                        if msg:
+                            ui.label(msg).classes("an-warn-banner w-full text-xs")
                     json_view(res, label="整理回执与告警（专家）")
                 adopt_btn.set_enabled(
                     st in TERMINAL and bool(state["result_text"].strip())
@@ -110,13 +208,28 @@ def open_normalization_dialog(
             cost_val = float(max_cost.value or 0)
             if cost_val < 0.01:
                 raise ValueError("人民币费用上限至少为 0.01 CNY。")
+            raw_input = text_area.value or ""
+            submitted_fp = state["fingerprint"]
+            options = ctx.input_normalization.options(
+                {"max_cost": cost_val, "model": {"currency": "CNY"}}
+            )
             state["submitting"] = True
             try:
-                job = ctx.input_normalization.normalize(
-                    text_area.value or "",
-                    options={"max_cost": cost_val, "currency": "CNY"},
-                    consent=True,
-                    context=ctx,
+                state["submitted_fingerprint"] = submitted_fp
+                job = ctx.jobs.submit(
+                    "input_normalization",
+                    "AI 智能整理文献清单",
+                    [submitted_fp],
+                    lambda job_ctx: ctx.input_normalization.normalize(
+                        raw_input,
+                        options=options,
+                        consent=True,
+                        context=job_ctx,
+                    ),
+                    parameters={
+                        "fingerprint": submitted_fp,
+                        "max_cost": cost_val,
+                    },
                 )
                 state["job_id"] = job.get("id")
                 render_status(job)
@@ -125,18 +238,17 @@ def open_normalization_dialog(
                 state["submitting"] = False
 
         def show_last_cached():
-            jobs = [
-                j
-                for j in ctx.jobs.list()
-                if j.get("kind") in {"input_normalization", "normalization"}
-            ]
-            if not jobs:
-                raise ValueError("当前工作区尚无历史输入整理记录（本次不会调用模型）。")
-            state["job_id"] = jobs[0].get("id")
-            render_status(jobs[0])
+            record = load_last_normalization_record(ctx)
+            state["job_id"] = record.get("id")
+            state["submitted_fingerprint"] = None
+            render_status(record)
 
         def adopt_and_preview():
-            if text_fingerprint(text_area.value or "") != state["fingerprint"]:
+            expected_fp = state["submitted_fingerprint"]
+            if (
+                expected_fp is not None
+                and text_fingerprint(text_area.value or "") != expected_fp
+            ):
                 raise ValueError("原文在整理后已修改，请重新核对再采用。")
             if not state["result_text"].strip():
                 raise ValueError("当前没有可采用的整理结果。")
@@ -167,7 +279,7 @@ def open_normalization_dialog(
                 adopt_btn.set_enabled(False)
 
         norm_api = getattr(app_ctx.raw_context, "normalization_api", None)
-        token = getattr(norm_api, "token", None)
+        token = getattr(norm_api, "capability", None)
         if token:
             ui.label(f"本机自动化接口令牌（X-AN-Preview-Token）：{token}").classes(
                 "text-[11px] an-muted break-all"

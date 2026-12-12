@@ -1,18 +1,24 @@
-"""Layer 1 tests for SearchPresenter, ResearchPresenter, ResultsPresenter, and SettingsPresenter."""
+"""Layer 1 real-context tests for SearchPresenter, ResearchPresenter, ResultsPresenter, and SettingsPresenter."""
 
 from __future__ import annotations
 
-from types import SimpleNamespace
+from pathlib import Path
 
 import pytest
+from an_testkit.pdf import write_pdf
+from an_testkit.workbench import wait_job, workbench_app_context
 
+from aletheia_nexus.processing.contracts import validate_task
 from aletheia_nexus.workbench.web.drafts import DraftStore
 from aletheia_nexus.workbench.web.presenters.research_presenter import (
+    RESEARCH_MODE_OPTIONS,
     ResearchPresenter,
     default_strategy_for_task,
+    normalize_research_mode,
     task_requires_extra_pages_consent,
 )
 from aletheia_nexus.workbench.web.presenters.results_presenter import (
+    ResultsPresenter,
     build_source_aliases,
     format_citations_summary,
     result_version_label,
@@ -24,42 +30,75 @@ from aletheia_nexus.workbench.web.presenters.search_presenter import (
 from aletheia_nexus.workbench.web.presenters.settings_presenter import SettingsPresenter
 
 
-def test_search_presenter_draft_and_grouping(tmp_path):
-    lib = tmp_path / "lib"
-    ws = tmp_path / "ws"
-    lib.mkdir()
-    ctx = SimpleNamespace(
-        library=SimpleNamespace(root=lib, collections=lambda: {"组A": ["d1"]}),
-        research=SimpleNamespace(
-            search=lambda q, **kw: {
-                "hits": [
-                    {"paper_id": "d1", "title": "Paper 1", "page": 2, "quote": q},
-                    {"paper_id": "d1", "title": "Paper 1", "page": 4, "quote": q},
-                ]
-            }
-        ),
-    )
-    sp = SearchPresenter(ctx, DraftStore(ws, lib))
-    sp.save_draft({"query": "overpotential", "scope": "all"})
-    assert sp.load_draft()["query"] == "overpotential"
-    res = sp.run_search("overpotential")
-    assert len(res["paper_groups"]) == 1
-    assert len(group_hits_by_paper(res["hits"])[0]["hits"]) == 2
-    assert (
-        sp.is_response_current(
-            expected_root=str(lib), expected_token=3, current_token=3
-        )
-        is True
-    )
-    assert (
-        sp.is_response_current(
-            expected_root=str(lib), expected_token=2, current_token=3
-        )
-        is False
+def test_search_presenter_draft_grouping_and_real_evidence_export(tmp_path):
+    pdf_path = tmp_path / "catalyst_search.pdf"
+    write_pdf(
+        pdf_path,
+        [
+            [
+                (50, 730, 14, "Nickel Alloy Catalyst"),
+                (50, 680, 12, "Overpotential reached 250 mV in 1 M KOH."),
+            ],
+            [
+                (50, 730, 12, "Long-term stability overpotential remained steady."),
+            ],
+        ],
+        title="Nickel Alloy Catalyst",
     )
 
+    with workbench_app_context(tmp_path) as app_ctx:
+        ctx = app_ctx.raw_context
+        item = ctx.library.import_pdf(
+            pdf_path,
+            title="Nickel Alloy Catalyst",
+            doi="10.1000/search-pack",
+            tags=["HEA"],
+        )
+        ctx.library.save_collection("组A", [item["id"]])
+        ctx.research.parse([item["id"]])
 
-def test_research_presenter_strategy_defaults_and_consent_gates(tmp_path):
+        sp = SearchPresenter(app_ctx.lease, app_ctx.drafts)
+        sp.save_draft(
+            {"query": "overpotential", "scope": "collection", "collection": "组A"}
+        )
+        assert sp.load_draft()["query"] == "overpotential"
+        ids = sp.resolve_scope_ids("collection", collection_name="组A")
+        assert ids == [item["id"]]
+
+        res = sp.run_search("overpotential", ids=ids)
+        assert len(res["paper_groups"]) == 1
+        assert len(group_hits_by_paper(res["hits"])[0]["hits"]) == len(res["hits"])
+        assert (
+            sp.is_response_current(
+                expected_root=str(ctx.library.root),
+                expected_token=3,
+                current_token=3,
+            )
+            is True
+        )
+        assert (
+            sp.is_response_current(
+                expected_root=str(ctx.library.root),
+                expected_token=2,
+                current_token=3,
+            )
+            is False
+        )
+
+        # W-07: export_hits_pack produces outputs[] registrable with FileRegistry
+        exported = sp.export_hits_pack(res["hits"], context_pages=1)
+        outputs = exported.get("outputs") or []
+        names = {Path(p).name for p in outputs}
+        assert {"evidence.json", "evidence.md"} <= names
+        for out_path in outputs:
+            href = app_ctx.files.register(out_path)
+            assert href.startswith("/an-file/")
+
+
+def test_research_presenter_real_plan_edit_execute_and_results_contract(tmp_path):
+    assert set(RESEARCH_MODE_OPTIONS) == {"local", "parsed", "hybrid"}
+    assert "deepseek" not in RESEARCH_MODE_OPTIONS
+    assert normalize_research_mode("deepseek") == "parsed"
     assert default_strategy_for_task(None, is_new=True) == "source_first"
     assert default_strategy_for_task({"goal": "legacy"}, is_new=False) == "direct"
     with pytest.raises(ValueError, match="提取策略"):
@@ -74,24 +113,151 @@ def test_research_presenter_strategy_defaults_and_consent_gates(tmp_path):
         is False
     )
 
-    drafts = DraftStore(tmp_path / "ws", tmp_path / "lib")
-    drafts.save(
-        "research_task_draft",
-        {
-            "goal": "x",
-            "planning_consent": True,
-            "content_consent": True,
-            "extra_pages_consent": True,
-        },
+    pdf_path = tmp_path / "catalyst_research.pdf"
+    write_pdf(
+        pdf_path,
+        [
+            [
+                (50, 730, 14, "Cobalt Catalyst Study"),
+                (50, 680, 12, "Overpotential was 215 mV at 10 mA cm-2 at 25 C."),
+            ]
+        ],
+        title="Cobalt Catalyst Study",
     )
-    rp = ResearchPresenter(SimpleNamespace(), drafts)
-    loaded = rp.load_draft()
-    assert "planning_consent" not in loaded
-    assert "content_consent" not in loaded
-    assert "extra_pages_consent" not in loaded
+
+    with workbench_app_context(tmp_path) as app_ctx:
+        ctx = app_ctx.raw_context
+        item = ctx.library.import_pdf(
+            pdf_path,
+            title="Cobalt Catalyst Study",
+            doi="10.1000/research-w03",
+        )
+
+        # Legacy draft with 'deepseek' maps to 'parsed' in memory without mutating disk file
+        saved_env = app_ctx.drafts.save(
+            "research_task_draft",
+            {
+                "goal": "提取过电位数据",
+                "mode": "deepseek",
+                "planning_consent": True,
+                "content_consent": True,
+                "extra_pages_consent": True,
+                "task": {"mode": "deepseek", "objective": "提取过电位数据"},
+            },
+        )
+        draft_file = app_ctx.drafts._slot_path("research_task_draft")
+        disk_before = draft_file.read_text(encoding="utf-8")
+        assert '"deepseek"' in disk_before
+        assert saved_env["data"].get("planning_consent") is None
+
+        rp = ResearchPresenter(app_ctx.lease, app_ctx.drafts)
+        loaded = rp.load_draft()
+        assert "planning_consent" not in loaded
+        assert "content_consent" not in loaded
+        assert "extra_pages_consent" not in loaded
+        assert loaded["mode"] == "parsed"
+        assert loaded["task"]["mode"] == "parsed"
+        assert draft_file.read_text(encoding="utf-8") == disk_before
+
+        # W-03: build_local_plan -> apply_plan_edits -> submit_execute against real validate_task
+        task = rp.build_local_plan(
+            "提取催化剂过电位与温度",
+            [item["id"]],
+            include_si=False,
+            mode="local",
+            extraction_strategy="source_first",
+            context_pages=1,
+            query="overpotential",
+            rules=["仅提取原文明确报道数值"],
+        )
+        assert "task" not in task and "plan" not in task
+        assert task["objective"] == "提取催化剂过电位与温度"
+        validate_task(task)
+
+        edited = rp.apply_plan_edits(
+            task,
+            extraction_strategy="direct",
+            context_pages=2,
+            query="215 mV",
+            rules=["附带页码引用"],
+        )
+        assert "task" not in edited and "plan" not in edited
+        assert edited["extraction_strategy"] == "direct"
+        assert edited["context_pages"] == 2
+        validate_task(edited)
+
+        job = rp.submit_execute(edited)
+        assert "提取催化剂过电位与温度" in job["label"]
+        assert job["items"] == edited["documents"]
+        stored = wait_job(ctx.jobs, job["id"])
+        assert stored["status"] == "COMPLETED"
+
+        # Produce a persisted result artifact from the validated task & package, then
+        # verify ResultsPresenter real bundle & result_material_papers -> basket sync
+        from aletheia_nexus.processing.engine import write_json
+        from aletheia_nexus.processing.materials import build_package
+        from aletheia_nexus.processing.results import make_result
+
+        package, _ = build_package(
+            edited, [ctx.research.app.check_document(edited["documents"][0], "parsed")]
+        )
+        source = package["documents"][0]
+        block = next(b for b in source["blocks"] if "215 mV" in b["text"])
+        result_obj = make_result(
+            edited,
+            package,
+            {"provider": "deterministic-test"},
+            {
+                "records": [
+                    {
+                        "id": "rec-1",
+                        "subject": "Co-catalyst",
+                        "stage": "testing",
+                        "fields": {
+                            "finding": {
+                                "value": "215 mV",
+                                "raw_value": "215 mV",
+                                "unit": "mV",
+                                "status": "reported",
+                                "nature": "reported",
+                                "context": "OER",
+                                "step_ids": [],
+                                "citations": [
+                                    {
+                                        "source_id": source["id"],
+                                        "page": block["page"],
+                                        "block_id": block["id"],
+                                        "quote": block["text"],
+                                    }
+                                ],
+                            }
+                        },
+                        "steps": [],
+                    }
+                ],
+                "claims": [],
+                "issues": [],
+                "requests": [],
+            },
+        )
+        write_json(
+            ctx.research.workspace / "research" / "runs" / "r_w03" / "r.result.json",
+            result_obj,
+        )
+
+        res_pres = ResultsPresenter(app_ctx.lease)
+        summaries = res_pres.list_results()
+        assert len(summaries) >= 1
+        result_path = summaries[0]["path"]
+        bundle = res_pres.load_result(result_path)
+        assert bundle["raw"]["task"]["objective"] == "提取催化剂过电位与温度"
+        mapped_ids = res_pres.material_paper_ids(result_path)
+        assert mapped_ids == [item["id"]]
+        app_ctx.basket.set_ids(mapped_ids, mode="replace")
+        assert app_ctx.basket.ids() == [item["id"]]
 
 
-def test_results_aliases_and_settings_lock():
+def test_results_aliases_and_settings_real_storage_migration(tmp_path):
     result = {
         "sources": [
             {
@@ -121,20 +287,36 @@ def test_results_aliases_and_settings_lock():
         {"comparison": True, "paper_count": 2, "goal": "对比", "revisions": 1}
     )
 
-    stored = {}
-    ctx = SimpleNamespace(
-        can_change_api_configuration=lambda: False,
-        api_settings=SimpleNamespace(
-            status=lambda: {"configured": False, "source": "missing"}
-        ),
-        settings=SimpleNamespace(
-            get=lambda k, d=None: stored.get(k, d),
-            set=lambda k, v: stored.__setitem__(k, v),
-        ),
-    )
-    stp = SettingsPresenter(ctx)
-    assert stp.api_status()["locked"] is True
-    with pytest.raises(ValueError, match="锁定"):
-        stp.save_api(base_url="https://api.deepseek.com", api_key="sk-test")
-    stp.save_defaults_section("acquisition", {"include_si": True, "consent": True})
-    assert "consent" not in stored["acquisition"]
+    with workbench_app_context(tmp_path) as app_ctx:
+        ctx = app_ctx.raw_context
+        stp = SettingsPresenter(app_ctx.lease)
+
+        # W-06: real StoragePaths keys include library_state_dir, not library_state
+        stor = stp.storage_status()
+        assert "library_state_dir" in stor["paths"]
+        assert "library_state" not in stor["paths"]
+
+        stp.save_defaults_section("acquisition", {"include_si": True, "consent": True})
+        saved_acq = ctx.settings.get("acquisition") or {}
+        assert saved_acq["include_si"] is True
+        assert "consent" not in saved_acq
+
+        # Real StorageManager.change('library_state_dir', ...)
+        new_idx_dir = tmp_path / "moved_index_state"
+        receipt = stp.change_storage(
+            "library_state_dir", str(new_idx_dir), migrate=True
+        )
+        assert receipt["restart_required"] is True
+        assert (
+            Path(receipt["paths"]["library_state_dir"]).resolve()
+            == new_idx_dir.resolve()
+        )
+        with pytest.raises(ValueError, match="重新启动"):
+            stp.api_status()
+        raw_stp = SettingsPresenter(ctx)
+        assert raw_stp.api_status()["locked"] is True
+        with pytest.raises(ValueError, match="锁定"):
+            raw_stp.save_api(base_url="https://api.deepseek.com", api_key="sk-test")
+
+        # Keep DraftStore import used for clean boundary sanity
+        _ = DraftStore(tmp_path / "ws2", tmp_path / "lib2")

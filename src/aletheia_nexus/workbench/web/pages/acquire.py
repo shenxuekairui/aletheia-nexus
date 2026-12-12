@@ -33,7 +33,10 @@ from aletheia_nexus.workbench.web.components.si_inventory_panel import (
 )
 from aletheia_nexus.workbench.web.components.stage_progress import render_stage_progress
 from aletheia_nexus.workbench.web.components.status_chip import status_chip
-from aletheia_nexus.workbench.web.presenters.acquire_presenter import AcquirePresenter
+from aletheia_nexus.workbench.web.presenters.acquire_presenter import (
+    AcquirePresenter,
+    cleanup_staged_uploads,
+)
 from aletheia_nexus.workbench.web.presenters.tasks_presenter import (
     allowed_job_controls,
     extract_job_inventories,
@@ -137,9 +140,9 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                 ui.label(
                     "粘贴 DOI 或论文标题即可自动获取正文与补充材料，也可直接导入本地 PDF。"
                 ).classes("an-muted text-xs")
-            with ui.row().classes("gap-2"):
+            with ui.row().classes("gap-2 items-center flex-wrap"):
                 preset_names = list(ctx.settings.presets("acquisition").keys())
-                if preset_names:
+                preset_select = (
                     ui.select(
                         preset_names,
                         label="加载获取预设（不携带付费授权）",
@@ -156,7 +159,15 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                                 else None
                             )
                         ),
-                    ).props("outlined dense").classes("w-56")
+                    )
+                    .props("outlined dense")
+                    .classes("w-56")
+                )
+                ui.button(
+                    "保存当前为预设",
+                    icon="bookmark_add",
+                    on_click=action_guard(lambda: _open_save_preset_dialog()),
+                ).props("outline dense")
 
         with (
             ui.tabs(value=state["mode"])
@@ -394,18 +405,26 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                                             ui.label(
                                                 "达到该金额上限后自动停止剩余标题翻译，防止意外超支。"
                                             ).classes("an-field-hint")
-                                        ui.number(
-                                            "上限 (CNY)",
-                                            value=float(
-                                                trans_opts.get("max_cost", 0.50) or 0.50
-                                            ),
-                                            min=0.01,
-                                            max=50.0,
-                                            step=0.1,
-                                            on_change=lambda e: trans_opts.__setitem__(
-                                                "max_cost", float(e.value or 0.5)
-                                            ),
-                                        ).props("outlined dense").classes("w-36")
+                                        trans_cost_num = (
+                                            ui.number(
+                                                "上限 (CNY)",
+                                                value=float(
+                                                    trans_opts.get("max_cost", 0.50)
+                                                    or 0.50
+                                                ),
+                                                min=0.01,
+                                                max=50.0,
+                                                step=0.1,
+                                                on_change=lambda e: (
+                                                    trans_opts.__setitem__(
+                                                        "max_cost",
+                                                        float(e.value or 0.5),
+                                                    )
+                                                ),
+                                            )
+                                            .props("outlined dense")
+                                            .classes("w-36")
+                                        )
                                 trans_consent_box.set_visibility(
                                     bool(trans_cfg.get("enabled", False))
                                 )
@@ -424,7 +443,7 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                                         ui.label(
                                             "只通过开放获取数据库下载，不弹出本地浏览器窗口。"
                                         ).classes("an-field-hint")
-                                    ui.checkbox(
+                                    public_only_cb = ui.checkbox(
                                         "",
                                         value=bool(
                                             state["params"].get("public_only", False)
@@ -442,7 +461,7 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                                         ui.label(
                                             "遇到期刊付费墙或机构认证时，弹出受控浏览器由你亲自完成登录验证。"
                                         ).classes("an-field-hint")
-                                    ui.checkbox(
+                                    browser_enabled_cb = ui.checkbox(
                                         "",
                                         value=bool(
                                             state["params"].get("browser_enabled", True)
@@ -498,7 +517,7 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                                         ui.label(
                                             "检测到你在浏览器完成登录后，自动恢复并继续下载剩余文献。"
                                         ).classes("an-field-hint")
-                                    ui.checkbox(
+                                    auto_resume_cb = ui.checkbox(
                                         "",
                                         value=bool(
                                             state["params"].get(
@@ -520,18 +539,24 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                                         ui.label(
                                             "填 0 表示持续等待直到你完成验证；填写正数则超时后自动跳过。"
                                         ).classes("an-field-hint")
-                                    ui.number(
-                                        value=int(
-                                            state["params"].get(
-                                                "interaction_timeout", 0
-                                            )
-                                        ),
-                                        min=0,
-                                        max=3600,
-                                        on_change=lambda e: state["params"].__setitem__(
-                                            "interaction_timeout", int(e.value or 0)
-                                        ),
-                                    ).props("outlined dense").classes("w-36")
+                                    interaction_timeout_num = (
+                                        ui.number(
+                                            value=int(
+                                                state["params"].get(
+                                                    "interaction_timeout", 0
+                                                )
+                                            ),
+                                            min=0,
+                                            max=3600,
+                                            on_change=lambda e: state[
+                                                "params"
+                                            ].__setitem__(
+                                                "interaction_timeout", int(e.value or 0)
+                                            ),
+                                        )
+                                        .props("outlined dense")
+                                        .classes("w-36")
+                                    )
 
                                 with ui.element("div").classes(
                                     "an-option-row w-full items-center"
@@ -543,16 +568,22 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                                         ui.label(
                                             "限制单篇论文最多下载的补充材料文件数（默认 20 份）。"
                                         ).classes("an-field-hint")
-                                    ui.number(
-                                        value=int(
-                                            state["params"].get("max_si_files", 20)
-                                        ),
-                                        min=0,
-                                        max=100,
-                                        on_change=lambda e: state["params"].__setitem__(
-                                            "max_si_files", int(e.value or 20)
-                                        ),
-                                    ).props("outlined dense").classes("w-36")
+                                    max_si_files_num = (
+                                        ui.number(
+                                            value=int(
+                                                state["params"].get("max_si_files", 20)
+                                            ),
+                                            min=0,
+                                            max=100,
+                                            on_change=lambda e: state[
+                                                "params"
+                                            ].__setitem__(
+                                                "max_si_files", int(e.value or 20)
+                                            ),
+                                        )
+                                        .props("outlined dense")
+                                        .classes("w-36")
+                                    )
 
                                 with ui.element("div").classes(
                                     "an-option-row w-full items-center"
@@ -564,22 +595,29 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                                         ui.label(
                                             "超过上限的超大附件将跳过并记录，避免占满磁盘（默认 100 MiB）。"
                                         ).classes("an-field-hint")
-                                    ui.number(
-                                        value=int(
-                                            int(
-                                                state["params"].get(
-                                                    "si_max_bytes", 100 * 1024 * 1024
+                                    si_max_bytes_num = (
+                                        ui.number(
+                                            value=int(
+                                                int(
+                                                    state["params"].get(
+                                                        "si_max_bytes",
+                                                        100 * 1024 * 1024,
+                                                    )
                                                 )
-                                            )
-                                            / (1024 * 1024)
-                                        ),
-                                        min=1,
-                                        max=2048,
-                                        on_change=lambda e: state["params"].__setitem__(
-                                            "si_max_bytes",
-                                            int(e.value or 100) * 1024 * 1024,
-                                        ),
-                                    ).props("outlined dense").classes("w-36")
+                                                / (1024 * 1024)
+                                            ),
+                                            min=1,
+                                            max=2048,
+                                            on_change=lambda e: state[
+                                                "params"
+                                            ].__setitem__(
+                                                "si_max_bytes",
+                                                int(e.value or 100) * 1024 * 1024,
+                                            ),
+                                        )
+                                        .props("outlined dense")
+                                        .classes("w-36")
+                                    )
 
                                 with ui.element("div").classes(
                                     "an-option-row w-full items-center"
@@ -591,21 +629,30 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                                         ui.label(
                                             "论文入库后自动按该格式统一命名 PDF 及配套附件文件名。"
                                         ).classes("an-field-hint")
-                                    ui.select(
-                                        {
-                                            "{title_original}": "保留原题命名",
-                                            "{title_zh}": "按中文译名命名（缺译名回退原题）",
-                                            "{year}-{title_zh}": "年份-中文译名",
-                                            "{first_author}-{year}-{title_zh}": "第一作者-年份-中文译名",
-                                        },
-                                        value=str(
-                                            state["workflow"].get("template")
-                                            or "{title_original}"
-                                        ),
-                                        on_change=lambda e: state[
-                                            "workflow"
-                                        ].__setitem__("template", e.value),
-                                    ).props("outlined dense").classes("w-64")
+                                    template_options = {
+                                        "{title_original}": "保留原题命名",
+                                        "{title_zh}": "按中文译名命名（缺译名回退原题）",
+                                        "{year}-{title_zh}": "年份-中文译名",
+                                        "{year}-{journal}-{title_zh}": "年份-期刊-中文译名",
+                                        "{first_author}-{year}-{title_zh}": "第一作者-年份-中文译名",
+                                    }
+                                    cur_tpl = str(
+                                        state["workflow"].get("template")
+                                        or "{title_original}"
+                                    )
+                                    if cur_tpl not in template_options:
+                                        template_options[cur_tpl] = cur_tpl
+                                    template_sel = (
+                                        ui.select(
+                                            template_options,
+                                            value=cur_tpl,
+                                            on_change=lambda e: state[
+                                                "workflow"
+                                            ].__setitem__("template", e.value),
+                                        )
+                                        .props("outlined dense")
+                                        .classes("w-64")
+                                    )
 
                                 with ui.element("div").classes("an-option-row w-full"):
                                     with ui.column().classes("gap-0.5 min-w-0 flex-1"):
@@ -811,9 +858,16 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                     with ui.row().classes("w-full justify-end gap-2"):
                         ui.button(
                             "清空列表",
-                            on_click=lambda: (
-                                state["uploaded_pdfs"].clear(),
-                                upload_list_label.set_text("尚未添加待导入 PDF 文件。"),
+                            on_click=action_guard(
+                                lambda: (
+                                    cleanup_staged_uploads(
+                                        ctx.workspace, list(state["uploaded_pdfs"])
+                                    ),
+                                    state["uploaded_pdfs"].clear(),
+                                    upload_list_label.set_text(
+                                        "尚未添加待导入 PDF 文件。"
+                                    ),
+                                )
                             ),
                         ).props("flat")
                         ui.button(
@@ -841,18 +895,72 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
         live_panel = ui.column().classes("w-full gap-3")
 
     # ---------------- HELPER CALLBACKS ----------------
+    def _open_save_preset_dialog():
+        with (
+            ui.dialog() as dlg,
+            ui.card().classes("an-modal-card w-[480px] max-w-[95vw] p-5 gap-3"),
+        ):
+            ui.label("保存当前参数为获取预设").classes("text-lg font-bold")
+            ui.label(
+                "仅保存获取参数与后处理偏好；不会保存付费翻译授权或单次“强制重新获取”标记。"
+            ).classes("an-info-banner w-full text-xs")
+            name_in = (
+                ui.input(
+                    "预设名称",
+                    placeholder="例如：催化批量-仅公开OA",
+                )
+                .props("outlined dense")
+                .classes("w-full")
+            )
+
+            def _save():
+                clean_name = (name_in.value or "").strip()
+                presenter.save_preset_from_ui(
+                    clean_name,
+                    parameters=state["params"],
+                    workflow=state["workflow"],
+                )
+                preset_select.options = list(ctx.settings.presets("acquisition").keys())
+                preset_select.set_value(clean_name)
+                preset_select.update()
+                dlg.close()
+                ui.notify(f"已保存预设：{clean_name}", type="positive")
+
+            with ui.row().classes("w-full justify-end gap-2"):
+                ui.button("取消", on_click=dlg.close).props("flat")
+                ui.button("保存预设", icon="save", on_click=action_guard(_save)).props(
+                    "color=primary"
+                )
+        dlg.open()
+
     def _apply_preset(preset_name: str):
         recipe = presenter.load_preset_for_ui(preset_name)
         state["params"].update(recipe["parameters"])
-        state["workflow"].update(recipe["workflow"])
+        wf_recipe = recipe["workflow"]
+        for key, value in wf_recipe.items():
+            if key != "title_translation":
+                state["workflow"][key] = value
+        new_tc = wf_recipe.get("title_translation") or {}
+        trans_cfg.clear()
+        for key, value in new_tc.items():
+            if key not in {"options", "consent"}:
+                trans_cfg[key] = value
+        trans_cfg["consent"] = False
+        new_to = new_tc.get("options") or {}
+        trans_opts.clear()
+        trans_opts.update(new_to)
+        trans_cfg["options"] = trans_opts
+
         include_si_cb.set_value(bool(state["params"].get("include_si", True)))
         auto_parse_cb.set_value(bool(state["workflow"].get("auto_parse", True)))
-        t_cfg = state["workflow"].setdefault("title_translation", {})
-        t_enabled = bool(t_cfg.get("enabled", False))
-        t_cfg["consent"] = False
+        t_enabled = bool(trans_cfg.get("enabled", False))
         trans_enable_cb.set_value(t_enabled)
         trans_consent_cb.set_value(False)
         trans_consent_box.set_visibility(t_enabled)
+        trans_cost_num.set_value(float(trans_opts.get("max_cost", 0.50) or 0.50))
+
+        public_only_cb.set_value(bool(state["params"].get("public_only", False)))
+        browser_enabled_cb.set_value(bool(state["params"].get("browser_enabled", True)))
         if profile_select is not None:
             refreshed_profile = resolve_browser_profile_selector(state["params"])
             if (
@@ -860,6 +968,26 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                 and refreshed_profile["selected"] in profiles
             ):
                 profile_select.set_value(refreshed_profile["selected"])
+        auto_resume_cb.set_value(
+            bool(state["params"].get("auto_resume_interaction", True))
+        )
+        interaction_timeout_num.set_value(
+            int(state["params"].get("interaction_timeout", 0) or 0)
+        )
+        max_si_files_num.set_value(int(state["params"].get("max_si_files", 20) or 20))
+        si_max_bytes_num.set_value(
+            max(
+                1,
+                round(
+                    int(state["params"].get("si_max_bytes", 100 * 1024 * 1024))
+                    / (1024 * 1024)
+                ),
+            )
+        )
+        tpl = str(state["workflow"].get("template") or "{title_original}")
+        if isinstance(template_sel.options, dict) and tpl not in template_sel.options:
+            template_sel.options = {**template_sel.options, tpl: tpl}
+        template_sel.set_value(tpl)
 
     async def _on_list_upload(e):
         raw_bytes = e.content.read()
