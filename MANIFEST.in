@@ -5,7 +5,7 @@ recursive-include docs *.md
 recursive-include examples *.json *.py
 recursive-include tests *.py *.json
 recursive-include benchmarks *.py *.ps1
-recursive-include packaging/windows *.ps1 *.iss *.cmd *.vbs *.md
+recursive-include packaging/windows *.ps1 *.iss *.cmd *.md
 include benchmarks/README.md
 include benchmarks/user_20260923_20_frozen.json
 recursive-include benchmarks/v07_fixtures *.json *.pdf *.md
