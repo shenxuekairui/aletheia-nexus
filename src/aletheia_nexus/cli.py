@@ -1154,7 +1154,7 @@ def entrypoint(argv: list[str] | None = None) -> int:
             "  aletheia-nexus open-source CORPUS RESULTS.json NUMBER [--launch]\n"
             "  aletheia-nexus research run TASK.json --output-dir RESULTS [--allow-remote]\n"
             "  aletheia-nexus doctor\n"
-            "  aletheia-nexus browser-install\n"
+            "  aletheia-nexus browser-install [options]\n"
             "  aletheia-nexus browser-awake --profile NAME [--stop-file PATH]\n"
             "  aletheia-nexus library [DIRECTORY] [--folder NAME] [--tag TAG]\n"
             "  aletheia-nexus ui [--library DIRECTORY] [--workspace DIRECTORY]\n"
@@ -1256,7 +1256,7 @@ def entrypoint(argv: list[str] | None = None) -> int:
         print(
             "Persistent download safety is checked at launch; Chromium 152-154 "
             "is blocked. Provision a private fixed runtime on Windows/Linux x64:\n"
-            "  aletheia-nexus browser-install\n"
+            "  aletheia-nexus browser-install [options]\n"
             "Or select an updated browser with acquire --executable-path PATH."
         )
         poppler = bool(snapshot["poppler_ready"])
@@ -1272,17 +1272,47 @@ def entrypoint(argv: list[str] | None = None) -> int:
             print(f"Diagnostic bundle written to: {bundle_path}")
         return 0
     if args[0] == "browser-install":
+        import httpx
+
         parser = argparse.ArgumentParser(
             prog="aletheia-nexus browser-install",
             description="Provision official stable Chrome for Testing in AN's private directory; no profiles or system browsers are modified.",
         )
-        parser.parse_args(args[1:])
+        parser.add_argument(
+            "--proxy",
+            default=None,
+            metavar="URL",
+            help="Proxy URL for browser provisioning (http://, https://, or socks5://; defaults to HTTPS_PROXY/HTTP_PROXY).",
+        )
+        parser.add_argument(
+            "--mirror-base-url",
+            default=None,
+            metavar="URL",
+            help="HTTPS mirror base URL hosting Chrome for Testing manifest and archive (requires SHA-256 verification).",
+        )
+        parser.add_argument(
+            "--sha256",
+            default=None,
+            metavar="HEX",
+            help="Expected 64-character hex SHA-256 checksum for the downloaded browser archive.",
+        )
+        parsed = parser.parse_args(args[1:])
         from aletheia_nexus.acquire.access.browser_engine.installer import (
             main as install,
         )
 
         try:
-            return install()
+            if (
+                parsed.proxy is None
+                and parsed.mirror_base_url is None
+                and parsed.sha256 is None
+            ):
+                return install()
+            return install(
+                proxy=parsed.proxy,
+                mirror_base_url=parsed.mirror_base_url,
+                expected_sha256=parsed.sha256,
+            )
         except (
             OSError,
             ValueError,
@@ -1290,6 +1320,7 @@ def entrypoint(argv: list[str] | None = None) -> int:
             KeyError,
             StopIteration,
             subprocess.SubprocessError,
+            httpx.HTTPError,
         ) as exc:
             print(f"Browser provisioning failed: {type(exc).__name__}", file=sys.stderr)
             return 2

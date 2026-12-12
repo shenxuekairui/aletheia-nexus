@@ -602,3 +602,67 @@ def test_save_preset_from_ui_strips_refresh_and_consent_and_cleanup_staged_uploa
         assert not staged_pdf.exists()
         assert not uploads_dir.exists()
         assert outside_file.exists()
+
+
+def test_standalone_si_forwards_browser_session_and_validates_custom_browser_exe(
+    tmp_path, monkeypatch
+):
+    from aletheia_nexus.workbench.standalone_supplements import (
+        StandaloneSupplementService,
+    )
+
+    with workbench_app_context(tmp_path) as app_ctx:
+        ctx = app_ctx.raw_context
+        seen_opts = []
+
+        def fake_acquire_many(self, requests, *, context=None, **options):
+            seen_opts.append(options)
+            return {"status": "COMPLETED", "items": []}
+
+        monkeypatch.setattr(
+            StandaloneSupplementService, "acquire_many", fake_acquire_many
+        )
+        p = AcquirePresenter(app_ctx.lease)
+        job = p.submit_standalone_si(
+            "10.1038/s41467-019-08805-x",
+            browser_session="inst-edge",
+            include_peer_review=True,
+        )
+        stored = wait_job(ctx.jobs, job["id"])
+        assert stored["status"] == "COMPLETED"
+        assert stored["parameters"]["browser_session"] == "inst-edge"
+        assert seen_opts[0]["browser_session"] == "inst-edge"
+
+        # Custom browser.executable_path validation on submit & save_preset
+        fake_browser = tmp_path / "custom-edge.exe"
+        fake_browser.write_bytes(b"binary")
+        prev = p.build_preview("10.1038/s41467-019-08805-x")
+        bad_params = p.default_parameters()
+        bad_params["browser"] = {
+            **(bad_params.get("browser") or {}),
+            "executable_path": str(tmp_path / "does-not-exist.exe"),
+        }
+        with pytest.raises(ValueError, match="不存在"):
+            p.submit_paper_acquisition(
+                prev["rows"],
+                prev["request_map"],
+                parameters=bad_params,
+                workflow=p.default_workflow(),
+            )
+        with pytest.raises(ValueError, match="不存在"):
+            p.save_preset_from_ui(
+                "bad-exe-preset",
+                parameters=bad_params,
+                workflow=p.default_workflow(),
+            )
+        good_params = p.default_parameters()
+        good_params["browser"] = {
+            **(good_params.get("browser") or {}),
+            "executable_path": str(fake_browser),
+        }
+        saved = p.save_preset_from_ui(
+            "good-exe-preset",
+            parameters=good_params,
+            workflow=p.default_workflow(),
+        )
+        assert saved["parameters"]["browser"]["executable_path"] == str(fake_browser)

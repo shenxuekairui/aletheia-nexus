@@ -99,7 +99,16 @@ class ResearchPresenter:
     ) -> dict[str, Any]:
         if not ids:
             raise ValueError("请先在选材篮或文献库选定至少一篇论文。")
-        return self.ctx.research.prepare(ids, include_si=bool(include_si))
+        prepared = self.ctx.research.prepare(ids, include_si=bool(include_si))
+        self.last_table_notices = list(prepared.get("table_notices") or [])
+        return prepared
+
+    def capture_table_notices_from_envelope(
+        self, envelope: dict[str, Any] | None
+    ) -> list[dict[str, Any]]:
+        notices = list((envelope or {}).get("table_notices") or [])
+        self.last_table_notices = notices
+        return notices
 
     def build_local_plan(
         self,
@@ -136,11 +145,12 @@ class ResearchPresenter:
             },
             previous=None,
         )
-        self.last_table_notices = list(
-            configured.get("table_notices")
-            or getattr(self.ctx.research, "last_table_notices", [])
-            or []
-        )
+        if "table_notices" in configured:
+            self.last_table_notices = list(configured.get("table_notices") or [])
+        else:
+            self.last_table_notices = list(
+                getattr(self.ctx.research, "last_table_notices", []) or []
+            )
         return configured["task"]
 
     def submit_remote_plan(
@@ -198,11 +208,12 @@ class ResearchPresenter:
             },
             previous=None,
         )
-        self.last_table_notices = list(
-            configured.get("table_notices")
-            or getattr(self.ctx.research, "last_table_notices", [])
-            or []
-        )
+        if "table_notices" in configured:
+            self.last_table_notices = list(configured.get("table_notices") or [])
+        else:
+            self.last_table_notices = list(
+                getattr(self.ctx.research, "last_table_notices", []) or []
+            )
         updated_task = configured["task"]
         self.ctx.research.validate_plan(updated_task)
         return updated_task

@@ -8,7 +8,12 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
 
+from aletheia_nexus.acquire.access.browser import browser_profile_dir
+from aletheia_nexus.acquire.access.models import BrowserAccessConfig
 from aletheia_nexus.core.artifact_paths import find_json_path
+from aletheia_nexus.workbench.acquisition_workflow import (
+    reacquire_supplements_for_papers,
+)
 from aletheia_nexus.workbench.catalog_groups import catalog_groups
 from aletheia_nexus.workbench.jobs import TERMINAL
 from aletheia_nexus.workbench.labels import value_label
@@ -1219,3 +1224,73 @@ class LibraryPresenter:
             "si_inventory_summary": si_reconciled["inventory_summary"],
             "si_completeness_notice": si_reconciled["completeness_notice"],
         }
+
+    def submit_reacquire_si(
+        self,
+        paper_ids: list[str],
+        *,
+        include_peer_review: bool = False,
+        browser_profile: str | None = None,
+    ) -> dict[str, Any]:
+        """Submit a background job to re-acquire SI for existing library papers."""
+        if isinstance(paper_ids, (str, bytes)) or not isinstance(
+            paper_ids, (list, tuple, set)
+        ):
+            raise ValueError("论文编号列表必须为非空字符串序列。")
+        clean_ids = list(
+            dict.fromkeys(
+                str(pid).strip() for pid in paper_ids if str(pid or "").strip()
+            )
+        )
+        if not clean_ids:
+            raise ValueError("请先选择至少一篇需要补抓 SI 的论文。")
+
+        clean_profile: str | None = None
+        if browser_profile is not None:
+            if not isinstance(browser_profile, str):
+                raise ValueError("浏览器会话名称必须为字符串或 None。")
+            stripped = browser_profile.strip()
+            if stripped:
+                browser_profile_dir(BrowserAccessConfig(profile_name=stripped))
+                clean_profile = stripped
+
+        acq_settings = self.ctx.settings.get("acquisition") or {}
+        if not isinstance(acq_settings, dict):
+            acq_settings = {}
+        allow_fake_ip = bool(acq_settings.get("allow_fake_ip", False))
+        raw_max_files = int(acq_settings.get("max_si_files", 20) or 20)
+        max_files = min(100, max(1, raw_max_files))
+        raw_max_bytes = int(
+            acq_settings.get("si_max_bytes", 100 * 1024 * 1024) or (100 * 1024 * 1024)
+        )
+        max_bytes = max(1, raw_max_bytes)
+        interaction_timeout = max(
+            0.0, float(acq_settings.get("interaction_timeout", 0.0) or 0.0)
+        )
+        auto_resume_interaction = bool(
+            acq_settings.get("auto_resume_interaction", True)
+        )
+
+        return self.ctx.jobs.submit(
+            "si_acquisition",
+            f"文献库补抓 SI（{len(clean_ids)} 篇）",
+            [{"paper_id": pid} for pid in clean_ids],
+            lambda _job_ctx: reacquire_supplements_for_papers(
+                self.ctx,
+                clean_ids,
+                include_peer_review=bool(include_peer_review),
+                browser_profile=clean_profile,
+                max_files=max_files,
+                max_bytes=max_bytes,
+                interaction_timeout=interaction_timeout,
+                auto_resume_interaction=auto_resume_interaction,
+                allow_fake_ip=allow_fake_ip,
+                context=_job_ctx,
+            ),
+            parameters={
+                "paper_ids": clean_ids,
+                "include_peer_review": bool(include_peer_review),
+                "browser_profile": clean_profile,
+                "allow_fake_ip": allow_fake_ip,
+            },
+        )

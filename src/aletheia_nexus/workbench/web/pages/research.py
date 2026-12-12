@@ -48,6 +48,7 @@ def render_research_page(
         "content_consent": False,
         "extra_pages_consent": False,
         "task": loaded_task,
+        "table_notices": list(presenter.last_table_notices),
         "jobs": list(app_ctx.hub.latest_snapshot().get("jobs") or ctx.jobs.list()),
         "active_task_id": task_id or str(qp.get("task_id") or ""),
     }
@@ -104,7 +105,7 @@ def render_research_page(
                                         "text-[13px] font-medium"
                                     )
                                     ui.label(
-                                        "同时阅读已绑定且合法的 SI PDF 附件，便于核对表征细节与计算参数。"
+                                        "同时阅读已绑定且通过校验的 SI PDF、Excel (.xlsx) 与 CSV/TSV 原始数据表，精确关联页码与工作表单元格。"
                                     ).classes("an-field-hint")
                                 ui.checkbox(
                                     "",
@@ -362,6 +363,7 @@ def render_research_page(
             rules=rules or None,
         )
         state["task"] = task
+        state["table_notices"] = list(presenter.last_table_notices)
         _reset_consents()
         _save_draft()
         render_plan()
@@ -424,6 +426,33 @@ def render_research_page(
                         ui.label("核对研究计划并执行").classes("an-section-title")
                     status_chip("science", "source_located")
 
+                if state.get("table_notices"):
+                    with ui.element("div").classes(
+                        "an-warn-banner w-full flex flex-col gap-1 text-xs"
+                    ):
+                        ui.label(
+                            "部分关联表格 SI 因体量超出安全上限已跳过完整内容注入（可在任务后按需拆表或导出查看）："
+                        ).classes("font-semibold")
+                        for notice in state["table_notices"]:
+                            fname = str(notice.get("filename") or "未知表格")
+                            reason_code = str(notice.get("reason") or "")
+                            reason_txt = (
+                                "超出单元格上限"
+                                if reason_code == "max_cells_exceeded"
+                                else "超出文件体积上限"
+                                if reason_code == "max_bytes_exceeded"
+                                else reason_code or "体量超限"
+                            )
+                            sheets = [
+                                str(s)
+                                for s in (notice.get("available_sheets") or [])
+                                if s
+                            ]
+                            sheets_txt = (
+                                f"；可用工作表：{', '.join(sheets)}" if sheets else ""
+                            )
+                            ui.label(f"• {fname}（{reason_txt}{sheets_txt}）")
+
                 with ui.element("div").classes("an-plan-summary w-full"):
                     with ui.row().classes(
                         "w-full items-center justify-between gap-2 flex-wrap"
@@ -485,6 +514,7 @@ def render_research_page(
                         query=kw_in.value or "",
                         rules=rules or None,
                     )
+                    state["table_notices"] = list(presenter.last_table_notices)
                     _save_draft()
                     render_plan()
                     ui.notify("已更新并校验研究计划", type="positive")
@@ -556,11 +586,15 @@ def render_research_page(
                             ):
                                 res_task = j["result"].get("task")
                                 if isinstance(res_task, dict):
+                                    res_env = j["result"]
                                     ui.button(
                                         "载入此计划",
-                                        on_click=lambda t=res_task: (
+                                        on_click=lambda t=res_task, env=res_env: (
                                             state.update(
                                                 task=t,
+                                                table_notices=presenter.capture_table_notices_from_envelope(
+                                                    env
+                                                ),
                                                 mode=normalize_research_mode(
                                                     t.get("mode")
                                                 ),

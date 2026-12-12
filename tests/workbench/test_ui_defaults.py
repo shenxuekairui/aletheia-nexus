@@ -259,3 +259,51 @@ print(json.dumps({'core_lazy':True}))
     )
     assert "溯光" in result.stdout and "Aletheia Nexus" in result.stdout
     assert json.loads(result.stdout.splitlines()[-1]) == {"core_lazy": True}
+
+
+def test_browser_readiness_chinese_fields_and_custom_executable_validation(
+    tmp_path, monkeypatch
+):
+    fake_exe = tmp_path / "msedge.exe"
+    fake_exe.write_bytes(b"binary")
+
+    monkeypatch.setattr(defaults, "find_spec", lambda _: object())
+    monkeypatch.setattr(
+        defaults, "fixed_installed_browser", lambda: ("msedge", fake_exe)
+    )
+    monkeypatch.setattr(defaults, "fixed_portable_browser", lambda: None)
+
+    ui = defaults.ui_acquisition_defaults()
+    ready = defaults.browser_readiness(ui)
+    assert ready["status"] == "READY_TO_ATTEMPT"
+    assert ready["tone"] == "ok"
+    assert ready["status_label"]
+    assert ready["detected_executable"] == str(fake_exe)
+    assert len(ready["actions"]) == 3
+    assert "browser-install" in ready["actions"][2]
+
+    # Missing installed and portable browser -> warn tone with 3-step actions
+    monkeypatch.setattr(defaults, "fixed_installed_browser", lambda: None)
+    missing_rt = defaults.browser_readiness(ui)
+    assert missing_rt["status"] == "READY_TO_ATTEMPT"
+    assert missing_rt["tone"] == "warn"
+    assert missing_rt["detected_executable"] is None
+    assert len(missing_rt["actions"]) == 3
+
+    # Disabled mode -> neutral tone
+    disabled = defaults.browser_readiness(get_acquisition_defaults())
+    assert disabled["status"] == "DISABLED"
+    assert disabled["tone"] == "neutral"
+    assert len(disabled["actions"]) == 3
+
+    # validate_custom_browser_executable accepts regular file, rejects missing/dir/symlink
+    assert defaults.validate_custom_browser_executable("") is None
+    assert defaults.validate_custom_browser_executable(None) is None
+    assert defaults.validate_custom_browser_executable(str(fake_exe)) == str(fake_exe)
+    with pytest.raises(ValueError, match="不存在"):
+        defaults.validate_custom_browser_executable(str(tmp_path / "missing.exe"))
+    with pytest.raises(ValueError, match="常规文件"):
+        defaults.validate_custom_browser_executable(str(tmp_path))
+    monkeypatch.setattr(defaults, "is_reparse_point", lambda p: p == fake_exe)
+    with pytest.raises(ValueError, match="符号链接"):
+        defaults.validate_custom_browser_executable(str(fake_exe))

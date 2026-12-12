@@ -141,6 +141,49 @@ def test_installed_browser_provisioner_dispatch_without_source_checkout(monkeypa
     assert calls == [True]
 
 
+def test_browser_install_cli_passes_proxy_mirror_and_sha256(monkeypatch, capsys):
+    from aletheia_nexus.acquire.access.browser_engine import installer
+
+    captured = []
+    digest_hex = "a" * 64
+    monkeypatch.setattr(
+        installer,
+        "main",
+        lambda **kw: captured.append(kw) or 0,
+    )
+    rc = cli.entrypoint(
+        [
+            "browser-install",
+            "--proxy",
+            "http://127.0.0.1:7890",
+            "--mirror-base-url",
+            "https://mirror.example.edu/cft",
+            "--sha256",
+            digest_hex,
+        ]
+    )
+    assert rc == 0
+    assert captured == [
+        {
+            "proxy": "http://127.0.0.1:7890",
+            "mirror_base_url": "https://mirror.example.edu/cft",
+            "expected_sha256": digest_hex,
+        }
+    ]
+    # Failure from installer returns exit code 2 with English stderr message
+    monkeypatch.setattr(
+        installer,
+        "main",
+        lambda **kw: (_ for _ in ()).throw(ValueError("bad mirror")),
+    )
+    assert (
+        cli.entrypoint(["browser-install", "--mirror-base-url", "http://bad.example"])
+        == 2
+    )
+    err = capsys.readouterr().err
+    assert "Browser provisioning failed: ValueError" in err
+
+
 @pytest.mark.parametrize(
     "flags",
     [

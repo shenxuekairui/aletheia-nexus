@@ -4,7 +4,12 @@ from importlib.util import find_spec
 from pathlib import Path
 
 from aletheia_nexus.acquire.access.browser import browser_profile_dir
+from aletheia_nexus.acquire.access.browser_engine.runtime import (
+    fixed_installed_browser,
+    fixed_portable_browser,
+)
 from aletheia_nexus.acquire.access.models import BrowserAccessConfig
+from aletheia_nexus.core.logging_utils import is_reparse_point, redact_sensitive
 
 from .acquisition import get_acquisition_defaults
 
@@ -142,6 +147,58 @@ def bootstrap_ui_defaults(settings):
     return {"initialized": initialized, "preserved": preserved}
 
 
+_BROWSER_READINESS_ACTIONS = (
+    "① 直接复用本机已安装的 Microsoft Edge 或 Google Chrome（≥155 安全版本），无需额外下载；",
+    "② 若自动识别未命中，可在下方“论文获取习惯 → 自定义本地浏览器程序路径”手动指定 msedge.exe / chrome.exe；",
+    "③ 校园网或内网环境需要部署独立便携浏览器时，可执行：aletheia-nexus browser-install --proxy <代理地址> 或 --mirror-base-url <镜像地址>。",
+)
+
+
+def validate_custom_browser_executable(raw_path: str | Path | None) -> str | None:
+    """Validate optional browser.executable_path is an existing regular non-linked file."""
+    if raw_path is None:
+        return None
+    text = str(raw_path).strip()
+    if not text:
+        return None
+    candidate = Path(text).expanduser()
+    for part in (candidate, *candidate.parents):
+        if is_reparse_point(part):
+            raise ValueError("自定义浏览器路径不能包含符号链接或 Windows 目录联接。")
+    if not candidate.exists() or not candidate.is_file():
+        raise ValueError(
+            "指定的浏览器程序路径不存在或不是常规文件，请检查后重试，或留空以恢复自动检测。"
+        )
+    return str(candidate)
+
+
+def _detect_read_only_browser(executable: str | None = None) -> tuple[str | None, bool]:
+    """Read-only check of configured executable or fixed system/portable browser."""
+    if executable:
+        try:
+            validated = validate_custom_browser_executable(executable)
+        except ValueError:
+            return None, False
+        if validated is not None:
+            return str(redact_sensitive(validated)), True
+        return None, False
+    try:
+        installed = fixed_installed_browser()
+        if isinstance(installed, tuple) and len(installed) >= 2 and installed[1]:
+            return str(redact_sensitive(str(installed[1]))), True
+        if installed is not None and not isinstance(installed, tuple):
+            return str(redact_sensitive(str(installed))), True
+    except OSError:
+        pass
+    try:
+        portable = fixed_portable_browser()
+        if portable is not None:
+            return str(redact_sensitive(str(portable))), True
+    except OSError:
+        pass
+    return None, False
+
+
 def browser_readiness(parameters=None):
     """Read-only prerequisites, never launch/connect/login or infer entitlement.
 
@@ -152,22 +209,33 @@ def browser_readiness(parameters=None):
     """
     values = ui_acquisition_defaults() if parameters is None else parameters
     enabled = bool(values.get("browser_enabled") and not values.get("public_only"))
+    browser = values.get("browser") or {}
+    executable = browser.get("executable_path")
+    actions = list(_BROWSER_READINESS_ACTIONS)
     result = {
         "enabled": enabled,
         "runtime_checked": False,
         "institutional_access_verified": False,
+        "actions": actions,
     }
     if not enabled:
         return {
             **result,
             "status": "DISABLED",
+            "status_label": "仅公开来源（浏览器未启用）",
+            "tone": "neutral",
+            "detected_executable": None,
             "dependency_installed": None,
             "message": "当前仅使用公开来源；需要机构回退时可选择公开与机构浏览器。",
         }
     if find_spec("playwright") is None:
+        detected_exe, _ = _detect_read_only_browser(executable)
         return {
             **result,
             "status": "DEPENDENCY_MISSING",
+            "status_label": "缺少 Playwright 依赖",
+            "tone": "warn",
+            "detected_executable": detected_exe,
             "dependency_installed": False,
             "message": (
                 "机构浏览器缺少 Playwright 依赖；公开来源仍可先行。"
@@ -175,28 +243,50 @@ def browser_readiness(parameters=None):
             ),
             "install_command": 'python -m pip install -e ".[ui]"',
         }
-    browser = values.get("browser") or {}
-    executable = browser.get("executable_path")
-    if executable and not Path(executable).expanduser().is_file():
-        return {
-            **result,
-            "status": "EXECUTABLE_MISSING",
-            "dependency_installed": True,
-            "message": "指定的浏览器程序不存在。请修正程序路径，或清空该覆盖以恢复自动选择本机浏览器。",
-        }
+    if executable:
+        try:
+            validated_exe = validate_custom_browser_executable(executable)
+        except ValueError:
+            validated_exe = None
+        if validated_exe is None:
+            return {
+                **result,
+                "status": "EXECUTABLE_MISSING",
+                "status_label": "指定浏览器路径无效或缺失",
+                "tone": "danger",
+                "detected_executable": None,
+                "dependency_installed": True,
+                "message": "指定的浏览器程序不存在（或路径包含符号链接/目录联接）。请修正程序路径，或清空该覆盖以恢复自动选择本机浏览器。",
+            }
+    detected_exe, has_runtime = _detect_read_only_browser(executable)
     if browser.get("headless") or not browser.get("interactive", True):
         return {
             **result,
             "status": "MANUAL_LOGIN_NOT_VISIBLE",
+            "status_label": "非可见窗口模式（无法人工登录）",
+            "tone": "warn",
+            "detected_executable": detected_exe,
             "dependency_installed": True,
             "message": (
                 "当前配置不能在可见窗口完成新的人工登录。已有会话仍需核验；"
                 "需要登录或验证码时，请启用可见、可交互的浏览器。"
             ),
         }
+    if executable:
+        status_label = "已指定自定义浏览器"
+        tone = "ok"
+    elif has_runtime:
+        status_label = "已就绪（检测到可用安全浏览器）"
+        tone = "ok"
+    else:
+        status_label = "未检测到本机/便携安全浏览器"
+        tone = "warn"
     return {
         **result,
         "status": "READY_TO_ATTEMPT",
+        "status_label": status_label,
+        "tone": tone,
+        "detected_executable": detected_exe,
         "dependency_installed": True,
         "message": (
             "公开来源先行；必要时尝试打开 AN 独立浏览器，自动选择本机 Chrome/Edge 或已配置运行时。"

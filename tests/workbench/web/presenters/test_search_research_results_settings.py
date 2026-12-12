@@ -320,3 +320,144 @@ def test_results_aliases_and_settings_real_storage_migration(tmp_path):
 
         # Keep DraftStore import used for clean boundary sanity
         _ = DraftStore(tmp_path / "ws2", tmp_path / "lib2")
+
+
+def test_research_presenter_captures_table_notices_out_of_band_for_oversized_xlsx_si(
+    tmp_path,
+):
+    from zipfile import ZIP_DEFLATED, ZipFile
+
+    pdf_path = tmp_path / "main_paper.pdf"
+    write_pdf(
+        pdf_path,
+        [[(50, 730, 14, "Electrocatalyst Data"), (50, 680, 12, "See SI table.")]],
+        title="Electrocatalyst Data",
+    )
+
+    # Build a synthetic OOXML workbook exceeding 10,000 cells across 2 sheets
+    s_ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    r_ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    p_ns = "http://schemas.openxmlformats.org/package/2006/relationships"
+    rows_xml = "".join(
+        f'<row r="{i}"><c r="A{i}"><v>{i}</v></c></row>' for i in range(1, 10005)
+    )
+    xlsx_path = tmp_path / "oversized_si.xlsx"
+    with ZipFile(xlsx_path, "w", ZIP_DEFLATED) as zf:
+        zf.writestr(
+            "[Content_Types].xml",
+            '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+            '<Default Extension="xml" ContentType="application/xml"/>'
+            '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+            '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+            '<Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+            "</Types>",
+        )
+        zf.writestr(
+            "_rels/.rels",
+            f'<Relationships xmlns="{p_ns}"><Relationship Id="b1" Type="{r_ns}/officeDocument" Target="xl/workbook.xml"/></Relationships>',
+        )
+        zf.writestr(
+            "xl/workbook.xml",
+            f'<workbook xmlns="{s_ns}" xmlns:r="{r_ns}"><sheets>'
+            '<sheet name="Overview" sheetId="1" r:id="s1"/>'
+            '<sheet name="RawMeasurements" sheetId="2" r:id="s2"/>'
+            "</sheets></workbook>",
+        )
+        zf.writestr(
+            "xl/_rels/workbook.xml.rels",
+            f'<Relationships xmlns="{p_ns}">'
+            f'<Relationship Id="s1" Type="{r_ns}/worksheet" Target="worksheets/sheet1.xml"/>'
+            f'<Relationship Id="s2" Type="{r_ns}/worksheet" Target="worksheets/sheet2.xml"/>'
+            "</Relationships>",
+        )
+        zf.writestr(
+            "xl/worksheets/sheet1.xml",
+            f'<worksheet xmlns="{s_ns}"><sheetData>{rows_xml}</sheetData></worksheet>',
+        )
+        zf.writestr(
+            "xl/worksheets/sheet2.xml",
+            f'<worksheet xmlns="{s_ns}"><sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData></worksheet>',
+        )
+
+    with workbench_app_context(tmp_path) as app_ctx:
+        ctx = app_ctx.raw_context
+        item = ctx.library.import_pdf(
+            pdf_path,
+            title="Electrocatalyst Data",
+            doi="10.1000/tabular-notice",
+        )
+        ctx.library.import_attachment(item["id"], xlsx_path, role="SUPPLEMENT")
+        ctx.research.parse([item["id"]])
+
+        rp = ResearchPresenter(app_ctx.lease, app_ctx.drafts)
+        task = rp.build_local_plan(
+            "提取电催化性能数据",
+            [item["id"]],
+            include_si=True,
+            mode="local",
+        )
+        validate_task(task)
+        assert "table_notices" not in task
+        assert len(rp.last_table_notices) == 1
+        notice = rp.last_table_notices[0]
+        assert notice["filename"].endswith(".xlsx")
+        assert notice["reason"] == "max_cells_exceeded"
+        assert notice["available_sheets"] == ["Overview", "RawMeasurements"]
+
+
+def test_settings_presenter_export_diagnostics_and_custom_browser_path_validation(
+    tmp_path, monkeypatch
+):
+    import json
+    import zipfile
+
+    with workbench_app_context(tmp_path) as app_ctx:
+        ctx = app_ctx.raw_context
+        stp = SettingsPresenter(app_ctx.lease, files=app_ctx.files)
+
+        # Put fake secret in env & failed task to verify redaction inside exported ZIP
+        monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-secret-value-123456789")
+        fake_exe = tmp_path / "msedge.exe"
+        fake_exe.write_bytes(b"binary")
+
+        # Validate custom browser.executable_path
+        with pytest.raises(ValueError, match="不存在"):
+            stp.save_defaults_section(
+                "acquisition",
+                {"browser": {"executable_path": str(tmp_path / "nope.exe")}},
+            )
+        stp.save_defaults_section(
+            "acquisition",
+            {"include_si": True, "browser": {"executable_path": str(fake_exe)}},
+        )
+        assert (ctx.settings.get("acquisition") or {})["browser"][
+            "executable_path"
+        ] == str(fake_exe)
+        stp.save_defaults_section(
+            "acquisition",
+            {"include_si": True, "browser": {"executable_path": "   "}},
+        )
+        assert (ctx.settings.get("acquisition") or {})["browser"][
+            "executable_path"
+        ] is None
+
+        # Export sanitized diagnostic bundle
+        exported = stp.export_diagnostics()
+        zip_path = Path(exported["path"])
+        assert zip_path.is_file()
+        assert zip_path.parent == (ctx.workspace / "exports").resolve()
+        assert exported["download_url"].startswith("/an-file/")
+        assert exported["download_url"].endswith("?download=true")
+        token = exported["url"].rsplit("/", 1)[-1]
+        assert app_ctx.files.resolve(token) == zip_path.resolve()
+
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            names = set(zf.namelist())
+            assert {"manifest.json", "doctor.json", "failed-tasks.json"} <= names
+            manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
+            assert manifest["schema"] == "aletheia-nexus/diagnostic-bundle/v1"
+            for member in names:
+                content = zf.read(member).decode("utf-8", errors="replace")
+                assert "sk-secret-value-123456789" not in content
+        assert len(exported["redacted_items"]) >= 3

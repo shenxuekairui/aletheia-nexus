@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 from an_testkit.pdf import write_pdf
-from an_testkit.workbench import workbench_app_context
+from an_testkit.workbench import wait_job, workbench_app_context
 
 from aletheia_nexus.workbench.web.presenters.library_presenter import (
     LibraryPresenter,
@@ -699,3 +699,90 @@ def Path_from_row(raw: str):
     from pathlib import Path
 
     return Path(raw)
+
+
+def test_library_presenter_submit_reacquire_si_real_context(tmp_path, monkeypatch):
+    from aletheia_nexus.workbench.web.presenters import library_presenter as lp_mod
+
+    pdf_path = tmp_path / "reacquire_si.pdf"
+    write_pdf(
+        pdf_path,
+        [
+            [
+                (50, 730, 14, "Electrochemical Catalyst"),
+                (50, 680, 12, "DOI 10.1000/si-reacq"),
+            ]
+        ],
+        title="Electrochemical Catalyst",
+    )
+
+    with workbench_app_context(tmp_path) as app_ctx:
+        ctx = app_ctx.raw_context
+        item = ctx.library.import_pdf(
+            pdf_path,
+            title="Electrochemical Catalyst",
+            doi="10.1000/si-reacq",
+        )
+        acq = dict(ctx.settings.get("acquisition") or {})
+        acq["allow_fake_ip"] = True
+        ctx.settings.set("acquisition", acq)
+
+        recorded_calls = []
+
+        def fake_reacquire(
+            bound_ctx,
+            paper_ids,
+            *,
+            include_peer_review=False,
+            browser_profile=None,
+            max_files=20,
+            max_bytes=100 * 1024 * 1024,
+            interaction_timeout=0.0,
+            auto_resume_interaction=True,
+            allow_fake_ip=None,
+            context=None,
+        ):
+            recorded_calls.append(
+                {
+                    "paper_ids": list(paper_ids),
+                    "include_peer_review": include_peer_review,
+                    "browser_profile": browser_profile,
+                    "allow_fake_ip": allow_fake_ip,
+                }
+            )
+            return {
+                "status": "COMPLETED",
+                "items": [
+                    {"paper_id": paper_ids[0], "status": "COMPLETED", "items": []}
+                ],
+                "total": len(paper_ids),
+                "main_status_unchanged": True,
+            }
+
+        monkeypatch.setattr(lp_mod, "reacquire_supplements_for_papers", fake_reacquire)
+
+        pres = LibraryPresenter(app_ctx.lease)
+        with pytest.raises(ValueError, match="至少一篇"):
+            pres.submit_reacquire_si([])
+        with pytest.raises(ValueError, match="profile_name"):
+            pres.submit_reacquire_si([item["id"]], browser_profile="../escape")
+
+        job = pres.submit_reacquire_si(
+            [item["id"], item["id"]],
+            include_peer_review=True,
+            browser_profile="inst-edge",
+        )
+        stored = wait_job(ctx.jobs, job["id"])
+        assert stored["kind"] == "si_acquisition"
+        assert stored["status"] == "COMPLETED"
+        assert stored["parameters"]["allow_fake_ip"] is True
+        assert stored["parameters"]["browser_profile"] == "inst-edge"
+        assert stored["parameters"]["include_peer_review"] is True
+        assert recorded_calls == [
+            {
+                "paper_ids": [item["id"]],
+                "include_peer_review": True,
+                "browser_profile": "inst-edge",
+                "allow_fake_ip": True,
+            }
+        ]

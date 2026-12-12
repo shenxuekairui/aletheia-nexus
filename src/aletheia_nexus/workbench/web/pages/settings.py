@@ -61,6 +61,17 @@ _SECTION_FIELDS: dict[str, list[tuple[str, str, str, str, dict[str, Any], bool]]
             False,
         ),
         (
+            "browser.executable_path",
+            "自定义本地浏览器程序路径（可选）",
+            "留空自动检测本机 Edge/Chrome 或 AN 便携浏览器；如需指定，请填写完整程序路径（禁止符号链接或目录联接）。",
+            "str",
+            {
+                "default": "",
+                "placeholder": "例如：C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+            },
+            False,
+        ),
+        (
             "max_si_files",
             "每篇最多获取 SI 文件数",
             "限制单篇论文附带下载的补充材料文件数量上限（默认 20 份）。",
@@ -165,7 +176,7 @@ _SECTION_FIELDS: dict[str, list[tuple[str, str, str, str, dict[str, Any], bool]]
         (
             "include_si",
             "研究任务默认纳入补充材料 (SI)",
-            "新建 AI 研究任务时默认勾选附带已绑定的 SI PDF 文件。",
+            "同时阅读已绑定且通过校验的 SI PDF、Excel (.xlsx) 与 CSV/TSV 原始数据表，精确关联页码与工作表单元格。",
             "bool",
             {"default": True},
             False,
@@ -226,7 +237,7 @@ def render_settings_page(app_ctx, query_params=None) -> None:
     from nicegui import ui
 
     ctx = app_ctx.lease
-    presenter = SettingsPresenter(ctx)
+    presenter = SettingsPresenter(ctx, files=app_ctx.files)
     qp = query_params or {}
     init_tab = str(qp.get("tab") or "defaults")
     if init_tab not in {"defaults", "api", "storage", "ui"}:
@@ -244,6 +255,48 @@ def render_settings_page(app_ctx, query_params=None) -> None:
                 ui.label(
                     "按习惯调整默认获取、解析与界面显示偏好；所有设置均安全保存在本地，不会自动触发付费请求。"
                 ).classes("an-muted text-xs")
+            ui.button(
+                "导出脱敏诊断包 (.zip)",
+                icon="medical_information",
+                on_click=action_guard(lambda: _open_diagnostics_export_dialog()),
+            ).props("outline dense")
+
+        def _open_diagnostics_export_dialog() -> None:
+            exported = presenter.export_diagnostics(files=app_ctx.files)
+            manifest = exported.get("manifest") or {}
+            with (
+                ui.dialog() as diag_dlg,
+                ui.card().classes("an-modal-card w-[560px] max-w-[95vw] p-5 gap-3"),
+            ):
+                ui.label("已生成脱敏诊断包 (.zip)").classes("text-lg font-bold")
+                ui.label(
+                    "本诊断包已自动剥离或脱敏以下敏感内容，可安全用于故障排查："
+                ).classes("an-info-banner w-full text-xs")
+                with ui.column().classes("w-full gap-1 pl-2"):
+                    for item in exported.get("redacted_items") or []:
+                        ui.label(f"• {item}").classes("text-xs an-muted")
+                with ui.element("div").classes(
+                    "an-inset-panel w-full flex flex-col gap-1 text-xs"
+                ):
+                    ui.label(
+                        f"文件名：{exported['filename']}（{exported['size_bytes']} 字节）"
+                    ).classes("font-semibold an-mono")
+                    ui.label(
+                        f"清单格式：{manifest.get('schema', '—')} · 平台：{manifest.get('platform', '—')}"
+                    ).classes("an-muted")
+                    ui.label(
+                        f"包含条目：{', '.join(exported.get('entries') or [])}"
+                    ).classes("an-muted break-all")
+                with ui.row().classes("w-full items-center justify-end gap-2 pt-1"):
+                    ui.button("关闭", on_click=diag_dlg.close).props("flat")
+                    ui.link(
+                        "下载脱敏诊断包 (.zip)",
+                        exported["download_url"],
+                        new_tab=True,
+                    ).classes(
+                        "an-btn-soft-primary px-3 py-1.5 rounded-lg text-xs font-semibold no-underline"
+                    )
+            diag_dlg.open()
 
         with ui.tabs(value=init_tab).classes("hidden") as tabs:
             t_def = ui.tab("defaults", label="默认参数与环境诊断")
@@ -366,6 +419,46 @@ def render_settings_page(app_ctx, query_params=None) -> None:
                                 ui.label(
                                     "仅在每次任务中你明确勾选授权后，才会读取并使用该凭据。"
                                 ).classes("an-field-hint")
+
+                            br_info = diag["browser"]
+                            br_tone_map = {
+                                "ok": "tone-source",
+                                "warn": "tone-warn",
+                                "danger": "tone-danger",
+                                "neutral": "tone-neutral",
+                            }
+                            br_chip_tone = br_tone_map.get(
+                                str(br_info.get("tone") or "neutral"),
+                                "tone-neutral",
+                            )
+                            with ui.element("div").classes("an-env-card"):
+                                with ui.row().classes(
+                                    "w-full items-center justify-between gap-2"
+                                ):
+                                    ui.label("受控浏览器运行环境").classes(
+                                        "text-[13px] font-semibold"
+                                    )
+                                    with ui.element("span").classes(
+                                        f"an-status-chip shrink-0 {br_chip_tone}"
+                                    ):
+                                        ui.element("span").classes("an-status-dot")
+                                        ui.label(
+                                            str(
+                                                br_info.get("status_label")
+                                                or "未知状态"
+                                            )
+                                        )
+                                ui.label(str(br_info.get("message") or "")).classes(
+                                    "an-field-hint"
+                                )
+                                if br_info.get("detected_executable"):
+                                    ui.label(
+                                        f"检测到可用浏览器：{br_info['detected_executable']}"
+                                    ).classes("text-[11px] an-mono an-muted break-all")
+                                for step_text in br_info.get("actions") or []:
+                                    ui.label(str(step_text)).classes(
+                                        "text-[11px] an-muted leading-snug"
+                                    )
                         json_view(diag["browser"], label="浏览器就绪详情（专家）")
 
                     defaults_map = presenter.defaults_sections()
@@ -440,8 +533,32 @@ def render_settings_page(app_ctx, query_params=None) -> None:
                                 )
                             )
 
+                        def _get_field(
+                            payload: dict[str, Any], key: str, default: Any = None
+                        ) -> Any:
+                            if "." not in key:
+                                return payload.get(key, default)
+                            cur: Any = payload
+                            for part in key.split("."):
+                                if not isinstance(cur, dict):
+                                    return default
+                                cur = cur.get(part)
+                            return default if cur is None else cur
+
                         def _set_field(key: str, val: Any) -> None:
-                            edit_state["payload"][key] = val
+                            if "." not in key:
+                                edit_state["payload"][key] = val
+                            else:
+                                parent_key, child_key = key.split(".", 1)
+                                sub = edit_state["payload"].get(parent_key)
+                                if not isinstance(sub, dict):
+                                    sub = {}
+                                    edit_state["payload"][parent_key] = sub
+                                if key == "browser.executable_path":
+                                    cleaned = str(val or "").strip()
+                                    sub[child_key] = cleaned or None
+                                else:
+                                    sub[child_key] = val
                             _sync_json_box()
 
                         def _render_field_row(
@@ -449,7 +566,7 @@ def render_settings_page(app_ctx, query_params=None) -> None:
                         ) -> None:
                             key, label_txt, hint_txt, kind, extra, _adv = desc
                             payload = edit_state["payload"]
-                            raw_val = payload.get(key, extra.get("default"))
+                            raw_val = _get_field(payload, key, extra.get("default"))
 
                             row_cls = "an-option-row w-full" + (
                                 " items-center" if kind != "bool" else ""
@@ -605,9 +722,11 @@ def render_settings_page(app_ctx, query_params=None) -> None:
                             if not isinstance(parsed, dict):
                                 raise ValueError("默认设置必须是 JSON 对象。")
                             presenter.save_defaults_section(sec_sel.value, parsed)
-                            defaults_map[sec_sel.value] = deepcopy(parsed)
-                            edit_state["payload"] = deepcopy(parsed)
+                            stored = ctx.settings.get(sec_sel.value) or parsed
+                            defaults_map[sec_sel.value] = deepcopy(stored)
+                            edit_state["payload"] = deepcopy(stored)
                             _render_controls(sec_sel.value)
+                            _sync_json_box()
                             ui.notify(
                                 f"已安全保存“{sec_sel.value}”默认设置", type="positive"
                             )

@@ -28,6 +28,7 @@ from aletheia_nexus.workbench.web.components.translation_dialog import (
     open_translation_dialog,
 )
 from aletheia_nexus.workbench.web.copy import LIBRARY_COPY
+from aletheia_nexus.workbench.web.pages.acquire import resolve_browser_profile_selector
 from aletheia_nexus.workbench.web.presenters.library_presenter import (
     LibraryPresenter,
     marked_library_ids,
@@ -319,6 +320,25 @@ def render_library_page(app_ctx, query_params=None) -> None:
                             lambda: (
                                 app_ctx.basket.set_ids([paper_id], mode="add"),
                                 ui.notify("已加入选材篮", type="positive"),
+                            )
+                        ),
+                    ).props("outline")
+                    ui.button(
+                        "联网补抓 SI",
+                        icon="attachment",
+                        on_click=action_guard(
+                            lambda: _open_reacquire_si_dialog(
+                                [paper_id],
+                                on_done=lambda: (
+                                    dialog.close(),
+                                    ui.timer(
+                                        0.01,
+                                        action_guard(
+                                            lambda: refresh_data(update_url=False)
+                                        ),
+                                        once=True,
+                                    ),
+                                ),
                             )
                         ),
                     ).props("outline")
@@ -628,6 +648,11 @@ def render_library_page(app_ctx, query_params=None) -> None:
                 on_click=action_guard(_open_batch_parse),
             ).props("flat dense")
             ui.button(
+                "补抓 SI",
+                icon="attachment",
+                on_click=action_guard(_open_batch_reacquire_si),
+            ).props("flat dense")
+            ui.button(
                 "整理集合",
                 icon="bookmarks",
                 on_click=action_guard(_open_org_manager),
@@ -795,6 +820,16 @@ def render_library_page(app_ctx, query_params=None) -> None:
                         icon="edit",
                         on_click=action_guard(lambda: open_details_drawer(pid)),
                     ).props("outline dense").classes("grow")
+                    ui.button(
+                        "联网补抓 SI",
+                        icon="attachment",
+                        on_click=action_guard(
+                            lambda target_pid=pid: _open_reacquire_si_dialog(
+                                [target_pid],
+                                on_done=lambda: render_inspector(),
+                            )
+                        ),
+                    ).props("outline dense")
                     try:
                         pdf_href = app_ctx.files.register(details["pdf_path"])
                         ui.link("正文 PDF", pdf_href, new_tab=True).classes(
@@ -1345,6 +1380,75 @@ def render_library_page(app_ctx, query_params=None) -> None:
             app_ctx.lease,
             scoped_rows,
             on_submitted=lambda _: ui.navigate.to("/tasks"),
+        )
+
+    def _open_reacquire_si_dialog(paper_ids: list[str], *, on_done=None):
+        clean_ids = list(
+            dict.fromkeys(str(p).strip() for p in paper_ids if str(p or "").strip())
+        )
+        if not clean_ids:
+            raise ValueError("请先选择至少一篇论文。")
+        acq_params = app_ctx.lease.settings.get("acquisition") or {}
+        profile_info = resolve_browser_profile_selector(
+            acq_params if isinstance(acq_params, dict) else {}
+        )
+        with (
+            ui.dialog() as si_dlg,
+            ui.card().classes("an-modal-card w-[520px] max-w-[95vw] p-5 gap-3"),
+        ):
+            ui.label("联网补抓补充材料 (SI)").classes("text-lg font-bold")
+            ui.label(
+                f"将为选定的 {len(clean_ids)} 篇论文联网核查并补抓配套 SI，仅存入同分类共享 SI/ 目录，不会覆盖已有正文 PDF。"
+            ).classes("an-info-banner w-full text-xs")
+            for warn in profile_info["warnings"]:
+                ui.label(warn).classes("an-warn-banner w-full text-xs")
+            profile_sel = None
+            if profile_info["profiles"]:
+                profile_sel = (
+                    ui.select(
+                        profile_info["profiles"],
+                        value=profile_info["selected"],
+                        label="浏览器会话（可选）",
+                    )
+                    .props("outlined dense")
+                    .classes("w-full")
+                )
+            peer_cb = ui.checkbox("同时获取审稿材料 (Peer Review)", value=False).props(
+                "dense"
+            )
+
+            def _submit():
+                chosen_profile = (
+                    profile_sel.value
+                    if profile_sel is not None
+                    else profile_info["selected"]
+                )
+                presenter.submit_reacquire_si(
+                    clean_ids,
+                    include_peer_review=bool(peer_cb.value),
+                    browser_profile=chosen_profile,
+                )
+                si_dlg.close()
+                ui.notify("已提交补抓 SI 任务，请在任务中心查看进度", type="positive")
+                if on_done is not None:
+                    on_done()
+
+            with ui.row().classes("w-full justify-end gap-2 pt-1"):
+                ui.button("取消", on_click=si_dlg.close).props("flat")
+                ui.button(
+                    "开始补抓 SI",
+                    icon="attachment",
+                    on_click=action_guard(_submit),
+                ).props("color=primary")
+        si_dlg.open()
+
+    async def _open_batch_reacquire_si():
+        ids = await selected_member_ids()
+        _open_reacquire_si_dialog(
+            ids,
+            on_done=lambda: ui.timer(
+                0.01, action_guard(lambda: refresh_data(update_url=False)), once=True
+            ),
         )
 
     async def _open_org_manager():

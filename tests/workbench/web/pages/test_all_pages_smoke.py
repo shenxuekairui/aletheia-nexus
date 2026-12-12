@@ -76,8 +76,10 @@ def test_web_python_sources_have_no_hardcoded_colors_or_retired_deepseek_mode():
         "pages/search.py",
         "pages/settings.py",
         "presenters/acquire_presenter.py",
+        "presenters/library_presenter.py",
         "presenters/research_presenter.py",
         "presenters/results_presenter.py",
+        "presenters/settings_presenter.py",
         "presenters/translation_presenter.py",
     )
     for rel in checked_files:
@@ -100,3 +102,9 @@ def test_web_python_sources_have_no_hardcoded_colors_or_retired_deepseek_mode():
     )
     settings_content = (web_root / "pages/settings.py").read_text(encoding="utf-8")
     assert '"parsed"' in settings_content and '"hybrid"' in settings_content
+    tabular_hint = "同时阅读已绑定且通过校验的 SI PDF、Excel (.xlsx) 与 CSV/TSV 原始数据表，精确关联页码与工作表单元格。"
+    assert tabular_hint in (web_root / "pages/research.py").read_text(encoding="utf-8")
+    assert tabular_hint in settings_content
+    assert "受控浏览器运行环境" in settings_content
+    assert "导出脱敏诊断包 (.zip)" in settings_content
+    assert "联网补抓 SI" in (web_root / "pages/library.py").read_text(encoding="utf-8")

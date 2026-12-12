@@ -95,6 +95,15 @@ def _set_browser_profile(params: dict[str, Any], value: str | None) -> None:
     browser["profile_name"] = str(value)
 
 
+def _set_browser_executable(params: dict[str, Any], value: str | None) -> None:
+    browser = params.get("browser")
+    if not isinstance(browser, dict):
+        browser = {}
+        params["browser"] = browser
+    cleaned = str(value or "").strip()
+    browser["executable_path"] = cleaned or None
+
+
 def render_acquire_page(app_ctx, query_params=None) -> None:
     """Render /acquire with Paper, Standalone SI, Local Import modes and live 4-stage monitor."""
     from nicegui import ui
@@ -509,6 +518,33 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                                                 .classes("w-56")
                                             )
 
+                                with ui.element("div").classes(
+                                    "an-option-row w-full items-center"
+                                ):
+                                    with ui.column().classes("gap-0.5 min-w-0 flex-1"):
+                                        ui.label(
+                                            "自定义本地浏览器程序路径（可选）"
+                                        ).classes("text-[13px] font-medium")
+                                        ui.label(
+                                            "留空自动检测本机 Edge/Chrome 或 AN 便携浏览器；如需指定，请填写常规可执行文件路径（禁止符号链接/目录联接）。"
+                                        ).classes("an-field-hint")
+                                    browser_exe_in = (
+                                        ui.input(
+                                            placeholder="例如：C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+                                            value=str(
+                                                (
+                                                    state["params"].get("browser") or {}
+                                                ).get("executable_path")
+                                                or ""
+                                            ),
+                                            on_change=lambda e: _set_browser_executable(
+                                                state["params"], e.value
+                                            ),
+                                        )
+                                        .props("outlined dense clearable")
+                                        .classes("w-80")
+                                    )
+
                                 with ui.element("div").classes("an-option-row w-full"):
                                     with ui.column().classes("gap-0.5 min-w-0 flex-1"):
                                         ui.label("自动检测人工验证完成").classes(
@@ -770,6 +806,36 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                                 si_auto_resume = ui.checkbox("", value=True).props(
                                     "dense"
                                 )
+                            si_profile_info = resolve_browser_profile_selector(
+                                state["params"]
+                            )
+                            si_profiles = si_profile_info["profiles"]
+                            si_profile_select = None
+                            if si_profiles or si_profile_info["warnings"]:
+                                with ui.element("div").classes(
+                                    "an-option-row w-full items-center"
+                                ):
+                                    with ui.column().classes("gap-0.5 min-w-0 flex-1"):
+                                        ui.label("浏览器会话").classes(
+                                            "text-[13px] font-medium"
+                                        )
+                                        ui.label(
+                                            si_profile_info["message"]
+                                            or "复用该会话中保存的机构登录状态，减少重复登录操作。"
+                                        ).classes("an-field-hint")
+                                        for warn in si_profile_info["warnings"]:
+                                            ui.label(warn).classes(
+                                                "an-warn-banner w-full text-xs mt-1"
+                                            )
+                                    if si_profiles:
+                                        si_profile_select = (
+                                            ui.select(
+                                                si_profiles,
+                                                value=si_profile_info["selected"],
+                                            )
+                                            .props("outlined dense")
+                                            .classes("w-56")
+                                        )
                     with ui.row().classes("w-full justify-end"):
                         ui.button(
                             "启动独立 SI 获取",
@@ -781,6 +847,11 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                                         max_files=int(si_max_files.value or 20),
                                         max_size_mib=int(si_max_mib.value or 100),
                                         include_peer_review=bool(si_peer.value),
+                                        browser_session=(
+                                            si_profile_select.value
+                                            if si_profile_select is not None
+                                            else si_profile_info["selected"]
+                                        ),
                                         interaction_timeout=int(si_timeout.value or 0),
                                         auto_resume_interaction=bool(
                                             si_auto_resume.value
@@ -968,6 +1039,9 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                 and refreshed_profile["selected"] in profiles
             ):
                 profile_select.set_value(refreshed_profile["selected"])
+        browser_exe_in.set_value(
+            str((state["params"].get("browser") or {}).get("executable_path") or "")
+        )
         auto_resume_cb.set_value(
             bool(state["params"].get("auto_resume_interaction", True))
         )

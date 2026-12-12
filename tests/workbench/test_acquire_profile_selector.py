@@ -105,11 +105,11 @@ def test_render_acquire_page_renders_browser_profile_select_with_options(
         profile_selects = [
             s for s in selects if isinstance(s.options, dict) and "default" in s.options
         ]
-        assert len(profile_selects) == 1
-        sel = profile_selects[0]
-        assert sel.options == {
-            "campus-edge": "campus-edge",
-            "default": "default",
-            "human-handoff": "human-handoff",
-        }
-        assert sel.value == "default"
+        assert len(profile_selects) == 2
+        for sel in profile_selects:
+            assert sel.options == {
+                "campus-edge": "campus-edge",
+                "default": "default",
+                "human-handoff": "human-handoff",
+            }
+            assert sel.value == "default"

@@ -24,7 +24,10 @@ from aletheia_nexus.workbench.acquisition_workflow import (
     import_papers_worker,
     read_acquisition_preset,
 )
-from aletheia_nexus.workbench.defaults import ui_acquisition_defaults
+from aletheia_nexus.workbench.defaults import (
+    ui_acquisition_defaults,
+    validate_custom_browser_executable,
+)
 from aletheia_nexus.workbench.file_delivery import (
     is_reparse_point,
     resolve_library_folder,
@@ -294,6 +297,13 @@ class AcquirePresenter:
 
         trans_defaults = self.ctx.settings.get("translation") or {}
         clean_params = {k: v for k, v in (parameters or {}).items() if k != "refresh"}
+        if isinstance(clean_params.get("browser"), dict):
+            raw_exe = clean_params["browser"].get("executable_path")
+            if raw_exe:
+                clean_params["browser"] = {
+                    **clean_params["browser"],
+                    "executable_path": validate_custom_browser_executable(raw_exe),
+                }
         raw_trans = (
             workflow.get("title_translation") if isinstance(workflow, dict) else None
         )
@@ -469,6 +479,14 @@ class AcquirePresenter:
         clean_params = strip_sensitive_draft_fields(
             {k: deepcopy(v) for k, v in (parameters or {}).items() if k != "refresh"}
         )
+        if isinstance(clean_params.get("browser"), dict):
+            raw_exe = clean_params["browser"].get("executable_path")
+            if raw_exe:
+                clean_params["browser"]["executable_path"] = (
+                    validate_custom_browser_executable(raw_exe)
+                )
+            elif "executable_path" in clean_params["browser"]:
+                clean_params["browser"]["executable_path"] = None
         clean_wf = strip_sensitive_draft_fields(deepcopy(workflow or {}))
         trans_defaults = self.ctx.settings.get("translation") or {}
         recipe = acquisition_recipe(
