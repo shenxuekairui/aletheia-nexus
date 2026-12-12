@@ -161,7 +161,10 @@ def test_three_articles_share_si_and_rename_preserves_official_source_receipt(tm
         Path(updated["attachments"][0]["path"]).parent == library.root / "已整理" / "SI"
     )
     assert Path(updated["sidecar_path"]).read_bytes() == before_source
-    assert receipt.read_bytes() == before_receipt
+    assert not receipt.exists()
+    new_receipt = Path(updated["attachments"][0]["source"])
+    assert new_receipt.is_file()
+    assert new_receipt.read_bytes() == before_receipt
     assert not si_inventory.exists()
     new_si_inventory = (
         library.root
