@@ -1413,3 +1413,140 @@ def test_capture_inline_pdf_from_network_validates_pdf_size_and_sha256(tmp_path)
             max_bytes=16,
             declared_bytes=None,
         )
+
+
+def test_cdp_download_capture_track_popups_fallback_captures_owned_popup_only(tmp_path):
+    import base64
+
+    from aletheia_nexus.acquire.access.browser_engine.downloads import (
+        create_download_capture,
+    )
+
+    pdf_bytes = _pdf_bytes()
+    detail_page = SimpleNamespace(
+        url="https://kns.cnki.net/kcms2/article/abstract?v=1",
+        on=lambda *a: None,
+        remove_listener=lambda *a: None,
+        wait_for_timeout=lambda *a: None,
+    )
+    unrelated_page = SimpleNamespace(
+        url="https://user.example/",
+        opener=lambda: None,
+        on=lambda *a: None,
+        remove_listener=lambda *a: None,
+    )
+    popup_page = SimpleNamespace(
+        url="https://docdown.cnki.net/download",
+        opener=lambda: detail_page,
+        on=lambda *a: None,
+        remove_listener=lambda *a: None,
+    )
+
+    ctx_listeners: dict[str, list] = {}
+    session_calls: list[tuple[object, str]] = []
+    detached_sessions: list[object] = []
+
+    def make_page_session(target_page):
+        handlers: dict[str, list] = {}
+
+        def send(method, params=None):
+            session_calls.append((target_page, method))
+            if method == "Target.getTargetInfo":
+                return {
+                    "targetInfo": {
+                        "targetId": (
+                            "tid-detail"
+                            if target_page is detail_page
+                            else "tid-popup"
+                            if target_page is popup_page
+                            else "tid-other"
+                        )
+                    }
+                }
+            if method == "Page.getFrameTree":
+                return {"frameTree": {"frame": {"id": "frame-detail"}}}
+            if method == "Fetch.takeResponseBodyAsStream":
+                return {"stream": "popup-stream-1"}
+            if method == "IO.read":
+                return {
+                    "data": base64.b64encode(pdf_bytes).decode("ascii"),
+                    "base64Encoded": True,
+                    "eof": True,
+                }
+            return {}
+
+        return SimpleNamespace(
+            _handlers=handlers,
+            on=lambda ev, cb: handlers.setdefault(ev, []).append(cb),
+            remove_listener=lambda ev, cb: (
+                handlers[ev].remove(cb) if cb in handlers.get(ev, []) else None
+            ),
+            send=send,
+            detach=lambda: detached_sessions.append(target_page),
+        )
+
+    context = SimpleNamespace(
+        _impl_obj=object(),
+        browser=None,
+        on=lambda ev, cb: ctx_listeners.setdefault(ev, []).append(cb),
+        remove_listener=lambda ev, cb: (
+            ctx_listeners[ev].remove(cb) if cb in ctx_listeners.get(ev, []) else None
+        ),
+        new_cdp_session=make_page_session,
+    )
+    cap = create_download_capture(
+        _CdpDownloadCapture,
+        context,
+        tmp_path / "cap",
+        page=detail_page,
+        max_bytes=1024 * 1024,
+        track_popups=True,
+    )
+    popup_cdp_holder: list[object] = []
+    orig_new_cdp = context.new_cdp_session
+
+    def tracking_new_cdp(pg):
+        sess = orig_new_cdp(pg)
+        if pg is popup_page:
+            popup_cdp_holder.append(sess)
+        return sess
+
+    context.new_cdp_session = tracking_new_cdp
+    try:
+        for cb in ctx_listeners.get("page", ()):
+            cb(unrelated_page)
+        assert not any(pg is unrelated_page for pg, _ in session_calls)
+
+        for cb in ctx_listeners.get("page", ()):
+            cb(popup_page)
+        assert len(popup_cdp_holder) == 1
+        popup_sess = popup_cdp_holder[0]
+        event = {
+            "requestId": "req-popup-1",
+            "resourceType": "Document",
+            "responseStatusCode": 200,
+            "frameId": "frame-popup",
+            "request": {"url": "https://docdown.cnki.net/paper.pdf"},
+            "responseHeaders": [
+                {"name": "Content-Type", "value": "application/pdf"},
+                {
+                    "name": "Content-Disposition",
+                    "value": 'attachment; filename="cnki-paper.pdf"',
+                },
+            ],
+        }
+        for cb in popup_sess._handlers.get("Fetch.requestPaused", ()):
+            cb(event)
+
+        saved = cap.wait(detail_page, 0.0)
+        assert saved is not None
+        saved_path, saved_url = saved
+        assert saved_url == "https://docdown.cnki.net/paper.pdf"
+        assert saved_path.read_bytes() == pdf_bytes
+        assert cap.suggested_filename_for(saved_path) == "cnki-paper.pdf"
+        assert cap.uses_browser_download_behavior is False
+        assert not any(m == "Browser.setDownloadBehavior" for _, m in session_calls)
+    finally:
+        cap.close()
+    assert detail_page in detached_sessions
+    assert popup_page in detached_sessions

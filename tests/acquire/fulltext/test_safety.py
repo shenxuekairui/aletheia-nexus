@@ -91,6 +91,41 @@ def test_fake_ip_is_blocked_by_default_and_only_permitted_for_https_when_enabled
         validate_safe_url("http://publisher.example/paper.pdf", allow_fake_ip=True)
 
 
+def test_ipv6_fake_ip_is_blocked_by_default_and_only_permitted_for_https_when_enabled(
+    monkeypatch,
+):
+    with pytest.raises(AcquisitionUnsafeUrlError):
+        validate_safe_url("https://[2001:2::1]/paper.pdf")
+    with pytest.raises(AcquisitionUnsafeUrlError):
+        validate_safe_url("https://[2001:2:0:ffff::42]/paper.pdf")
+
+    assert (
+        validate_safe_url("https://[2001:2::1]/paper.pdf", allow_fake_ip=True)
+        == "https://[2001:2::1]/paper.pdf"
+    )
+    assert (
+        validate_safe_url("https://[2001:2:0:ffff::42]/paper.pdf", allow_fake_ip=True)
+        == "https://[2001:2:0:ffff::42]/paper.pdf"
+    )
+
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda *args, **kwargs: [
+            (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("2001:2::42", 443, 0, 0))
+        ],
+    )
+    with pytest.raises(AcquisitionUnsafeUrlError):
+        validate_safe_url("https://publisher.example/paper.pdf")
+    assert (
+        validate_safe_url("https://publisher.example/paper.pdf", allow_fake_ip=True)
+        == "https://publisher.example/paper.pdf"
+    )
+
+    with pytest.raises(AcquisitionUnsafeUrlError):
+        validate_safe_url("http://[2001:2::1]/paper.pdf", allow_fake_ip=True)
+
+
 @pytest.mark.parametrize(
     "url",
     [

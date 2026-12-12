@@ -515,3 +515,85 @@ def test_malformed_source_origins_do_not_make_network_requests(official, value):
     _, state = official
     assert discover(value)["status"] == "NOT_SUPPORTED"
     assert not state["calls"]
+
+
+def test_pmc_repository_discovery_forwards_allow_fake_ip_default_false_and_true(
+    official, monkeypatch
+):
+    from aletheia_nexus.workbench import supplements
+
+    source, state = official
+
+    # Default is False for both metadata JSON and JATS XML retrieval.
+    res_default = module.discover_pmc_attachments(source, doi=DOI, title=TITLE)
+    assert res_default["status"] == "DISCOVERED"
+    assert [kw.get("allow_fake_ip") for _, kw in state["calls"]] == [False, False]
+
+    state["calls"].clear()
+    res_true = module.discover_pmc_attachments(
+        source, doi=DOI, title=TITLE, allow_fake_ip=True
+    )
+    assert res_true["status"] == "DISCOVERED"
+    assert [kw.get("allow_fake_ip") for _, kw in state["calls"]] == [True, True]
+
+    state["calls"].clear()
+    res_version_true = module.discover_pmc_version_attachments(
+        prefix=PREFIX, doi=DOI, title=TITLE, allow_fake_ip=True
+    )
+    assert res_version_true["status"] == "DISCOVERED"
+    assert [kw.get("allow_fake_ip") for _, kw in state["calls"]] == [True, True]
+
+    # Verify supplements.discover_supplement_candidates forwards allow_fake_ip
+    # to both discover_pmc_attachments and discover_pmc_version_attachments.
+    recorded: list[tuple[str, bool | None]] = []
+
+    monkeypatch.setattr(
+        module,
+        "discover_pmc_attachments",
+        lambda *a, **kw: (
+            recorded.append(("pmc_attachments", kw.get("allow_fake_ip")))
+            or {"status": "FAILED", "items": [], "errors": []}
+        ),
+    )
+    monkeypatch.setattr(
+        module,
+        "discover_pmc_version_attachments",
+        lambda **kw: (
+            recorded.append(("pmc_version", kw.get("allow_fake_ip")))
+            or {"status": "NOT_FOUND", "items": [], "errors": []}
+        ),
+    )
+    browser = SimpleNamespace(
+        page_fetch=lambda *a, **k: (_ for _ in ()).throw(ValueError("unavailable"))
+    )
+
+    supplements.discover_supplement_candidates(
+        doi=DOI,
+        title=TITLE,
+        source_record=source,
+        browser=browser,
+        page_fetch=lambda *a, **k: (_ for _ in ()).throw(OSError()),
+    )
+    supplements.discover_supplement_candidates(
+        doi=DOI,
+        title=TITLE,
+        source_record=source,
+        browser=browser,
+        page_fetch=lambda *a, **k: (_ for _ in ()).throw(OSError()),
+        allow_fake_ip=True,
+    )
+    supplements.discover_supplement_candidates(
+        doi=DOI,
+        title=TITLE,
+        pmc_version_prefix=PREFIX,
+        browser=browser,
+        page_fetch=lambda *a, **k: (_ for _ in ()).throw(OSError()),
+        allow_fake_ip=True,
+    )
+    assert recorded == [
+        ("pmc_attachments", False),
+        ("pmc_version", False),
+        ("pmc_attachments", True),
+        ("pmc_version", True),
+        ("pmc_version", True),
+    ]

@@ -118,13 +118,16 @@ def _object(value, prefix):
     )
 
 
-def _read(url, directory, maximum, timeout):
+def _read(url, directory, maximum, timeout, *, allow_fake_ip: bool = False):
+    if type(allow_fake_ip) is not bool:
+        raise ValueError("allow_fake_ip must be boolean")
     resource = retrieve_to_temp(
         url,
         output_dir=directory,
         max_bytes=maximum,
         timeout=timeout,
         max_redirects=2,
+        allow_fake_ip=allow_fake_ip,
     )
     try:
         # The shared transport checks every redirect for public network safety.
@@ -213,6 +216,7 @@ def discover_pmc_attachments(
     timeout: float = 20,
     max_metadata_bytes: int = 1024 * 1024,
     max_xml_bytes: int = 5 * 1024 * 1024,
+    allow_fake_ip: bool = False,
 ) -> dict:
     """Return DOI/JATS-bound links, without fetching or registering attachments.
 
@@ -220,6 +224,8 @@ def discover_pmc_attachments(
     PDF gate. Only its actual official PMC Cloud article-version origin enables
     this route. Missing/ambiguous identities fail independently of main status.
     """
+    if type(allow_fake_ip) is not bool:
+        raise ValueError("allow_fake_ip must be boolean")
     if not isinstance(source_record, dict) or not (prefix := _prefix(source_record)):
         return {"status": "NOT_SUPPORTED", "items": [], "errors": []}
     return discover_pmc_version_attachments(
@@ -230,6 +236,7 @@ def discover_pmc_attachments(
         max_metadata_bytes=max_metadata_bytes,
         max_xml_bytes=max_xml_bytes,
         source_record=source_record,
+        allow_fake_ip=allow_fake_ip,
     )
 
 
@@ -243,8 +250,11 @@ def discover_pmc_version_attachments(
     max_xml_bytes=5 * 1024 * 1024,
     source_record=None,
     evidence_fetch=None,
+    allow_fake_ip: bool = False,
 ):
     """Official metadata/JATS identity, without claiming a main PDF was fetched."""
+    if type(allow_fake_ip) is not bool:
+        raise ValueError("allow_fake_ip must be boolean")
     if not isinstance(prefix, str) or not re.fullmatch(
         r"PMC[1-9]\d*\.[1-9]\d*", prefix
     ):
@@ -279,7 +289,18 @@ def discover_pmc_version_attachments(
             ):
                 raise ValueError("官方 PMC 附件的请求题名与已验证正文原题不一致")
         with TemporaryDirectory(prefix="aletheia-pmc-si-") as directory:
-            read = evidence_fetch or _read
+            if evidence_fetch is None:
+
+                def read(url, temp_dir, maximum, read_timeout):
+                    return _read(
+                        url,
+                        temp_dir,
+                        maximum,
+                        read_timeout,
+                        allow_fake_ip=allow_fake_ip,
+                    )
+            else:
+                read = evidence_fetch
             data, metadata_evidence = read(page, directory, max_metadata_bytes, timeout)
             metadata = json.loads(data.decode("utf-8"))
             if not isinstance(metadata, dict):

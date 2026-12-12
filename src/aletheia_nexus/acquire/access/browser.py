@@ -1440,6 +1440,11 @@ class BrowserSession:
             except Exception:
                 pass
 
+        if endpoint and context is not None:
+            try:
+                context._an_cdp_endpoint = endpoint
+            except Exception:
+                pass
         if endpoint:
             self._start_popup_guard(endpoint)
 
@@ -1653,6 +1658,11 @@ class BrowserSession:
             except Exception:
                 pass
         self._popup_guarded_tids.clear()
+        if context is not None and hasattr(context, "_an_cdp_endpoint"):
+            try:
+                delattr(context, "_an_cdp_endpoint")
+            except Exception:
+                pass
 
         guard_handler = self._guard_handler
         self._guard_handler = None
@@ -1832,6 +1842,7 @@ class BrowserSession:
             )
             connection_started = time.monotonic()
             connection_stage = "cdp_attach"
+            context = None
             try:
                 browser = playwright.chromium.connect_over_cdp(
                     connection_endpoint,
@@ -1854,7 +1865,7 @@ class BrowserSession:
                     browser, context, endpoint=endpoint
                 )
             except Exception as exc:
-                self._teardown_external_guards(None)
+                self._teardown_external_guards(context)
                 diagnostic = None
                 if not isinstance(exc, BrowserCapabilityUnavailable):
                     diagnostic = connection_failure_diagnostic(

@@ -712,3 +712,279 @@ def test_paused_an_interaction_tab_never_blocks_preexisting_tab_navigation_or_do
             proc.wait(timeout=5)
         srv.shutdown()
         srv.server_close()
+
+
+def test_external_cdp_records_and_clears_context_endpoint(
+    monkeypatch, tmp_path
+):
+    from an_testkit.browser_fakes import _Context
+
+    context = _Context()
+    browser_obj = SimpleNamespace(
+        contexts=[context],
+        close=lambda: None,
+    )
+    playwright_obj = SimpleNamespace(
+        chromium=SimpleNamespace(
+            connect_over_cdp=lambda endpoint, **kwargs: browser_obj
+        )
+    )
+
+    class _FakeManager:
+        def __enter__(self):
+            return playwright_obj
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(browser, "_load_playwright", lambda: lambda: _FakeManager())
+    monkeypatch.setattr(
+        "aletheia_nexus.acquire.access.browser_engine.cdp_relay.existing_browser_relay",
+        lambda endpoint: None,
+    )
+
+    with browser.BrowserSession(
+        BrowserAccessConfig(
+            profile_root=tmp_path / "an-profiles",
+            cdp_endpoint="http://127.0.0.1:9222",
+        )
+    ) as session:
+        attached = session._ensure_started()
+        assert attached is context
+        assert context._an_cdp_endpoint == "http://127.0.0.1:9222"
+
+    assert not hasattr(context, "_an_cdp_endpoint")
+
+
+@pytest.mark.browser_live
+def test_popup_attachment_download_captured_race_free_without_touching_user_downloads(
+    monkeypatch, tmp_path
+):
+    from playwright.sync_api import sync_playwright
+
+    from aletheia_nexus.acquire.access import security
+    from aletheia_nexus.acquire.access.browser_engine.runtime import (
+        fixed_portable_browser,
+    )
+    from aletheia_nexus.acquire.access.cnki_runtime import CNKIFileCapture
+    from aletheia_nexus.cli import _cdp_ready
+
+    pdf_bytes = (
+        Path(__file__).parents[3] / "benchmarks/v07_fixtures/native_article.pdf"
+    ).read_bytes()
+    pdf_sha = hashlib.sha256(pdf_bytes).hexdigest()
+    user_payload = b"USER_TAB_NON_BLOCKED_DOWNLOAD_" * 24
+    user_sha = hashlib.sha256(user_payload).hexdigest()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/detail":
+                body = (
+                    b"<html><head><title>CNKI Detail</title></head><body>"
+                    b'<a id="pdfDown" target="_blank" href="/cnki-jump">PDF Download</a>'
+                    b"</body></html>"
+                )
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if self.path == "/cnki-jump":
+                self.send_response(302)
+                self.send_header("Location", "/attachment-pdf")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            if self.path == "/attachment-pdf":
+                self.send_response(200)
+                self.send_header("Content-Type", "application/pdf")
+                self.send_header(
+                    "Content-Disposition",
+                    'attachment; filename="cnki-popup-paper.pdf"',
+                )
+                self.send_header("Content-Length", str(len(pdf_bytes)))
+                self.end_headers()
+                self.wfile.write(pdf_bytes)
+                return
+            if self.path == "/user-home":
+                body = b"<html><body><p>User tab</p></body></html>"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if self.path == "/user-dl/user-popup-check.txt":
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain")
+                self.send_header(
+                    "Content-Disposition",
+                    'attachment; filename="user-popup-check.txt"',
+                )
+                self.send_header("Content-Length", str(len(user_payload)))
+                self.end_headers()
+                self.wfile.write(user_payload)
+                return
+            self.send_response(404)
+            self.end_headers()
+
+        def log_message(self, *_):
+            pass
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_port}"
+
+    real_validate = security.validate_browser_network_url
+
+    def allow_local_test(url, *, allow_fake_ip=False):
+        parsed = urlsplit(str(url))
+        if (
+            parsed.scheme == "http"
+            and parsed.hostname == "127.0.0.1"
+            and parsed.port == srv.server_port
+        ):
+            return str(url)
+        return (
+            real_validate(url, allow_fake_ip=True)
+            if allow_fake_ip
+            else real_validate(url)
+        )
+
+    monkeypatch.setattr(browser, "validate_browser_network_url", allow_local_test)
+    monkeypatch.setattr(security, "validate_browser_network_url", allow_local_test)
+
+    executable = fixed_portable_browser()
+    if executable is None:
+        with sync_playwright() as p:
+            executable = Path(p.chromium.executable_path)
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        cdp_port = sock.getsockname()[1]
+    endpoint = f"http://127.0.0.1:{cdp_port}"
+    user_dl_dir = tmp_path / "user-downloads"
+    user_dl_dir.mkdir()
+    profile_dir = tmp_path / "isolated-popup-cdp-profile"
+    prefs_dir = profile_dir / "Default"
+    prefs_dir.mkdir(parents=True)
+    (prefs_dir / "Preferences").write_text(
+        json.dumps(
+            {
+                "download": {
+                    "default_directory": str(user_dl_dir),
+                    "prompt_for_download": False,
+                    "directory_upgrade": True,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    proc = subprocess.Popen(
+        [
+            str(executable),
+            "--headless=new",
+            "--remote-debugging-address=127.0.0.1",
+            f"--remote-debugging-port={cdp_port}",
+            f"--user-data-dir={profile_dir}",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--no-proxy-server",
+            "about:blank",
+        ],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+
+    try:
+        deadline = time.monotonic() + 15
+        while not _cdp_ready(endpoint):
+            if time.monotonic() > deadline:
+                raise RuntimeError("Isolated Chromium CDP failed to start")
+            time.sleep(0.1)
+
+        with sync_playwright() as p_setup:
+            b_setup = p_setup.chromium.connect_over_cdp(endpoint, no_defaults=True)
+            b_setup.contexts[0].pages[0].goto(base + "/user-home")
+            b_setup.close()
+
+        with browser.BrowserSession(
+            BrowserAccessConfig(
+                profile_root=tmp_path / "an-profiles",
+                cdp_endpoint=endpoint,
+                navigation_timeout=10,
+            )
+        ) as session:
+            context = session._ensure_started()
+            assert getattr(context, "_an_cdp_endpoint", None) == endpoint
+            user_tab = next(
+                pg for pg in context.pages if "/user-home" in str(pg.url)
+            )
+            detail_page = session.new_background_page()
+            assert detail_page.goto(base + "/detail").status == 200
+
+            an_out = tmp_path / "an-cnki-staging"
+            capture = CNKIFileCapture(
+                context, detail_page, 2 * 1024 * 1024, output_dir=an_out
+            )
+            try:
+                assert capture._native is not None
+                assert capture._native.uses_browser_download_behavior is False
+                detail_page.locator("#pdfDown").click()
+                wait_end = time.monotonic() + 5.0
+                downloaded = None
+                while time.monotonic() < wait_end:
+                    downloaded = capture.next_file()
+                    if downloaded is not None:
+                        break
+                    detail_page.wait_for_timeout(50)
+                assert (
+                    downloaded is not None
+                ), "Race-free popup capture missed attachment PDF"
+                staged_dest = tmp_path / "verified-cnki.pdf"
+                downloaded.save_as(staged_dest)
+                assert staged_dest.read_bytes() == pdf_bytes
+                assert hashlib.sha256(staged_dest.read_bytes()).hexdigest() == pdf_sha
+                assert (
+                    getattr(downloaded, "suggested_filename", "")
+                    == "cnki-popup-paper.pdf"
+                )
+            finally:
+                capture.close()
+
+            # Unrelated user tab download must still proceed immediately into user_dl_dir,
+            # and nothing from AN's popup PDF may exist in user_dl_dir.
+            user_dl_path = user_dl_dir / "user-popup-check.txt"
+            t0 = time.monotonic()
+            user_tab.evaluate(
+                f"""() => {{
+                    const a = document.createElement('a');
+                    a.href = '{base}/user-dl/user-popup-check.txt';
+                    a.download = 'user-popup-check.txt';
+                    document.body.appendChild(a);
+                    a.click();
+                }}"""
+            )
+            dl_wait = time.monotonic() + 5.0
+            while time.monotonic() < dl_wait:
+                if (
+                    user_dl_path.is_file()
+                    and user_dl_path.stat().st_size == len(user_payload)
+                ):
+                    break
+                time.sleep(0.05)
+            assert time.monotonic() - t0 < 3.0
+            assert hashlib.sha256(user_dl_path.read_bytes()).hexdigest() == user_sha
+            assert [f.name for f in user_dl_dir.iterdir()] == ["user-popup-check.txt"]
+            detail_page.close()
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
+        srv.shutdown()
+        srv.server_close()

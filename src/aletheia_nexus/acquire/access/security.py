@@ -7,6 +7,8 @@ from aletheia_nexus.core.urls import redact_url_for_record as redact_url_for_rec
 
 _LOCAL_HOST_SUFFIXES = (".localhost", ".local")
 _FAKE_IP_NETWORK = ipaddress.ip_network("198.18.0.0/15")
+_FAKE_IPV6_NETWORK = ipaddress.ip_network("2001:2::/48")
+_FAKE_IP_NETWORKS = (_FAKE_IP_NETWORK, _FAKE_IPV6_NETWORK)
 _AMBIGUOUS_NUMERIC_HOST = re.compile(
     r"^(?:0x[0-9a-f]+|[0-9]+)(?:\.(?:0x[0-9a-f]+|[0-9]+))*$",
     re.IGNORECASE,
@@ -21,7 +23,8 @@ def validate_browser_network_url(url: str, *, allow_fake_ip: bool = False) -> st
     the browser's network view. It still rejects embedded credentials, localhost
     names, .local names, and literal non-global IP addresses before browser access.
     When ``allow_fake_ip`` is enabled, only HTTPS URLs targeting 198.18.0.0/15
-    (RFC 2544 / proxy TUN fake-IP space) are additionally permitted.
+    or 2001:2::/48 (RFC 2544 / RFC 5180 / proxy TUN fake-IP space) are
+    additionally permitted.
     """
 
     if not isinstance(allow_fake_ip, bool):
@@ -53,8 +56,7 @@ def validate_browser_network_url(url: str, *, allow_fake_ip: bool = False) -> st
     is_allowed_fake_ip = (
         allow_fake_ip
         and scheme == "https"
-        and address.version == 4
-        and address in _FAKE_IP_NETWORK
+        and any(address.version == net.version and address in net for net in _FAKE_IP_NETWORKS)
     )
     if not address.is_global and not is_allowed_fake_ip:
         raise ValueError(f"Refusing non-public browser network address: {hostname}")

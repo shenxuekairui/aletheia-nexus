@@ -1160,7 +1160,11 @@ def discover_supplement_candidates(
             from .supplement_repositories import discover_pmc_version_attachments
 
             repository = discover_pmc_version_attachments(
-                prefix=pmc_version_prefix, doi=doi, title=title, timeout=timeout
+                prefix=pmc_version_prefix,
+                doi=doi,
+                title=title,
+                timeout=timeout,
+                allow_fake_ip=allow_fake_ip,
             )
             if browser is not None and repository["status"] == "FAILED":
                 record_source(
@@ -1179,11 +1183,16 @@ def discover_supplement_candidates(
                     evidence_fetch=partial(
                         read_pmc_evidence, browser, pmc_version_prefix
                     ),
+                    allow_fake_ip=allow_fake_ip,
                 )
                 repository_transport = "browser"
         else:
             repository = discover_pmc_attachments(
-                sidecar, doi=doi, title=title, timeout=timeout
+                sidecar,
+                doi=doi,
+                title=title,
+                timeout=timeout,
+                allow_fake_ip=allow_fake_ip,
             )
             if browser is not None and repository["status"] == "FAILED":
                 record_source(
@@ -1207,6 +1216,7 @@ def discover_supplement_candidates(
                         timeout=timeout,
                         source_record=sidecar,
                         evidence_fetch=partial(read_pmc_evidence, browser, prefix),
+                        allow_fake_ip=allow_fake_ip,
                     )
                     repository_transport = "browser"
         record_source(

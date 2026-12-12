@@ -10,6 +10,8 @@ from aletheia_nexus.acquire.fulltext.exceptions import (
 
 _LOCAL_HOST_SUFFIXES = (".localhost", ".local")
 _FAKE_IP_NETWORK = ipaddress.ip_network("198.18.0.0/15")
+_FAKE_IPV6_NETWORK = ipaddress.ip_network("2001:2::/48")
+_FAKE_IP_NETWORKS = (_FAKE_IP_NETWORK, _FAKE_IPV6_NETWORK)
 
 
 def _reject_local_hostname(hostname: str) -> None:
@@ -28,8 +30,7 @@ def _validate_public_ip(
     is_allowed_fake_ip = (
         allow_fake_ip
         and scheme == "https"
-        and ip.version == 4
-        and ip in _FAKE_IP_NETWORK
+        and any(ip.version == net.version and ip in net for net in _FAKE_IP_NETWORKS)
     )
     if not ip.is_global and not is_allowed_fake_ip:
         raise AcquisitionUnsafeUrlError(
@@ -45,7 +46,8 @@ def validate_safe_url(url: str, *, allow_fake_ip: bool = False) -> str:
     inspected so a public-looking hostname cannot silently resolve to loopback,
     private, link-local, multicast, reserved, or otherwise non-global space.
     When ``allow_fake_ip`` is enabled, only HTTPS URLs targeting or resolving to
-    198.18.0.0/15 (RFC 2544 / proxy TUN fake-IP space) are additionally permitted.
+    198.18.0.0/15 or 2001:2::/48 (RFC 2544 / RFC 5180 / proxy TUN fake-IP space)
+    are additionally permitted.
     """
 
     if not isinstance(allow_fake_ip, bool):
