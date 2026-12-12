@@ -1,19 +1,23 @@
 """First-use UI choices are useful, opt-in for costs, and isolated from CLI."""
 
-import json
-import os
-import subprocess
-import sys
-import tomllib
+import re
 from copy import deepcopy
 from pathlib import Path
 
+import httpx
 import pytest
+from an_testkit.pdf import write_pdf
 
 from aletheia_nexus.ui_cli import create_context
 from aletheia_nexus.workbench import defaults
 from aletheia_nexus.workbench.acquisition import _options, get_acquisition_defaults
+from aletheia_nexus.workbench.defaults import ui_workflow_defaults
+from aletheia_nexus.workbench.labels import PARAMETER_HELP, PARAMETER_LABELS
+from aletheia_nexus.workbench.library import LibraryService
+from aletheia_nexus.workbench.research import WorkbenchResearch
+from aletheia_nexus.workbench.research_defaults import research_defaults
 from aletheia_nexus.workbench.settings import SettingsStore
+from aletheia_nexus.workbench.translation import DEFAULT_OPTIONS, TranslationService
 
 
 def test_new_ui_uses_public_first_visible_institution_fallback_without_api_consent(
@@ -221,46 +225,6 @@ def test_readiness_keeps_explicit_public_and_headless_preferences(monkeypatch):
     assert ui["browser"]["headless"] is True
 
 
-def test_ui_extra_includes_browser_python_dependency_but_core_stays_optional():
-    project = tomllib.loads(
-        (Path(__file__).parents[2] / "pyproject.toml").read_text("utf-8")
-    )["project"]
-    extras = project["optional-dependencies"]
-    assert extras["browser"][0] in extras["ui"]
-    assert all(
-        "playwright" not in dep.lower() and "nicegui" not in dep.lower()
-        for dep in project["dependencies"]
-    )
-
-
-@pytest.mark.parametrize("stdio_encoding", ["utf-8", "cp1252:strict"])
-def test_core_cli_help_does_not_load_nicegui_or_playwright(stdio_encoding):
-    code = """
-import importlib.abc,sys,json
-class BlockOptional(importlib.abc.MetaPathFinder):
- def find_spec(self, fullname, path=None, target=None):
-  if fullname.split('.')[0] in {'nicegui','playwright'}:
-   raise ImportError('Optional UI/browser unavailable in core test')
-sys.meta_path.insert(0,BlockOptional())
-from aletheia_nexus.cli import entrypoint
-try: entrypoint(['--help'])
-except SystemExit as exc: assert exc.code==0
-assert not {'nicegui','playwright'} & set(sys.modules)
-print(json.dumps({'core_lazy':True}))
-"""
-    environment = {**os.environ, "PYTHONIOENCODING": stdio_encoding}
-    result = subprocess.run(
-        [sys.executable, "-c", code],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        env=environment,
-        check=True,
-    )
-    assert "溯光" in result.stdout and "Aletheia Nexus" in result.stdout
-    assert json.loads(result.stdout.splitlines()[-1]) == {"core_lazy": True}
-
-
 def test_browser_readiness_chinese_fields_and_custom_executable_validation(
     tmp_path, monkeypatch
 ):
@@ -307,3 +271,100 @@ def test_browser_readiness_chinese_fields_and_custom_executable_validation(
     monkeypatch.setattr(defaults, "is_reparse_point", lambda p: p == fake_exe)
     with pytest.raises(ValueError, match="符号链接"):
         defaults.validate_custom_browser_executable(str(fake_exe))
+
+
+def _parameter_leaves(values, prefix=""):
+    for key, value in values.items():
+        full = f"{prefix}.{key}" if prefix else key
+        yield key, full
+        if isinstance(value, dict):
+            yield from _parameter_leaves(value, full)
+
+
+def test_supported_parameter_names_and_explanations_are_chinese():
+    for values in (
+        get_acquisition_defaults(),
+        WorkbenchResearch.parser_options(),
+        DEFAULT_OPTIONS,
+    ):
+        for key, full in _parameter_leaves(values):
+            title = PARAMETER_LABELS.get(full, PARAMETER_LABELS.get(key, ""))
+            assert re.search(r"[\u4e00-\u9fff]", title), full
+            if key not in {"model", "browser", "currency"}:
+                help_text = PARAMETER_HELP.get(full, PARAMETER_HELP.get(key, ""))
+                assert re.search(r"[\u4e00-\u9fff]", help_text), full
+
+
+def test_allow_fake_ip_labels_and_expert_level():
+    from aletheia_nexus.workbench.acquisition_labels import PARAMETER_LEVELS
+
+    for key in ("allow_fake_ip", "browser.allow_fake_ip"):
+        assert re.search(r"[\u4e00-\u9fff]", PARAMETER_LABELS[key])
+        assert re.search(r"[\u4e00-\u9fff]", PARAMETER_HELP[key])
+        assert PARAMETER_LEVELS[key] == "专家"
+
+
+def test_new_naming_default_prefers_saved_chinese_and_falls_back_without_charges(
+    tmp_path,
+):
+    library = LibraryService(tmp_path / "library")
+    source = tmp_path / "incoming-0.pdf"
+    write_pdf(source, title="Fixture title 0")
+    paper = library.import_pdf(source, title="Fixture title 0")
+
+    def forbidden(_):
+        pytest.fail("Focused edit/cache tests must never send HTTP")
+
+    service = TranslationService(
+        library, tmp_path / "workspace", transport=httpx.MockTransport(forbidden)
+    )
+    library.update_metadata(paper["id"], year=2026, journal="Fixture journal")
+    template = ui_workflow_defaults()["template"]
+    before = Path(paper["pdf_path"]).read_bytes()
+    fallback = library.preview_rename([paper["id"]], template)
+    assert (
+        fallback["items"][0]["new_name"] == "2026-Fixture journal-Fixture title 0.pdf"
+    )
+    service.edit(paper["id"], "人工中文标题", confirmed=True)
+    chinese = library.preview_rename([paper["id"]], template)
+    assert chinese["items"][0]["new_name"] == "2026-Fixture journal-人工中文标题.pdf"
+    assert Path(paper["pdf_path"]).read_bytes() == before
+
+
+def test_defaults_preserve_previous_ui_values_and_detach_caller_data():
+    defaults_map = research_defaults()
+    assert defaults_map["model"]["name"] == "deepseek-flash"
+    assert defaults_map["model"]["max_retries"] == 0
+    assert defaults_map["budget"]["max_calls"] == 10
+    assert defaults_map["budget"]["max_cost"] == 2.0
+    assert defaults_map["budget"]["max_supplement_rounds"] == 0
+    assert defaults_map["planning_max_cost"] == 0.5
+    supplied = {"model": {"name": "fixture-name"}, "budget": {"max_cost": 0.7}}
+    before = deepcopy(supplied)
+    checked = research_defaults(supplied)
+    checked["model"]["name"] = "changed-return"
+    assert supplied == before
+    assert research_defaults()["model"]["name"] == "deepseek-flash"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        {"consent": True},
+        {"allow_remote": True},
+        {"extra_pages_authorized": True},
+        {"model": {"max_retries": 4}},
+        {"model": {"timeout_seconds": 0}},
+        {"budget": {"max_repair_rounds": 2}},
+        {"budget": {"max_supplement_rounds": 4}},
+        {"budget": {"max_cost": 0}},
+        {"model": {"output_cost_per_million": -1}},
+        {"planning_max_cost": True},
+        {"planning_max_cost": float("nan")},
+        {"planning_max_cost": -1},
+        {"budget": []},
+    ],
+)
+def test_invalid_settings_and_authorization_fields_are_rejected(value):
+    with pytest.raises(ValueError):
+        research_defaults(value)

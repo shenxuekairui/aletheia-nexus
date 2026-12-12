@@ -1,14 +1,24 @@
+import hashlib
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from an_testkit.pdf import write_pdf
 from pypdf import PdfWriter
 
+from aletheia_nexus.acquire.access import browser
 from aletheia_nexus.acquire.access.batch import BatchAcquisitionItem, BatchItemStatus
-from aletheia_nexus.content.gate import sha256_file
+from aletheia_nexus.acquire.access.browser_engine import connection
+from aletheia_nexus.content.gate import sha256_file, validate_parser_input
 from aletheia_nexus.content.local import register_local_pdf
-from aletheia_nexus.workbench import acquisition
+from aletheia_nexus.core.artifact_paths import acquisition_sidecar_path
+from aletheia_nexus.core.models import PaperMetadata
+from aletheia_nexus.core.paper_request import PaperRequest
+from aletheia_nexus.workbench import acquisition, supplements
 from aletheia_nexus.workbench.acquisition import AcquisitionService
+from aletheia_nexus.workbench.library import LibraryService
+from aletheia_nexus.workbench.supplements import acquire_supplements
 
 
 def work(doi, title="Selective electrocatalytic reduction", year=2026, author="Smith"):
@@ -701,3 +711,552 @@ def test_run_passes_pump_events_to_all_checkpoints_bulk_interval_and_on_item(
     assert all(p is not None and p.__name__ == "pump_events" for p in checkpoint_pumps)
     assert on_item_pumps == [True, True]
     assert pump_calls and all(0 < s <= 0.2 for s in pump_calls)
+
+
+@pytest.mark.parametrize("public_main_verified", [True, False])
+def test_task_exposes_connection_details_and_preserves_independent_main_status(
+    monkeypatch, tmp_path, public_main_verified
+):
+    root = tmp_path / "library"
+    root.mkdir()
+    pdf = root / "fixture.pdf"
+    writer = PdfWriter()
+    writer.add_blank_page(width=100, height=100)
+    writer.write(pdf)
+    source = acquisition_sidecar_path(pdf)
+    source.parent.mkdir(parents=True)
+    source.write_text(
+        json.dumps(
+            {
+                "schema": "aletheia-nexus/acquisition-record/v1",
+                "status": "VERIFIED",
+                "target": {"doi": "10.1000/fixture", "expected_title": "Fixture title"},
+                "retrieval": {"sha256": sha256_file(pdf)},
+                "pdf_validation": {"valid_pdf": True, "page_count": 1},
+                "identity_validation": {"status": "MATCH", "document_role": "ARTICLE"},
+            }
+        )
+    )
+    before = (pdf.read_bytes(), source.read_bytes())
+    calls = []
+
+    def connect(*args, **kwargs):
+        calls.append("connect")
+        raise TimeoutError("<ws connected> private-control-id")
+
+    class Manager:
+        def __enter__(self):
+            return SimpleNamespace(chromium=SimpleNamespace(connect_over_cdp=connect))
+
+        def __exit__(self, *args):
+            pass
+
+    monkeypatch.setattr(browser, "_load_playwright", lambda: Manager)
+    monkeypatch.setattr(
+        connection,
+        "inspect_local_endpoint",
+        lambda value: {
+            "endpoint_reachable": True,
+            "page_count": 15,
+            "pdf_like_page_count": 2,
+        },
+    )
+
+    def batch(requests, *, browser_session, **kwargs):
+        message = None
+        if not public_main_verified:
+            for _ in range(2):
+                with pytest.raises(browser.BrowserCapabilityUnavailable) as caught:
+                    browser_session._ensure_started()
+            message = str(caught.value)
+        return SimpleNamespace(
+            items=[
+                BatchAcquisitionItem(
+                    requests[0],
+                    requests[0].doi,
+                    BatchItemStatus.VERIFIED
+                    if public_main_verified
+                    else BatchItemStatus.BROWSER_UNAVAILABLE,
+                    verified_path=pdf if public_main_verified else None,
+                    result=SimpleNamespace(message=message),
+                )
+            ]
+        )
+
+    def acquire_si(main, *, browser_session, **kwargs):
+        with pytest.raises(browser.BrowserCapabilityUnavailable):
+            browser_session._ensure_started()
+        return {
+            "status": "FAILED",
+            "items": [],
+            "errors": [],
+            "diagnostics": [
+                {
+                    "status": "BROWSER_CONNECTION_UNAVAILABLE",
+                    **browser_session.connection_diagnostic,
+                }
+            ],
+        }
+
+    monkeypatch.setattr(acquisition, "acquire_full_text_batch_maximized", batch)
+    monkeypatch.setattr(supplements, "acquire_supplements", acquire_si)
+    report = acquisition.AcquisitionService(root).run(
+        ["10.1000/fixture"],
+        {
+            "public_only": False,
+            "browser_enabled": True,
+            "include_si": True,
+            "browser": {"cdp_endpoint": "http://127.0.0.1:54321"},
+        },
+    )
+    row = report["items"][0]
+    assert calls == ["connect"]
+    assert row["browser_connection"]["code"] == "browser_cdp_attach_timeout"
+    assert row["browser_connection"]["page_count"] == 15
+    assert "private-control-id" not in json.dumps(report)
+    if public_main_verified:
+        assert report["status"] == "PARTIAL"
+        assert row["status"] == row["main_status"] == "VERIFIED"
+        assert row["si_status"] == "FAILED" and report["success"] == 1
+    else:
+        assert report["status"] == "FAILED"
+        assert row["reason_code"] == "browser_cdp_attach_timeout"
+        assert "现有窗口、标签和登录状态已保留" in row["reason"]
+        assert row["si_status"] == "NOT_ATTEMPTED"
+    assert (pdf.read_bytes(), source.read_bytes()) == before
+
+
+def test_earlier_session_failure_does_not_taint_later_public_main_success(
+    monkeypatch, tmp_path
+):
+    main = tmp_path / "public.pdf"
+    writer = PdfWriter()
+    writer.add_blank_page(width=100, height=100)
+    writer.write(main)
+    sidecar = acquisition_sidecar_path(main)
+    sidecar.parent.mkdir(parents=True)
+    sidecar.write_text(
+        json.dumps(
+            {
+                "schema": "aletheia-nexus/acquisition-record/v1",
+                "status": "VERIFIED",
+                "target": {"doi": "10.1000/public", "expected_title": "Fixture title"},
+                "retrieval": {"sha256": sha256_file(main)},
+                "pdf_validation": {"valid_pdf": True, "page_count": 1},
+                "identity_validation": {"status": "MATCH", "document_role": "ARTICLE"},
+            }
+        )
+    )
+
+    def batch(requests, *, browser_session, **kwargs):
+        failed = requests[0].doi == "10.1000/failed"
+        if failed:
+            browser_session._connection_failure = (
+                "浏览器连接超时",
+                {"code": "browser_cdp_attach_timeout", "message": "浏览器连接超时"},
+            )
+        return SimpleNamespace(
+            items=[
+                BatchAcquisitionItem(
+                    requests[0],
+                    requests[0].doi,
+                    BatchItemStatus.BROWSER_UNAVAILABLE
+                    if failed
+                    else BatchItemStatus.VERIFIED,
+                    verified_path=None if failed else main,
+                )
+            ]
+        )
+
+    monkeypatch.setattr(acquisition, "acquire_full_text_batch_maximized", batch)
+    report = acquisition.AcquisitionService(tmp_path).run(
+        ["10.1000/failed", "10.1000/public"],
+        {"include_si": False},
+    )
+    assert report["status"] == "PARTIAL"
+    assert (
+        report["items"][0]["browser_connection"]["code"] == "browser_cdp_attach_timeout"
+    )
+    assert report["items"][1]["status"] == "VERIFIED"
+    assert "browser_connection" not in report["items"][1]
+
+
+def test_doi_only_acquisition_fills_engine_bibliography_and_keeps_source(
+    tmp_path, monkeypatch
+):
+    library = LibraryService(tmp_path / "library")
+    main = library.root / "fixture.pdf"
+    writer = PdfWriter()
+    writer.add_blank_page(width=200, height=200)
+    with main.open("wb") as handle:
+        writer.write(handle)
+    # This deliberately synthetic source receipt tests application behavior;
+    # it is not evidence of a live main-PDF identity-verification result.
+    source_record = {
+        "schema": "aletheia-nexus/acquisition-record/v1",
+        "status": "VERIFIED",
+        "target": {
+            "doi": "10.1000/metadata",
+            "expected_title": "Original source title",
+        },
+        "retrieval": {"sha256": sha256_file(main)},
+        "pdf_validation": {"valid_pdf": True, "page_count": 1},
+        "identity_validation": {"status": "MATCH", "document_role": "ARTICLE"},
+    }
+    sidecar = acquisition_sidecar_path(main)
+    sidecar.parent.mkdir(parents=True, exist_ok=True)
+    sidecar.write_text(json.dumps(source_record), encoding="utf-8")
+    evidence_bytes = sidecar.read_bytes()
+    metadata = PaperMetadata(
+        doi="10.1000/metadata",
+        title="Actual engine metadata title",
+        authors=("Jane Smith", "Ray Doe"),
+        journal="Real Journal",
+        issn=(),
+        published_date="2026-10-01",
+        year=2026,
+        publisher="Actual publisher",
+        work_type="journal-article",
+        volume="12",
+        issue="3",
+        pages="1-8",
+        url="https://example.org/metadata",
+    )
+    response = SimpleNamespace(base_result=SimpleNamespace(metadata=metadata))
+
+    def batch(requests, **kwargs):
+        return SimpleNamespace(
+            items=[
+                BatchAcquisitionItem(
+                    requests[0],
+                    requests[0].doi,
+                    BatchItemStatus.VERIFIED,
+                    result=response,
+                    verified_path=main,
+                )
+            ]
+        )
+
+    monkeypatch.setattr(acquisition, "acquire_full_text_batch_maximized", batch)
+    service = AcquisitionService(library.root, library=library)
+    report = service.run(["10.1000/metadata"], {"include_si": False})
+    assert report["items"][0]["bibliography"]["status"] == "UPDATED"
+    assert report["items"][0]["bibliography"]["network_requests"] == 0
+    assert report["items"][0]["title"] == "Original source title"
+    assert report["items"][0]["title_original"] == "Original source title"
+    assert report["items"][0]["request"]["title"] is None
+    row = library.scan()["items"][0]
+    assert row["authors"] == ["Jane Smith", "Ray Doe"]
+    assert row["first_author"] == "Jane Smith"
+    assert row["year"] == 2026 and row["journal"] == "Real Journal"
+    assert row["title_original"] == "Original source title"
+    assert row["metadata"]["metadata_source"]["authors"]["doi"] == metadata.doi
+    assert sidecar.read_bytes() == evidence_bytes
+    library.update_metadata(
+        row["id"],
+        authors=["Researcher correction"],
+        year=2025,
+        journal="Researcher journal",
+    )
+    service.run(["10.1000/metadata"], {"include_si": False})
+    row = library.get(row["id"])
+    assert row["authors"] == ["Researcher correction"]
+    assert row["year"] == 2025 and row["journal"] == "Researcher journal"
+    assert sidecar.read_bytes() == evidence_bytes
+
+
+def test_checkpoint_published_before_engine_work_for_interrupted_recovery(
+    tmp_path, monkeypatch
+):
+    service = AcquisitionService(tmp_path)
+    published = {}
+
+    def batch(papers, **kwargs):
+        assert published["checkpoint"] == str(kwargs["checkpoint_path"])
+        return SimpleNamespace(
+            items=[
+                BatchAcquisitionItem(
+                    papers[0], papers[0].doi, BatchItemStatus.EXHAUSTED
+                )
+            ]
+        )
+
+    class Context:
+        def progress(self, *args, **details):
+            published.update(details)
+
+        def checkpoint(self):
+            pass
+
+        def should_skip(self, key):
+            return False
+
+        def record(self, *args, **kwargs):
+            pass
+
+    monkeypatch.setattr(acquisition, "acquire_full_text_batch_maximized", batch)
+    report = service.run(["10.1000/a"], {"include_si": False}, Context())
+    assert report["checkpoint"] == published["checkpoint"]
+
+
+def test_checkpoint_rename_and_category_move_resume_by_verified_source_hash(
+    tmp_path, monkeypatch
+):
+    """A synthetic VERIFIED receipt tests locators, never scientific validation."""
+    from aletheia_nexus.acquire.access import batch as native_batch
+
+    library = LibraryService(tmp_path / "library")
+    original = write_pdf(library.root / "旧分类" / "original.pdf")
+    sidecar = acquisition_sidecar_path(original)
+    sidecar.parent.mkdir(parents=True)
+    payload = {
+        "schema": "aletheia-nexus/acquisition-record/v1",
+        "status": "VERIFIED",
+        "target": {"doi": "10.1000/fixture", "expected_title": "Fixture paper"},
+        "retrieval": {"sha256": sha256_file(original)},
+        "pdf_validation": {"valid_pdf": True, "page_count": 1},
+        "identity_validation": {"status": "MATCH", "document_role": "ARTICLE"},
+    }
+    sidecar.write_text(json.dumps(payload), encoding="utf-8")
+    source = validate_parser_input(original)
+    request = PaperRequest(
+        doi="10.1000/fixture", title="Fixture paper", folder="旧分类"
+    )
+    service = AcquisitionService(library.root, library=library)
+    checkpoint = service.state_dir / "original.checkpoint.json"
+    checkpoint.write_text(
+        json.dumps(
+            {
+                "schema": "aletheia-nexus/access-batch-checkpoint/v1",
+                "records": {
+                    request.batch_key: {
+                        "doi": request.doi,
+                        "status": "VERIFIED",
+                        "verified_path": str(original),
+                        "sha256": source.pdf_sha256,
+                        "sidecar_sha256": source.sidecar_sha256,
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    checkpoint_bytes = checkpoint.read_bytes()
+    row = library.scan()["items"][0]
+    library.update_metadata(
+        row["id"],
+        title_zh="人工确认的中文题目",
+        translation={"confirmed": True, "source": "manual"},
+    )
+    preview = library.preview_rename([row["id"]], "{title_zh}", folder="新分类")
+    assert preview["executable"] == 1, preview
+    library.execute_rename(preview)
+    relocated = library.scan()["items"][0]
+    assert relocated["id"] == row["id"]
+    assert Path(relocated["pdf_path"]).parent.name == "新分类"
+    monkeypatch.setattr(
+        native_batch,
+        "_acquire_item",
+        lambda *a, **k: pytest.fail(
+            "relocated verified file must resume without downloading"
+        ),
+    )
+    report = service.run([request], {"include_si": False}, checkpoint_path=checkpoint)
+    assert report["status"] == "COMPLETED"
+    assert report["items"][0]["resumed"] is True
+    assert report["items"][0]["pdf"] == relocated["pdf_path"]
+    assert report["items"][0]["request"]["folder"] == "新分类"
+    assert checkpoint.read_bytes() == checkpoint_bytes
+    assert report["checkpoint"] != str(checkpoint)
+    assert len(report["relocations"]) == 1
+    assert library.preview_rename([row["id"]], "{title_zh}-第二版")["executable"] == 1
+
+
+def test_three_articles_share_si_and_rename_preserves_official_source_receipt(tmp_path):
+    library = LibraryService(tmp_path / "library")
+    supplement_bytes = write_pdf(tmp_path / "si.pdf", width=150).read_bytes()
+    fetched = []
+
+    def fetch(url, output_dir, **kwargs):
+        fetched.append(url)
+        temporary = Path(output_dir) / ".si.part"
+        temporary.write_bytes(supplement_bytes)
+        return SimpleNamespace(
+            local_path=temporary,
+            sha256=hashlib.sha256(supplement_bytes).hexdigest(),
+            final_url=url,
+        )
+
+    def page_for(doi):
+        return f'<meta name="citation_doi" content="{doi}"><a href="/files/si.pdf">Supplementary Information</a>'
+
+    def page_fetch(doi):
+        return lambda *a, **kw: SimpleNamespace(
+            text=page_for(doi),
+            final_url="https://www.nature.com/articles/example",
+            body_truncated=False,
+        )
+
+    for index in range(3):
+        main = write_pdf(
+            library.root / "羧酸还原" / f"paper-{index}.pdf", width=200 + index
+        )
+        doi = f"10.1000/main-{index}"
+        register_local_pdf(
+            main, output_dir=main.parent, title=f"Research {index}", doi=doi
+        )
+        result = acquire_supplements(
+            main, library=library, page_fetch=page_fetch(doi), file_fetch=fetch
+        )
+        assert result["status"] == "COMPLETED", result
+    assert len(library.scan()["items"]) == 3
+    assert len(list((library.root / "羧酸还原").glob("*.pdf"))) == 3
+    assert len(list((library.root / "羧酸还原" / "SI").glob("*.pdf"))) == 3
+    assert len(list((library.root / "羧酸还原").glob("*/SI"))) == 0
+    first = library.scan()["items"][0]
+    receipt = Path(first["attachments"][0]["source"])
+    before_receipt = receipt.read_bytes()
+    before_source = Path(first["sidecar_path"]).read_bytes()
+    si_inventory = (
+        library.root / "羧酸还原" / "SI" / "json" / "paper-0.si-inventory.json"
+    )
+    assert si_inventory.is_file()
+    before_inventory = si_inventory.read_bytes()
+    library.update_metadata(
+        first["id"],
+        title_zh="羧酸还原中文题名",
+        translation={"source": "manual", "confirmed": True},
+    )
+    preview = library.preview_rename([first["id"]], "{title_zh}", folder="已整理")
+    assert preview["executable"] == 1, preview
+    library.execute_rename(preview)
+    updated = library.scan(ids=[first["id"]])["items"][0]
+    assert updated["si_count"] == 1
+    assert (
+        Path(updated["attachments"][0]["path"]).parent == library.root / "已整理" / "SI"
+    )
+    assert Path(updated["sidecar_path"]).read_bytes() == before_source
+    assert not receipt.exists()
+    new_receipt = Path(updated["attachments"][0]["source"])
+    assert new_receipt.is_file()
+    assert new_receipt.read_bytes() == before_receipt
+    assert not si_inventory.exists()
+    new_si_inventory = (
+        library.root
+        / "已整理"
+        / "SI"
+        / "json"
+        / f"{Path(updated['pdf_path']).stem}.si-inventory.json"
+    )
+    assert new_si_inventory.is_file()
+    assert new_si_inventory.read_bytes() == before_inventory
+    result = acquire_supplements(
+        updated["pdf_path"],
+        library=library,
+        page_fetch=page_fetch(updated["doi"]),
+        file_fetch=lambda *a, **k: pytest.fail(
+            "official SI already downloaded and relocated"
+        ),
+    )
+    assert result["status"] == "COMPLETED" and result["items"][0]["status"] == "REUSED"
+    assert len(fetched) == 3
+    assert len(list((library.root / "羧酸还原" / "SI").glob("*.pdf"))) == 2
+
+
+@pytest.fixture
+def verified_service(tmp_path, monkeypatch):
+    pdf = tmp_path / "main.pdf"
+    writer = PdfWriter()
+    writer.add_blank_page(width=200, height=200)
+    with pdf.open("wb") as handle:
+        writer.write(handle)
+    # Synthetic receipt exercises application status, not live identity checks.
+    source = {
+        "schema": "aletheia-nexus/acquisition-record/v1",
+        "status": "VERIFIED",
+        "target": {"doi": "10.1000/main", "expected_title": "Synthetic main"},
+        "retrieval": {"sha256": sha256_file(pdf)},
+        "pdf_validation": {"valid_pdf": True, "page_count": 1},
+        "identity_validation": {"status": "MATCH", "document_role": "ARTICLE"},
+    }
+    sidecar = acquisition_sidecar_path(pdf)
+    sidecar.parent.mkdir(parents=True, exist_ok=True)
+    sidecar.write_text(json.dumps(source), encoding="utf-8")
+
+    def batch(requests, **kwargs):
+        return SimpleNamespace(
+            items=[
+                BatchAcquisitionItem(
+                    requests[0],
+                    requests[0].doi,
+                    BatchItemStatus.VERIFIED,
+                    verified_path=pdf,
+                )
+            ]
+        )
+
+    monkeypatch.setattr(acquisition, "acquire_full_text_batch_maximized", batch)
+    return AcquisitionService(tmp_path), sidecar
+
+
+@pytest.mark.parametrize(
+    "status,truncated,expected",
+    [
+        ("FAILED", False, "PARTIAL"),
+        ("INTERACTION_REQUIRED", False, "PARTIAL"),
+        ("PARTIAL", False, "PARTIAL"),
+        ("NOT_FOUND", False, "PARTIAL"),
+        ("NOT_SUPPORTED", False, "PARTIAL"),
+        ("COMPLETED", True, "PARTIAL"),
+        ("COMPLETED", False, "COMPLETED"),
+    ],
+)
+def test_main_verification_survives_incomplete_si_task_status(
+    verified_service, monkeypatch, status, truncated, expected
+):
+    service, sidecar = verified_service
+    original = sidecar.read_bytes()
+    monkeypatch.setattr(
+        supplements,
+        "acquire_supplements",
+        lambda *a, **kw: {"status": status, "truncated": truncated, "items": []},
+    )
+    result = service.run(["10.1000/main"], {"include_si": True})
+    assert result["status"] == expected
+    assert result["success"] == 1
+    assert result["items"][0]["status"] == "VERIFIED"
+    assert result["items"][0]["identity_verified"] is True
+    assert sidecar.read_bytes() == original
+    assert result["si_incomplete_count"] == (1 if expected == "PARTIAL" else 0)
+    assert bool(result["warnings"]) == (expected == "PARTIAL")
+
+
+def test_si_count_limit_is_partial_even_when_all_attempted_files_succeeded(tmp_path):
+    main = tmp_path / "main.pdf"
+    writer = PdfWriter()
+    writer.add_blank_page(width=200, height=200)
+    with main.open("wb") as handle:
+        writer.write(handle)
+    register_local_pdf(
+        main, output_dir=tmp_path, title="Main fixture", doi="10.1000/main"
+    )
+    html = '<meta name="citation_doi" content="10.1000/main"><a href="/data-one.csv">Supplementary Data 1</a><a href="/data-two.csv">Supplementary Data 2</a>'
+
+    def fetch(url, output_dir, **kwargs):
+        path = output_dir / ".data.part"
+        path.write_text("key,value\na,1\n", encoding="utf-8")
+        return SimpleNamespace(local_path=path, sha256=sha256_file(path), final_url=url)
+
+    result = supplements.acquire_supplements(
+        main,
+        max_files=1,
+        page_fetch=lambda *a, **kw: SimpleNamespace(
+            text=html,
+            final_url="https://www.nature.com/articles/example",
+            body_truncated=False,
+        ),
+        file_fetch=fetch,
+    )
+    assert result["status"] == "PARTIAL"
+    assert result["truncated"] is True and result["discovered"] == 2
+    assert len(result["items"]) == 1 and result["items"][0]["status"] == "SAVED"

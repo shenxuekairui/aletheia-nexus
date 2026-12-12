@@ -1,8 +1,11 @@
 import asyncio
 import importlib
 import json
+import os
 import subprocess
 import sys
+import tomllib
+from pathlib import Path
 
 import pytest
 
@@ -376,3 +379,43 @@ assert attempts == [], f"Unexpected lazy import attempts: {attempts}"
         timeout=30,
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_ui_extra_includes_browser_python_dependency_but_core_stays_optional():
+    project = tomllib.loads(
+        (Path(__file__).parents[2] / "pyproject.toml").read_text("utf-8")
+    )["project"]
+    extras = project["optional-dependencies"]
+    assert extras["browser"][0] in extras["ui"]
+    assert all(
+        "playwright" not in dep.lower() and "nicegui" not in dep.lower()
+        for dep in project["dependencies"]
+    )
+
+
+@pytest.mark.parametrize("stdio_encoding", ["utf-8", "cp1252:strict"])
+def test_core_cli_help_does_not_load_nicegui_or_playwright(stdio_encoding):
+    code = """
+import importlib.abc,sys,json
+class BlockOptional(importlib.abc.MetaPathFinder):
+ def find_spec(self, fullname, path=None, target=None):
+  if fullname.split('.')[0] in {'nicegui','playwright'}:
+   raise ImportError('Optional UI/browser unavailable in core test')
+sys.meta_path.insert(0,BlockOptional())
+from aletheia_nexus.cli import entrypoint
+try: entrypoint(['--help'])
+except SystemExit as exc: assert exc.code==0
+assert not {'nicegui','playwright'} & set(sys.modules)
+print(json.dumps({'core_lazy':True}))
+"""
+    environment = {**os.environ, "PYTHONIOENCODING": stdio_encoding}
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=environment,
+        check=True,
+    )
+    assert "溯光" in result.stdout and "Aletheia Nexus" in result.stdout
+    assert json.loads(result.stdout.splitlines()[-1]) == {"core_lazy": True}

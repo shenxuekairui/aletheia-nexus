@@ -94,6 +94,7 @@ def workbench_app_context(
     *,
     library_dir: Path | None = None,
     workspace_dir: Path | None = None,
+    library_state_dir: Path | None = None,
 ):
     """Create a real AppContext via create_context and reliably close jobs and research."""
     from aletheia_nexus.ui_cli import create_context
@@ -106,7 +107,7 @@ def workbench_app_context(
     lib = library_dir or (tmp_path / "lib")
     ws = workspace_dir or (tmp_path / "ws")
     lib.mkdir(parents=True, exist_ok=True)
-    raw = create_context(lib, ws)
+    raw = create_context(lib, ws, library_state_dir=library_state_dir)
     try:
         leased = raw.lease()
         drafts = DraftStore(ws, leased.library.root)

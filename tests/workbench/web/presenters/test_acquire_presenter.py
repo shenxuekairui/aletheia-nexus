@@ -223,14 +223,10 @@ def test_default_and_separate_index_layouts_keep_checkpoints_in_acquisition_stat
 ):
     from aletheia_nexus.acquire.access import batch
     from aletheia_nexus.acquire.access.models import MaximizedAcquisitionStatus
-    from aletheia_nexus.ui_cli import create_context
 
-    lib_dir = tmp_path / "lib"
-    ws_dir = tmp_path / "ws"
     idx_dir = (tmp_path / "separate_index") if separate_index else None
-    lib_dir.mkdir(parents=True, exist_ok=True)
-    raw_ctx = create_context(lib_dir, ws_dir, library_state_dir=idx_dir)
-    try:
+    with workbench_app_context(tmp_path, library_state_dir=idx_dir) as app_ctx:
+        raw_ctx = app_ctx.raw_context
         assert raw_ctx.library.state_dir != raw_ctx.acquisition.state_dir
 
         def fake_acquire_item(value, *, output_dir, **kwargs):
@@ -269,7 +265,7 @@ def test_default_and_separate_index_layouts_keep_checkpoints_in_acquisition_stat
             )
 
         monkeypatch.setattr(batch, "_acquire_item", fake_acquire_item)
-        p = AcquirePresenter(raw_ctx.lease())
+        p = AcquirePresenter(app_ctx.lease)
         prev = p.build_preview("10.1000/layout-one")
         params = {**p.default_parameters(), "include_si": False}
         wf = {**p.default_workflow(), "auto_parse": False}
@@ -307,9 +303,6 @@ def test_default_and_separate_index_layouts_keep_checkpoints_in_acquisition_stat
             ).resolve()
         )
         assert r_ckpt != ckpt_path
-    finally:
-        raw_ctx.jobs.close(wait=True)
-        raw_ctx.research.close()
 
 
 def test_equal_size_and_concurrent_batches_get_distinct_checkpoints(
@@ -370,15 +363,10 @@ def test_cancelled_job_renamed_main_pdf_retry_preview_and_submit_retry_preserves
 ):
     from aletheia_nexus.acquire.access import batch
     from aletheia_nexus.acquire.access.models import MaximizedAcquisitionStatus
-    from aletheia_nexus.ui_cli import create_context
     from aletheia_nexus.workbench import supplements
 
-    lib_dir = tmp_path / "lib"
-    ws_dir = tmp_path / "ws"
-    idx_dir = tmp_path / "idx"
-    lib_dir.mkdir(parents=True, exist_ok=True)
-    raw_ctx = create_context(lib_dir, ws_dir, library_state_dir=idx_dir)
-    try:
+    with workbench_app_context(tmp_path, library_state_dir=tmp_path / "idx") as app_ctx:
+        raw_ctx = app_ctx.raw_context
         doi1 = "10.1000/renamed-main"
         doi2 = "10.1000/cancelled-second"
         fetched_calls = []
@@ -432,7 +420,7 @@ def test_cancelled_job_renamed_main_pdf_retry_preview_and_submit_retry_preserves
         monkeypatch.setattr(batch, "_acquire_item", fake_acquire_item)
         monkeypatch.setattr(supplements, "acquire_supplements", fake_acquire_si)
 
-        p = AcquirePresenter(raw_ctx.lease())
+        p = AcquirePresenter(app_ctx.lease)
         prev = p.build_preview(f"{doi1}\n{doi2}", default_folder="初始分类")
         params = {**p.default_parameters(), "include_si": True}
         wf = {**p.default_workflow(), "auto_parse": False}
@@ -536,9 +524,6 @@ def test_cancelled_job_renamed_main_pdf_retry_preview_and_submit_retry_preserves
         assert grandchild_stored["parameters"]["recovery_scope"] == "si_only"
         assert parent_ckpt.read_bytes() == parent_ckpt_bytes
         assert parent_receipt_path.read_bytes() == parent_receipt_bytes
-    finally:
-        raw_ctx.jobs.close(wait=True)
-        raw_ctx.research.close()
 
 
 def test_save_preset_from_ui_strips_refresh_and_consent_and_cleanup_staged_uploads(
