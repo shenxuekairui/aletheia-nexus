@@ -2581,6 +2581,17 @@ def _is_open_index_route(source: FullTextCandidate, page) -> bool:
     )
 
 
+def _is_open_resolver_page(page) -> bool:
+    # Only inspect the landed page.url (never source.url): a doi.org source
+    # that redirects to a real publisher (e.g. Wiley) must keep institutional
+    # handoff enabled, while landing on a static resolver page (chndoi.org)
+    # must never manufacture a fake institutional takeover prompt.
+    return (
+        refine_host_type(str(getattr(page, "url", "")), HostType.UNKNOWN)
+        == HostType.RESOLVER
+    )
+
+
 def _control_label_text(item) -> str:
     values: list[str] = []
     for method_name in ("inner_text", "text_content"):
@@ -2716,7 +2727,11 @@ def _observe_pdf_popups(
             ),
             **(
                 {"allow_authentication": False}
-                if (_is_repository_route(source, popup) or _is_open_index_route(source, popup))
+                if (
+                    _is_repository_route(source, popup)
+                    or _is_open_index_route(source, popup)
+                    or _is_open_resolver_page(popup)
+                )
                 else {}
             ),
         )
@@ -2983,7 +2998,11 @@ def _attempt_browser_route(
             elif failed_native_candidate is not None and not _browser_native_only:
                 return recover_pdf_endpoint(failed_native_candidate)
         if (
-            (_is_repository_route(source, page) or _is_open_index_route(source, page))
+            (
+                _is_repository_route(source, page)
+                or _is_open_index_route(source, page)
+                or _is_open_resolver_page(page)
+            )
             and status == BrowserAttemptStatus.INTERACTION_REQUIRED
             and challenge_history
             and challenge_history[-1].kind in _AUTH_KINDS
@@ -2994,8 +3013,8 @@ def _attempt_browser_route(
                     "Repository account authentication required; not publisher institutional access. "
                     "Automatic acquisition continues with other sources without requesting repository credentials."
                     if _is_repository_route(source, page)
-                    else "Public index account authentication skipped; not publisher institutional access. "
-                    "Automatic acquisition continues with other sources without requesting index credentials."
+                    else "Public index or resolver page authentication skipped; not publisher institutional access. "
+                    "Automatic acquisition continues with other sources without requesting credentials."
                 ),
                 *evidence,
             )
@@ -3268,6 +3287,7 @@ def _attempt_browser_route(
             not _allow_access_handoff
             or _is_repository_route(source, page)
             or _is_open_index_route(source, page)
+            or _is_open_resolver_page(page)
         ):
             return None
 
@@ -3691,6 +3711,7 @@ def _attempt_browser_route(
                 if (
                     _is_repository_route(source, page)
                     or _is_open_index_route(source, page)
+                    or _is_open_resolver_page(page)
                 )
                 else {}
             ),
@@ -3706,6 +3727,7 @@ def _attempt_browser_route(
                 if (
                     _is_repository_route(source, page)
                     or _is_open_index_route(source, page)
+                    or _is_open_resolver_page(page)
                 )
                 else {}
             ),
@@ -4272,6 +4294,7 @@ def _attempt_browser_route(
                 if (
                     _is_repository_route(source, page)
                     or _is_open_index_route(source, page)
+                    or _is_open_resolver_page(page)
                 )
                 else {}
             ),

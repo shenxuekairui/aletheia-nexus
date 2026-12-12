@@ -11,6 +11,17 @@ def test_doi_and_handle_routes_are_resolvers():
         refine_host_type("https://hdl.handle.net/10379/15835", HostType.REPOSITORY)
         == HostType.RESOLVER
     )
+    assert (
+        refine_host_type(
+            "https://www.chndoi.org/Resolution/Handler?doi=10.19585/j.zjdl.202512007",
+            HostType.PUBLISHER,
+        )
+        == HostType.RESOLVER
+    )
+    assert (
+        refine_host_type("https://chndoi.org/Resolution/Handler", HostType.UNKNOWN)
+        == HostType.RESOLVER
+    )
 
 
 def test_bibliographic_indexes_are_distinct_from_repositories():

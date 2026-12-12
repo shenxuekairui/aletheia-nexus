@@ -996,3 +996,156 @@ def test_read_online_landing_link_rejects_unsafe_ssrf_or_script_urls(
 
     assert page.goto_calls == []
     assert result.status == BrowserAttemptStatus.NO_FILE_CANDIDATES
+
+
+def test_chndoi_resolver_landing_skips_manual_takeover_and_returns_no_file_candidates(
+    monkeypatch, tmp_path
+):
+    from an_testkit.browser_fakes import _RouteContext, _RoutePage
+
+    doi_url = "https://doi.org/10.19585/j.zjdl.202512007"
+    chndoi_url = "https://www.chndoi.org/Resolution/Handler?doi=10.19585/j.zjdl.202512007"
+    page = _RoutePage(chndoi_url)
+    page.locator = lambda selector: (
+        _fake_link_locator(
+            [
+                {"text": "https://link.cnki.net/doi/10.19585/j.zjdl.202512007", "href": "https://link.cnki.net/doi/10.19585/j.zjdl.202512007"},
+                {"text": "https://link.oversea.cnki.net/doi/10.19585/j.zjdl.202512007", "href": "https://link.oversea.cnki.net/doi/10.19585/j.zjdl.202512007"},
+            ]
+        )
+        if selector == "a[href]"
+        else _fake_link_locator([])
+    )
+    context = _RouteContext(page)
+
+    monkeypatch.setattr(
+        browser_route, "validate_browser_network_url", lambda value, **kw: value
+    )
+    monkeypatch.setattr(
+        browser_route, "_report_for_page", lambda p: ChallengeReport(ChallengeKind.NONE)
+    )
+    monkeypatch.setattr(
+        browser_route,
+        "_resolve_page_challenge",
+        lambda p, **kw: (ChallengeReport(ChallengeKind.NONE), (), False),
+    )
+    monkeypatch.setattr(browser_route, "parse_html", lambda html: object())
+    monkeypatch.setattr(
+        browser_route,
+        "validate_page_identity",
+        lambda **kw: SimpleNamespace(status=SimpleNamespace(value="MATCH"), evidence=()),
+    )
+    monkeypatch.setattr(browser_route, "derive_pdf_candidates", lambda **kw: ())
+    monkeypatch.setattr(browser_route, "_click_semantic_pdf_control", lambda p: False)
+    monkeypatch.setattr(
+        browser_route, "_runtime_publisher_pdf_candidate", lambda *a, **kw: None
+    )
+    monkeypatch.setattr(
+        browser_route,
+        "_run_institution_handoff",
+        lambda *a, **kw: pytest.fail(
+            "chndoi.org resolver page must never trigger institutional login or manual takeover"
+        ),
+    )
+
+    callback_events = []
+    result = browser_route.attempt_browser_route(
+        context,
+        page,
+        source=FullTextCandidate(
+            doi="10.19585/j.zjdl.202512007",
+            url=doi_url,
+            provenance=(),
+        ),
+        output_dir=tmp_path / "articles",
+        expected_title="Zhejiang Electric Power Article",
+        config=BrowserAccessConfig(
+            profile_root=tmp_path / "profiles",
+            interactive=True,
+            interaction_timeout=0.1,
+            poll_interval=0.01,
+            interaction_callback=lambda report, url: callback_events.append(
+                (report, url)
+            ),
+        ),
+        session_blocked_urls=[],
+        session_pdf_responses=[],
+        session_downloads=[],
+        _navigate_source=False,
+    )
+
+    assert result.status == BrowserAttemptStatus.NO_FILE_CANDIDATES
+    assert result.interaction_used is False
+    assert callback_events == []
+
+
+def test_doi_resolver_redirected_to_publisher_still_allows_institutional_handoff(
+    monkeypatch, tmp_path
+):
+    from an_testkit.browser_fakes import _RouteContext, _RoutePage
+
+    doi_url = "https://doi.org/10.1002/cey2.608"
+    wiley_url = "https://onlinelibrary.wiley.com/doi/10.1002/cey2.608"
+    page = _RoutePage(wiley_url)
+    context = _RouteContext(page)
+
+    monkeypatch.setattr(
+        browser_route, "validate_browser_network_url", lambda value, **kw: value
+    )
+    monkeypatch.setattr(
+        browser_route, "_report_for_page", lambda p: ChallengeReport(ChallengeKind.NONE)
+    )
+    monkeypatch.setattr(
+        browser_route,
+        "_resolve_page_challenge",
+        lambda p, **kw: (ChallengeReport(ChallengeKind.NONE), (), False),
+    )
+    monkeypatch.setattr(browser_route, "parse_html", lambda html: object())
+    monkeypatch.setattr(
+        browser_route,
+        "validate_page_identity",
+        lambda **kw: SimpleNamespace(status=SimpleNamespace(value="MATCH"), evidence=()),
+    )
+    monkeypatch.setattr(browser_route, "derive_pdf_candidates", lambda **kw: ())
+    monkeypatch.setattr(browser_route, "_has_visible_pdf_control", lambda p: False)
+    monkeypatch.setattr(browser_route, "_click_semantic_pdf_control", lambda p: False)
+    monkeypatch.setattr(
+        browser_route, "_click_semantic_institution_control", lambda p: False
+    )
+    monkeypatch.setattr(
+        browser_route, "_ieee_selected_institution_available", lambda p: False
+    )
+    monkeypatch.setattr(
+        browser_route, "_runtime_publisher_pdf_candidate", lambda *a, **kw: None
+    )
+
+    callback_events = []
+    result = browser_route.attempt_browser_route(
+        context,
+        page,
+        source=FullTextCandidate(
+            doi="10.1002/cey2.608",
+            url=doi_url,
+            provenance=(),
+        ),
+        output_dir=tmp_path / "articles",
+        expected_title="Wiley Article",
+        config=BrowserAccessConfig(
+            profile_root=tmp_path / "profiles",
+            interactive=True,
+            interaction_timeout=0.05,
+            poll_interval=0.01,
+            interaction_callback=lambda report, url: callback_events.append(
+                (report, url)
+            ),
+        ),
+        session_blocked_urls=[],
+        session_pdf_responses=[],
+        session_downloads=[],
+        _navigate_source=False,
+    )
+
+    assert result.status == BrowserAttemptStatus.INTERACTION_REQUIRED
+    assert result.interaction_used is True
+    assert callback_events
+    assert callback_events[0][0].kind == ChallengeKind.AUTHENTICATION
