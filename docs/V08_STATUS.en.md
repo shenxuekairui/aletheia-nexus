@@ -5,7 +5,7 @@
 This page covers the **integrated 0.8.1 version** and is the primary current scope/quality entry point.
 Official release identity is determined by [GitHub Releases](https://github.com/shenxuekairui/aletheia-nexus/releases)
 and [PyPI](https://pypi.org/project/aletheia-nexus/); a source version is not proof of upload.
-Old dev0, commit, PR, and then-current pending/no-publication statements remain in the [status archive](V08_STATUS_HISTORY.md).
+Old dev0, commit, PR, and then-current pending/no-publication statements remain in the [status archive](archive/V08_STATUS_HISTORY.md).
 They are historical snapshots, not current instructions; the archive retains their scores and limitations.
 
 The 0.8.0 GitHub tag and release are preserved. Its PyPI workflow stopped when an installed-package test selected the wrong cache; no upload occurred. Version 0.8.1 fixes deterministic test-file selection without changing scientific execution or scores. Public files still establish upload status.
@@ -58,7 +58,7 @@ This existing real-paper batch compares the **17 papers valid for both models**,
 | DeepSeek | 71/84 (84.5%) | 133/139 | 14/22 |
 | Qwen | 69/84 (82.1%) | 131/139 | 12/22 |
 
-Model-specific valid scopes and technical failures remain in [scientific acceptance](V08_ACCEPTANCE.md) and the [historical archive](V08_STATUS_HISTORY.md).
+Model-specific valid scopes and technical failures remain in [scientific acceptance](archive/V08_ACCEPTANCE.md) and the [historical archive](archive/V08_STATUS_HISTORY.md).
 Do not add model-exclusive successes to a common-scope comparison or subtract a later batch's score as proof of a causal strategy gain.
 
 ## Evidence 2: eight new papers confirming B-task routes
@@ -74,7 +74,7 @@ Each arm has 24 fields, 56 required groups, and 8 records. This B-task confirmat
 All arms delivered 8 papers and their own 4 syntheses; every attempt and technical recovery remains recorded.
 Independent per-field execution showed no net generalization benefit and is retired; old results remain readable/revisable/verifiable/exportable.
 `compact` has a confirmed resource-presentation use, not an accuracy gain inferred from slightly higher group coverage.
-See [route revalidation](V08_ROUTE_REVALIDATION.md) and the [optimization ledger](V08_OPTIMIZATION_LEDGER.md) for full routes, synthesis denominators, and decisions.
+See [route revalidation](archive/V08_ROUTE_REVALIDATION.md) and the [optimization ledger](archive/V08_OPTIMIZATION_LEDGER.md) for full routes, synthesis denominators, and decisions.
 
 ## Evidence 3: the 10-paper AN / native web-PDF comparison
 
@@ -100,8 +100,8 @@ A resolvable citation does not establish support. SI visibility, table relations
 These three evidence sets have different denominators, models, materials, and tasks and must not become one global accuracy score.
 The user removed the hard 90% stopping threshold; frozen references were not changed and initial targets were not relabeled as achieved results.
 
-See [v0.8 integrated release checks](V08_RELEASE_ACCEPTANCE.md) for integrated engineering tests, actual UI/CLI/MCP,
+See [v0.8 integrated release checks](archive/V08_RELEASE_ACCEPTANCE.md) for integrated engineering tests, actual UI/CLI/MCP,
 packages, current CI, and skip scope; an old commit's full-suite count does not replace the final gate.
 Source, main merge, tags, GitHub Release, PyPI upload, and public-install verification are separate states recorded from actual evidence.
-See [evaluation definitions](V08_EVALUATION.md), [scientific acceptance](V08_ACCEPTANCE.md), and [release notes](RELEASE_NOTES_v0.8.1.en.md)
-for detail. The full old status text belongs only to the [historical archive](V08_STATUS_HISTORY.md).
+See [evaluation definitions](archive/V08_EVALUATION.md), [scientific acceptance](archive/V08_ACCEPTANCE.md), and [release notes](archive/RELEASE_NOTES_v0.8.1.en.md)
+for detail. The full old status text belongs only to the [historical archive](archive/V08_STATUS_HISTORY.md).

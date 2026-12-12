@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-script = Path(__file__).resolve().parents[2] / "scripts" / "verify_v072_t0.py"
+script = Path(__file__).resolve().parents[2] / "benchmarks" / "verify_v072_t0.py"
 spec = importlib.util.spec_from_file_location("verify_v072_t0", script)
 evaluation = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(evaluation)

@@ -29,19 +29,19 @@ Invoke-AnCheck "Installed dependency consistency" {
 }
 
 Invoke-AnCheck "Ruff formatting" {
-    python -m ruff format --check src tests scripts
+    python -m ruff format --check src tests benchmarks
 }
 
 Invoke-AnCheck "Ruff static checks" {
-    python -m ruff check src tests scripts
+    python -m ruff check src tests benchmarks
 }
 
 Invoke-AnCheck "Python syntax / bytecode compilation" {
-    python -m compileall -q src scripts
+    python -m compileall -q src benchmarks
 }
 
 Invoke-AnCheck "Frozen 20-paper benchmark integrity" {
-    python scripts/verify_frozen_benchmark.py
+    python benchmarks/verify_frozen_benchmark.py
 }
 
 Invoke-AnCheck "Deterministic test suite" {

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from copy import deepcopy
 from typing import Any
@@ -255,11 +256,49 @@ def render_settings_page(app_ctx, query_params=None) -> None:
                 ui.label(
                     "按习惯调整默认获取、解析与界面显示偏好；所有设置均安全保存在本地，不会自动触发付费请求。"
                 ).classes("an-muted text-xs")
-            ui.button(
-                "导出脱敏诊断包 (.zip)",
-                icon="medical_information",
-                on_click=action_guard(lambda: _open_diagnostics_export_dialog()),
-            ).props("outline dense")
+            with ui.row().classes("items-center gap-2 flex-wrap"):
+                ui.button(
+                    "检查新版本",
+                    icon="update",
+                    on_click=action_guard(lambda: _open_release_check_dialog()),
+                ).props("outline dense")
+                ui.button(
+                    "导出脱敏诊断包 (.zip)",
+                    icon="medical_information",
+                    on_click=action_guard(lambda: _open_diagnostics_export_dialog()),
+                ).props("outline dense")
+
+        async def _open_release_check_dialog() -> None:
+            info = await asyncio.to_thread(presenter.check_for_updates)
+            with (
+                ui.dialog() as rel_dlg,
+                ui.card().classes("an-modal-card w-[480px] max-w-[95vw] p-5 gap-3"),
+            ):
+                ui.label("版本更新检查").classes("text-lg font-bold")
+                ui.label(
+                    "仅向 GitHub Releases 查询公开版本号，不上传任何本地文献、路径或设置信息。"
+                ).classes("an-info-banner w-full text-xs")
+                with ui.element("div").classes(
+                    "an-inset-panel w-full flex flex-col gap-1 text-xs"
+                ):
+                    ui.label(f"当前版本：{info.get('current_version', '—')}").classes(
+                        "font-semibold an-mono"
+                    )
+                    if info.get("latest_version"):
+                        ui.label(f"远端最新：v{info['latest_version']}").classes(
+                            "an-muted an-mono"
+                        )
+                    ui.label(str(info.get("message") or "")).classes("text-xs")
+                with ui.row().classes("w-full items-center justify-end gap-2 pt-1"):
+                    ui.button("关闭", on_click=rel_dlg.close).props("flat")
+                    ui.link(
+                        "打开 GitHub Releases",
+                        str(info.get("release_url") or ""),
+                        new_tab=True,
+                    ).classes(
+                        "an-btn-soft-primary px-3 py-1.5 rounded-lg text-xs font-semibold no-underline"
+                    )
+            rel_dlg.open()
 
         def _open_diagnostics_export_dialog() -> None:
             exported = presenter.export_diagnostics(files=app_ctx.files)

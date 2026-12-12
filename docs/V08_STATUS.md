@@ -5,7 +5,7 @@
 本页对应 **0.8.1 整合版本**，是当前范围与质量的主入口。
 正式发行身份以 [GitHub Releases](https://github.com/shenxuekairui/aletheia-nexus/releases)和
 [PyPI 项目页](https://pypi.org/project/aletheia-nexus/)为准，源码版本不等于已上传。
-历史 dev0、旧提交、旧 PR 与当时的“待办/禁止发布”见[原始状态归档](V08_STATUS_HISTORY.md)，
+历史 dev0、旧提交、旧 PR 与当时的“待办/禁止发布”见[原始状态归档](archive/V08_STATUS_HISTORY.md)，
 均为旧快照，不覆盖本页；归档保留原始成绩与局限，不作为当前操作指令。
 
 0.8.0 的 GitHub 标签与发行保留；其 PyPI 流水线在安装包测试选错缓存时中断，没有上传。0.8.1 修复测试文件的确定性定位，科研运行与评分不变，上传状态仍以公开文件为准。
@@ -56,7 +56,7 @@ GPT/助手没有改写模型运行答案来提高自动成绩；人工或助手�
 | DeepSeek | 71/84（84.5%） | 133/139 | 14/22 |
 | Qwen | 69/84（82.1%） | 131/139 | 12/22 |
 
-各自有效范围和技术失败另留在[科研验收记录](V08_ACCEPTANCE.md)与[历史归档](V08_STATUS_HISTORY.md)。
+各自有效范围和技术失败另留在[科研验收记录](archive/V08_ACCEPTANCE.md)与[历史归档](archive/V08_STATUS_HISTORY.md)。
 不能把某模型独有的成功论文与共同范围拼成公平对照，也不能与下一批相减宣称策略因果收益。
 
 ## 证据二：8 篇新论文、B 类路线确认
@@ -72,7 +72,7 @@ GPT/助手没有改写模型运行答案来提高自动成绩；人工或助手�
 三臂均交付 8 篇及各自 4 份综合，所有尝试与技术恢复保留。
 逐字段独立执行未显示泛化净收益，已退役；旧结果仍能查看、修订、核验和导出。
 `compact` 的确认用途是资源表示，不因必需组稍高就宣称完整字段改善。
-完整路线、跨篇分母与取舍见[路线复验](V08_ROUTE_REVALIDATION.md)和[优化台账](V08_OPTIMIZATION_LEDGER.md)。
+完整路线、跨篇分母与取舍见[路线复验](archive/V08_ROUTE_REVALIDATION.md)和[优化台账](archive/V08_OPTIMIZATION_LEDGER.md)。
 
 ## 证据三：10 篇 AN / 网页原生 PDF 对照
 
@@ -99,7 +99,7 @@ A 类总体持平，B 类网页更好，C 类实验条件与步骤整理是 AN �
 用户已取消硬性 90% 结束门槛；这没有改变冻结参考或把初步目标改写为已达成绩。
 
 整合版工程测试、真实 UI/CLI/MCP、安装包、当前 CI 与跳过范围统一见
-[v0.8 整合发布检查](V08_RELEASE_ACCEPTANCE.md)，不以旧提交的全量数字替代最终 gate。
+[v0.8 整合发布检查](archive/V08_RELEASE_ACCEPTANCE.md)，不以旧提交的全量数字替代最终 gate。
 源码、main 合并、标签、GitHub Release、PyPI 上传与公开安装验证是不同状态，按实际凭据分别记录。
-详细使用边界见[评测口径](V08_EVALUATION.md)、[科研验收](V08_ACCEPTANCE.md)与
-[发布说明](RELEASE_NOTES_v0.8.1.md)；旧状态全文只在[历史归档](V08_STATUS_HISTORY.md)查阅。
+详细使用边界见[评测口径](archive/V08_EVALUATION.md)、[科研验收](archive/V08_ACCEPTANCE.md)与
+[发布说明](archive/RELEASE_NOTES_v0.8.1.md)；旧状态全文只在[历史归档](archive/V08_STATUS_HISTORY.md)查阅。

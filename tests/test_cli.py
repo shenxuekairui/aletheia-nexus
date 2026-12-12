@@ -1229,3 +1229,123 @@ def test_all_cli_entrypoints_have_zero_cjk_in_help_and_errors(capsys, tmp_path):
     )
     captured = capsys.readouterr()
     assert_no_cjk(captured.out + "\n" + captured.err, "browser_awake_cli error")
+
+
+def test_cli_version_matches_pyproject_090(capsys):
+    import tomllib
+
+    pyproject = tomllib.loads(
+        (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text(
+            encoding="utf-8"
+        )
+    )
+    expected = pyproject["project"]["version"]
+    assert expected == "0.9.0"
+    assert cli.entrypoint(["--version"]) == 0
+    out = capsys.readouterr().out.strip()
+    assert out == f"aletheia-nexus {expected}"
+
+
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        "",
+        "http://api.github.com/repos/shenxuekairui/aletheia-nexus/releases/latest",
+        "https://localhost/releases/latest",
+        "https://127.0.0.1/releases/latest",
+        "https://169.254.169.254/latest/meta-data",
+        "https://100.64.0.1/releases/latest",
+        "https://evil.example/repos/x/releases/latest",
+        "https://user:pass@api.github.com/repos/x/releases/latest",
+        "https://api.github.com/repos/x#frag",
+    ],
+)
+def test_release_check_rejects_unsafe_urls(bad_url):
+    from aletheia_nexus.core.release_check import validate_release_url
+
+    with pytest.raises(ValueError):
+        validate_release_url(bad_url, resolve_dns=False)
+
+
+def test_release_check_offline_mock_and_non_blocking_thread():
+    import threading
+
+    import httpx
+
+    from aletheia_nexus.core.release_check import (
+        check_latest_release,
+        is_newer_version,
+        start_non_blocking_release_check,
+    )
+
+    assert is_newer_version("0.9.0", "v0.9.1") is True
+    assert is_newer_version("0.9.0", "v0.9.0") is False
+    assert is_newer_version("0.9.0", "v1.0.0-rc1") is False
+
+    seen_headers: list[dict[str, str]] = []
+
+    def update_handler(request: httpx.Request) -> httpx.Response:
+        seen_headers.append(dict(request.headers))
+        return httpx.Response(
+            200,
+            json={
+                "tag_name": "v0.9.1",
+                "html_url": "https://github.com/shenxuekairui/aletheia-nexus/releases/tag/v0.9.1",
+                "draft": False,
+                "prerelease": False,
+            },
+        )
+
+    res = check_latest_release(
+        current_version="0.9.0",
+        transport=httpx.MockTransport(update_handler),
+        resolve_dns=False,
+    )
+    assert res["status"] == "update_available"
+    assert res["update_available"] is True
+    assert res["latest_version"] == "0.9.1"
+    assert res["release_url"].startswith("https://github.com/")
+    assert "authorization" not in {k.lower() for k in seen_headers[0]}
+
+    # Redirect to private/untrusted host must fail safe without raising
+    redirect_res = check_latest_release(
+        current_version="0.9.0",
+        transport=httpx.MockTransport(
+            lambda req: httpx.Response(
+                302, headers={"location": "http://127.0.0.1/internal"}
+            )
+        ),
+        resolve_dns=False,
+    )
+    assert redirect_res["status"] == "error"
+    assert redirect_res["update_available"] is False
+
+    # Oversized payload & network errors must fail safe
+    oversized_res = check_latest_release(
+        current_version="0.9.0",
+        transport=httpx.MockTransport(
+            lambda req: httpx.Response(200, content=b"{" + b" " * (600 * 1024) + b"}")
+        ),
+        resolve_dns=False,
+    )
+    assert oversized_res["status"] == "error"
+    assert oversized_res["update_available"] is False
+
+    done = threading.Event()
+    captured: list[dict] = []
+
+    def on_done(payload: dict) -> None:
+        captured.append(payload)
+        done.set()
+
+    thread = start_non_blocking_release_check(
+        on_done,
+        current_version="0.9.0",
+        transport=httpx.MockTransport(
+            lambda req: httpx.Response(200, json={"tag_name": "v0.9.0"})
+        ),
+    )
+    assert done.wait(timeout=5.0)
+    thread.join(timeout=5.0)
+    assert captured[0]["status"] == "up_to_date"
+    assert captured[0]["update_available"] is False

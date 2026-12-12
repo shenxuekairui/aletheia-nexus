@@ -1,6 +1,6 @@
 """Run an ordinary AN batch with opt-in detailed timings.
 
-Usage: python scripts/profile_acquisition.py --trace-dir DIR -- acquire INPUT.json
+Usage: python benchmarks/profile_acquisition.py --trace-dir DIR -- acquire INPUT.json
        [the usual AN arguments]. Use a fresh output directory and checkpoint for
        a new measurement; resumed successes do not execute acquisition.
 """

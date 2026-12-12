@@ -1,6 +1,6 @@
 """Offline safeguards for the browser-backed institution acceptance report."""
 
-from scripts import verify_institutional_acceptance as review
+from benchmarks import verify_institutional_acceptance as review
 
 
 def _report():

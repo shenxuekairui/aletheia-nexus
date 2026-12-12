@@ -22,8 +22,8 @@
 ```bash
 python -m pip install -e ".[dev,ui,mcp]"
 python -m pytest -q
-python -m ruff format --check src tests scripts
-python -m ruff check src tests scripts
+python -m ruff format --check src tests benchmarks
+python -m ruff check src tests benchmarks
 ```
 
 UI 和 MCP 是可选入口，不应成为基础命令行和本地解析功能的强制依赖。浏览器二进制与 OCR 可执行程序按 `aletheia-nexus doctor` 和使用手册配置。

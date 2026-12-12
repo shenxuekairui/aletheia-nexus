@@ -28,7 +28,7 @@ from aletheia_nexus.acquire.fulltext.resolution.models import (
     ResolutionStatus,
     RouteResolutionResult,
 )
-from scripts import manual_v06_access_acceptance as acceptance
+from benchmarks import manual_v06_access_acceptance as acceptance
 
 
 def _write(path, payload):

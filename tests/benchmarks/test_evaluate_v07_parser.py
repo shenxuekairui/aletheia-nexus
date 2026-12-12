@@ -1,4 +1,4 @@
-from scripts import evaluate_v07_parser as evaluator
+from benchmarks import evaluate_v07_parser as evaluator
 
 
 def _report(*, deletions=0, insertions=0, substitutions=0):

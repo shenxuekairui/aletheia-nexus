@@ -45,17 +45,21 @@ def main(argv: list[str] | None = None) -> int:
         ("pip-check", [python, "-m", "pip", "check"], None),
         (
             "ruff-format",
-            [python, "-m", "ruff", "format", "--check", "src", "tests", "scripts"],
+            [python, "-m", "ruff", "format", "--check", "src", "tests", "benchmarks"],
             None,
         ),
         (
             "ruff-check",
-            [python, "-m", "ruff", "check", "src", "tests", "scripts"],
+            [python, "-m", "ruff", "check", "src", "tests", "benchmarks"],
             None,
         ),
-        ("compile", [python, "-m", "compileall", "-q", "src", "scripts"], None),
-        ("frozen-acquisition", [python, "scripts/verify_frozen_benchmark.py"], None),
-        ("parser-evaluation", [python, "scripts/evaluate_v07_parser.py"], None),
+        ("compile", [python, "-m", "compileall", "-q", "src", "benchmarks"], None),
+        (
+            "frozen-acquisition",
+            [python, "benchmarks/verify_frozen_benchmark.py"],
+            None,
+        ),
+        ("parser-evaluation", [python, "benchmarks/evaluate_v07_parser.py"], None),
         ("deterministic-suite", [python, "-m", "pytest", "-q"], None),
     ]
     if args.browser_smoke:
@@ -107,7 +111,7 @@ def main(argv: list[str] | None = None) -> int:
         checks.append(
             (
                 "public-oa-qualification",
-                [python, "scripts/qualify_v07_public_oa.py"],
+                [python, "benchmarks/qualify_v07_public_oa.py"],
                 None,
             )
         )

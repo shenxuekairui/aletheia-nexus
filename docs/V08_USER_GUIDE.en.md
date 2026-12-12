@@ -4,11 +4,11 @@
 
 This guide covers the integrated v0.8.1 research engine, graphical workbench, natural-language CLI, and local MCP. Official release status is determined by [GitHub Releases](https://github.com/shenxuekairui/aletheia-nexus/releases) and [PyPI](https://pypi.org/project/aletheia-nexus/); the source version is not an upload status. Start with the [workbench](WORKBENCH_USER_GUIDE.en.md) or [natural-language/MCP entry points](V08_ENTRYPOINTS.en.md) without first writing task JSON. Existing acquire, import, parse, search, export, and EvidenceJudge interfaces remain available. This guide details the shared `aletheia-nexus research` contract and behavior.
 
-See the [scientific acceptance record](V08_ACCEPTANCE.md) for accuracy, omissions, and whole-record results; the [ten-paper comparison](V08_TEN_PAPER_COMPARISON.en.md) for the latest comparison; and [integrated release checks](V08_RELEASE_ACCEPTANCE.en.md) for engineering gates and release status. Model reading, valid delivery, and scientific correctness are reported separately. Assistant source review is not a human gold standard. There is no promise of 90% performance across fields, and critical experimental conditions require checking the source.
+See the [scientific acceptance record](archive/V08_ACCEPTANCE.md) for accuracy, omissions, and whole-record results; the [ten-paper comparison](V08_TEN_PAPER_COMPARISON.en.md) for the latest comparison; and [integrated release checks](archive/V08_RELEASE_ACCEPTANCE.en.md) for engineering gates and release status. Model reading, valid delivery, and scientific correctness are reported separately. Assistant source review is not a human gold standard. There is no promise of 90% performance across fields, and critical experimental conditions require checking the source.
 
 ## Quick start
 
-After installing from the current release-candidate source, copy `examples/research-theme.json` and change its document paths to your own `.parsed.json` files. Paths are relative to the task JSON's directory; absolute paths also work. Register an unregistered PDF using the existing `import` command first; see the [research workflow](V072_RESEARCH_WORKFLOW.md) for main-text/SI registration. Do not bypass source verification for AI use.
+After installing from the current release-candidate source, copy `examples/research-theme.json` and change its document paths to your own `.parsed.json` files. Paths are relative to the task JSON's directory; absolute paths also work. Register an unregistered PDF using the existing `import` command first; see the [research workflow](archive/V072_RESEARCH_WORKFLOW.md) for main-text/SI registration. Do not bypass source verification for AI use.
 
 ```powershell
 python -m pip install -e ".[dev]"
@@ -78,7 +78,7 @@ Defaults are `reasoning_effort=high`, temperature 0, output allowance 65,536 tok
 For cumulative evaluation across tasks, use the repository script with one common output root for all relevant runs:
 
 ```powershell
-python scripts/run_v08_evaluation.py task-a.json task-b.json --output-dir research-evaluation --max-total-cny 100 --allow-remote
+python benchmarks/run_v08_evaluation.py task-a.json task-b.json --output-dir research-evaluation --max-total-cny 100 --allow-remote
 ```
 
 The script runs serially with an OS file lock so multiple evaluations cannot spend the same balance concurrently. Reservations are recorded before HTTP; spent and unknown-billed calls count toward the cumulative limit. Independent `research run` outputs elsewhere do not automatically enter that ledger. Verify the provider's actual bill separately.
@@ -86,7 +86,7 @@ The script runs serially with an OS file lock so multiple evaluations cannot spe
 Once you have a bill, replace the cumulative estimate through the current checkpoint with its amount. First finish runs using the ledger and verify that the bill's time and API-key scope cover existing calls. Then run this separately; the amount is an example:
 
 ```powershell
-python scripts/run_v08_evaluation.py --output-dir research-evaluation --max-total-cny 100 --record-provider-bill-cny 40.45 --bill-note "服务商账单覆盖当前已有调用；已核对时间和API Key范围"
+python benchmarks/run_v08_evaluation.py --output-dir research-evaluation --max-total-cny 100 --record-provider-bill-cny 40.45 --bill-note "服务商账单覆盖当前已有调用；已核对时间和API Key范围"
 ```
 
 This records local cost only and makes no model call. `provider-bills/` preserves each reconciliation checkpoint and fingerprints of covered calls, without rewriting run manifests. Later budgeting uses “latest bill + estimates of calls after its checkpoint”, avoiding double-counted old reservations; new unknown usage retains its reservation. A subsequent cumulative bill creates a new checkpoint and keeps the old one. Provider/local request counts may differ due to failures or reporting delay; AN does not claim transaction-level matching or apply an additional peak/off-peak discount to the billed amount.
@@ -107,7 +107,7 @@ Each round preserves input/feedback/output, local patch, grouped candidates, and
 
 Set `image_layout: "page_and_tiles"` for a document and select `image_pages` in hybrid/direct mode. Each page yields a 3200-pixel-long-edge overview and four overlapping crops, counted as five images. PDF identity, page, image hash, view type, and normalized top-left-origin region coordinates are retained. Crops remain evidence from that page; overlap is not independent evidence, and page-level visual citations still require checking.
 
-The implementation reuses Poppler without a new image-library dependency. Exceeding max_images or the 48 MiB inline request-body limit fails before sending. DeepSeek rescales large images before inference, so crops may retain finer text; greater clarity alone does not prove more accurate extraction. See [official image documentation](https://api-docs.deepseek.com/guides/vision/) and the [accuracy-improvement record](V08_ACCURACY_WORK.md).
+The implementation reuses Poppler without a new image-library dependency. Exceeding max_images or the 48 MiB inline request-body limit fails before sending. DeepSeek rescales large images before inference, so crops may retain finer text; greater clarity alone does not prove more accurate extraction. See [official image documentation](https://api-docs.deepseek.com/guides/vision/) and the [accuracy-improvement record](archive/V08_ACCURACY_WORK.md).
 
 Task `type` is `organize`, `extract`, `procedure`, or `compare`, all using one engine. `objective` states the research question. Each `fields` entry has a unique `id`, semantic `description`, and type. Supported types are string, number, integer, boolean, and string_list, with optional label, unit, and scope. A unit is an expected description, not automatic conversion. Define object, conditions, and scope explicitly. Smaller fields can ease checking but do not guarantee completeness or accuracy. Paired development tests retained condition mismatches after splitting and introduced extra citation-validation failures; compare configurations on a few source-based tasks first.
 
@@ -274,7 +274,7 @@ Diagnostic-revision example, using example data to replace with actual source-ba
 
 ## Current acceptance boundaries
 
-Automated tests check engineering behavior, not domain accuracy. Real API connectivity, development-paper results, assistant original-page review, actual human annotation, and independent held-out evaluation must be recorded separately. The original brief's 20–30 papers/100 fields/40 records, 90% precision, and 95% support were initial evaluation targets, not achieved scores or a universal quality promise. Delivery is described through frozen experiments, generalization gains, and known limitations, without claiming completion on a hard 90% threshold. See [design/audit](V08_DESIGN.md), [evaluation definitions](V08_EVALUATION.md), and [actual acceptance](V08_ACCEPTANCE.md). The [ten-paper comparison](V08_TEN_PAPER_COMPARISON.en.md) separately explains AN versus native browser PDF reading, including scope, models, and historical-answer limits; it is not a new independent held-out evaluation.
+Automated tests check engineering behavior, not domain accuracy. Real API connectivity, development-paper results, assistant original-page review, actual human annotation, and independent held-out evaluation must be recorded separately. The original brief's 20–30 papers/100 fields/40 records, 90% precision, and 95% support were initial evaluation targets, not achieved scores or a universal quality promise. Delivery is described through frozen experiments, generalization gains, and known limitations, without claiming completion on a hard 90% threshold. See [design/audit](archive/V08_DESIGN.md), [evaluation definitions](archive/V08_EVALUATION.md), and [actual acceptance](archive/V08_ACCEPTANCE.md). The [ten-paper comparison](V08_TEN_PAPER_COMPARISON.en.md) separately explains AN versus native browser PDF reading, including scope, models, and historical-answer limits; it is not a new independent held-out evaluation.
 
 ## Input fidelity and format recovery
 

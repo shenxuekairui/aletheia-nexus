@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 SCRIPT = (
-    Path(__file__).parents[2] / "scripts" / "accept_workbench_input_normalization.py"
+    Path(__file__).parents[2] / "benchmarks" / "accept_workbench_input_normalization.py"
 )
 spec = importlib.util.spec_from_file_location("accept_normalization", SCRIPT)
 acceptance = importlib.util.module_from_spec(spec)

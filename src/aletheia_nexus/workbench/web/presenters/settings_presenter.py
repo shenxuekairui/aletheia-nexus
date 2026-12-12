@@ -12,6 +12,7 @@ from typing import Any
 from uuid import uuid4
 
 from aletheia_nexus.core.diagnostics import export_diagnostic_bundle
+from aletheia_nexus.core.release_check import check_latest_release
 from aletheia_nexus.workbench.defaults import (
     browser_readiness,
     validate_custom_browser_executable,
@@ -171,3 +172,7 @@ class SettingsPresenter:
                 "文献库 PDF 原文与附件字节（诊断包永不包含文献原件）",
             ],
         }
+
+    def check_for_updates(self, *, transport: Any = None) -> dict[str, Any]:
+        """Explicitly check GitHub Releases for a newer stable version (fail-safe)."""
+        return check_latest_release(transport=transport)

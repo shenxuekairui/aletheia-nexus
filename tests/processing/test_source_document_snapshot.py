@@ -17,7 +17,7 @@ from aletheia_nexus.processing.provider import ProcessingError
 @pytest.fixture
 def documents(tmp_path):
     writer = runpy.run_path(
-        str(Path(__file__).resolve().parents[2] / "scripts/generate_v07_fixtures.py")
+        str(Path(__file__).resolve().parents[2] / "benchmarks/generate_v07_fixtures.py")
     )["_write_pdf"]
     paths = []
     for name in ("main", "supplement"):

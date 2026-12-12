@@ -1,6 +1,6 @@
 """Publisher-only live runner; authentication stays in the user's browser.
 
-Example: python scripts/retest_publisher_browser.py papers.json --output-dir
+Example: python benchmarks/retest_publisher_browser.py papers.json --output-dir
 downloads/publisher-check --cdp-endpoint http://127.0.0.1:9222
 The manifest is a JSON list of DOI/title rows with a url or Crossref primary URL.
 """

@@ -22,8 +22,8 @@ Use Python 3.11 or newer and install the optional dependencies you need in a vir
 ```bash
 python -m pip install -e ".[dev,ui,mcp]"
 python -m pytest -q
-python -m ruff format --check src tests scripts
-python -m ruff check src tests scripts
+python -m ruff format --check src tests benchmarks
+python -m ruff check src tests benchmarks
 ```
 
 UI and MCP are optional entrypoints, not mandatory dependencies for base CLI or local parsing. Configure browser binaries and OCR executables using `aletheia-nexus doctor` and the user manual.

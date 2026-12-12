@@ -185,7 +185,7 @@ def test_figure_context_keeps_known_links_without_inventing_caption_extension(pa
 
 def test_package_version_invalidates_cached_model_result(tmp_path, monkeypatch):
     root = Path(__file__).resolve().parents[2]
-    write_pdf = runpy.run_path(str(root / "scripts/generate_v07_fixtures.py"))[
+    write_pdf = runpy.run_path(str(root / "benchmarks/generate_v07_fixtures.py"))[
         "_write_pdf"
     ]
     original = tmp_path / "original.pdf"
@@ -289,7 +289,7 @@ def test_tabular_si_coordinate_notes_survive_query_filter_and_model_projection(
     tmp_path,
 ):
     root = Path(__file__).resolve().parents[2]
-    write_pdf = runpy.run_path(str(root / "scripts/generate_v07_fixtures.py"))[
+    write_pdf = runpy.run_path(str(root / "benchmarks/generate_v07_fixtures.py"))[
         "_write_pdf"
     ]
     original = tmp_path / "original.pdf"

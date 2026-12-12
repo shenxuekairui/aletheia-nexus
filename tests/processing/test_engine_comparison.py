@@ -291,7 +291,7 @@ def test_comparison_sends_images_checks_budget_and_keeps_individual_results(
 def test_output_review_inventory_preserves_failures_and_binds_originals(
     papers, tmp_path, monkeypatch
 ):
-    evaluation = runpy.run_path(str(ROOT / "scripts/score_v08_review.py"))
+    evaluation = runpy.run_path(str(ROOT / "benchmarks/score_v08_review.py"))
 
     def generate(request):
         if request["material"]["documents"][0]["id"] == "paper1":

@@ -3,11 +3,11 @@
 [中文主文档](WORKBENCH_USER_GUIDE.md) · English translation
 
 This guide covers the v0.8.2 source (updated 2026-11-02). Python 3.11 or later is supported; Windows is the primary acceptance platform.
-GitHub Releases and the PyPI project page establish release identity; use the actual checked-out commit or installed package version. Engineering acceptance is documented in the [release acceptance record](V08_RELEASE_ACCEPTANCE.en.md).
+GitHub Releases and the PyPI project page establish release identity; use the actual checked-out commit or installed package version. Engineering acceptance is documented in the [release acceptance record](archive/V08_RELEASE_ACCEPTANCE.en.md).
 Scientific extraction still has limitations in chart relationships, omissions, and condition assignment. Passing UI engineering checks does not establish scientific accuracy.
 The latest ten-paper workflow comparison, historical reuse, source review, and statistical boundaries are documented in the [scientific comparison report](V08_TEN_PAPER_COMPARISON.en.md).
 
-For a first run, follow the three steps under “十分钟开始” (Get started in ten minutes) on the home page. [Usability improvements and observations](WORKBENCH_USABILITY.md)
+For a first run, follow the three steps under “十分钟开始” (Get started in ten minutes) on the home page. [Usability improvements and observations](archive/WORKBENCH_USABILITY.md)
 documents grouped pasted lists, mixed directories/tags, and an actual first import → parse → search → original-page workflow.
 
 ## Installation and first launch
@@ -24,7 +24,7 @@ The local browser opens automatically at `http://127.0.0.1:8080` by default. Lat
 AN first tries local Chrome/Edge or an existing AN runtime. Follow the UI instructions if the runtime is missing, its security version is incompatible, or configuration is invalid.
 Institutional access still requires a valid, lawful session. Users perform login and verification; AN does not automatically bypass them.
 Attachment download URLs may require separate login or verification: being able to open the main article does not mean SI access is cleared.
-This source branch strengthens native HTTP SI retrieval. Public ACS supplements can use official Figshare manifests after parent DOI/title and file-checksum checks, without opening a browser. The existing native PMC route retains priority. Explicit supplementary metadata and links on official pages are also recognized. Missing manifests, identity conflicts or institutional-access requirements retain diagnostics and the existing page/authorized-browser fallback; automatic delivery is not guaranteed. See [native SI capability and observations](SI_NATIVE_ACQUISITION.en.md).
+This source branch strengthens native HTTP SI retrieval. Public ACS supplements can use official Figshare manifests after parent DOI/title and file-checksum checks, without opening a browser. The existing native PMC route retains priority. Explicit supplementary metadata and links on official pages are also recognized. Missing manifests, identity conflicts or institutional-access requirements retain diagnostics and the existing page/authorized-browser fallback; automatic delivery is not guaranteed. See [native SI capability and observations](archive/SI_NATIVE_ACQUISITION.en.md).
 Keep the article and attachment verification pages open in AN's visible browser, then follow “Retrieve SI only” below.
 Local OCR requires `.[ui,ocr]`, Poppler, Tesseract, and the relevant language data. Configure RapidOCR separately using the existing image-ocr instructions.
 Original-page images also use the existing Poppler installation. Opening a complete browser PDF and downloading the original file are separate actions.
@@ -135,11 +135,11 @@ The SI CLI defaults to Edge (`msedge`). If the local system proxy is unavailable
 aletheia-nexus si acquire 10.1021/acsomega.4c08274 10.1063/5.0334034 --browser --browser-channel msedge --browser-profile si-edge-direct --direct-connection --library "F:\AN-SI"
 ```
 
-The browser reads official public Figshare and PMC identity evidence. PMC/JATS and publisher manifests are reconciled so a video-only route does not hide an appendix PDF; identical same-role bytes become one library entry. Parent DOI/title/version, official origin, file ID/name/bucket, size and MD5 gates remain intact. No main PDF is required, and CAPTCHA answers are never supplied automatically. COMPLETED means the files found within this acquisition scope were processed, not that every possible attachment was exhaustively proven. See the [latest completeness correction](SI_COMPLETENESS_20261130.en.md).
+The browser reads official public Figshare and PMC identity evidence. PMC/JATS and publisher manifests are reconciled so a video-only route does not hide an appendix PDF; identical same-role bytes become one library entry. Parent DOI/title/version, official origin, file ID/name/bucket, size and MD5 gates remain intact. No main PDF is required, and CAPTCHA answers are never supplied automatically. COMPLETED means the files found within this acquisition scope were processed, not that every possible attachment was exhaustively proven. See the [latest completeness correction](archive/SI_COMPLETENESS_20261130.en.md).
 
-Existing main-text/SI acquisition still requires a real verified main text. A failed normal main-text job does not automatically become an independent SI job. See [independent SI observations](SI_INDEPENDENT_20261104.en.md).
+Existing main-text/SI acquisition still requires a real verified main text. A failed normal main-text job does not automatically become an independent SI job. See [independent SI observations](archive/SI_INDEPENDENT_20261104.en.md).
 
-Main-text coupling and independent SI share discovery, delivery, validation and outcome rules. Recognition includes explicit official article links, download buttons, associated structured attachments, bounded directory expansion and official repositories. Files undergo size, format, checksum and provenance checks. Bound attachments retain parent PDF and source-record hashes. Successful, untruncated empty discovery displays `SI_NOT_FOUND`; a valid main text can complete normally. Failed checks, truncation, manual gates and oversized files remain distinct. See [general SI pipeline and real coupling](SI_GENERAL_PIPELINE_20261130.en.md).
+Main-text coupling and independent SI share discovery, delivery, validation and outcome rules. Recognition includes explicit official article links, download buttons, associated structured attachments, bounded directory expansion and official repositories. Files undergo size, format, checksum and provenance checks. Bound attachments retain parent PDF and source-record hashes. Successful, untruncated empty discovery displays `SI_NOT_FOUND`; a valid main text can complete normally. Failed checks, truncation, manual gates and oversized files remain distinct. See [general SI pipeline and real coupling](archive/SI_GENERAL_PIPELINE_20261130.en.md).
 
 To keep an existing dedicated AN window active, run `aletheia-nexus browser-awake --profile human-handoff --stop-file "F:\AN-awake.stop"`. That file must not already exist; create it to stop the helper while leaving the browser open. The helper maintains AN page debugging lifecycle, without navigation, Edge sleep-preference changes or launching a missing browser. It works while both helper and browser remain running.
 
@@ -266,7 +266,7 @@ Different papers in a batch may use different categories. A paper still has one 
 to include it in several research scopes. Duplicate identities proposed in different directories become conflicts rather than duplicate downloads or main-text copies.
 
 A failed model request does not start acquisition. If a result arrived but could not be accepted, first correct or reselect the existing preview locally,
-avoiding a repeated paid request for a local organization issue. Programmatic integration is described in the [normalization API notes](WORKBENCH_NORMALIZATION_API.md).
+avoiding a repeated paid request for a local organization issue. Programmatic integration is described in the [normalization API notes](archive/WORKBENCH_NORMALIZATION_API.md).
 
 ### Saving papers in a batch to different categories
 
@@ -349,7 +349,7 @@ For many directories, enter and validate an existing relative path directly. Sea
 Successful title resolution is not successful PDF acquisition. Only main texts verified by the existing trusted engine show “来源已验证” (Source verified).
 Automatic SI supports explicit official attachment links on DOI-matching pages. PDF SI is stored with an explicit parent as a locally declared identity,
 not presented as main-text verification. SI failure does not invalidate a verified main text. See
-[acquisition and SI support](WORKBENCH_ACQUISITION.md) for coverage.
+[acquisition and SI support](archive/WORKBENCH_ACQUISITION.md) for coverage.
 
 Main texts are flat within each category; attachments share its SI directory:
 
@@ -575,8 +575,8 @@ API configuration shows only whether a key exists and its source, not the key. D
 | Split evidence view, region images, revisions, export | Implemented | Images require Poppler; no precise text-coordinate highlighting or full annotation system |
 | Semantic/vector libraries, ELN, general-purpose Agent, multi-user cloud | Outside this scope | No complex system added for hypothetical future needs |
 
-Acceptance details, platforms, and known limitations are in the [original acceptance record](WORKBENCH_ACCEPTANCE.md) and
-[latest normalization, SI, and scale increment](WORKBENCH_NORMALIZATION_ACCEPTANCE.md). The latter distinguishes actual attachment downloads,
+Acceptance details, platforms, and known limitations are in the [original acceptance record](archive/WORKBENCH_ACCEPTANCE.md) and
+[latest normalization, SI, and scale increment](archive/WORKBENCH_NORMALIZATION_ACCEPTANCE.md). The latter distinguishes actual attachment downloads,
 normal article-page observations, blocked access, and pending human actions; it does not combine them into universal publisher support. Back up both the library
 (including `json`, `SI`, and `.an-workbench`) and workspace (snapshots, parses, tasks, results, and translation cache),
 not merely a PDF filename list. Restore the same directory layout first; explicit historical paths moved elsewhere require relocation checks.

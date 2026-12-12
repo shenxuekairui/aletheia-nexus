@@ -14,7 +14,7 @@ from pypdf.generic import (
 )
 
 ROOT = Path(__file__).resolve().parents[2]
-FIXTURE_SCRIPT = ROOT / "scripts" / "generate_v07_fixtures.py"
+FIXTURE_SCRIPT = ROOT / "benchmarks" / "generate_v07_fixtures.py"
 _FIXTURE_EXPORTS = runpy.run_path(str(FIXTURE_SCRIPT))
 _raw_write_pdf = _FIXTURE_EXPORTS["_write_pdf"]
 _raw_sidecar = _FIXTURE_EXPORTS["_sidecar"]

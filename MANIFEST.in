@@ -1,10 +1,11 @@
-include README.md README.en.md CONTRIBUTING.md SECURITY.md
+include README.md README.en.md CHANGELOG.md CONTRIBUTING.md SECURITY.md
 include CONTRIBUTING.en.md SECURITY.en.md CODE_OF_CONDUCT.md CODE_OF_CONDUCT.en.md
 include AGENTS.md AGENTS.en.md
 recursive-include docs *.md
 recursive-include examples *.json *.py
 recursive-include tests *.py *.json
-recursive-include scripts *.py *.ps1
+recursive-include benchmarks *.py *.ps1
+recursive-include packaging/windows *.ps1 *.iss *.cmd *.vbs *.md
 include benchmarks/README.md
 include benchmarks/user_20260923_20_frozen.json
 recursive-include benchmarks/v07_fixtures *.json *.pdf *.md

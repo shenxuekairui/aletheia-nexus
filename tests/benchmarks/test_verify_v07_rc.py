@@ -2,7 +2,7 @@ import json
 import os
 import sys
 
-from scripts import verify_v07_rc as verifier
+from benchmarks import verify_v07_rc as verifier
 
 
 def test_release_checks_import_current_checkout_over_another_install(tmp_path):

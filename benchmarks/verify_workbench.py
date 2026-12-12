@@ -1,6 +1,6 @@
 """Reproducible isolated workbench acceptance; remote operations are opt-in.
 
-python scripts/verify_workbench.py --output NEW_DIRECTORY
+python benchmarks/verify_workbench.py --output NEW_DIRECTORY
 Append --remote-titles / --remote-research only with explicit API permission.
 Fixtures are synthetic, not scientific quality benchmarks or verified acquisitions.
 """

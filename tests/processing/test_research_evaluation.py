@@ -10,10 +10,12 @@ import pytest
 from aletheia_nexus.processing.contracts import digest
 
 ROOT = Path(__file__).resolve().parents[2]
-score = runpy.run_path(str(ROOT / "scripts/score_v08_review.py"))["score"]
-ledger_lock = runpy.run_path(str(ROOT / "scripts/run_v08_evaluation.py"))["ledger_lock"]
-costs = runpy.run_path(str(ROOT / "scripts/run_v08_evaluation.py"))["costs"]
-record_provider_bill = runpy.run_path(str(ROOT / "scripts/run_v08_evaluation.py"))[
+score = runpy.run_path(str(ROOT / "benchmarks/score_v08_review.py"))["score"]
+ledger_lock = runpy.run_path(str(ROOT / "benchmarks/run_v08_evaluation.py"))[
+    "ledger_lock"
+]
+costs = runpy.run_path(str(ROOT / "benchmarks/run_v08_evaluation.py"))["costs"]
+record_provider_bill = runpy.run_path(str(ROOT / "benchmarks/run_v08_evaluation.py"))[
     "record_provider_bill"
 ]
 

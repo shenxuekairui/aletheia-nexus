@@ -368,3 +368,46 @@ def test_defaults_preserve_previous_ui_values_and_detach_caller_data():
 def test_invalid_settings_and_authorization_fields_are_rejected(value):
     with pytest.raises(ValueError):
         research_defaults(value)
+
+
+def test_windows_installer_packaging_invariants():
+    import tomllib
+
+    root = Path(__file__).resolve().parents[2]
+    version = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))[
+        "project"
+    ]["version"]
+    assert version == "0.9.0"
+
+    pkg_dir = root / "packaging" / "windows"
+    iss = (pkg_dir / "aletheia-nexus.iss").read_text(encoding="utf-8")
+    ps1 = (pkg_dir / "build_installer.ps1").read_text(encoding="utf-8")
+    launch_cmd = (pkg_dir / "launch_workbench.cmd").read_text(encoding="utf-8")
+    cli_cmd = (pkg_dir / "aletheia-nexus.cmd").read_text(encoding="utf-8")
+
+    assert f'#define MyAppVersion "{version}"' in iss
+    assert "PrivilegesRequired=lowest" in iss
+    assert "DefaultDirName={localappdata}\\Programs\\Aletheia Nexus" in iss
+    assert "溯光（Aletheia Nexus）" in iss
+    assert "chrome-win64" not in iss.lower()
+    assert "chrome-win64" not in ps1.lower()
+    assert "playwright install" not in ps1.lower()
+    assert "chi_sim.traineddata" in ps1
+    assert "poppler" in ps1.lower()
+    assert "3.12.10" in ps1 and "embed-amd64.zip" in ps1
+
+    # UninstallDelete must never target user data directories
+    uninstall_section = "\n".join(
+        line
+        for line in iss.split("[UninstallDelete]", 1)[1].splitlines()
+        if line.strip() and not line.strip().startswith(";")
+    )
+    for forbidden in ("library", "workspace", ".aletheia-nexus", "{userprofile}"):
+        assert forbidden not in uninstall_section.lower()
+
+    for cmd_text in (launch_cmd, cli_cmd):
+        assert 'set "PYTHONPATH="' in cmd_text
+        assert 'set "PYTHONHOME="' in cmd_text
+        assert 'set "VIRTUAL_ENV="' in cmd_text
+        assert "poppler\\Library\\bin" in cmd_text
+        assert "tesseract" in cmd_text

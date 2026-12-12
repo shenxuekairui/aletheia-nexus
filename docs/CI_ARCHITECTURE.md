@@ -81,7 +81,7 @@ real-network job consuming minutes while nobody is preparing a release.
 
 1. Keep development PRs in draft while iterating. Ordinary draft pushes do not
    consume cloud runner minutes. Run deterministic checks locally with
-   `python scripts/verify_v07_rc.py --browser-smoke --visible-browser-smoke --ocr-smoke`.
+   `python benchmarks/verify_v07_rc.py --browser-smoke --visible-browser-smoke --ocr-smoke`.
    The hosted compatibility gate covers Python 3.11 through 3.14.
    If the change has significant cross-platform or browser risk, apply
    `ci:full` once to run the complete hosted matrix on that draft head. Record

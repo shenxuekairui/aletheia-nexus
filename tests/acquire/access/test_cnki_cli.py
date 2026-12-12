@@ -121,7 +121,7 @@ def test_batch_report_includes_safe_bibliographic_conflicts():
 def test_cli_owns_session_and_preserves_interactive_window(
     monkeypatch, tmp_path, capsys, options, keeps_open
 ):
-    script = Path(__file__).parents[3] / "scripts/download_cnki.py"
+    script = Path(__file__).parents[3] / "benchmarks/download_cnki.py"
     spec = importlib.util.spec_from_file_location("cnki_cli_fixture", script)
     cli = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(cli)
@@ -240,7 +240,7 @@ def test_cli_owns_session_and_preserves_interactive_window(
 def test_cli_multiple_dois_share_one_session_and_stop_only_on_handoff_or_closure(
     monkeypatch, tmp_path, statuses, closed_index, expected_count, expected_code
 ):
-    script = Path(__file__).parents[3] / "scripts/download_cnki.py"
+    script = Path(__file__).parents[3] / "benchmarks/download_cnki.py"
     spec = importlib.util.spec_from_file_location("cnki_batch_cli_fixture", script)
     cli = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(cli)

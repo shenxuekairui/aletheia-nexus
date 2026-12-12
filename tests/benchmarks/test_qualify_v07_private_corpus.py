@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts import qualify_v07_private_corpus as qualifier
+from benchmarks import qualify_v07_private_corpus as qualifier
 
 
 @pytest.mark.parametrize("case", ["empty", "missing-sidecar", "changed-hash"])

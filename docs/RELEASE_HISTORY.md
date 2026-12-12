@@ -1,18 +1,27 @@
 # 溯光（Aletheia Nexus） — 版本与验收记录
 
-[English](RELEASE_HISTORY.en.md) · [当前质量与状态](V08_STATUS.md) · [最新十篇对照](V08_TEN_PAPER_COMPARISON.md)
+[English](RELEASE_HISTORY.en.md) · [CHANGELOG](../CHANGELOG.md) · [历史归档索引](archive/INDEX.md) · [当前质量与状态](V08_STATUS.md) · [最新十篇对照](V08_TEN_PAPER_COMPARISON.md)
+
+## v0.9.0：架构收敛、AN v10 工作台闭环与轻量 Windows 安装包
+
+详细变更清单见根目录 [`CHANGELOG.md`](../CHANGELOG.md)。核心工程交付包括：
+
+- 统一 `services/` 核心业务层与 47-schema 注册表（保持只读向后兼容），加固 Windows `WinError 5/32` 原子替换、exFAT 跨盘校验复制、相对附件路径与存储切换锁；
+- 表格型 SI（`.xlsx` / `.csv` / `.tsv`）原生单元格坐标引用与超限提示，英文 CLI 对齐与语言自适应规划；
+- 清除 `AN v10` 前端缺陷（`W-02`–`W-10`），接入 `browser-install --proxy/--mirror-base-url/--sha256`、`补抓 SI`、中文浏览器就绪诊断卡与脱敏诊断包（`.zip`）一键导出；
+- 轻量级 Windows 安装包构建管线（`packaging/windows/`：嵌入式 Python 3.12 + Poppler + Tesseract，不含 Chromium，支持 `/CURRENTUSER` 安装与升级/卸载保护用户数据）、跨平台 CI（含 `macos-latest` 与 `mypy`），以及历史阶段报告归档（`docs/archive/`）与 `scripts/` → `benchmarks/` 迁移。
 
 ## v0.8.1：安装包验收修正
 
 2026-10-30，v0.8.0 的 GitHub Release 触发独立 PyPI 发布流程后，安装包验收测试因宽泛缓存匹配误选首读清单而失败，上传任务跳过，PyPI 未上传0.8.0。原v0.8.0标签和GitHub Release保留，不移动或覆盖。
 
-`release/v0.8.1` 修正测试的目标结果选择，同步版本标识与文档；科研和产品运行行为沿用0.8.0，不增加科学评分分母。检查与发布状态见 [0.8.1说明](RELEASE_NOTES_v0.8.1.md)和[当前验收](V08_RELEASE_ACCEPTANCE.md)；候选版本号不表示已经上传或公开安装成功。
+`release/v0.8.1` 修正测试的目标结果选择，同步版本标识与文档；科研和产品运行行为沿用0.8.0，不增加科学评分分母。检查与发布状态见 [0.8.1说明](archive/RELEASE_NOTES_v0.8.1.md)和[当前验收](archive/V08_RELEASE_ACCEPTANCE.md)；候选版本号不表示已经上传或公开安装成功。
 
 ## v0.8.0：AI科研整理与本地工作台
 
 2026-10-30将科研/MCP分支与本地工作台分支整合为`release/v0.8.0`，安装包版本0.8.0。
-最终提交的回归、浏览器、SDK和安装证据见[整合验收](V08_RELEASE_ACCEPTANCE.md)，
-功能与科学边界见[发布说明](RELEASE_NOTES_v0.8.0.md)。正式发行身份以实际main提交、
+最终提交的回归、浏览器、SDK和安装证据见[整合验收](archive/V08_RELEASE_ACCEPTANCE.md)，
+功能与科学边界见[发布说明](archive/RELEASE_NOTES_v0.8.0.md)。正式发行身份以实际main提交、
 版本标签、GitHub Release与PyPI文件相互核对为准；不改写0.7历史，也不以工程通过宣称科研准确率达标。
 
 本文件保存历史版本、测试快照和真实网络验收口径；[README](../README.md)只负责介绍项目、当前能力和使用入口。以下数字各自属于**当时的提交、输入集与环境**，不是可直接横向比较的通用下载成功率。真实出版社结果会随机构授权、站点状态和运行预算变化。原始报告可能包含受保护的访问上下文，保留在本地而不提交仓库。
@@ -21,26 +30,26 @@
 
 ## v0.7.3：0.7 系列收尾
 
-当前能力及边界见 [v0.7.3 发布说明](RELEASE_NOTES_v0.7.3.md)与[验收记录](V073_ACCEPTANCE.md)。负责人在成绩已知后授权按实际设计目标收敛；原数值目标未达到，未改写首次成绩。第二组 12 篇正文及 4 份 SI 共 673 页，主 OCR 首次完整正确从 25/60 到 35/60，后续暴露回归保留 36/60。原 75 题当前严格完整 70/75；原确认的 52 项内容及 64 项历史关键回归保留。最终二十任务补充台账为 42 到 33 次独立核对，不使用较早阶段 21 次的成绩宣称最终减负 50%。
+当前能力及边界见 [v0.7.3 发布说明](archive/RELEASE_NOTES_v0.7.3.md)与[验收记录](archive/V073_ACCEPTANCE.md)。负责人在成绩已知后授权按实际设计目标收敛；原数值目标未达到，未改写首次成绩。第二组 12 篇正文及 4 份 SI 共 673 页，主 OCR 首次完整正确从 25/60 到 35/60，后续暴露回归保留 36/60。原 75 题当前严格完整 70/75；原确认的 52 项内容及 64 项历史关键回归保留。最终二十任务补充台账为 42 到 33 次独立核对，不使用较早阶段 21 次的成绩宣称最终减负 50%。
 
 正式发行身份、最终 CI、PyPI 安装及校验和见 [v0.7.3 Release](https://github.com/shenxuekairui/aletheia-nexus/releases/tag/v0.7.3)。该发布链完成后结束 0.7 系列，不再安排常规 0.7.4 功能版本。关键科学引用仍需原页复核，局部 AI 建议使用既有独立接口，默认解析不调用远程模型。
 
-v0.7.2 的[发布说明](RELEASE_NOTES_v0.7.2.md)、[实际科研验收](V072_PRACTICAL_ACCEPTANCE.md)及[正式发行](https://github.com/shenxuekairui/aletheia-nexus/releases/tag/v0.7.2)保持历史原貌。其发布整理统一解析配置与获取身份判定，分离图表处理职责；当时 42 份、403 页的版式回放保持完整解析文档一致。
+v0.7.2 的[发布说明](archive/RELEASE_NOTES_v0.7.2.md)、[实际科研验收](archive/V072_PRACTICAL_ACCEPTANCE.md)及[正式发行](https://github.com/shenxuekairui/aletheia-nexus/releases/tag/v0.7.2)保持历史原貌。其发布整理统一解析配置与获取身份判定，分离图表处理职责；当时 42 份、403 页的版式回放保持完整解析文档一致。
 
 以下保留每次开发检查时的原始状态和首次成绩；其中“未提交/未发布/验收未通过”等表述描述当时的快照，不是当前版本结论。
 
 ## 开发快照（保留原记录）
 
-- 2026-10-23：[面向实际科研的解析交付](V072_PRACTICAL_ACCEPTANCE.md)。新两篇文献16个科研问题首次14/16，通用版式修复后同组16/16；历史K集回归12/12，首次8/12保留。代码测试1895 passed、114 skipped；原文冲突、图内模糊化学式仍按局部证据复核。未提交、合并或发布。
+- 2026-10-23：[面向实际科研的解析交付](archive/V072_PRACTICAL_ACCEPTANCE.md)。新两篇文献16个科研问题首次14/16，通用版式修复后同组16/16；历史K集回归12/12，首次8/12保留。代码测试1895 passed、114 skipped；原文冲突、图内模糊化学式仍按局部证据复核。未提交、合并或发布。
 
-- 2026-10-22：[v0.7.2 最终修复与交付](V072_FINAL_DELIVERY.md)。剩余 4 项已修复，H/I/J 回归 16/16、8/8、12/12；新 K 集 2 篇论文及 1 份 SI 首次 8/12，与旧版相同，4 项失败集中在两个原文位置且缺少局部提示，正式科研验收未通过。本地 Python 3.14 测试 1864 passed、114 skipped，安装包 10 项 CLI 检查通过；未提交、合并或发布。
-- 2026-10-22：[v0.7.2 单位与列切分复验](V072_UNITS_COLUMNS_VALIDATION.md)。上轮剩余 8 项修复 7 项；H/I 回归 16/16、7/8，新 J 集首次 9/12，与旧版相同。77 份 PDF 的双 OCR 复核位置 4223→4078；图片标尺及新表格失败继续阻止正式验收。全量测试 1835 passed、114 skipped，当前改动尚未提交或发布。
-- 当时源码版本：`0.7.2`。增加本地／无 DOI／SI 解析、跨文献检索、批量恢复和选择证据导出；版本概览见 [v0.7.2 发布说明](RELEASE_NOTES_v0.7.2.md)。正式发行和对应提交以 [GitHub Releases](https://github.com/shenxuekairui/aletheia-nexus/releases) 为准。
-- 上游 `v0.7.0` 已合入 `main` 并打标签；其[发布说明](RELEASE_NOTES_v0.7.0.md)、标签及测试证据保持不变。新版本是否已上传，以 [PyPI 项目页](https://pypi.org/project/aletheia-nexus/)和全新环境安装验证为准。
+- 2026-10-22：[v0.7.2 最终修复与交付](archive/V072_FINAL_DELIVERY.md)。剩余 4 项已修复，H/I/J 回归 16/16、8/8、12/12；新 K 集 2 篇论文及 1 份 SI 首次 8/12，与旧版相同，4 项失败集中在两个原文位置且缺少局部提示，正式科研验收未通过。本地 Python 3.14 测试 1864 passed、114 skipped，安装包 10 项 CLI 检查通过；未提交、合并或发布。
+- 2026-10-22：[v0.7.2 单位与列切分复验](archive/V072_UNITS_COLUMNS_VALIDATION.md)。上轮剩余 8 项修复 7 项；H/I 回归 16/16、7/8，新 J 集首次 9/12，与旧版相同。77 份 PDF 的双 OCR 复核位置 4223→4078；图片标尺及新表格失败继续阻止正式验收。全量测试 1835 passed、114 skipped，当前改动尚未提交或发布。
+- 当时源码版本：`0.7.2`。增加本地／无 DOI／SI 解析、跨文献检索、批量恢复和选择证据导出；版本概览见 [v0.7.2 发布说明](archive/RELEASE_NOTES_v0.7.2.md)。正式发行和对应提交以 [GitHub Releases](https://github.com/shenxuekairui/aletheia-nexus/releases) 为准。
+- 上游 `v0.7.0` 已合入 `main` 并打标签；其[发布说明](archive/RELEASE_NOTES_v0.7.0.md)、标签及测试证据保持不变。新版本是否已上传，以 [PyPI 项目页](https://pypi.org/project/aletheia-nexus/)和全新环境安装验证为准。
 - v0.6.0 源码版本：`0.6.0`。首个公开版按代码正确性与可安装性封板，正式机构授权资格验收不在本次完成范围内。
 - 代码级封板要求最终发布提交的 Python 3.11–3.14、真实 Chromium、真实 OCR 和 clean-wheel 云端 job 均实际 `success`；冻结解析评测还须在 CI 中生成并保存机器可读报告。草稿 PR 的 `skipped` 或零步骤失败不计入通过。具体运行记录随 GitHub Release 提供。
 - 项目发起者于 2026-09-24 决定将正式机构授权阳性对照验收延后至公开版之后。它不是已通过，也不能用历史 37/40、19/20 累计结果替代；发布说明须明确披露实际访问依赖用户的合法订阅、机构和站点状态。
-- 合并与打标签顺序以[使用说明书的历史发布检查](USER_MANUAL.md#10-历史v073-合并-main-前的发布检查)及[v0.6 技术规范](v0.6-acquisition-maximization.md#16-exit-criteria)为准。
+- 合并与打标签顺序以[使用说明书的历史发布检查](USER_MANUAL.md#10-历史v073-合并-main-前的发布检查)及[v0.6 技术规范](archive/v0.6-acquisition-maximization.md#16-exit-criteria)为准。
 
 ## v0.7.2 纳入的获取更新（原开发记录）
 
@@ -71,7 +80,7 @@ v0.7.2 的[发布说明](RELEASE_NOTES_v0.7.2.md)、[实际科研验收](V072_PR
 - **本地整理：** 输入时指定文件夹、自定义名称和标签；新文件默认“年份-期刊-标题”，可用 `library` 查看和更新标签。
 - **可信复用：** 续跑和重复获取保护文件与来源记录；解析、搜索、OCR 和三种导出延续原有证据链，不降低验证标准。
 
-升级不会批量改名旧文件；缺少来源哈希的旧检查点会重新获取。无 DOI 的知网文献可以获取和核验，但当前解析通道仍要求真实 DOI。功能说明、示例和其他边界见 [v0.7.1 发布说明](RELEASE_NOTES_v0.7.1.md)。
+升级不会批量改名旧文件；缺少来源哈希的旧检查点会重新获取。无 DOI 的知网文献可以获取和核验，但当前解析通道仍要求真实 DOI。功能说明、示例和其他边界见 [v0.7.1 发布说明](archive/RELEASE_NOTES_v0.7.1.md)。
 
 本地工程回归已完成，以下保留其具体范围。正式发布要求同一最终提交通过云端 CI 和安装包验证；实际结果在 [GitHub Actions](https://github.com/shenxuekairui/aletheia-nexus/actions) 与发行记录中核对，不以本地检查或旧线上成绩替代。
 
@@ -110,7 +119,7 @@ v0.7.2 的[发布说明](RELEASE_NOTES_v0.7.2.md)、[实际科研验收](V072_PR
 
 刷新远端后，发现原 v0.7 功能分支新增 42 个提交，已通过 `d415a06` 合入 `main` 并打标签。以最新 `main` 建立 `fix/publisher-recovery-integration`，合入本地五个获取修复提交，保留上游解析 2.5.0、导出、工件身份校验和中文文档。上游共享导出写入层已实现来源保护，因此移除本地重复的 CLI 检查，保留集成回归；没有覆盖既有分支或复用发布标签。
 
-合并后重新验证：Python 3.11、3.14 各 **930 passed、59 skipped**；Chromium **58 passed**，两个 Python 环境的真实 OCR 各 **1 passed**，三篇公开 OA 资格通过。私有集再次 **24/24、14/14 PARSED**，正文、定位和结构内容一致；31 个表格的不确定性标记变化精确对应上游 2.5.0 的已有修正。依赖、Ruff、编译、冻结输入与解析 gold 通过。详细范围见[上游集成审查](ACQUISITION_PRE_UPDATE_AUDIT.md#上传分支前与最新上游集成)，原始记录在仓库外 `branch-integration-20261009`。这不代替最终提交的云端 CI 或跨真实机构/设备资格。
+合并后重新验证：Python 3.11、3.14 各 **930 passed、59 skipped**；Chromium **58 passed**，两个 Python 环境的真实 OCR 各 **1 passed**，三篇公开 OA 资格通过。私有集再次 **24/24、14/14 PARSED**，正文、定位和结构内容一致；31 个表格的不确定性标记变化精确对应上游 2.5.0 的已有修正。依赖、Ruff、编译、冻结输入与解析 gold 通过。详细范围见[上游集成审查](archive/ACQUISITION_PRE_UPDATE_AUDIT.md#上传分支前与最新上游集成)，原始记录在仓库外 `branch-integration-20261009`。这不代替最终提交的云端 CI 或跨真实机构/设备资格。
 
 ## 2026-10-09 最终接入与本地发布准备
 
@@ -120,11 +129,11 @@ v0.7.2 的[发布说明](RELEASE_NOTES_v0.7.2.md)、[实际科研验收](V072_PR
 
 本地 Windows / Python 3.11、3.14 各 **915 passed、59 skipped**；另行启用的 Python 3.11 Chromium **58 passed**，两个 Python 环境的真实 OCR 各 **1 passed**。三篇冻结 OA 解析资格通过。固定私有语料 **24/24、14/14 PARSED**，分别为 436、219 页，正文、锚点和结构与旧结果一致；旧图表 `resolved` 字段已迁移，因此不宣称历史 artifact ID 相同。公开 PMC DOI `10.1021/acsomega.2c08031` 以既有 PMC 页面候选进入实际获取调用，经官方 Article Datasets 路径取得 18 页 `VERIFIED` 正文，哈希与身份独立审计通过；这不是完整 DOI 自动发现链的成功率测试。
 
-Ruff、编译、冻结输入、解析 gold、依赖、sdist/wheel 与 Twine 检查通过；基础 wheel 的独立安装环境 **16 个 CLI 测试通过**，包内 94 个 Python 源文件与当前源码一致。详细审查见[最终接入记录](ACQUISITION_PRE_UPDATE_AUDIT.md#最终接入复核2026-10-09)。原始文件和报告留在仓库外的 `final-integration-20261009`；最终提交的云端 Python 3.11–3.14、Linux/Windows Chromium、OCR 和 package jobs 仍须通过。跨真实机构/设备资格仍未完成，本轮没有重跑八篇官网批次或执行远端发布。
+Ruff、编译、冻结输入、解析 gold、依赖、sdist/wheel 与 Twine 检查通过；基础 wheel 的独立安装环境 **16 个 CLI 测试通过**，包内 94 个 Python 源文件与当前源码一致。详细审查见[最终接入记录](archive/ACQUISITION_PRE_UPDATE_AUDIT.md#最终接入复核2026-10-09)。原始文件和报告留在仓库外的 `final-integration-20261009`；最终提交的云端 Python 3.11–3.14、Linux/Windows Chromium、OCR 和 package jobs 仍须通过。跨真实机构/设备资格仍未完成，本轮没有重跑八篇官网批次或执行远端发布。
 
 ## 2026-10-09 更新前获取流程收敛
 
-对本轮现场修复进行必要性与过拟合审查后，保留入口识别、读者登录、PDF 挑战等待、认证交付和共享正文验证。合并重复接口恢复与候选请求预算，弹窗只负责观察；Wiley 控件偏好只影响顺序，元数据/页面/网络已观察到的 PDF 地址先于推导的规范地址。统一终态汇总，并补齐适配器的隐藏/消失控件防护；生产源码净减少 363 行，没有新增公开配置或依赖。判断依据、反例与本轮最终验证见[更新前审查](ACQUISITION_PRE_UPDATE_AUDIT.md)，历史官网成绩不回填为本次源码重跑结果。
+对本轮现场修复进行必要性与过拟合审查后，保留入口识别、读者登录、PDF 挑战等待、认证交付和共享正文验证。合并重复接口恢复与候选请求预算，弹窗只负责观察；Wiley 控件偏好只影响顺序，元数据/页面/网络已观察到的 PDF 地址先于推导的规范地址。统一终态汇总，并补齐适配器的隐藏/消失控件防护；生产源码净减少 363 行，没有新增公开配置或依赖。判断依据、反例与本轮最终验证见[更新前审查](archive/ACQUISITION_PRE_UPDATE_AUDIT.md)，历史官网成绩不回填为本次源码重跑结果。
 
 本地常规测试 903 passed、真实 Chromium 夹具 57 passed；发布前脚本、sdist/wheel 构建、Twine 与干净 wheel 的依赖/CLI 烟测通过。云端最终提交资格门与跨真实机构/设备验收仍需独立完成；未合并、打标签或上传 PyPI。
 
@@ -132,7 +141,7 @@ Ruff、编译、冻结输入、解析 gold、依赖、sdist/wheel 与 Twine 检�
 
 正式 `acquire` 批次重测进一步暴露 Science 订阅管理员入口误选、PDF 接口验证码没有进入可见等待、动态/隐藏控件扫描的长时间等待，以及验证码转到 SSO 后交互提示没有更新。修复机构入口过滤、PDF 接口浏览器续传、等待期间已验证正文交付判定、控件阶段的操作/扫描预算和挑战类型变化通知；官网专用 runner 也默认无限等待人工验证。
 
-完整 CLI 检查点最终 8/8 VERIFIED，其中 7 篇官网正文、1 篇 OSTI 版本，四篇复用已有检查点；实测 Elsevier 在验证码处暂停、用户完成后同一进程自动取得正文并继续下一篇。RSC 取得正文前另有手动机构入口协助。随后 AN 官网专用调用对 Science `adh4355` 单独补测，等待用户完成验证后取得 8 页官方正文；原 OSTI 79 页记录保留。此轮八个 DOI 的官网正文最终均取得，但不宣称一次无人工介入八篇全部成功或跨真实机构/设备验收。详细结果及边界见[获取恢复修复说明](ACQUISITION_RECOVERY_FIXES.md)。最终源码常规测试 898 passed，真实 Chromium 夹具 53 passed；Ruff、格式及 diff 检查通过。
+完整 CLI 检查点最终 8/8 VERIFIED，其中 7 篇官网正文、1 篇 OSTI 版本，四篇复用已有检查点；实测 Elsevier 在验证码处暂停、用户完成后同一进程自动取得正文并继续下一篇。RSC 取得正文前另有手动机构入口协助。随后 AN 官网专用调用对 Science `adh4355` 单独补测，等待用户完成验证后取得 8 页官方正文；原 OSTI 79 页记录保留。此轮八个 DOI 的官网正文最终均取得，但不宣称一次无人工介入八篇全部成功或跨真实机构/设备验收。详细结果及边界见[获取恢复修复说明](archive/ACQUISITION_RECOVERY_FIXES.md)。最终源码常规测试 898 passed，真实 Chromium 夹具 53 passed；Ruff、格式及 diff 检查通过。
 
 ## 2026-10-09 浏览器验证恢复与交付修复（源码补丁）
 
@@ -140,7 +149,7 @@ Ruff、编译、冻结输入、解析 gold、依赖、sdist/wheel 与 Twine 检�
 
 本地 Windows / Python 3.11 完整测试 **891 passed、40 skipped**，单独启用的真实 Chromium 自编夹具 **39 passed**，Ruff、格式和 diff 检查通过。开发期间八篇官网回归首次取得 **2 VERIFIED**，五篇需验证码、一篇触发外部超时；该超时条目单独补测并修正状态遗漏后为 INTERACTION_REQUIRED。最新八篇合计两篇成功、六篇需交互，并非同批重新运行；已确认无权限的 TF/Thieme 未重新认证。
 
-此前 30 篇累计取得 25 篇官网正文属于历史尝试集合，不代表本补丁一次自动成功率。历史 Science 挂起具体位置仍未复现，跨真实机构、设备与操作系统的资格验收仍待独立完成。设计、证据与验证边界见[获取恢复修复说明](ACQUISITION_RECOVERY_FIXES.md)；原始记录与论文继续保留在仓库外。
+此前 30 篇累计取得 25 篇官网正文属于历史尝试集合，不代表本补丁一次自动成功率。历史 Science 挂起具体位置仍未复现，跨真实机构、设备与操作系统的资格验收仍待独立完成。设计、证据与验证边界见[获取恢复修复说明](archive/ACQUISITION_RECOVERY_FIXES.md)；原始记录与论文继续保留在仓库外。
 
 ## 2026-10-08 浏览器获取控件扫描修复（源码补丁）
 
@@ -154,7 +163,7 @@ Ruff、编译、冻结输入、解析 gold、依赖、sdist/wheel 与 Twine 检�
 
 源码提交 `7c91c89` 修复了浏览器挑战页恢复与勘误 PDF 假阳性，补齐 AN 专用 Edge 的启动来源记录和严格离线验收器。本地 Windows / Python 3.14 确定性测试 **761 passed、7 skipped**，真实 Chromium 集成测试 **7 passed**，Ruff、冻结输入完整性、依赖与 wheel 构建检查通过。这些数字属于该提交，不回填 v0.6.1 的发行测试规模；该提交也尚未作为新 PyPI 版本发布。
 
-在一个由项目发起者确认合法访问的机构会话中，以干净的 `7c91c89` 提交和 AN 专用直连 Edge 完整运行固定 CDI / 海水淡化压力集：**18/20 `VERIFIED`**；三个事先确认有权限的 ACS / Wiley 阳性对照 **3/3 `VERIFIED`**、覆盖两个访问体系、运行器错误 **0**。一篇对照与压力集重叠，所以报告含 22 个独立 DOI，不是少跑了一篇。严格离线机检通过，三份对照正文的首页、题名、页数、身份和哈希已人工复核；两篇未成功压力样本分别保留 `ENTITLEMENT_REQUIRED` 与 `INTERACTION_REQUIRED`。首轮采用无权限 Elsevier 候选的失败报告原样保留，未拼接到通过报告。原始报告、授权对照、浏览器配置和论文 PDF 均留在 Git 忽略的本地目录；仓库只记录汇总和边界。详见[v0.7 前准备与单机构验收](PRE_V07_READINESS.md)。
+在一个由项目发起者确认合法访问的机构会话中，以干净的 `7c91c89` 提交和 AN 专用直连 Edge 完整运行固定 CDI / 海水淡化压力集：**18/20 `VERIFIED`**；三个事先确认有权限的 ACS / Wiley 阳性对照 **3/3 `VERIFIED`**、覆盖两个访问体系、运行器错误 **0**。一篇对照与压力集重叠，所以报告含 22 个独立 DOI，不是少跑了一篇。严格离线机检通过，三份对照正文的首页、题名、页数、身份和哈希已人工复核；两篇未成功压力样本分别保留 `ENTITLEMENT_REQUIRED` 与 `INTERACTION_REQUIRED`。首轮采用无权限 Elsevier 候选的失败报告原样保留，未拼接到通过报告。原始报告、授权对照、浏览器配置和论文 PDF 均留在 Git 忽略的本地目录；仓库只记录汇总和边界。详见[v0.7 前准备与单机构验收](archive/PRE_V07_READINESS.md)。
 
 这项证据支持**单机构、两访问体系**验收，不证明跨机构可复现、所有出版社都有权限，也不代表冻结的 v0.6.1 PyPI 包已经包含这些后续修复。
 
@@ -172,11 +181,11 @@ Ruff、编译、冻结输入、解析 gold、依赖、sdist/wheel 与 Twine 检�
 
 ## v0.6.1 — CLI、适配器与 Windows CI
 
-本轮将出版社页面差异迁入 `publisher_adapters/`、通用下载捕获迁入 `browser_engine/`，提供安装后的 `aletheia-nexus` CLI、Windows CI、PyPI Trusted Publishing 以及英文/社区文档。历史 v0.6.0 的 **734 passed、7 skipped** 是旧提交的记录，不能自动当作 v0.6.1 的最终测试结果。v0.6.1 须在最终提交重新运行本地与云端测试，并在真正上传 PyPI 后从全新环境验证 `pip install aletheia-nexus`。具体发布门槛见[v0.6.1 开发与发布计划](v0.6.1-development.md)。
+本轮将出版社页面差异迁入 `publisher_adapters/`、通用下载捕获迁入 `browser_engine/`，提供安装后的 `aletheia-nexus` CLI、Windows CI、PyPI Trusted Publishing 以及英文/社区文档。历史 v0.6.0 的 **734 passed、7 skipped** 是旧提交的记录，不能自动当作 v0.6.1 的最终测试结果。v0.6.1 须在最终提交重新运行本地与云端测试，并在真正上传 PyPI 后从全新环境验证 `pip install aletheia-nexus`。具体发布门槛见[v0.6.1 开发与发布计划](archive/v0.6.1-development.md)。
 
 2026-09-24 开发快照（**不是**发布验收）：本地 Windows / Python 3.14 确定性测试 **742 passed、7 skipped**，真实 Chromium 集成 **7 passed**，Ruff、固定 20 篇输入完整性、sdist/wheel 构建和 `twine check` 通过；从独立临时环境安装开发版 wheel 后，CLI 版本与 `doctor` 检查通过。单篇公开 DOI `10.1371/journal.pone.0310216` 经新 CLI `--public-only` 得到 `VERIFIED`；这只是一个公开路径烟测，不是跨出版社成功率或机构授权阳性对照。开发提交 `a5e1023` 的四个云端 job 均实际通过；正式发布提交仍须重新核对。
 
-项目发起者于 2026-09-24 决定先发布 v0.6.1，并在[发布说明](RELEASE_NOTES_v0.6.1.md)中明确披露：陌生用户的首次安装/三分钟体验尚无独立反馈，正式跨机构授权阳性对照仍未完成。两项都是发布后的开放验证工作，不能写成已通过。
+项目发起者于 2026-09-24 决定先发布 v0.6.1，并在[发布说明](archive/RELEASE_NOTES_v0.6.1.md)中明确披露：陌生用户的首次安装/三分钟体验尚无独立反馈，正式跨机构授权阳性对照仍未完成。两项都是发布后的开放验证工作，不能写成已通过。
 
 ## v0.6 — Acquisition Maximization（首个公开代码版）
 
@@ -210,16 +219,16 @@ v0.6 在公开 HTTP 获取无法获得 `VERIFIED` 主论文时，增加官方授
 - 标签：`v0.5.2`；被标记提交：`4f831eb75a38f19735cf6c98bcd64458fac344c0`；发布日期：2026-09-17。
 - 当时冻结的确定性测试：Python 3.11 **510 passed**；Python 3.14 的完整冻结 CI 工作流亦通过。`707 passed、6 skipped` 属于后续开发规模，**不是** v0.5.2 发布快照。
 - 同环境固定压力集：CDI 4/10、海水淡化 2/10，合计 **6/20**。这是公开、未认证 HTTP 获取层在该困难语料的结果，不是全学科成功率。
-- 范围：候选来源汇总、直接文件优先、静态页面路径解析、有限深度和预算的多路径编排，直到第一个通过 PDF 结构、论文身份和正文角色验证的主论文。详见[v0.5.2 技术规范](v0.5.2-multi-route-acquisition.md)。
+- 范围：候选来源汇总、直接文件优先、静态页面路径解析、有限深度和预算的多路径编排，直到第一个通过 PDF 结构、论文身份和正文角色验证的主论文。详见[v0.5.2 技术规范](archive/v0.5.2-multi-route-acquisition.md)。
 
 ## 更早的能力层
 
 | 版本 | 交付的边界 | 详细记录 |
 | --- | --- | --- |
-| v0.5.1 | 静态 landing/repository 路径解析 | [Route Resolution](v0.5.1-route-resolution.md) |
-| v0.5.0 | 直接 PDF 获取、结构与论文身份验证 | [Direct Acquisition](v0.5.0-direct-acquisition.md) |
-| v0.4.2 | 发现性能与数据源评估 | [Discovery Performance](v0.4.2-discovery-performance.md)、[Provider Assessment](v0.4.2-provider-assessment.md) |
-| v0.4.1 | 发现层可靠性 | [Discovery Reliability](v0.4.1-discovery-reliability.md) |
-| v0.4 | 全文发现基础 | [Discovery](v0.4-discovery.md) |
+| v0.5.1 | 静态 landing/repository 路径解析 | [Route Resolution](archive/v0.5.1-route-resolution.md) |
+| v0.5.0 | 直接 PDF 获取、结构与论文身份验证 | [Direct Acquisition](archive/v0.5.0-direct-acquisition.md) |
+| v0.4.2 | 发现性能与数据源评估 | [Discovery Performance](archive/v0.4.2-discovery-performance.md)、[Provider Assessment](archive/v0.4.2-provider-assessment.md) |
+| v0.4.1 | 发现层可靠性 | [Discovery Reliability](archive/v0.4.1-discovery-reliability.md) |
+| v0.4 | 全文发现基础 | [Discovery](archive/v0.4-discovery.md) |
 
 这里的版本记录与未来愿景分开：v0.7 的原生文本优先解析和可选选择性 OCR 已经实现，但知识组织、科学真值判断和 Agent 工作流仍是规划，不能因存在解析能力而宣称完成。

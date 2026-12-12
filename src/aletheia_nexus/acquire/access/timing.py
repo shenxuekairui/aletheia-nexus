@@ -1,6 +1,6 @@
 """Opt-in, synchronous acquisition diagnostics; never changes acquisition policy.
 
-Installed only by scripts/profile_acquisition.py. No URLs, arguments, page text,
+Installed only by benchmarks/profile_acquisition.py. No URLs, arguments, page text,
 exception messages, credentials, or PDF bodies are serialized. Inclusive spans
 form a tree; exclusive times subtract direct children, not all descendants.
 """

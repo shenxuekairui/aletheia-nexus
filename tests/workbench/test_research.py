@@ -490,7 +490,7 @@ def test_material_request_adds_explicit_si_to_new_unapproved_plan(research):
     original = research.library.get("p1")
     source = research.library.root / "incoming-si.pdf"
     writer = runpy.run_path(
-        str(Path(__file__).resolve().parents[2] / "scripts/generate_v07_fixtures.py")
+        str(Path(__file__).resolve().parents[2] / "benchmarks/generate_v07_fixtures.py")
     )["_write_pdf"]
     writer(
         source,

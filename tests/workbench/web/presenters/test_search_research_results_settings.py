@@ -461,3 +461,27 @@ def test_settings_presenter_export_diagnostics_and_custom_browser_path_validatio
                 content = zf.read(member).decode("utf-8", errors="replace")
                 assert "sk-secret-value-123456789" not in content
         assert len(exported["redacted_items"]) >= 3
+
+        import httpx
+
+        update_res = stp.check_for_updates(
+            transport=httpx.MockTransport(
+                lambda req: httpx.Response(
+                    200,
+                    json={
+                        "tag_name": "v0.9.1",
+                        "html_url": "https://github.com/shenxuekairui/aletheia-nexus/releases/tag/v0.9.1",
+                    },
+                )
+            )
+        )
+        assert update_res["status"] == "update_available"
+        assert update_res["update_available"] is True
+
+        offline_res = stp.check_for_updates(
+            transport=httpx.MockTransport(
+                lambda req: (_ for _ in ()).throw(httpx.ConnectError("offline"))
+            )
+        )
+        assert offline_res["status"] == "error"
+        assert offline_res["update_available"] is False

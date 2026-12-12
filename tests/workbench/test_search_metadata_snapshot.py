@@ -22,7 +22,7 @@ from aletheia_nexus.workbench.research import WorkbenchResearch
 @pytest.fixture
 def workspace(tmp_path):
     writer = runpy.run_path(
-        str(Path(__file__).resolve().parents[2] / "scripts/generate_v07_fixtures.py")
+        str(Path(__file__).resolve().parents[2] / "benchmarks/generate_v07_fixtures.py")
     )["_write_pdf"]
     root = tmp_path / "library"
     for number in range(4):
@@ -278,7 +278,7 @@ def test_cached_negative_scope_discovers_new_or_repaired_external_cli_artifact(
 
     service, ids, _ = workspace
     writer = runpy.run_path(
-        str(Path(__file__).resolve().parents[2] / "scripts/generate_v07_fixtures.py")
+        str(Path(__file__).resolve().parents[2] / "benchmarks/generate_v07_fixtures.py")
     )["_write_pdf"]
     incoming = service.library.root.parent / "external.pdf"
     writer(
@@ -368,7 +368,7 @@ def test_warm_library_row_cannot_lend_its_native_id_to_another_valid_source_pair
 def test_supplement_parent_must_match_the_actually_gated_selected_main(workspace):
     service, ids, _ = workspace
     writer = runpy.run_path(
-        str(Path(__file__).resolve().parents[2] / "scripts/generate_v07_fixtures.py")
+        str(Path(__file__).resolve().parents[2] / "benchmarks/generate_v07_fixtures.py")
     )["_write_pdf"]
     incoming = service.library.root.parent / "wrong-parent-si.pdf"
     writer(incoming, [[(50, 730, 14, "Synthetic supplemental needle")]], title="SI")
@@ -443,7 +443,7 @@ def test_legacy_discovery_does_not_replace_parser_configuration_for_later_new_ma
 ):
     service, _, _ = workspace
     writer = runpy.run_path(
-        str(Path(__file__).resolve().parents[2] / "scripts/generate_v07_fixtures.py")
+        str(Path(__file__).resolve().parents[2] / "benchmarks/generate_v07_fixtures.py")
     )["_write_pdf"]
     pdfs = []
     for name in ("legacy", "new"):
