@@ -18,8 +18,10 @@ from aletheia_nexus.content.artifact import ParsedArtifact
 from aletheia_nexus.content.corpus import Corpus, CorpusDocument, search_corpus
 from aletheia_nexus.content.evidence import build_evidence_pack
 from aletheia_nexus.content.gate import sha256_file, validate_parser_input
+from aletheia_nexus.content.query import match_score, query_terms
 
 from .contracts import digest
+from .native_table import TABULAR_EVIDENCE_PREFIX
 from .provider import ProcessingError
 
 PACKAGE_SCHEMA = "aletheia-nexus/task-package/v1"
@@ -154,21 +156,33 @@ def model_material(package: dict) -> dict:
                 "corrections": document["corrections"],
             }
         )
+    reading_guidance = [
+        "Parser warnings and not-interpreted describe unverified automated "
+        "transcription, not an inability to read supplied images. Inspect the "
+        "actual page images listed in each document's image_pages for relevant "
+        "figure values, symbols and relationships. Image availability alone "
+        "does not establish legibility or scientific correctness.",
+        "Figure linked_block_ids and source_regions retain parser associations. "
+        "Adjacent_block_ids are same-page reading-order context, which may "
+        "include caption continuations or unrelated text; verify the relation "
+        "rather than treating adjacency as a confirmed caption extension.",
+        "Warnings are grouped by code and detail with affected pages and "
+        "occurrence counts; full diagnostics remain in the local package.",
+    ]
+    if any(
+        isinstance(note, str) and note.startswith(TABULAR_EVIDENCE_PREFIX)
+        for doc in documents
+        for note in doc.get("notes", [])
+    ):
+        reading_guidance.append(
+            "Tabular SI coordinate notes preserve exact sheet!cell coordinates and raw "
+            "source literals without formula recalculation or unit conversion; cite the "
+            "parent source_id (page 1, block_id null) alongside the exact sheet!cell "
+            "coordinate and literal."
+        )
     return {
         "projection_version": MODEL_PROJECTION_VERSION,
-        "reading_guidance": [
-            "Parser warnings and not-interpreted describe unverified automated "
-            "transcription, not an inability to read supplied images. Inspect the "
-            "actual page images listed in each document's image_pages for relevant "
-            "figure values, symbols and relationships. Image availability alone "
-            "does not establish legibility or scientific correctness.",
-            "Figure linked_block_ids and source_regions retain parser associations. "
-            "Adjacent_block_ids are same-page reading-order context, which may "
-            "include caption continuations or unrelated text; verify the relation "
-            "rather than treating adjacency as a confirmed caption extension.",
-            "Warnings are grouped by code and detail with affected pages and "
-            "occurrence counts; full diagnostics remain in the local package.",
-        ],
+        "reading_guidance": reading_guidance,
         "artifact_id": package.get("artifact_id"),
         "parent_id": package.get("parent_id"),
         "mode": package.get("mode"),
@@ -456,6 +470,23 @@ def build_package(
             pages = (
                 selected_pack["included"][0]["pages_requested"] if selected_pack else []
             )
+            tabular_notes = [
+                n
+                for n in config.get("notes", [])
+                if isinstance(n, str) and n.startswith(TABULAR_EVIDENCE_PREFIX)
+            ]
+            if (
+                tabular_notes
+                and count >= 1
+                and 1 not in pages
+                and match_score(
+                    "\n".join(tabular_notes),
+                    query_terms(task["query"], exact=False),
+                    mode="or",
+                )
+                is not None
+            ):
+                pages = sorted({*pages, 1})
         if pages is None:
             pages = list(range(1, count + 1))
         selected[sid] = sorted(set(pages) | set(extra))

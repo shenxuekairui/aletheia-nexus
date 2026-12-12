@@ -37,6 +37,7 @@ from aletheia_nexus.core.artifact_paths import (
     find_json_path,
     json_output_path,
 )
+from aletheia_nexus.core.logging_utils import is_reparse_point
 from aletheia_nexus.library import scan_library, update_tags
 from aletheia_nexus.processing.contracts import digest, validate_task
 from aletheia_nexus.processing.engine import (
@@ -49,6 +50,7 @@ from aletheia_nexus.processing.native_table import (
     NATIVE_TABLE_VERSION,
     NativeTableLimitError,
     native_table_notes,
+    read_native_delimited,
     read_native_xlsx,
 )
 from aletheia_nexus.processing.provider import ProcessingError
@@ -64,6 +66,7 @@ NETWORK_AUTH_SCOPES = frozenset({"acquire", "discover"})
 NATIVE_TABLE_LIMITS = {
     "max_cells": 10000,
     "max_uncompressed_bytes": 64 * 1024 * 1024,
+    "max_bytes": 16 * 1024 * 1024,
     "max_chars": 200000,
 }
 
@@ -1250,17 +1253,47 @@ class ResearchApplication:
         }
 
     def read_native_table(self, path: str, sheets: list[str] | None = None) -> dict:
-        """Read selected native XLSX cells locally; never assert an SI identity."""
+        """Read selected native XLSX/CSV/TSV cells locally; never assert an SI identity."""
         source = self.path(path)
-        if source.suffix.lower() != ".xlsx":
+        raw_candidate = Path(path)
+        if not raw_candidate.is_absolute():
+            raw_candidate = self.workspace / raw_candidate
+        if is_reparse_point(raw_candidate):
+            raise ProcessingError("path_outside_allowed_directories")
+        suffix = source.suffix.lower()
+        if suffix not in {".xlsx", ".csv", ".tsv"}:
             raise ProcessingError("native_table_format_unsupported")
         try:
-            view = read_native_xlsx(
-                source,
-                sheets=sheets,
-                max_cells=NATIVE_TABLE_LIMITS["max_cells"],
-                max_uncompressed_bytes=NATIVE_TABLE_LIMITS["max_uncompressed_bytes"],
-            )
+            if suffix == ".xlsx":
+                view = read_native_xlsx(
+                    source,
+                    sheets=sheets,
+                    max_cells=NATIVE_TABLE_LIMITS["max_cells"],
+                    max_uncompressed_bytes=NATIVE_TABLE_LIMITS[
+                        "max_uncompressed_bytes"
+                    ],
+                )
+            else:
+                view = read_native_delimited(
+                    source,
+                    max_cells=NATIVE_TABLE_LIMITS["max_cells"],
+                    max_bytes=NATIVE_TABLE_LIMITS["max_bytes"],
+                )
+                if sheets is not None:
+                    if (
+                        isinstance(sheets, str)
+                        or not sheets
+                        or len(set(sheets)) != len(sheets)
+                    ):
+                        raise ValueError(
+                            "sheets must be a nonempty sequence of unique exact sheet names"
+                        )
+                    known = {s["sheet"] for s in view["sheets"]}
+                    if not set(sheets) <= known:
+                        raise ValueError(
+                            "Unknown delimited table sheets: "
+                            + ", ".join(sorted(set(sheets) - known))
+                        )
             notes = native_table_notes(view, max_chars=NATIVE_TABLE_LIMITS["max_chars"])
         except ValueError as exc:
             failure = {
@@ -1283,7 +1316,7 @@ class ResearchApplication:
             "source": {
                 "path": str(source),
                 "sha256": view["source_workbook_sha256"],
-                "format": "xlsx",
+                "format": suffix.lstrip("."),
                 "identity_verified": False,
                 "parent_document_assigned": False,
             },

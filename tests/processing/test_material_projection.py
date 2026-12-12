@@ -283,3 +283,130 @@ def test_package_version_invalidates_cached_model_result(tmp_path, monkeypatch):
         (Path(second["run_directory"]) / "paper.result.json").read_text("utf-8")
     )
     assert result["package"]["builder_version"] == current
+
+
+def test_tabular_si_coordinate_notes_survive_query_filter_and_model_projection(
+    tmp_path,
+):
+    root = Path(__file__).resolve().parents[2]
+    write_pdf = runpy.run_path(str(root / "scripts/generate_v07_fixtures.py"))[
+        "_write_pdf"
+    ]
+    original = tmp_path / "original.pdf"
+    write_pdf(
+        original,
+        [[(50, 680, 12, "Main article overview without table values.")]],
+        title="Tabular SI Projection Test",
+    )
+    pdf = register_local_pdf(original, output_dir=tmp_path / "library", title="Example")
+    parse_document(pdf)
+    note = (
+        "Tabular SI coordinate evidence (si_metrics.csv, sha256="
+        + "a" * 64
+        + "):\nSheet: si_metrics\nsi_metrics!A1=Sample | si_metrics!B1=FE\n"
+        + "si_metrics!A2=UniqueCuCatalyst | si_metrics!B2=88.4%"
+    )
+    task = {
+        "schema": TASK_SCHEMA,
+        "id": "tabular-projection",
+        "type": "extract",
+        "objective": "Extract Faradaic efficiency.",
+        "query": "UniqueCuCatalyst",
+        "documents": [
+            {
+                "id": "paper",
+                "artifact": str(pdf.with_suffix(".parsed.json")),
+                "notes": [note],
+            }
+        ],
+        "fields": [{"id": "fe", "type": "string", "description": "FE value"}],
+        "mode": "parsed",
+        "allow_remote": True,
+        "budget": {"max_review_rounds": 0},
+    }
+
+    class MockProvider:
+        identity = {"provider": "mock-tabular-projection"}
+
+        def __init__(self):
+            self.requests = []
+
+        def generate(self, request, schema, images, budget, max_output_tokens):
+            self.requests.append(deepcopy(request))
+            budget.reserve(None).update(status="completed", usage={})
+            doc = request["material"]["documents"][0]
+            assert doc["notes"] == [note]
+            assert 1 in doc["pages_requested"]
+            assert any(
+                "sheet!cell" in g for g in request["material"]["reading_guidance"]
+            )
+            return {
+                "records": [
+                    {
+                        "id": "r1",
+                        "subject": "UniqueCuCatalyst",
+                        "stage": "measurement",
+                        "fields": {
+                            "fe": {
+                                "value": "88.4%",
+                                "raw_value": "88.4%",
+                                "unit": "%",
+                                "status": "reported",
+                                "nature": "reported",
+                                "context": "si_metrics!B2",
+                                "step_ids": [],
+                                "citations": [
+                                    {
+                                        "source_id": "paper",
+                                        "page": 1,
+                                        "block_id": None,
+                                        "quote": "si_metrics!B2=88.4%",
+                                    }
+                                ],
+                            }
+                        },
+                        "steps": [],
+                    }
+                ],
+                "claims": [],
+                "issues": [],
+                "requests": [],
+            }
+
+    provider = MockProvider()
+    receipt = run_task(
+        task,
+        base_dir=tmp_path,
+        output_dir=tmp_path / "out",
+        allow_remote=True,
+        provider=provider,
+    )
+    assert receipt["status"] == "COMPLETED"
+    assert len(provider.requests) == 1
+    saved = json.loads(
+        (Path(receipt["run_directory"]) / "paper.result.json").read_text("utf-8")
+    )
+    assert saved["package"]["documents"][0]["notes"] == [note]
+
+    # Without tabular SI notes, reading_guidance does not add tabular guidance
+    plain_guidance = materials.model_material(
+        {
+            "artifact_id": "pkg",
+            "mode": "parsed",
+            "images": [],
+            "documents": [
+                {
+                    "id": "paper",
+                    "source": {"title": "Plain", "page_count": 1},
+                    "pages_requested": [1],
+                    "omitted_pages": [],
+                    "blocks": [],
+                    "figures": [],
+                    "warnings": [],
+                    "notes": ["Plain user note"],
+                    "corrections": [],
+                }
+            ],
+        }
+    )["reading_guidance"]
+    assert not any("sheet!cell" in g for g in plain_guidance)

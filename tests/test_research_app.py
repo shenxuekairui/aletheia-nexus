@@ -433,3 +433,107 @@ def test_live_job_visible_from_another_application_and_crash_detected(app, monke
     finally:
         release.set()
         observer.close()
+
+
+def test_read_native_table_supports_csv_tsv_and_enforces_limits(tmp_path):
+    papers = tmp_path / "papers"
+    papers.mkdir()
+    csv_path = papers / "table.csv"
+    csv_path.write_text("\ufeffsample,potential\nCu2O,0.65\n", encoding="utf-8")
+    tsv_path = papers / "table.tsv"
+    tsv_path.write_text("sample\tcurrent\nAg\t10.5\n", encoding="utf-8")
+    bad_xls = papers / "legacy.xls"
+    bad_xls.write_bytes(b"Not supported")
+
+    app = ResearchApplication([papers], tmp_path / "work")
+    try:
+        csv_res = app.read_native_table(str(csv_path))
+        assert csv_res["ok"] is True
+        assert csv_res["source"]["format"] == "csv"
+        assert csv_res["cell_count"] == 4
+        assert csv_res["selected_sheets"][0]["name"] == "table"
+
+        tsv_res = app.read_native_table(str(tsv_path), sheets=["table"])
+        assert tsv_res["ok"] is True
+        assert tsv_res["source"]["format"] == "tsv"
+        assert "10.5" in tsv_res["table_notes"]
+
+        missing_sheet = app.read_native_table(str(tsv_path), sheets=["Other"])
+        assert missing_sheet["ok"] is False
+        assert missing_sheet["error"] == "invalid_native_table"
+
+        oversized = papers / "oversized.csv"
+        oversized.write_text(
+            "a,b\n" + "".join(f"{i},{i}\n" for i in range(5500)), encoding="utf-8"
+        )
+        limited = app.read_native_table(str(oversized))
+        assert limited["ok"] is False
+        assert limited["error"] == "native_table_resource_limit"
+        assert limited["available_sheets"] == ["oversized"]
+
+        with pytest.raises(ProcessingError, match="native_table_format_unsupported"):
+            app.read_native_table(str(bad_xls))
+    finally:
+        app.close()
+
+
+def test_tabular_notes_bound_into_authorization_and_execution(app):
+    service, pdf = app
+    doc = service.prepare_documents([str(pdf)])["documents"][0]
+    doc["notes"] = [
+        "Tabular SI coordinate evidence (si.csv, sha256=deadbeef):\nSheet: si\nsi!A1=Sample | si!B1=Yield\nsi!A2=Cat-A | si!B2=92%"
+    ]
+    task = task_for([doc], mode="parsed")
+    checked = service.validate_research_task(task)
+    assert "si!B2=92%" in checked["plan"]
+    token = service.authorize("execute", task)
+
+    tampered = deepcopy(task)
+    tampered["documents"][0]["notes"] = ["tampered"]
+    with pytest.raises(ProcessingError, match="changed"):
+        service.consume(token, "execute", tampered)
+
+    class Mock:
+        identity = {"provider": "mock-tabular"}
+
+        def generate(self, request, schema, images, budget, max_output_tokens):
+            budget.reserve(0).update(status="completed", estimated_cost=0)
+            document = request["material"]["documents"][0]
+            assert any("si!B2=92%" in n for n in document["notes"])
+            return {
+                "records": [
+                    {
+                        "id": "r1",
+                        "subject": "Cat-A",
+                        "stage": "measurement",
+                        "fields": {
+                            "method": {
+                                "value": "92%",
+                                "raw_value": "92%",
+                                "unit": "%",
+                                "status": "reported",
+                                "nature": "reported",
+                                "context": "Cited from si!B2",
+                                "step_ids": [],
+                                "citations": [
+                                    {
+                                        "source_id": document["id"],
+                                        "page": 1,
+                                        "block_id": None,
+                                        "quote": "si!B2=92%",
+                                    }
+                                ],
+                            }
+                        },
+                        "steps": [],
+                    }
+                ],
+                "claims": [],
+                "issues": [],
+                "requests": [],
+            }
+
+    job = service.execute_research_task(
+        task, authorization=token, background=False, provider=Mock()
+    )
+    assert job["status"] == "COMPLETED"
