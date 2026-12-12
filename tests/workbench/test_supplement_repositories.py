@@ -597,3 +597,41 @@ def test_pmc_repository_discovery_forwards_allow_fake_ip_default_false_and_true(
         ("pmc_version", True),
         ("pmc_version", True),
     ]
+
+
+def test_pmc_repository_discovery_default_allow_fake_ip_preserves_four_arg_read_patch(
+    official, monkeypatch
+):
+    source, _ = official
+    metadata_bytes = json.dumps(
+        {
+            "doi": DOI,
+            "pmcid": "PMC12922741",
+            "version": 1,
+            "title": TITLE,
+            "is_pmc_openaccess": True,
+            "is_retracted": False,
+            "xml_url": f"s3://pmc-oa-opendata/{PREFIX}/{PREFIX}.xml?md5="
+            + hashlib.md5(jats()).hexdigest(),
+            "media_urls": [
+                f"s3://pmc-oa-opendata/{PREFIX}/si.pdf?md5=" + "a" * 32,
+            ],
+        }
+    ).encode()
+    xml_bytes = jats()
+    seen_urls: list[str] = []
+
+    def four_arg_read(url, directory, maximum, timeout):
+        seen_urls.append(url)
+        data = metadata_bytes if url.endswith(".json") else xml_bytes
+        return data, {
+            "url": url,
+            "final_url": url,
+            "sha256": hashlib.sha256(data).hexdigest(),
+            "size_bytes": len(data),
+        }
+
+    monkeypatch.setattr(module, "_read", four_arg_read)
+    res = module.discover_pmc_attachments(source, doi=DOI, title=TITLE)
+    assert res["status"] == "DISCOVERED"
+    assert len(seen_urls) == 2

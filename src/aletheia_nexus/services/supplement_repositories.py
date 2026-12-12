@@ -290,15 +290,18 @@ def discover_pmc_version_attachments(
                 raise ValueError("官方 PMC 附件的请求题名与已验证正文原题不一致")
         with TemporaryDirectory(prefix="aletheia-pmc-si-") as directory:
             if evidence_fetch is None:
+                if allow_fake_ip:
 
-                def read(url, temp_dir, maximum, read_timeout):
-                    return _read(
-                        url,
-                        temp_dir,
-                        maximum,
-                        read_timeout,
-                        allow_fake_ip=allow_fake_ip,
-                    )
+                    def read(url, temp_dir, maximum, read_timeout):
+                        return _read(
+                            url,
+                            temp_dir,
+                            maximum,
+                            read_timeout,
+                            allow_fake_ip=True,
+                        )
+                else:
+                    read = _read
             else:
                 read = evidence_fetch
             data, metadata_evidence = read(page, directory, max_metadata_bytes, timeout)

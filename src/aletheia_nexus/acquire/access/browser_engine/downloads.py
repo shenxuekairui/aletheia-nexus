@@ -760,7 +760,7 @@ class CdpDownloadCapture:
                             waiting = bool(params.get("waitingForDebugger"))
                             if not sid:
                                 continue
-                            with self._state_lock:
+                            with self._get_state_lock():
                                 is_owned_popup = (
                                     isinstance(tid, str)
                                     and bool(tid)
@@ -812,10 +812,13 @@ class CdpDownloadCapture:
                                 )
                         elif method == "Target.detachedFromTarget":
                             sid = params.get("sessionId")
-                            popup_sessions.pop(sid, None)
+                            with self._get_state_lock():
+                                popup_sessions.pop(sid, None)
                         elif method == "Fetch.requestPaused":
                             sid = msg.get("sessionId")
-                            if not sid or sid not in popup_sessions:
+                            with self._get_state_lock():
+                                is_tracked_popup = bool(sid and sid in popup_sessions)
+                            if not is_tracked_popup:
                                 continue
                             request_id = params.get("requestId")
                             if not request_id:
@@ -861,23 +864,27 @@ class CdpDownloadCapture:
                 ws_list = list(ws_holder)
                 ws_holder.clear()
             for ws in ws_list:
-                for sid in list(popup_sessions):
-                    try:
-                        ws.send(
-                            json.dumps(
-                                {
-                                    "id": 999999,
-                                    "sessionId": sid,
-                                    "method": "Fetch.disable",
-                                }
+                try:
+                    with self._get_state_lock():
+                        tracked_sids = list(popup_sessions)
+                    for sid in tracked_sids:
+                        try:
+                            ws.send(
+                                json.dumps(
+                                    {
+                                        "id": 999999,
+                                        "sessionId": sid,
+                                        "method": "Fetch.disable",
+                                    }
+                                )
                             )
-                        )
+                        except Exception:
+                            pass
+                finally:
+                    try:
+                        ws.close()
                     except Exception:
                         pass
-                try:
-                    ws.close()
-                except Exception:
-                    pass
             reader_thread.join(timeout=1.0)
             worker_thread.join(timeout=1.0)
 
@@ -922,7 +929,7 @@ class CdpDownloadCapture:
                 info = {}
             tid = info.get("targetId")
             if isinstance(tid, str) and tid:
-                with self._state_lock:
+                with self._get_state_lock():
                     if tid in self._ws_popup_target_ids:
                         try:
                             self._cdp_detach(popup_cdp, timeout=0.2)
@@ -946,12 +953,19 @@ class CdpDownloadCapture:
             except Exception:
                 pass
 
+    def _get_state_lock(self) -> threading.RLock:
+        lock = getattr(self, "_state_lock", None)
+        if lock is None:
+            lock = threading.RLock()
+            self._state_lock = lock
+        return lock
+
     @property
     def active(self) -> bool:
         return (
-            self._session is not None
-            or self._fetch_session is not None
-            or self._popup_watcher_close is not None
+            getattr(self, "_session", None) is not None
+            or getattr(self, "_fetch_session", None) is not None
+            or getattr(self, "_popup_watcher_close", None) is not None
         )
 
     @property
@@ -975,12 +989,12 @@ class CdpDownloadCapture:
     def tracks_url(self, url: str) -> bool:
         """Return True when this capture has observed a transfer for ``url``."""
         self._drain_page_downloads()
-        with self._state_lock:
+        with self._get_state_lock():
             return any(transfer.url == url for transfer in self._transfers.values())
 
     @property
     def too_large_detected(self) -> bool:
-        with self._state_lock:
+        with self._get_state_lock():
             return bool(getattr(self, "_too_large_guids", set()))
 
     @property
@@ -993,17 +1007,17 @@ class CdpDownloadCapture:
 
     @property
     def started(self) -> bool:
-        with self._state_lock:
+        with self._get_state_lock():
             return bool(self._transfers)
 
     @property
     def in_progress(self) -> bool:
-        with self._state_lock:
+        with self._get_state_lock():
             return any(t.state == "inProgress" for t in self._transfers.values())
 
     def suggested_filename_for(self, path: Path) -> str:
         resolved = Path(path).resolve()
-        with self._state_lock:
+        with self._get_state_lock():
             for transfer in self._transfers.values():
                 if transfer.path is not None and transfer.path.resolve() == resolved:
                     return transfer.suggested_filename
@@ -1012,7 +1026,7 @@ class CdpDownloadCapture:
     @property
     def cancelled_url(self) -> str | None:
         """Return only an unambiguous URL whose observed transfers all failed."""
-        with self._state_lock:
+        with self._get_state_lock():
             if not self._transfers or any(
                 transfer.state != "canceled" for transfer in self._transfers.values()
             ):
@@ -1100,7 +1114,7 @@ class CdpDownloadCapture:
             frame_id=frame_id,
             suggested_filename=suggested_filename,
         )
-        with self._state_lock:
+        with self._get_state_lock():
             self._transfers[guid] = transfer
         begin_payload = {"guid": guid, "url": req_url}
         if frame_id:
@@ -1109,7 +1123,7 @@ class CdpDownloadCapture:
 
         max_bytes = self._max_bytes
         if max_bytes is not None and declared_bytes > max_bytes:
-            with self._state_lock:
+            with self._get_state_lock():
                 transfer.state = "canceled"
                 self._too_large_guids.add(guid)
             self._emit_listener_event(
@@ -1134,7 +1148,7 @@ class CdpDownloadCapture:
 
         staging_dir = self._staging_dir
         if staging_dir is None:
-            with self._state_lock:
+            with self._get_state_lock():
                 transfer.state = "canceled"
             self._emit_listener_event(
                 "Browser.downloadProgress",
@@ -1248,12 +1262,12 @@ class CdpDownloadCapture:
             else:
                 # Never fall back to Fetch.getResponseBody: it reads and
                 # base64-encodes the entire response body before enforcing max_bytes.
-                with self._state_lock:
+                with self._get_state_lock():
                     self._stream_unavailable_guids.add(guid)
 
             if oversized or received <= 0:
                 dest.unlink(missing_ok=True)
-                with self._state_lock:
+                with self._get_state_lock():
                     transfer.state = "canceled"
                     if oversized:
                         self._too_large_guids.add(guid)
@@ -1267,7 +1281,7 @@ class CdpDownloadCapture:
                     },
                 )
             else:
-                with self._state_lock:
+                with self._get_state_lock():
                     transfer.path = dest
                     transfer.state = "completed"
                 self._emit_listener_event(
@@ -1282,7 +1296,7 @@ class CdpDownloadCapture:
                 )
         except Exception:
             dest.unlink(missing_ok=True)
-            with self._state_lock:
+            with self._get_state_lock():
                 transfer.state = "canceled"
                 if timed_out:
                     self._timed_out_guids.add(guid)
@@ -1447,7 +1461,7 @@ class CdpDownloadCapture:
             if oversized or received <= 0:
                 dest.unlink(missing_ok=True)
                 if oversized:
-                    with self._state_lock:
+                    with self._get_state_lock():
                         self._too_large_guids.add(guid)
                 try:
                     self._cdp_send(
@@ -1463,7 +1477,7 @@ class CdpDownloadCapture:
             raw_bytes = dest.read_bytes()
             is_pdf = b"%PDF-" in raw_bytes[:1024]
             if is_pdf:
-                with self._state_lock:
+                with self._get_state_lock():
                     self._inline_pdf_captures[guid] = _InlinePdfCapture(
                         url=req_url,
                         path=dest,
@@ -1511,7 +1525,7 @@ class CdpDownloadCapture:
         except Exception:
             dest.unlink(missing_ok=True)
             if timed_out:
-                with self._state_lock:
+                with self._get_state_lock():
                     self._timed_out_guids.add(guid)
             try:
                 method = "Fetch.failRequest" if stream_taken else "Fetch.continueResponse"
@@ -1543,7 +1557,7 @@ class CdpDownloadCapture:
                 frame_id=frame_id,
                 suggested_filename=str(getattr(download, "suggested_filename", "") or ""),
             )
-            with self._state_lock:
+            with self._get_state_lock():
                 self._transfers[guid] = transfer
             begin_payload = {"guid": guid, "url": url}
             if frame_id:
@@ -1562,7 +1576,7 @@ class CdpDownloadCapture:
                 size = dest.stat().st_size
                 if self._max_bytes is not None and size > self._max_bytes:
                     dest.unlink(missing_ok=True)
-                    with self._state_lock:
+                    with self._get_state_lock():
                         self._too_large_guids.add(guid)
                         transfer.state = "canceled"
                     self._emit_listener_event(
@@ -1575,7 +1589,7 @@ class CdpDownloadCapture:
                         },
                     )
                 else:
-                    with self._state_lock:
+                    with self._get_state_lock():
                         transfer.path = dest
                         transfer.state = "completed"
                     self._emit_listener_event(
@@ -1590,7 +1604,7 @@ class CdpDownloadCapture:
                     )
             except Exception:
                 dest.unlink(missing_ok=True)
-                with self._state_lock:
+                with self._get_state_lock():
                     transfer.state = "canceled"
                 self._emit_listener_event(
                     "Browser.downloadProgress",
@@ -1599,21 +1613,21 @@ class CdpDownloadCapture:
 
     def pending_for(self, url: str) -> bool:
         self._drain_page_downloads()
-        with self._state_lock:
+        with self._get_state_lock():
             transfers = [t for t in self._transfers.values() if t.url == url]
             # No correlated native event yet is uncertain, not evidence of failure.
             return not transfers or any(t.state == "inProgress" for t in transfers)
 
     def has_unclaimed_downloads(self, frame_ids: set[str]) -> bool:
         """A page-scoped caller must preserve files belonging to other tabs."""
-        with self._state_lock:
+        with self._get_state_lock():
             return any(t.frame_id not in frame_ids for t in self._transfers.values())
 
     def _on_begin(self, event) -> None:
         guid = str(event.get("guid") or "")
         if not guid:
             return
-        with self._state_lock:
+        with self._get_state_lock():
             if guid not in self._transfers:
                 self._transfers[guid] = _NativeTransfer(
                     str(event.get("url") or ""),
@@ -1622,7 +1636,7 @@ class CdpDownloadCapture:
 
     def _on_progress(self, event) -> None:
         guid = str(event.get("guid") or "")
-        with self._state_lock:
+        with self._get_state_lock():
             transfer = self._transfers.get(guid)
             if transfer is None:
                 return
@@ -1654,7 +1668,7 @@ class CdpDownloadCapture:
         deadline = time.monotonic() + max(0.0, timeout)
         while True:
             self._drain_page_downloads()
-            with self._state_lock:
+            with self._get_state_lock():
                 selected = [
                     (guid, transfer.state, transfer.path, transfer.url)
                     for guid, transfer in self._transfers.items()
@@ -1692,7 +1706,7 @@ class CdpDownloadCapture:
 
     @property
     def inline_pdf_started(self) -> bool:
-        with self._state_lock:
+        with self._get_state_lock():
             return bool(getattr(self, "_inline_pdf_captures", None))
 
     def wait_inline_pdf(
@@ -1709,7 +1723,7 @@ class CdpDownloadCapture:
             return None
         deadline = time.monotonic() + max(0.0, timeout)
         while True:
-            with self._state_lock:
+            with self._get_state_lock():
                 snapshot = list(captures.values())
             for item in snapshot:
                 if expected_url is not None and item.url != expected_url:
@@ -1750,7 +1764,7 @@ class CdpDownloadCapture:
         if not captures:
             return None
         resolved = Path(path).resolve()
-        with self._state_lock:
+        with self._get_state_lock():
             snapshot = list(captures.values())
         for item in snapshot:
             if item.path.resolve() == resolved:

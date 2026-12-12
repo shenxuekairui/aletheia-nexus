@@ -1550,3 +1550,26 @@ def test_cdp_download_capture_track_popups_fallback_captures_owned_popup_only(tm
         cap.close()
     assert detail_page in detached_sessions
     assert popup_page in detached_sessions
+
+
+def test_cdp_download_capture_object_new_without_init_remains_safe(tmp_path):
+    from aletheia_nexus.acquire.access.browser_engine.downloads import _NativeTransfer
+
+    url = "https://publisher.example/paper.pdf"
+    file_path = tmp_path / "owned"
+    file_path.write_bytes(_pdf_bytes())
+
+    cap = object.__new__(_CdpDownloadCapture)
+    cap._session = object()
+    cap._staging_dir = tmp_path
+    cap._transfers = {"owned": _NativeTransfer(url, "completed", file_path)}
+
+    page = SimpleNamespace(wait_for_timeout=lambda *a: None)
+    assert cap.active is True
+    assert cap.started is True
+    assert cap.in_progress is False
+    assert cap.tracks_url(url) is True
+    assert cap.too_large_detected is False
+    assert cap.cancelled_url is None
+    saved = cap.wait(page, 0, expected_url=url, expected_guid="owned")
+    assert saved is not None and saved[0] == file_path
