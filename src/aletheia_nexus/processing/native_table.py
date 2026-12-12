@@ -1,13 +1,16 @@
-"""Read-only XLSX coordinate evidence, without formula or scientific inference.
+"""Read-only XLSX and delimited-table coordinate evidence, without formula or scientific inference.
 
 This is a selected-sheet cell view, not a spreadsheet renderer. The original
-workbook remains authoritative; drawings, charts and formula results are never
-generated here. Callers can attach the complete JSON view to document.notes.
+workbook or CSV/TSV file remains authoritative; drawings, charts and formula
+results are never generated here. Callers can attach coordinate evidence to
+document.notes.
 """
 
 from __future__ import annotations
 
+import csv
 import hashlib
+import io
 import json
 import posixpath
 import re
@@ -15,8 +18,11 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
+from aletheia_nexus.core.logging_utils import is_reparse_point
+
 NATIVE_TABLE_VERSION = "1"
 NATIVE_TABLE_SCHEMA = "aletheia-nexus/native-source-grid/v1"
+TABULAR_EVIDENCE_PREFIX = "Tabular SI coordinate evidence"
 CELL_COLUMNS = [
     "column",
     "literal",
@@ -33,9 +39,21 @@ CELL_COLUMNS = [
 class NativeTableLimitError(ValueError):
     """A complete source view exceeds an explicit resource budget."""
 
-    def __init__(self, message: str, *, available_sheets=()):
+    def __init__(self, message: str, *, available_sheets=(), reason: str | None = None):
         super().__init__(message)
         self.available_sheets = list(available_sheets)
+        self.reason = reason
+
+
+def _column_letters(index: int) -> str:
+    """Convert a 1-based column index into A1-style column letters."""
+    if type(index) is not int or index < 1:
+        raise ValueError("Column index must be a positive integer")
+    letters: list[str] = []
+    while index > 0:
+        index, remainder = divmod(index - 1, 26)
+        letters.append(chr(65 + remainder))
+    return "".join(reversed(letters))
 
 
 # IDs with locale-dependent displays retain the original ID rather than guessing
@@ -193,6 +211,7 @@ def read_native_xlsx(
     with ZipFile(path) as archive:
         read_parts = set()
         uncompressed_bytes = 0
+        known_sheet_names: list[str] = []
 
         def read_part(part):
             nonlocal uncompressed_bytes
@@ -200,7 +219,9 @@ def read_native_xlsx(
                 uncompressed_bytes += archive.getinfo(part).file_size
                 if uncompressed_bytes > max_uncompressed_bytes:
                     raise NativeTableLimitError(
-                        "Selected XLSX parts exceed max_uncompressed_bytes; select fewer sheets or explicitly raise the limit; no view returned"
+                        "Selected XLSX parts exceed max_uncompressed_bytes; select fewer sheets or explicitly raise the limit; no view returned",
+                        available_sheets=known_sheet_names,
+                        reason="max_bytes_exceeded",
                     )
                 read_parts.add(part)
             return archive.read(part)
@@ -237,7 +258,8 @@ def read_native_xlsx(
         sheet_list = _child(workbook, "sheets")
         if sheet_list is None:
             raise ValueError("XLSX workbook has no sheets")
-        known = {s.attrib["name"] for s in sheet_list}
+        known_sheet_names = [s.attrib["name"] for s in sheet_list]
+        known = set(known_sheet_names)
         if sheets is not None and not set(sheets) <= known:
             raise ValueError(
                 "Unknown XLSX sheets: " + ", ".join(sorted(set(sheets) - known))
@@ -310,7 +332,8 @@ def read_native_xlsx(
                         if total > max_cells:
                             raise NativeTableLimitError(
                                 f"Selected XLSX sheets exceed max_cells={max_cells}; select fewer sheets; no partial view returned",
-                                available_sheets=[s.attrib["name"] for s in sheet_list],
+                                available_sheets=known_sheet_names,
+                                reason="max_cells_exceeded",
                             )
                         kind, literal, rich = (
                             cell.get("t", "n"),
@@ -457,5 +480,219 @@ def native_table_notes(view: dict, *, max_chars: int = 200_000) -> str:
             available_sheets=[
                 s["sheet"] for s in [*view["sheets"], *view["unselected_sheets"]]
             ],
+            reason="max_bytes_exceeded",
+        )
+    return text
+
+
+def read_native_delimited(
+    path: str | Path,
+    *,
+    delimiter: str | None = None,
+    max_cells: int = 10_000,
+    max_bytes: int = 16 * 1024 * 1024,
+) -> dict:
+    """Read a UTF-8 CSV/TSV file into an ``aletheia-nexus/native-source-grid/v1`` view.
+
+    Cell literals remain exact raw strings, rows are 1-based, and columns use
+    A1-style letters (``A``..``Z``, ``AA``...). Exceeding ``max_bytes`` or
+    ``max_cells`` raises ``NativeTableLimitError`` without partial truncation.
+    """
+    if (
+        type(max_cells) is not int
+        or max_cells < 1
+        or type(max_bytes) is not int
+        or max_bytes < 1
+    ):
+        raise ValueError("Delimited table resource limits must be positive integers")
+    path_obj = Path(path)
+    if is_reparse_point(path_obj):
+        raise ValueError(
+            "Delimited table path must not be a symbolic link or reparse point"
+        )
+    if delimiter is None:
+        suffix = path_obj.suffix.lower()
+        if suffix == ".csv":
+            resolved_delimiter = ","
+        elif suffix == ".tsv":
+            resolved_delimiter = "\t"
+        else:
+            raise ValueError(
+                f"Unsupported delimited table suffix {path_obj.suffix!r}; expected .csv or .tsv"
+            )
+    else:
+        if (
+            not isinstance(delimiter, str)
+            or len(delimiter) != 1
+            or delimiter in {"\r", "\n", "\x00"}
+        ):
+            raise ValueError("delimiter must be a single character")
+        resolved_delimiter = delimiter
+
+    sheet_name = path_obj.stem or "Sheet1"
+    st = path_obj.stat()
+    if not path_obj.is_file():
+        raise FileNotFoundError(path_obj)
+    if st.st_size > max_bytes:
+        raise NativeTableLimitError(
+            f"Delimited table exceeds max_bytes={max_bytes}; no partial view returned",
+            available_sheets=[sheet_name],
+            reason="max_bytes_exceeded",
+        )
+    with path_obj.open("rb") as source:
+        raw_bytes = source.read(max_bytes + 1)
+    if len(raw_bytes) > max_bytes:
+        raise NativeTableLimitError(
+            f"Delimited table exceeds max_bytes={max_bytes}; no partial view returned",
+            available_sheets=[sheet_name],
+            reason="max_bytes_exceeded",
+        )
+    source_hash = hashlib.sha256(raw_bytes).hexdigest()
+    text = raw_bytes.decode("utf-8-sig", errors="strict")
+    if "\x00" in text:
+        raise ValueError("Delimited table contains NUL bytes")
+
+    rows: list[dict] = []
+    total_cells = 0
+    max_cols = 0
+    try:
+        reader = csv.reader(io.StringIO(text, newline=""), delimiter=resolved_delimiter)
+        for row_num, raw_row in enumerate(reader, start=1):
+            row_cells: list[list] = []
+            max_cols = max(max_cols, len(raw_row))
+            for col_idx, literal in enumerate(raw_row, start=1):
+                total_cells += 1
+                if total_cells > max_cells:
+                    raise NativeTableLimitError(
+                        f"Delimited table exceeds max_cells={max_cells}; no partial view returned",
+                        available_sheets=[sheet_name],
+                        reason="max_cells_exceeded",
+                    )
+                col_letter = _column_letters(col_idx)
+                row_cells.append(
+                    [
+                        col_letter,
+                        literal,
+                        "str",
+                        None,
+                        "not_a_formula",
+                        "@",
+                        None,
+                        literal,
+                        0,
+                    ]
+                )
+            rows.append(
+                {
+                    "row": row_num,
+                    "span": f"1:{len(raw_row)}" if raw_row else None,
+                    "cells": row_cells,
+                }
+            )
+    except csv.Error as exc:
+        raise ValueError(f"Invalid delimited table: {exc}") from exc
+
+    dimension = (
+        f"A1:{_column_letters(max_cols)}{len(rows)}" if rows and max_cols else None
+    )
+    return {
+        "schema": NATIVE_TABLE_SCHEMA,
+        "version": NATIVE_TABLE_VERSION,
+        "source_workbook_sha256": source_hash,
+        "source_filename": path_obj.name,
+        "source_format": "tsv" if resolved_delimiter == "\t" else "csv",
+        "delimiter": resolved_delimiter,
+        "cell_columns": CELL_COLUMNS.copy(),
+        "representation": (
+            "Original column plus enclosing row identifies each cell. All delimited "
+            "cells are retained as raw source string literals without type, unit, or "
+            "scientific inference. This is not proof of scientific correctness."
+        ),
+        "styles": [{"numFmtId": 0, "formatCode": "@", "origin": "default"}],
+        "sheets": [
+            {
+                "sheet": sheet_name,
+                "state": "visible",
+                "source_part": path_obj.name,
+                "source_part_sha256": source_hash,
+                "dimension": dimension,
+                "merged_ranges": [],
+                "rows": rows,
+                "populated_cells": total_cells,
+                "styled_empty_cells": 0,
+                "rich_text": {},
+            }
+        ],
+        "unselected_sheets": [],
+        "populated_cells": total_cells,
+        "complete_selected_sheet_cell_view": True,
+        "warnings": [],
+        "resource_usage": {
+            "bytes_read": len(raw_bytes),
+            "max_bytes": max_bytes,
+            "max_cells": max_cells,
+        },
+    }
+
+
+def format_native_table_evidence(
+    view: dict,
+    *,
+    filename: str | None = None,
+    max_chars: int = 200_000,
+) -> str:
+    """Format deterministic sheet!cell coordinate evidence for document.notes."""
+    if type(max_chars) is not int or max_chars < 1:
+        raise ValueError("max_chars must be a positive integer")
+    name = filename or view.get("source_filename") or "table"
+    sha = str(view.get("source_workbook_sha256") or "")
+    lines = [f"{TABULAR_EVIDENCE_PREFIX} ({name}, sha256={sha}):"]
+    for sheet in view.get("sheets", []):
+        sheet_name = sheet["sheet"]
+        lines.append(f"Sheet: {sheet_name}")
+        for row in sheet.get("rows", []):
+            row_num = row["row"]
+            parts: list[str] = []
+            for cell in row.get("cells", []):
+                col, literal, _, formula, cache_state = (
+                    cell[0],
+                    cell[1],
+                    cell[2],
+                    cell[3],
+                    cell[4],
+                )
+                formula_attrs = cell[6] if len(cell) > 6 else None
+                coord = f"{sheet_name}!{col}{row_num}"
+                if literal is None:
+                    if formula is not None or formula_attrs:
+                        formula_label = formula if formula is not None else "shared"
+                        parts.append(
+                            f"{coord}=[formula={formula_label}; cache={cache_state}]"
+                        )
+                elif literal == "" and formula is None and not formula_attrs:
+                    continue
+                else:
+                    safe_val = (
+                        json.dumps(literal, ensure_ascii=False)
+                        if ("\n" in literal or "\r" in literal or "\t" in literal)
+                        else literal
+                    )
+                    if formula is not None:
+                        parts.append(f"{coord}={safe_val} [formula={formula}]")
+                    elif formula_attrs:
+                        parts.append(f"{coord}={safe_val} [formula=shared]")
+                    else:
+                        parts.append(f"{coord}={safe_val}")
+            if parts:
+                lines.append(" | ".join(parts))
+    text = "\n".join(lines)
+    if len(text) > max_chars:
+        raise NativeTableLimitError(
+            f"Tabular coordinate evidence exceeds max_chars={max_chars}; select fewer sheets; no truncated notes returned",
+            available_sheets=[
+                s["sheet"]
+                for s in [*view.get("sheets", []), *view.get("unselected_sheets", [])]
+            ],
+            reason="max_bytes_exceeded",
         )
     return text
