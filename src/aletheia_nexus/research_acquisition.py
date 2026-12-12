@@ -46,7 +46,7 @@ def public_acquisition_plan(app, payload: dict) -> dict:
         raise ValueError("acquisition accepts papers and optional resume_job_id")
     papers = payload.get("papers")
     if not isinstance(papers, list) or not 1 <= len(papers) <= 10:
-        raise ValueError("select between1 and10 DOI requests")
+        raise ValueError("select between 1 and 10 DOI requests")
     selected = []
     for paper in papers:
         if not isinstance(paper, dict) or paper.keys() - {"doi", "title"}:
@@ -123,33 +123,42 @@ def public_acquisition_plan(app, payload: dict) -> dict:
         "policy": SI_POLICY if si_only else POLICY,
         "resume_checkpoint_sha256": resume["sha256"] if resume else None,
     }
+    target_library = getattr(app, "library", None)
     lines = [
-        f"公共全文获取：{len(selected)}篇（只接受DOI，可附题名身份约束）",
-        *[f"  {p['doi']} · {p.get('title', '按DOI核对身份')}" for p in selected],
-        f"新文件仅保存至：{app.workspace / 'jobs'} 下的新任务目录。",
-        "将向公共元数据/出版社服务发送上述DOI及可选题名；不发送本地论文内容。",
-        "每篇最多4条来源路线、4个文件候选；单次网络超时30秒，各路径/文件最多尝试1次。",
-        "不打开浏览器、不使用机构/官方凭据、不调用AI模型；失败不会自动升级访问权限。",
+        f"Public full-text acquisition: {len(selected)} article(s) (DOI only, optional title identity constraint)",
+        *[
+            f"  {p['doi']} · {p.get('title', 'verify identity by DOI')}"
+            for p in selected
+        ],
+        f"New files are written only to a new job directory under {app.workspace / 'jobs'}.",
+        "The DOIs and optional titles above will be sent to public metadata/publisher services; no local paper content is sent.",
+        "Up to 4 source routes and 4 file candidates per article; 30s per-request timeout and 1 attempt per route/file.",
+        "No browser, institutional/official credentials, or AI models are used; failures never escalate access.",
     ]
     if resume:
         lines.append(
-            "恢复原任务：只复制并复核所选文献的有效文件，原断点和历史不改；失败项重新获取。"
+            "Resume existing job: only copy and re-verify valid files for the selected scope without altering old checkpoints/history; retry failed items."
         )
         if resume["sha256"] is None:
             lines.append(
-                "原任务未留下断点文件；本次重新获取所选范围，不自动信任或复用遗留文件。"
+                "No checkpoint file was left by the original job; re-acquiring the selected scope without trusting legacy files."
             )
     if si_only:
+        si_destination = (
+            f"the library standalone SI pool ({target_library.root / 'SI' / 'independent'})"
+            if target_library is not None
+            else f"a new job directory under {app.workspace / 'jobs'}"
+        )
         lines = [
-            f"独立公开 SI 获取：{len(selected)}篇（无需先取得正文）",
+            f"Independent public SI acquisition: {len(selected)} article(s) (main PDF not required)",
             *[
-                f"  {p['doi']} · {p.get('title', '按DOI核对附件来源')}"
+                f"  {p['doi']} · {p.get('title', 'verify attachment source by DOI')}"
                 for p in selected
             ],
-            f"附件仅保存至：{app.workspace / 'jobs'} 下的新任务目录。",
-            "将向公共元数据/出版社服务发送上述DOI及可选题名；不发送本地论文内容。",
-            "每篇最多20份附件、每份100 MiB；只按DOI保存，不生成或声称已验证正文。",
-            "不打开浏览器、不使用机构/官方凭据、不调用AI模型；审稿材料默认排除。",
+            f"Attachments are saved only to {si_destination}.",
+            "The DOIs and optional titles above will be sent to public metadata/publisher services; no local paper content is sent.",
+            "Up to 20 attachments per article, 100 MiB per file; saved by DOI only without fabricating a verified main article.",
+            "No browser, institutional/official credentials, or AI models are used; peer-review materials are excluded by default.",
         ]
     return {
         "payload": normalized,
@@ -209,13 +218,37 @@ def _resume_checkpoint(app, plan: dict, directory: Path) -> Path:
     return target
 
 
+def bind_standalone_supplements(
+    app,
+    main_pdf: str | Path,
+    attachment_ids: list[str] | None = None,
+    *,
+    library=None,
+) -> dict:
+    """Bind standalone DOI-only attachments from the library pool to a registered main PDF."""
+    from .services.standalone_supplements import StandaloneSupplementService
+
+    target_library = library if library is not None else getattr(app, "library", None)
+    if target_library is None:
+        raise ValueError("library is not configured")
+    main_path = (
+        app.path(main_pdf)
+        if app is not None and hasattr(app, "path")
+        else Path(main_pdf)
+    )
+    return StandaloneSupplementService(target_library).bind(main_path, attachment_ids)
+
+
 def acquire_public_documents(app, plan: dict, directory: Path, progress) -> dict:
     if plan["payload"].get("si_only"):
         from .services.library import LibraryService
         from .services.standalone_supplements import StandaloneSupplementService
 
+        target_library = getattr(app, "library", None)
         service = StandaloneSupplementService(
-            LibraryService(app.path(directory / "downloads", write=True))
+            target_library
+            if target_library is not None
+            else LibraryService(app.path(directory / "downloads", write=True))
         )
 
         class SIContext:

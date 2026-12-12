@@ -341,12 +341,141 @@ def test_public_only_accepts_direct_doi_without_browser(monkeypatch, tmp_path, c
     )
 
 
-def test_public_only_rejects_multiple_dois(tmp_path):
+def test_public_only_batch_with_incremental_report_and_exit_codes(
+    monkeypatch, tmp_path
+):
+    from aletheia_nexus.acquire.access import (
+        BatchAcquisitionItem,
+        BatchItemStatus,
+        MaximizedAcquisitionResult,
+        MaximizedAcquisitionStatus,
+    )
+    from aletheia_nexus.acquire.access import batch as batch_module
+    from aletheia_nexus.acquire.discovery.models import DiscoveryResult
+    from aletheia_nexus.acquire.fulltext.orchestration.models import (
+        MultiRouteAcquisitionResult,
+    )
+
     path = tmp_path / "dois.txt"
     path.write_text("10.1000/one\n10.1000/two\n", encoding="utf-8")
+    out = tmp_path / "pub_batch"
+    report_path = tmp_path / "public-report.json"
+
+    # Validation guards for --public-only in batch/single modes.
     with pytest.raises(SystemExit) as exc:
-        cli.main([str(path), "--public-only"])
+        cli.main(
+            [str(path), "--public-only", "--source", "cnki", "--output-dir", str(out)]
+        )
     assert exc.value.code == 2
+    with pytest.raises(SystemExit) as exc:
+        cli.main(
+            [
+                str(path),
+                "--public-only",
+                "--local-pdf",
+                "10.1000/one=a.pdf",
+                "--output-dir",
+                str(out),
+            ]
+        )
+    assert exc.value.code == 2
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["--title", "Only title", "--public-only", "--output-dir", str(out)])
+    assert exc.value.code == 2
+
+    monkeypatch.setattr(
+        cli,
+        "_start_cdp_browser",
+        lambda *a, **k: pytest.fail("--public-only must never start a CDP browser"),
+    )
+
+    seen_options = []
+
+    def fake_maximized(doi, **kw):
+        seen_options.append((doi, kw.get("public_only"), kw.get("auto_official_api")))
+        return MaximizedAcquisitionResult(
+            doi=doi,
+            status=MaximizedAcquisitionStatus.EXHAUSTED,
+            base_result=MultiRouteAcquisitionResult(
+                doi=doi,
+                status=FullTextAcquisitionStatus.EXHAUSTED,
+                discovery=DiscoveryResult(doi=doi, candidates=(), providers=()),
+            ),
+            message="Public routes exhausted.",
+        )
+
+    monkeypatch.setattr(batch_module, "acquire_full_text_maximized", fake_maximized)
+    assert (
+        cli.main(
+            [
+                str(path),
+                "--public-only",
+                "--output-dir",
+                str(out),
+                "--report",
+                str(report_path),
+                "--non-interactive",
+            ]
+        )
+        == 0
+    )
+    assert seen_options == [
+        ("10.1000/one", True, False),
+        ("10.1000/two", True, False),
+    ]
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert [row["doi"] for row in report["items"]] == ["10.1000/one", "10.1000/two"]
+    assert all(row["status"] == "EXHAUSTED" for row in report["items"])
+
+    assert (
+        cli.main(
+            [
+                str(path),
+                "--public-only",
+                "--output-dir",
+                str(out),
+                "--report",
+                str(report_path),
+                "--fail-on-unverified",
+                "--non-interactive",
+            ]
+        )
+        == 4
+    )
+
+    # Incremental report flush survives mid-batch abort with zero leftover .part files.
+    crash_report = tmp_path / "public-crash-report.json"
+
+    def fake_batch(values, *, progress_callback, **kwargs):
+        assert kwargs.get("public_only") is True
+        assert kwargs.get("auto_official_api") is False
+        progress_callback(
+            BatchAcquisitionItem(
+                input_value="10.1000/one",
+                doi="10.1000/one",
+                status=BatchItemStatus.VERIFIED,
+            ),
+            1,
+            2,
+        )
+        raise KeyboardInterrupt("simulated mid-batch abort")
+
+    monkeypatch.setattr(cli, "acquire_full_text_batch_maximized", fake_batch)
+    with pytest.raises(KeyboardInterrupt):
+        cli.main(
+            [
+                str(path),
+                "--public-only",
+                "--output-dir",
+                str(out),
+                "--report",
+                str(crash_report),
+                "--non-interactive",
+            ]
+        )
+    partial = json.loads(crash_report.read_text(encoding="utf-8"))
+    assert [row["doi"] for row in partial["items"]] == ["10.1000/one"]
+    assert not list(tmp_path.glob("public-crash-report.json.*.part"))
 
 
 @pytest.mark.parametrize("use_system_proxy", [None, False, True])
@@ -843,3 +972,217 @@ def test_cli_no_resume_preserves_existing_checkpoint_and_incremental_report_surv
     assert [row["doi"] for row in partial["items"]] == ["10.1000/first"]
     assert partial["items"][0]["status"] == "VERIFIED"
     assert not list(tmp_path.glob("crash-report.json.*.part"))
+
+
+@pytest.mark.parametrize("public_only", [False, True])
+def test_acquire_include_si_wires_supplements_and_isolates_si_failure(
+    monkeypatch, tmp_path, public_only
+):
+    from aletheia_nexus.acquire.access import (
+        BatchAcquisitionItem,
+        BatchAcquisitionResult,
+        BatchItemStatus,
+    )
+
+    pdf_ok = tmp_path / "ok.pdf"
+    pdf_fail = tmp_path / "fail.pdf"
+    pdf_ok.write_bytes(b"%PDF-1.4\nok\n")
+    pdf_fail.write_bytes(b"%PDF-1.4\nfail\n")
+
+    def fake_batch(values, **kwargs):
+        assert kwargs.get("public_only", False) is public_only
+        return BatchAcquisitionResult(
+            items=(
+                BatchAcquisitionItem(
+                    input_value="10.1000/ok",
+                    doi="10.1000/ok",
+                    status=BatchItemStatus.VERIFIED,
+                    verified_path=pdf_ok,
+                    request_key="10.1000/ok",
+                ),
+                BatchAcquisitionItem(
+                    input_value="10.1000/fail-si",
+                    doi="10.1000/fail-si",
+                    status=BatchItemStatus.VERIFIED,
+                    verified_path=pdf_fail,
+                    request_key="10.1000/fail-si",
+                ),
+            ),
+            checkpoint_path=None,
+            halted_for_interaction=False,
+            elapsed_seconds=0.1,
+        )
+
+    si_calls = []
+
+    def fake_si(main_pdf, **kwargs):
+        si_calls.append((main_pdf, kwargs))
+        if main_pdf == pdf_fail:
+            raise OSError("simulated SI download error")
+        return {
+            "status": "COMPLETED",
+            "si_count": 1,
+            "items": [
+                {
+                    "status": "SAVED",
+                    "role": "SUPPLEMENT",
+                    "path": str(tmp_path / "SI" / "si.pdf"),
+                    "sha256": "abc",
+                }
+            ],
+        }
+
+    monkeypatch.setattr(cli, "acquire_full_text_batch_maximized", fake_batch)
+    monkeypatch.setattr(cli, "acquire_supplements", fake_si)
+    dois = tmp_path / "dois.txt"
+    dois.write_text("10.1000/ok\n10.1000/fail-si\n", encoding="utf-8")
+    report_path = tmp_path / "si-report.json"
+
+    exit_code = cli.entrypoint(
+        [
+            "acquire",
+            str(dois),
+            "--output-dir",
+            str(tmp_path / "out"),
+            "--report",
+            str(report_path),
+            "--include-si",
+            "--fail-on-unverified",
+            "--non-interactive",
+            *(["--public-only"] if public_only else []),
+        ]
+    )
+    assert exit_code == 0
+    assert [c[0] for c in si_calls] == [pdf_ok, pdf_fail]
+    if public_only:
+        assert all(c[1]["browser_session"] is None for c in si_calls)
+    else:
+        assert all(c[1]["browser_session"] is not None for c in si_calls)
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert report["items"][0]["supplements"]["status"] == "COMPLETED"
+    assert report["items"][0]["supplements"]["si_count"] == 1
+    assert report["items"][1]["status"] == "VERIFIED"
+    assert report["items"][1]["supplements"]["status"] == "FAILED"
+
+
+@pytest.mark.parametrize("with_browser_flag", [False, True])
+def test_si_cli_acquire_forwards_cdp_url_and_rejects_blank(
+    tmp_path, monkeypatch, capsys, with_browser_flag
+):
+    from aletheia_nexus.services.standalone_supplements import (
+        StandaloneSupplementService,
+    )
+
+    calls = []
+
+    def fake_acquire_many(self, requests, **options):
+        calls.append((requests, options))
+        return {"status": "COMPLETED", "items": []}
+
+    monkeypatch.setattr(StandaloneSupplementService, "acquire_many", fake_acquire_many)
+    argv = [
+        "si",
+        "acquire",
+        "10.1000/cdp-si",
+        "--library",
+        str(tmp_path / "lib"),
+        "--cdp-url",
+        "http://127.0.0.1:9222",
+        *(["--browser"] if with_browser_flag else []),
+    ]
+    assert cli.entrypoint(argv) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "COMPLETED"
+    config = calls[0][1]["browser_config"]
+    assert config is not None
+    assert config.cdp_endpoint == "http://127.0.0.1:9222"
+
+    assert (
+        cli.entrypoint(
+            [
+                "si",
+                "acquire",
+                "10.1000/cdp-si",
+                "--library",
+                str(tmp_path / "lib"),
+                "--cdp-url",
+                "   ",
+            ]
+        )
+        == 2
+    )
+    assert "--cdp-url" in capsys.readouterr().err
+
+
+def test_all_cli_entrypoints_have_zero_cjk_in_help_and_errors(capsys, tmp_path):
+    import re
+
+    from aletheia_nexus import (
+        DISPLAY_NAME,
+        browser_awake_cli,
+        processing_cli,
+        research_ask,
+        si_cli,
+        ui_cli,
+    )
+
+    cjk_re = re.compile(r"[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]")
+
+    def assert_no_cjk(text: str, label: str) -> None:
+        cleaned = text.replace(DISPLAY_NAME, "Aletheia Nexus")
+        assert not cjk_re.search(cleaned), f"Unexpected CJK in {label}: {cleaned!r}"
+
+    help_cases = [
+        ("cli", cli.entrypoint, ["--help"]),
+        ("cli acquire", cli.entrypoint, ["acquire", "--help"]),
+        ("cli doctor", cli.entrypoint, ["doctor", "--help"]),
+        ("si", si_cli.main, ["--help"]),
+        ("si acquire", si_cli.main, ["acquire", "--help"]),
+        ("si list", si_cli.main, ["list", "--help"]),
+        ("si attach", si_cli.main, ["attach", "--help"]),
+        ("research", processing_cli.main, ["--help"]),
+        ("research run", processing_cli.main, ["run", "--help"]),
+        ("research export", processing_cli.main, ["export", "--help"]),
+        ("research revise", processing_cli.main, ["revise", "--help"]),
+        ("research ask", research_ask.main, ["ask", "--help"]),
+        ("research authorize", research_ask.main, ["authorize", "--help"]),
+        ("browser-awake", browser_awake_cli.main, ["--help"]),
+        ("ui", ui_cli.main, ["--help"]),
+    ]
+    for label, fn, argv in help_cases:
+        capsys.readouterr()
+        try:
+            fn(argv)
+        except SystemExit as exc:
+            assert exc.code == 0, (label, exc.code)
+        captured = capsys.readouterr()
+        assert_no_cjk(captured.out + "\n" + captured.err, f"{label} --help")
+
+    # Also verify representative error outputs across CLI modules contain zero CJK.
+    assert (
+        si_cli.main(
+            [
+                "acquire",
+                "10.1000/a",
+                "10.1000/b",
+                "--title",
+                "T",
+                "--library",
+                str(tmp_path),
+            ]
+        )
+        == 2
+    )
+    assert_no_cjk(capsys.readouterr().err, "si_cli error")
+
+    with pytest.raises(SystemExit):
+        research_ask.main(["ask", "--non-interactive"])
+    assert_no_cjk(capsys.readouterr().err, "research_ask error")
+
+    assert (
+        browser_awake_cli.main(
+            ["--profile", "missing-awake-profile", "--profile-root", str(tmp_path)]
+        )
+        == 1
+    )
+    captured = capsys.readouterr()
+    assert_no_cjk(captured.out + "\n" + captured.err, "browser_awake_cli error")
