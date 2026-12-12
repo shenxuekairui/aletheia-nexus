@@ -26,30 +26,41 @@ def main(argv: list[str] | None = None) -> int:
         return entry_main(arguments)
     parser = argparse.ArgumentParser(
         prog="aletheia-nexus research",
-        description="本地保存的文献整理、字段提取与比较；远程 AI 必须显式启用。",
+        description="Local-persisted literature organization, field extraction, and synthesis; remote AI must be enabled explicitly.",
     )
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("ask", help="中文需求生成任务，预览并确认后运行")
-    commands.add_parser("authorize", help="本机确认一次性MCP规划/科研授权")
-    run = commands.add_parser("run", help="运行或恢复一个 JSON 科研任务")
+    commands.add_parser(
+        "ask",
+        help="Draft a research task from a natural-language goal, preview it, and confirm before running.",
+    )
+    commands.add_parser(
+        "authorize",
+        help="Review and issue a one-time local authorization token for MCP planning or research.",
+    )
+    run = commands.add_parser("run", help="Run or resume a JSON research task.")
     run.add_argument("task", type=Path)
     run.add_argument("--output-dir", type=Path, required=True)
     run.add_argument(
-        "--allow-remote", action="store_true", help="还需任务 allow_remote=true"
+        "--allow-remote",
+        action="store_true",
+        help="Also requires allow_remote=true in the task file.",
     )
     run.add_argument("--no-resume", action="store_true")
     run.add_argument("--mode", choices=["local", "parsed", "hybrid", "direct"])
-    export = commands.add_parser("export", help="从本地结果重新导出，不调用 AI")
+    export = commands.add_parser(
+        "export", help="Re-export from local verified results without calling AI."
+    )
     export.add_argument("results", type=Path, nargs="+")
     export.add_argument("--output-dir", type=Path, required=True)
     export.add_argument(
         "--formats",
         nargs="+",
         choices=EXPORT_FORMATS,
-        help="本次导出格式；省略时使用任务配置",
+        help="Export formats for this run; defaults to the task configuration.",
     )
     revision = commands.add_parser(
-        "revise", help="保存字段、主张或诊断的修订版本，保留旧结果"
+        "revise",
+        help="Save an immutable revised version of a field, claim, or issue while keeping the original result.",
     )
     revision.add_argument("result", type=Path)
     revision.add_argument("revision", type=Path)

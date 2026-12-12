@@ -236,12 +236,16 @@ from types import SimpleNamespace
 
 sys.modules["nicegui"] = None
 
+import aletheia_nexus.browser_awake_cli as browser_awake_cli
 import aletheia_nexus.cli as cli
 import aletheia_nexus.mcp_server as mcp_server
+import aletheia_nexus.processing_cli as processing_cli
 import aletheia_nexus.research_acquisition as research_acquisition
+import aletheia_nexus.research_ask as research_ask
 import aletheia_nexus.services as services
 import aletheia_nexus.si_cli as si_cli
 import aletheia_nexus.storage_paths as storage_paths
+import aletheia_nexus.ui_cli as ui_cli
 import aletheia_nexus.workbench as workbench
 from aletheia_nexus.research_app import ResearchApplication
 from aletheia_nexus.services.acquisition_input import normalize_request
@@ -281,12 +285,18 @@ finally:
 for fn, args in (
     (cli.entrypoint, ["--help"]),
     (si_cli.main, ["--help"]),
+    (processing_cli.main, ["--help"]),
+    (research_ask.main, ["ask", "--help"]),
+    (browser_awake_cli.main, ["--help"]),
+    (ui_cli.main, ["--help"]),
     (mcp_server.main, ["--help"]),
 ):
     try:
         fn(args)
     except SystemExit as exc:
         assert exc.code == 0, (fn, exc.code)
+
+assert ui_cli.main(["--no-open"]) == 2
 
 assert sys.modules["nicegui"] is None
 assert "fastapi" not in sys.modules
@@ -338,12 +348,16 @@ class BlockNiceGUI(importlib.abc.MetaPathFinder):
 
 sys.meta_path.insert(0, BlockNiceGUI())
 
+import aletheia_nexus.browser_awake_cli
 import aletheia_nexus.cli
 import aletheia_nexus.mcp_server
+import aletheia_nexus.processing_cli
 import aletheia_nexus.research_acquisition
+import aletheia_nexus.research_ask
 import aletheia_nexus.services as services
 import aletheia_nexus.si_cli
 import aletheia_nexus.storage_paths
+import aletheia_nexus.ui_cli
 import aletheia_nexus.workbench as workbench
 
 for mod_name in services.__all__:

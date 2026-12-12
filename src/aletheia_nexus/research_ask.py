@@ -23,7 +23,7 @@ from aletheia_nexus.research_planner import (
 
 
 def _consent(message: str, *, interactive: bool) -> bool:
-    return interactive and input(message + " [y/N]：").strip().lower() in {
+    return interactive and input(message + " [y/N]: ").strip().lower() in {
         "y",
         "yes",
         "是",
@@ -33,55 +33,72 @@ def _consent(message: str, *, interactive: bool) -> bool:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="aletheia-nexus research")
     commands = parser.add_subparsers(dest="command", required=True)
-    ask = commands.add_parser("ask", help="用中文生成科研任务；预览并确认后执行")
+    ask = commands.add_parser(
+        "ask",
+        help="Draft a research task from a natural-language goal, preview it, and confirm before running.",
+    )
     ask.add_argument("goal", nargs="?")
     ask.add_argument("--papers", type=Path)
     ask.add_argument("--output-dir", type=Path)
     ask.add_argument(
-        "--task", type=Path, help="使用已保存/编辑的任务，不重新调用规划API"
+        "--task",
+        type=Path,
+        help="Use a saved/edited task JSON without calling the planning API again.",
     )
     ask.add_argument("--model-config", type=Path)
     ask.add_argument(
         "--extraction-strategy",
         choices=("direct", "source_first"),
-        help="新建AI任务默认先读后组装；加载任务保留原策略，显式选择后重新确认",
+        help="New AI tasks default to source_first; loaded tasks keep their saved strategy unless overridden and re-confirmed.",
     )
     ask.add_argument(
         "--source-assembly",
         choices=("model", "preserve_readings"),
-        help="可选保留AI首读笔记；需任务关闭步骤/额外claims和复核，仅支持文本字段",
+        help="Optionally preserve initial AI reading notes; requires steps, extra claims, and repair rounds disabled (text fields only).",
     )
     ask.add_argument(
         "--material-presentation",
         choices=("compact",),
-        help="可选的精简材料呈现；不指定时保留任务原配置",
+        help="Optional compact material presentation; omit to preserve the task setting.",
     )
     ask.add_argument(
-        "--max-cost", type=float, default=2, help="科研提取费用估算上限CNY"
+        "--max-cost",
+        type=float,
+        default=2,
+        help="Estimated cost cap for research extraction (CNY).",
     )
     ask.add_argument("--max-calls", type=int, default=10)
     ask.add_argument(
         "--max-input-characters",
         type=int,
-        help="显式设置科研请求字符上限并重新预览；省略时保留任务配置（默认100000）",
+        help="Explicitly set the per-request input character limit and re-preview (default: 100000).",
     )
     ask.add_argument("--planning-max-cost", type=float, default=0.5)
     ask.add_argument(
-        "--allow-planning", action="store_true", help="同意发送指令及文献元数据"
+        "--allow-planning",
+        action="store_true",
+        help="Authorize sending the research goal and document metadata to the planner.",
     )
     ask.add_argument(
-        "--allow-remote", action="store_true", help="同意按已确认计划发送论文内容"
+        "--allow-remote",
+        action="store_true",
+        help="Authorize sending paper materials according to the confirmed plan.",
     )
-    ask.add_argument("--confirm-plan", help="非交互执行必须匹配预览的任务指纹")
+    ask.add_argument(
+        "--confirm-plan",
+        help="Task fingerprint matching the previewed plan, required for non-interactive execution.",
+    )
     ask.add_argument("--execute", action="store_true")
     ask.add_argument("--save-only", action="store_true")
     ask.add_argument("--non-interactive", action="store_true")
     authorize = commands.add_parser(
-        "authorize", help="本机审阅并签发一次性MCP规划/科研/公共获取授权"
+        "authorize",
+        help="Review locally and issue a one-time authorization token for MCP planning, research, or public acquisition.",
     )
     authorize.add_argument("request", type=Path)
     authorize.add_argument(
-        "--approve-fingerprint", help="已审阅请求的绑定指纹，显式非交互批准"
+        "--approve-fingerprint",
+        help="Binding fingerprint of the reviewed request for explicit non-interactive approval.",
     )
     args = parser.parse_args(argv)
     if (
@@ -89,7 +106,7 @@ def main(argv: list[str] | None = None) -> int:
         and args.max_input_characters is not None
         and args.max_input_characters < 1
     ):
-        parser.error("--max-input-characters 必须大于0")
+        parser.error("--max-input-characters must be greater than 0")
     app = None
     try:
         interactive = sys.stdin.isatty() and not getattr(args, "non_interactive", False)
@@ -118,32 +135,35 @@ def main(argv: list[str] | None = None) -> int:
 
                 print(title_discovery_plan(payload)["plan"])
             else:
-                print("规划仅发送用户目标及文献元数据，不发送论文全文。")
+                print(
+                    "Planning sends only the user goal and document metadata, never full paper text."
+                )
                 print(payload["goal"])
                 for doc in payload["metadata"]:
                     print(f"  {doc['id']} · {doc['title']}")
                 print(
-                    f"规划模型：{payload['model']['name']}；上限：{payload['planning_budget']}"
+                    f"Planning model: {payload['model']['name']}; limit: {payload['planning_budget']}"
                 )
-            print("绑定指纹：" + binding)
+            print("Binding fingerprint: " + binding)
             if args.approve_fingerprint != binding and not _consent(
-                "确认签发本次授权？", interactive=interactive
+                "Issue this one-time authorization?", interactive=interactive
             ):
                 raise ProcessingError("local_authorization_required")
-            print("一次性授权（只交给当前AN MCP调用）：")
+            print("One-time authorization (pass only to the current AN MCP call):")
             print(app.authorize(scope, payload))
             return 0
         papers = args.papers
         if papers is None:
             if not interactive:
-                parser.error("非交互模式需要 --papers")
-            papers = Path(input("论文目录：").strip())
+                parser.error("--papers is required in non-interactive mode")
+            papers = Path(input("Papers directory: ").strip())
         output = args.output_dir
         if output is None:
             if not interactive:
-                parser.error("非交互模式需要 --output-dir")
+                parser.error("--output-dir is required in non-interactive mode")
             output = Path(
-                input("结果目录 [./research-results]：").strip() or "./research-results"
+                input("Output directory [./research-results]: ").strip()
+                or "./research-results"
             )
         app = ResearchApplication([papers], output, remote=True)
         if args.task:
@@ -152,29 +172,33 @@ def main(argv: list[str] | None = None) -> int:
         else:
             goal = args.goal
             if not goal and interactive:
-                goal = input("请用中文描述科研整理目标：").strip()
+                goal = input("Describe your research goal: ").strip()
             if not goal:
-                parser.error("请提供科研目标或 --task")
+                parser.error("Provide a research goal or --task")
             listing = app.list_documents(str(papers.resolve()))
             paths = [
                 d["path"] for d in listing["documents"] if d["status"] != "UNAVAILABLE"
             ]
             if not paths:
-                raise ValueError("目录没有可读PDF")
-            print(f"选定{len(paths)}份PDF；登记和解析副本只写入 {app.workspace}")
+                raise ValueError("No readable PDFs found in the selected directory")
+            print(
+                f"Selected {len(paths)} PDF(s); registry and parsed copies are written only to {app.workspace}"
+            )
             prepared = app.prepare_documents(paths)
             for failure in prepared["failures"]:
                 print(
-                    f"准备失败：{failure['path']} · {failure['error']}", file=sys.stderr
+                    f"Preparation failed: {failure['path']} · {failure['error']}",
+                    file=sys.stderr,
                 )
             for warning in dict.fromkeys(prepared["warnings"]):
                 print(warning)
             if not prepared["documents"]:
-                raise ValueError("没有成功准备的文献")
+                raise ValueError("No documents were prepared successfully")
             if prepared["failures"] and not interactive:
                 raise ProcessingError("document_scope_incomplete_review_required")
             if prepared["failures"] and not _consent(
-                "仅处理准备成功的文献？", interactive=interactive
+                "Continue with only the successfully prepared documents?",
+                interactive=interactive,
             ):
                 return 0
             model = read_json(args.model_config) if args.model_config else None
@@ -188,12 +212,13 @@ def main(argv: list[str] | None = None) -> int:
                 planning_max_cost=args.planning_max_cost,
             )
             print(
-                f"规划API：{request['model']['name']}；最多"
-                f"{request['planning_budget']['max_calls']}次，估算上限"
-                f"{request['planning_budget']['max_cost']} {request['model']['currency']}。"
+                f"Planning API: {request['model']['name']}; up to "
+                f"{request['planning_budget']['max_calls']} call(s), estimated cap "
+                f"{request['planning_budget']['max_cost']} {request['model']['currency']}."
             )
             if not args.allow_planning and not _consent(
-                "同意向规划模型发送上述目标及文献元数据？", interactive=interactive
+                "Send the goal and document metadata above to the planning model?",
+                interactive=interactive,
             ):
                 raise ProcessingError("planning_authorization_required")
             checked = draft_task(
@@ -226,15 +251,15 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 write_json(task_file, checked["task"])
             print(checked["plan"])
-            print(f"任务文件：{task_file}")
+            print(f"Task file: {task_file}")
             fingerprint = app.binding("execute", checked["task"])
-            print("计划指纹：" + fingerprint)
+            print("Plan fingerprint: " + fingerprint)
             if args.save_only:
                 return 0
             if not interactive:
                 if not args.execute:
                     print(
-                        "已保存计划；使用 --task、--execute、--allow-remote 和 --confirm-plan 确认后执行。"
+                        "Plan saved; confirm and execute with --task, --execute, --allow-remote, and --confirm-plan."
                     )
                     return 0
                 if args.confirm_plan != fingerprint:
@@ -244,7 +269,7 @@ def main(argv: list[str] | None = None) -> int:
                 break
             action = (
                 input(
-                    "按上述范围和预算发送论文并执行[e] / 编辑后重读[m] / 只保存[s] / 取消[c]："
+                    "Send papers and execute with this scope/budget [e] / reload after edit [m] / save only [s] / cancel [c]: "
                 )
                 .strip()
                 .lower()
@@ -252,7 +277,9 @@ def main(argv: list[str] | None = None) -> int:
             if action in {"s", "c", ""}:
                 return 0
             if action == "m":
-                input("请在编辑器修改上述文件，保存后按回车：")
+                input(
+                    "Edit the task file above in your editor, save it, then press Enter: "
+                )
                 checked = app.validate_research_task(read_json(task_file))
                 continue
             if action == "e":
@@ -264,24 +291,24 @@ def main(argv: list[str] | None = None) -> int:
         job = app.execute_research_task(task, authorization=token, background=False)
         print(f"{job['status']} · {job.get('run_directory', job['directory'])}")
         if job.get("usage"):
-            print("科研调用用量：" + str(job["usage"]))
+            print("Research call usage: " + str(job["usage"]))
         if job["status"] in {"FAILED", "PARTIAL"}:
             status = app.get_run_status(job["job_id"])
             manifest = status.get("manifest", {})
             for item in [
                 *manifest.get("items", []),
-                {"id": "跨文献综合", **manifest.get("comparison", {})},
-                {"id": "科研任务", "error": status.get("error")},
+                {"id": "Cross-document synthesis", **manifest.get("comparison", {})},
+                {"id": "Research task", "error": status.get("error")},
             ]:
                 if code := item.get("error"):
                     title = item.get("source", {}).get("title") or item.get("id")
                     reason = {
-                        "input_budget_exceeded": "输入材料与首读稿超出字符预算，该次模型请求未发送；已完成阶段保留。可使用 --max-input-characters <上限> 重新预览及授权；费用和调用次数上限不会自动提高。",
-                        "call_budget_exhausted": "已达到授权调用次数上限。",
-                        "cost_budget_exhausted": "已达到授权费用上限。",
+                        "input_budget_exceeded": "Input materials and initial readings exceeded the character budget; the model request was not sent and completed stages were preserved. Re-preview and authorize with --max-input-characters <limit>; cost and call limits are never raised automatically.",
+                        "call_budget_exhausted": "Reached the authorized call limit.",
+                        "cost_budget_exhausted": "Reached the authorized cost limit.",
                     }.get(code, "")
                     print(
-                        f"处理未完成：{title} · {code}"
+                        f"Incomplete processing: {title} · {code}"
                         + (f" · {reason}" if reason else "")
                     )
         return 0 if job["status"] in {"COMPLETED", "PREPARED", "PARTIAL"} else 1

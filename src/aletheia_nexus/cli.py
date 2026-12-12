@@ -24,6 +24,7 @@ from aletheia_nexus.acquire.access import (
     BatchAcquisitionResult,
     BatchItemStatus,
     BrowserAccessConfig,
+    BrowserSession,
     PaperRequest,
     acquire_full_text_batch_maximized,
     browser_profile_dir,
@@ -54,6 +55,7 @@ from aletheia_nexus.parsing_cli import (
     parsing_backend,
 )
 from aletheia_nexus.services.settings import atomic_json
+from aletheia_nexus.services.supplements import acquire_supplements
 
 
 def _load_inputs(path: Path) -> tuple[list[object], dict[str, str]]:
@@ -366,7 +368,34 @@ def _safe_diagnostics(item: BatchAcquisitionItem) -> dict | None:
     }
 
 
-def _write_report(path: Path, result) -> None:
+def _safe_si_summary(si_result: dict) -> dict:
+    """Summarize SI acquisition without exposing unredacted URLs or credentials."""
+    items = []
+    for entry in si_result.get("items", ()):
+        if not isinstance(entry, dict):
+            continue
+        item_summary = {
+            k: entry.get(k)
+            for k in ("status", "role", "path", "filename", "sha256", "error")
+            if entry.get(k) is not None
+        }
+        items.append(item_summary)
+    summary = {
+        "status": si_result.get("status"),
+        "si_count": si_result.get("si_count"),
+        "items": items,
+    }
+    if si_result.get("error"):
+        summary["error"] = si_result["error"]
+    return summary
+
+
+def _write_report(
+    path: Path,
+    result,
+    *,
+    si_results: dict[str, dict] | None = None,
+) -> None:
     payload = {
         "schema": "aletheia-nexus/access-batch-report/v1",
         "elapsed_seconds": result.elapsed_seconds,
@@ -388,6 +417,11 @@ def _write_report(path: Path, result) -> None:
                 "error": item.error,
                 "elapsed_seconds": item.elapsed_seconds,
                 "diagnostics": _safe_diagnostics(item),
+                **(
+                    {"supplements": si_results[item.request_key or item.doi]}
+                    if si_results and (item.request_key or item.doi) in si_results
+                    else {}
+                ),
             }
             for item in result.items
         ],
@@ -480,7 +514,29 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--public-only",
         action="store_true",
-        help="Try public sources for one DOI; no browser installation is needed.",
+        help="Try public sources only without launching a browser; supports single DOIs and batch lists.",
+    )
+    parser.add_argument(
+        "--include-si",
+        action="store_true",
+        help="Also fetch official supplementary information (SI) and linked attachments for verified main articles.",
+    )
+    parser.add_argument(
+        "--include-peer-review",
+        action="store_true",
+        help="Include peer-review attachments when --include-si is enabled.",
+    )
+    parser.add_argument(
+        "--si-max-files",
+        type=int,
+        default=20,
+        help="Maximum SI attachments to download per verified article (1..100, default: 20).",
+    )
+    parser.add_argument(
+        "--si-max-bytes",
+        type=int,
+        default=100 * 1024**2,
+        help="Per-file byte limit for SI downloads (default: 100 MiB).",
     )
     parser.add_argument("--checkpoint", type=Path, default=None)
     parser.add_argument("--report", type=Path, default=None)
@@ -586,6 +642,10 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.headless and not args.non_interactive:
         parser.error("--headless requires --non-interactive")
+    if not 1 <= args.si_max_files <= 100:
+        parser.error("--si-max-files must be between 1 and 100")
+    if args.si_max_bytes < 1:
+        parser.error("--si-max-bytes must be positive")
     citation_fields = dict(
         title=args.title,
         authors=tuple(args.author),
@@ -625,19 +685,27 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("Provide a DOI, an existing input file, or --title")
     if args.no_cnki and args.source == "cnki":
         parser.error("--no-cnki conflicts with --source cnki")
+    is_batch_file = input_path is not None and input_path.is_file()
     if args.public_only:
-        if len(values) != 1:
-            parser.error("--public-only currently accepts one DOI at a time")
         if args.local_pdf:
             parser.error("--public-only cannot be combined with --local-pdf")
-        args.output_dir.mkdir(parents=True, exist_ok=True)
-        citation = values[0] if isinstance(values[0], PaperRequest) else None
-        if citation is not None and not citation.doi:
-            parser.error(
-                "--public-only requires a DOI; title-only CNKI uses browser access"
-            )
         if args.source == "cnki":
             parser.error("--public-only cannot use --source cnki")
+        for value in values:
+            if isinstance(value, PaperRequest) and not value.doi:
+                parser.error(
+                    "--public-only requires a DOI; title-only CNKI uses browser access"
+                )
+    if (
+        args.public_only
+        and len(values) == 1
+        and not is_batch_file
+        and args.report is None
+        and args.checkpoint is None
+        and not args.include_si
+    ):
+        args.output_dir.mkdir(parents=True, exist_ok=True)
+        citation = values[0] if isinstance(values[0], PaperRequest) else None
         doi = citation.doi if citation else normalize_doi(values[0])
         result = _acquire_public_organized(
             doi,
@@ -716,7 +784,8 @@ def main(argv: list[str] | None = None) -> int:
         cnki_paper_interval=args.cnki_paper_interval,
     )
     if (
-        args.start_browser_if_needed
+        not args.public_only
+        and args.start_browser_if_needed
         and args.cdp_endpoint
         and not _cdp_ready(args.cdp_endpoint)
     ):
@@ -750,14 +819,14 @@ def main(argv: list[str] | None = None) -> int:
             ),
         )
 
-    result = acquire_full_text_batch_maximized(
-        values,
+    batch_kwargs = dict(
         output_dir=args.output_dir,
         expected_titles=titles,
         local_pdfs=local_pdfs,
         manual_file_callback=(
             _manual_pdf_prompt
-            if args.manual_ieee_fallback
+            if not args.public_only
+            and args.manual_ieee_fallback
             and not args.non_interactive
             and sys.stdin.isatty()
             else None
@@ -774,7 +843,7 @@ def main(argv: list[str] | None = None) -> int:
         unpaywall_email=args.unpaywall_email,
         openalex_api_key=args.openalex_api_key,
         metadata_mailto=args.metadata_mailto,
-        auto_official_api=not args.no_elsevier_api,
+        auto_official_api=False if args.public_only else not args.no_elsevier_api,
         timeout=args.base_timeout,
         max_route_attempts=args.max_route_attempts,
         max_file_attempts=args.max_file_attempts,
@@ -785,7 +854,48 @@ def main(argv: list[str] | None = None) -> int:
         keep_unverified=args.keep_unverified,
         allow_fake_ip=args.allow_fake_ip,
     )
-    _write_report(report, result)
+    if args.public_only:
+        batch_kwargs["public_only"] = True
+
+    result = acquire_full_text_batch_maximized(values, **batch_kwargs)
+    si_results: dict[str, dict] = {}
+    if args.include_si:
+        verified_items = [
+            item
+            for item in result.items
+            if item.status == BatchItemStatus.VERIFIED
+            and item.verified_path is not None
+        ]
+        if verified_items:
+            session_ctx = BrowserSession(config) if not args.public_only else None
+            try:
+                active_session = (
+                    session_ctx.__enter__() if session_ctx is not None else None
+                )
+                for item in verified_items:
+                    item_key = item.request_key or item.doi or str(item.verified_path)
+                    try:
+                        si_outcome = acquire_supplements(
+                            item.verified_path,
+                            max_files=args.si_max_files,
+                            max_bytes=args.si_max_bytes,
+                            timeout=args.base_timeout,
+                            include_peer_review=args.include_peer_review,
+                            browser_session=active_session,
+                            allow_fake_ip=args.allow_fake_ip,
+                        )
+                        si_results[item_key] = _safe_si_summary(si_outcome)
+                    except (OSError, ValueError, RuntimeError) as exc:
+                        si_results[item_key] = {
+                            "status": "FAILED",
+                            "error": type(exc).__name__,
+                            "items": [],
+                        }
+                    _write_report(report, result, si_results=si_results)
+            finally:
+                if session_ctx is not None:
+                    session_ctx.__exit__(None, None, None)
+    _write_report(report, result, si_results=si_results or None)
 
     counts = Counter(item.status.value for item in result.items)
     print("\nBatch summary")
@@ -793,6 +903,14 @@ def main(argv: list[str] | None = None) -> int:
     for status, count in sorted(counts.items()):
         if status != BatchItemStatus.VERIFIED.value:
             print(f"{status}: {count}")
+    if si_results:
+        si_counts = Counter(entry["status"] for entry in si_results.values())
+        print(
+            "SI summary: "
+            + ", ".join(
+                f"{status}={count}" for status, count in sorted(si_counts.items())
+            )
+        )
     print(f"Checkpoint: {checkpoint}")
     print(f"Report: {report}")
 

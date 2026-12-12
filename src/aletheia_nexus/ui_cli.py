@@ -159,25 +159,27 @@ def main(argv=None) -> int:
             stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     parser = argparse.ArgumentParser(
         prog="aletheia-nexus ui",
-        description=f"启动{DISPLAY_NAME}本地科研工作台（仅 127.0.0.1）",
+        description=f"Launch the {DISPLAY_NAME} local research workbench (127.0.0.1 only).",
     )
     parser.add_argument(
         "--library",
         type=Path,
-        help="文库根目录；优先已保存位置，否则为用户主目录/.aletheia-nexus/library",
+        help="Library root directory; defaults to the saved location or ~/.aletheia-nexus/library.",
     )
     parser.add_argument(
         "--workspace",
         type=Path,
-        help="任务、设置及科研成果目录；默认使用已保存位置或用户级 workbench",
+        help="Directory for jobs, settings, and research outputs; defaults to the saved location or user workbench.",
     )
     parser.add_argument(
         "--library-state-dir",
         type=Path,
-        help="文库索引 JSON 目录；默认使用已保存位置或文库/.an-workbench",
+        help="Library JSON index directory; defaults to the saved location or <library>/.an-workbench.",
     )
     parser.add_argument("--port", type=int, default=8080)
-    parser.add_argument("--no-open", action="store_true", help="不自动打开浏览器")
+    parser.add_argument(
+        "--no-open", action="store_true", help="Do not automatically open a browser."
+    )
     args = parser.parse_args(argv)
     if not 1 <= args.port <= 65535:
         parser.error("port must be 1–65535")
@@ -185,7 +187,7 @@ def main(argv=None) -> int:
         from nicegui import app, ui
     except ImportError:
         print(
-            '本地工作台需要 UI 可选依赖：python -m pip install "aletheia-nexus[ui]"',
+            'Local workbench requires the UI extra: python -m pip install "aletheia-nexus[ui]"',
             file=sys.stderr,
         )
         return 2
@@ -213,7 +215,7 @@ def main(argv=None) -> int:
             context.jobs.close(wait=True)
             context.research.close()
         print(
-            f"无法打开数据目录：{exc}。请在可写目录中使用 --library / --workspace / --library-state-dir。",
+            f"Could not open data directory: {exc}. Use --library / --workspace / --library-state-dir with writable directories.",
             file=sys.stderr,
         )
         return 2
@@ -222,7 +224,7 @@ def main(argv=None) -> int:
     app.on_shutdown(lambda: context.research.close())
     build_ui(context)
     print(
-        f"{DISPLAY_NAME}: http://127.0.0.1:{args.port}\n文库：{context.root}\n索引：{context.library.state_dir}\n工作区：{context.workspace}"
+        f"{DISPLAY_NAME}: http://127.0.0.1:{args.port}\nLibrary: {context.root}\nIndex: {context.library.state_dir}\nWorkspace: {context.workspace}"
     )
     ui.run(
         host="127.0.0.1",
