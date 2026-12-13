@@ -805,26 +805,35 @@ class AcquirePresenter:
                 validate_browser_profile_policy(
                     target_profile, profile_root=profile_root
                 )
-            effective_profile = clean_profile
-            if raw_browser:
-                valid_fields = {f.name for f in fields(BrowserAccessConfig)}
-                defaults_browser = ui_acquisition_defaults()["browser"]
-                browser_opts = {
-                    k: v
-                    for k, v in {**defaults_browser, **raw_browser}.items()
-                    if k in valid_fields
-                }
-                if clean_profile is not None:
-                    browser_opts["profile_name"] = clean_profile
-                    effective_profile = clean_profile
-                elif target_profile is not None:
-                    effective_profile = str(target_profile).strip()
-                if browser_opts.get("executable_path"):
-                    browser_opts["executable_path"] = (
-                        validate_custom_browser_executable(
-                            browser_opts["executable_path"]
-                        )
-                    )
+            effective_profile = (
+                clean_profile
+                if clean_profile is not None
+                else (
+                    str(target_profile).strip() if target_profile is not None else None
+                )
+            )
+            valid_fields = {f.name for f in fields(BrowserAccessConfig)}
+            defaults_browser = ui_acquisition_defaults()["browser"]
+            default_cfg_vals = {
+                k: v for k, v in defaults_browser.items() if k in valid_fields
+            }
+            browser_opts = {
+                k: v
+                for k, v in {**defaults_browser, **raw_browser}.items()
+                if k in valid_fields
+            }
+            if clean_profile is not None:
+                browser_opts["profile_name"] = clean_profile
+            if browser_opts.get("executable_path"):
+                browser_opts["executable_path"] = validate_custom_browser_executable(
+                    browser_opts["executable_path"]
+                )
+            needs_browser_config = any(
+                browser_opts.get(k) != default_cfg_vals.get(k)
+                for k in valid_fields
+                if k != "profile_name"
+            )
+            if needs_browser_config:
                 browser_cfg = BrowserAccessConfig(**browser_opts)
                 validate_browser_profile_policy(browser_cfg)
         else:

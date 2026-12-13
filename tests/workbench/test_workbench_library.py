@@ -464,7 +464,8 @@ def test_cached_single_paper_lookup_observes_metadata_labels_and_source_changes(
     assert not calls
     library.update_tags([row["id"]], add=["new tag"])
     assert "new tag" in library.get(row["id"])["tags"]
-    assert len(calls) == 1
+    # LibraryService.get() now observes tag updates via direct single-paper .library.json lookup without a full scan.
+    assert len(calls) == 0
     # A changed source declaration acquires a different logical identity;
     # the prior translated title must not follow it just because the path matches.
     sidecar = Path(row["sidecar_path"])

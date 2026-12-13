@@ -349,6 +349,7 @@ def test_p2_m3_02_validate_custom_browser_executable_normalizes_relative_and_che
 # ---------------- P2-M3-03 & S1-P2: submit_standalone_si profile_root + _confirm_and_submit finally ----------------
 
 
+@pytest.mark.slow
 def test_p2_m3_03_and_s1_p2_standalone_si_forwards_profile_root_and_acquire_ui_resets_consent_on_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -571,6 +572,7 @@ def test_windows_long_path_precheck_headroom_and_early_materials_abort(
 # ---------------- Escape Warning Hygiene ----------------
 
 
+@pytest.mark.slow
 def test_ag_table_and_source_compile_zero_syntax_warnings() -> None:
     ag_path = Path(ag_table.__file__)
     source = ag_path.read_text(encoding="utf-8")

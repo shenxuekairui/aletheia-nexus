@@ -425,12 +425,13 @@ class LibraryService:
             finally:
                 handle.close()
 
-    def _source_payload(self, path):
+    def _source_payload(self, path, *, trust_cached_stat: bool = False):
         path = Path(path)
-        stat = self._file_stats.get(str(path))
+        stat = self._file_stats.get(str(path)) if trust_cached_stat else None
         if stat is None:
             current = path.stat()
             stat = (current.st_mtime_ns, current.st_size, current.st_ino)
+            self._file_stats[str(path)] = stat
         cached = self._source_payloads.get(str(path))
         if cached is None or cached[0] != stat:
             cached = (stat, _read(path), sha256_file(path))
