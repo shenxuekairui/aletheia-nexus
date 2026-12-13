@@ -1040,3 +1040,147 @@ def test_attempt_browser_route_failure_and_response_normalizes_chrome_error_url(
         not str(fa.source_page_url or "").startswith("chrome-error://")
         for fa in click_attempt.file_attempts
     )
+
+    # 3. Immediate post-click response path (~line 4263): _click_semantic_pdf_control
+    # sets page.url to chrome-error://chromewebdata/ and emits a response consumed
+    # BEFORE _observe_pdf_popups / _resolve_page_challenge #2.
+    immediate_page = PostClickErrorPage()
+
+    def immediate_click(page_obj) -> bool:
+        page_obj.url = "chrome-error://chromewebdata/"
+        bad_resp = SimpleNamespace(
+            url=pdf_url,
+            status=200,
+            headers={"content-type": "application/pdf"},
+            body=lambda: b"<html>blocked</html>",
+            request=SimpleNamespace(timing={"responseEnd": 10}, frame=None),
+        )
+        for cb in page_obj._listeners.get("response", []):
+            cb(bad_resp)
+        return True
+
+    monkeypatch.setattr(browser_route, "_click_semantic_pdf_control", immediate_click)
+    monkeypatch.setattr(
+        browser_route,
+        "_resolve_page_challenge",
+        lambda *_a, **_k: (ChallengeReport(kind=ChallengeKind.NONE), (), False),
+    )
+
+    immediate_attempt = browser_route.attempt_browser_route(
+        immediate_page.context,
+        immediate_page,
+        source=source,
+        output_dir=tmp_path / "immediate_post_click",
+        expected_title="AIP Error Guard",
+        config=cfg,
+        _navigate_source=False,
+        _allow_access_handoff=False,
+        _allow_runtime_pdf_handoff=False,
+        _native_download_capture=FailingCapture(),
+        _navigation_referrer=referrer_url,
+    )
+    assert immediate_attempt.status == BrowserAttemptStatus.RETRIEVAL_FAILED
+    assert immediate_attempt.final_url == referrer_url
+    assert not str(immediate_attempt.final_url or "").startswith("chrome-error://")
+    assert len(immediate_attempt.file_attempts) >= 1
+    assert immediate_attempt.file_attempts[0].method == "browser_response"
+    assert immediate_attempt.file_attempts[0].source_page_url == pdf_url
+    assert all(
+        not str(fa.source_page_url or "").startswith("chrome-error://")
+        for fa in immediate_attempt.file_attempts
+    )
+
+    # 4. save_current_pdf_viewer failure + recover_pdf_endpoint when page.url is
+    # chrome-error://chromewebdata/: _navigation_referrer must be normalized so
+    # _validate_url(_navigation_referrer) never raises ValueError, and no
+    # chrome-error:// leaks into final_url or file_attempts.source_page_url.
+    viewer_page = PostClickErrorPage()
+    recorded_referers: list[str | None] = []
+
+    def viewer_goto(url: str, **kwargs):
+        recorded_referers.append(kwargs.get("referer"))
+        viewer_page.url = "chrome-error://chromewebdata/"
+        raise RuntimeError("net::ERR_BLOCKED_BY_CLIENT")
+
+    viewer_page.goto = viewer_goto  # type: ignore[method-assign]
+
+    def resolve_setting_chrome_error(*_args, **_kwargs):
+        viewer_page.url = "chrome-error://chromewebdata/"
+        return ChallengeReport(kind=ChallengeKind.NONE), (), False
+
+    def fail_viewer_save(*_args, **_kwargs):
+        raise browser_route.NativeViewerDownloadError(
+            "viewer save blocked", url=pdf_url
+        )
+
+    monkeypatch.setattr(browser_route, "_resolve_page_challenge", resolve_setting_chrome_error)
+    monkeypatch.setattr(browser_route, "_trigger_pdf_viewer_save", fail_viewer_save)
+    monkeypatch.setattr(
+        browser_route, "_create_download_capture", lambda *_a, **_k: FailingCapture()
+    )
+
+    viewer_attempt = browser_route.attempt_browser_route(
+        viewer_page.context,
+        viewer_page,
+        source=source,
+        output_dir=tmp_path / "viewer_recover",
+        expected_title="AIP Error Guard",
+        config=cfg,
+        _navigate_source=False,
+        _allow_access_handoff=False,
+        _allow_runtime_pdf_handoff=False,
+        _native_download_capture=FailingCapture(),
+        _navigation_referrer=referrer_url,
+    )
+    assert viewer_attempt.status == BrowserAttemptStatus.NAVIGATION_ERROR
+    assert recorded_referers == [referrer_url]
+    assert viewer_attempt.final_url == referrer_url
+    assert not str(viewer_attempt.final_url or "").startswith("chrome-error://")
+    assert any(fa.method == "browser_viewer_save" for fa in viewer_attempt.file_attempts)
+    assert all(
+        not str(fa.source_page_url or "").startswith("chrome-error://")
+        for fa in viewer_attempt.file_attempts
+    )
+
+    # 5. data: URL on a NAVIGATION_ERROR failure path is normalized away from final_url.
+    class DataUrlGotoPage(FailingGotoPage):
+        def goto(self, _url: str, **_kwargs):
+            self.url = "data:text/html,<h1>blocked</h1>"
+            raise RuntimeError("net::ERR_FAILED")
+
+    data_page = DataUrlGotoPage()
+    data_attempt = browser_route.attempt_browser_route(
+        data_page.context,
+        data_page,
+        source=source,
+        output_dir=tmp_path / "nav_data",
+        expected_title="AIP Error Guard",
+        config=cfg,
+        _navigate_source=True,
+        _allow_access_handoff=False,
+        _allow_runtime_pdf_handoff=False,
+        _native_download_capture=FailingCapture(),
+        _navigation_referrer=referrer_url,
+    )
+    assert data_attempt.status == BrowserAttemptStatus.NAVIGATION_ERROR
+    assert data_attempt.final_url == referrer_url
+    assert not str(data_attempt.final_url or "").startswith("data:")
+
+    # 6. _browser_response_to_file_attempt fallback except normalizes non-HTTP(S) URLs.
+    bad_resp_non_http = SimpleNamespace(
+        url="chrome-error://chromewebdata/",
+        status=200,
+        headers={"content-type": "application/pdf"},
+        body=lambda: (_ for _ in ()).throw(RuntimeError("boom")),
+        request=SimpleNamespace(timing={"responseEnd": 10}, frame=None),
+    )
+    fallback_attempt = browser_route._browser_response_to_file_attempt(
+        bad_resp_non_http,
+        parent=source,
+        source_page_url="chrome-error://chromewebdata/",
+        output_dir=tmp_path / "resp_fallback",
+        expected_title="AIP Error Guard",
+        config=cfg,
+    )
+    assert fallback_attempt.candidate.url == article_url
+    assert fallback_attempt.source_page_url == article_url
