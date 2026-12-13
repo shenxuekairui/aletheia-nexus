@@ -968,3 +968,125 @@ def test_r1_t10_item01_scope_guard_legacy_v1_readback_and_export(
     assert parsed_note is not None
     assert parsed_note["attachment_sha256"] == csv_sha
     assert parsed_note["cell_index"]["m!B2"]["literal_value"] == "245.17"
+
+
+def test_r1_t10_pre_s2_3a4e79e_tabular_result_verifies_exports_and_revises_without_mutation(
+    tmp_path: Path,
+) -> None:
+    """Historical 3a4e79e tabular-SI extraction-result/v1 (page-unverified, no source_kind) must verify & export."""
+    from aletheia_nexus.processing.results import RESULT_SCHEMA, seal_result
+
+    artifact = _make_parsed_article(tmp_path, "main", "Main", "Overview paragraph.")
+    csv_path = tmp_path / "legacy_si.csv"
+    csv_path.write_text("sample,overpotential_mv\nAlpha,245.17\n", encoding="utf-8")
+    csv_sha = hashlib.sha256(csv_path.read_bytes()).hexdigest()
+    note = format_native_table_evidence(read_native_delimited(csv_path))
+
+    task = _single_field_task(
+        {"id": "paper", "artifact": str(artifact), "notes": [note]},
+        task_id="legacy_3a4e79e_tab",
+    )
+    source = load_source(task["documents"][0], tmp_path, "parsed")
+    package, _ = build_package(task, [source])
+    # Simulate exact 3a4e79e package (notes only, no pre-computed tabular_sources)
+    package["documents"][0].pop("tabular_sources", None)
+    doc = package["documents"][0]
+
+    citation = {
+        "source_id": "paper",
+        "block_id": None,
+        "page": 1,
+        "quote": "legacy_si!B2=245.17",
+    }
+    response = _single_field_response(
+        source_id="paper",
+        value="245.17",
+        raw_value="245.17",
+        citation=citation,
+    )
+    response["claims"] = [
+        {
+            "text": "Overpotential is 245.17 mV.",
+            "nature": "reported",
+            "citations": [deepcopy(citation)],
+        }
+    ]
+
+    # Exact 3a4e79e validation payload (no source_kind/locator_kind, reading="page-unverified")
+    legacy_cit = {
+        **citation,
+        "source_artifact_id": doc["source"]["artifact_id"],
+        "parsed_artifact_id": doc["parsed_artifact_id"],
+        "pdf_sha256": doc["source"]["pdf_sha256"],
+        "bbox": None,
+        "reading": "page-unverified",
+        "support": "not-verified",
+    }
+    legacy_result = seal_result(
+        {
+            "schema": RESULT_SCHEMA,
+            "task": deepcopy(task),
+            "package": deepcopy(package),
+            "provider": {"provider": "mock"},
+            "response": deepcopy(response),
+            "comparison": False,
+            "history": [],
+            "validation": {
+                "record_states": {"rec1": "review_required"},
+                "citations": [deepcopy(legacy_cit), deepcopy(legacy_cit)],
+                "claim_states": {"0": "review_required"},
+                "scientific_support": "not-verified",
+                "absence_scope": "supplied_material_only",
+            },
+        }
+    )
+
+    legacy_file = tmp_path / "legacy_3a4e79e.result.json"
+    legacy_bytes = json.dumps(legacy_result, ensure_ascii=False, indent=2).encode(
+        "utf-8"
+    )
+    legacy_file.write_bytes(legacy_bytes)
+
+    loaded = json.loads(legacy_file.read_text(encoding="utf-8"))
+    verify_result(loaded)
+
+    out_dir = tmp_path / "legacy_export"
+    outputs = export_results([loaded], loaded["task"], out_dir)
+    assert "report.md" in outputs
+    assert (out_dir / "records.jsonl").is_file()
+    assert legacy_file.read_bytes() == legacy_bytes
+
+    # Revising creates a new child without touching the legacy parent bytes
+    revised = revise_result(
+        loaded,
+        {
+            "record_id": "rec1",
+            "replacement": deepcopy(loaded["response"]["records"][0]),
+            "author": "human reviewer",
+            "authority": "human",
+            "at": "2026-12-13T11:00:00Z",
+            "reason": "Verified against legacy_si.csv",
+            "confirm": True,
+        },
+    )
+    verify_result(revised)
+    assert revised["validation"]["record_states"]["rec1"] == "human_confirmed"
+    assert legacy_file.read_bytes() == legacy_bytes
+
+    # Fail closed if someone forges human_confirmed without history
+    forged = deepcopy(loaded)
+    forged["validation"]["record_states"]["rec1"] = "human_confirmed"
+    seal_result(forged)
+    with pytest.raises(ValueError, match="result validation mismatch"):
+        verify_result(forged)
+
+    # Fail closed if a new T10 citation with source_kind is tampered
+    modern = make_result(task, package, {"provider": "mock"}, response)
+    modern_tampered = deepcopy(modern)
+    modern_tampered["validation"]["citations"][0]["literal_value"] = "999.99"
+    seal_result(modern_tampered)
+    with pytest.raises(ValueError, match="result validation mismatch"):
+        verify_result(modern_tampered)
+
+    # Unused variable silence
+    assert csv_sha

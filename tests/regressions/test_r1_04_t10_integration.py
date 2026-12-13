@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import hashlib
+import importlib
 import json
 import os
 from copy import deepcopy
 from pathlib import Path
+from types import SimpleNamespace
 from zipfile import ZIP_DEFLATED, ZipFile
 
 import pytest
@@ -15,13 +17,14 @@ from an_testkit.workbench import workbench_app_context
 
 from aletheia_nexus.content.evidence import verify_evidence_pack
 from aletheia_nexus.core import atomic as core_atomic
-from aletheia_nexus.processing.contracts import validate_task
+from aletheia_nexus.processing.contracts import digest, validate_task
 from aletheia_nexus.processing.materials import (
     build_package,
     load_source,
     model_material,
 )
 from aletheia_nexus.processing.provider import ProcessingError
+from aletheia_nexus.processing.results import make_result, verify_result
 from aletheia_nexus.processing_cli import main as research_cli_main
 from aletheia_nexus.research_app import ResearchApplication
 from aletheia_nexus.services.library import LibraryService
@@ -813,5 +816,225 @@ def test_r1_t10_formula_xlsx_and_oversized_notice_inspector(tmp_path: Path) -> N
         assert model["table_notices"]
         assert model["locator_badge"] == "定位一致"
         assert model["scientific_notice"].startswith("科学结论待人工确认")
+    finally:
+        ws.close()
+
+
+def test_r1_t10_pre_s2_3a4e79e_tabular_result_compatibility(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """P1: Verify pre-S2 (3a4e79e) tabular-SI extraction-result/v1 across all read/export/revise/UI paths."""
+    lib = LibraryService(tmp_path / "lib")
+    fx = build_r1_paper_pair(tmp_path / "fx", library=lib, include_excluded=False)
+    paper_a = fx["paper_a"]["row"]
+    att_xlsx = fx["paper_a"]["attachments"]["xlsx"]
+    xlsx_name = Path(att_xlsx["path"]).name
+
+    ws = WorkbenchResearch(lib, tmp_path / "ws")
+    try:
+        assert ws.parse([paper_a["id"]], include_si=False).get("status") == "COMPLETED"
+        task = ws.local_plan(
+            "Extract Measurements!B2",
+            [paper_a["id"]],
+            include_si=True,
+            mode="parsed",
+        )
+        # Keep only paper_a + notes-only (strip S2 tabular_sources & table_notices to match pre-S2 3a4e79e)
+        task_3a = deepcopy(task)
+        doc_t = next(d for d in task_3a["documents"] if d["id"] == paper_a["id"])
+        doc_t.pop("tabular_sources", None)
+        doc_t.pop("table_notices", None)
+        doc_t["notes"] = [
+            n
+            for n in (doc_t.get("notes") or [])
+            if xlsx_name in n and n.startswith("Tabular SI coordinate evidence")
+        ]
+        assert doc_t["notes"], "Expected Tabular SI coordinate evidence note for xlsx"
+        task_3a["documents"] = [doc_t]
+        task_3a["id"] = digest({k: v for k, v in task_3a.items() if k != "id"})
+
+        package, _ = build_package(
+            task_3a,
+            [load_source(doc_t, ws.workspace, "parsed")],
+        )
+        # Build via make_result then downgrade validation to exact 3a4e79e legacy shape
+        quote_str = f"{xlsx_name}!Measurements!B2=245.17"
+        response = {
+            "records": [
+                {
+                    "id": "rec_a_3a",
+                    "subject": "Alpha_Core",
+                    "stage": "measurement",
+                    "fields": {
+                        "finding": {
+                            "value": "245.17 mV",
+                            "raw_value": "245.17",
+                            "unit": "mV",
+                            "status": "normalized",
+                            "nature": "reported",
+                            "context": "From Measurements!B2",
+                            "step_ids": [],
+                            "citations": [
+                                {
+                                    "source_id": doc_t["id"],
+                                    "page": 1,
+                                    "block_id": None,
+                                    "quote": quote_str,
+                                }
+                            ],
+                        }
+                    },
+                    "steps": [],
+                }
+            ],
+            "claims": [],
+            "issues": [],
+            "requests": [],
+        }
+        modern = make_result(
+            task_3a, package, {"provider": "offline-3a4e79e"}, response
+        )
+        modern_cit = modern["validation"]["citations"][0]
+        assert modern_cit["source_kind"] == "tabular_cell"
+
+        legacy_3a = deepcopy(modern)
+        for doc_p in legacy_3a["package"]["documents"]:
+            doc_p.pop("tabular_sources", None)
+            doc_p.pop("table_notices", None)
+        for doc_k in legacy_3a["task"]["documents"]:
+            doc_k.pop("tabular_sources", None)
+            doc_k.pop("table_notices", None)
+        legacy_3a["validation"] = {
+            "record_states": {"rec_a_3a": "review_required"},
+            "citations": [
+                {
+                    "source_id": modern_cit["source_id"],
+                    "block_id": None,
+                    "page": 1,
+                    "quote": quote_str,
+                    "source_artifact_id": modern_cit["source_artifact_id"],
+                    "parsed_artifact_id": modern_cit["parsed_artifact_id"],
+                    "pdf_sha256": modern_cit["pdf_sha256"],
+                    "bbox": None,
+                    "reading": "page-unverified",
+                    "support": "not-verified",
+                }
+            ],
+            "scientific_support": "not-verified",
+            "absence_scope": "supplied_material_only",
+        }
+        legacy_payload = {k: v for k, v in legacy_3a.items() if k != "artifact_id"}
+        legacy_3a["artifact_id"] = "an:extraction:sha256:" + digest(legacy_payload)
+        verify_result(legacy_3a)
+
+        legacy_dir = ws.workspace / "research" / "runs" / "pre_s2_3a4e79e"
+        legacy_dir.mkdir(parents=True, exist_ok=True)
+        legacy_path = legacy_dir / f"{paper_a['id']}.result.json"
+        legacy_path.write_text(
+            json.dumps(legacy_3a, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        legacy_bytes_before = legacy_path.read_bytes()
+
+        # 1) WorkbenchResearch.read_result
+        ws_read = ws.read_result(str(legacy_path))
+        assert ws_read["scientific_support"] == "not-verified"
+        assert (
+            ws_read["sources"][0]["tabular_sources"][0]["attachment_sha256"]
+            == att_xlsx["sha256"]
+        )
+
+        # 2) ResearchApplication.read_research_result
+        app_read = ws.app.read_research_result(str(legacy_path))
+        assert app_read["scientific_support"] == "not-verified"
+        assert (
+            app_read["sources"][0]["tabular_sources"][0]["attachment_sha256"]
+            == att_xlsx["sha256"]
+        )
+
+        # 3) processing_cli.py read
+        capsys.readouterr()
+        assert research_cli_main(["read", str(legacy_path), "--json"]) == 0
+        cli_read = json.loads(capsys.readouterr().out)
+        assert cli_read["artifact_id"] == legacy_3a["artifact_id"]
+        assert cli_read["scientific_support"] == "not-verified"
+
+        # 4) MCP server read_research_result (when mcp SDK is available)
+        if importlib.util.find_spec("mcp") is not None:
+            from aletheia_nexus.mcp_server import create_server
+
+            server = create_server(ws.app)
+            tools = getattr(getattr(server, "_tool_manager", None), "_tools", {})
+            if "read_research_result" in tools:
+                mcp_out = tools["read_research_result"].fn(str(legacy_path))
+                assert mcp_out["artifact_id"] == legacy_3a["artifact_id"]
+                assert mcp_out["scientific_support"] == "not-verified"
+
+        # 5) ResearchApplication.export_research_results
+        exported = ws.app.export_research_results(
+            [str(legacy_path)],
+            "exports_3a4e79e",
+            formats=["markdown", "jsonl"],
+        )
+        export_dir = Path(exported["directory"])
+        assert export_dir.exists()
+        assert (export_dir / "report.md").is_file()
+
+        # 6) WorkbenchResearch.revise (immutable v2 while preserving original bytes)
+        rev = ws.revise(
+            str(legacy_path),
+            {"record_id": "rec_a_3a"},
+            {
+                "id": "rec_a_3a",
+                "subject": "Alpha_Core",
+                "stage": "measurement",
+                "fields": {
+                    "finding": {
+                        **legacy_3a["response"]["records"][0]["fields"]["finding"],
+                        "context": "Reviewed pre-S2 3a4e79e tabular citation",
+                    }
+                },
+                "steps": [],
+            },
+            reason="Human review of pre-S2 3a4e79e result",
+            author="researcher",
+            human=True,
+        )
+        rev_path = Path(rev["result"])
+        assert rev_path.is_file()
+        rev_loaded = ws.read_result(str(rev_path))
+        assert len(rev_loaded["history"]) == 1
+        assert rev_loaded["history"][0]["parent_result_id"] == legacy_3a["artifact_id"]
+        assert rev_loaded["scientific_support"] == "not-verified"
+
+        # 7) ResultsPresenter + Tabular Source Inspector routing
+        rp = ResultsPresenter(SimpleNamespace(research=ws))
+        bundle = rp.load_result(str(legacy_path))
+        assert bundle["scientific_support"] == "not-verified"
+        raw_cit = legacy_3a["response"]["records"][0]["fields"]["finding"]["citations"][
+            0
+        ]
+        enriched = resolve_validated_citation(raw_cit, legacy_3a)
+        assert is_tabular_citation(enriched) is True
+        aliases = build_source_aliases(legacy_3a)
+        assert (
+            format_citation_button_label(enriched, aliases)
+            == "文献1 SI · Measurements!B2"
+        )
+
+        loc_info = rp.verify_citation_locator(
+            str(legacy_path), raw_cit["source_id"], citation=enriched
+        )
+        assert loc_info["locator_kind"] == "tabular_cell"
+        assert loc_info["ok"] is True
+        assert loc_info["attachment_sha256"] == att_xlsx["sha256"]
+        insp = build_tabular_inspector_model(loc_info, citation=enriched)
+        assert insp["attachment_sha256"] == att_xlsx["sha256"]
+        assert insp["target_cell_ref"] == "Measurements!B2"
+        # Legacy page-unverified citation stays flagged for human confirmation (待核对)
+        assert insp["locator_badge"] == "待核对"
+        assert insp["scientific_notice"].startswith("科学结论待人工确认")
+
+        # Original pre-S2 file bytes remain 100% untouched on disk
+        assert legacy_path.read_bytes() == legacy_bytes_before
     finally:
         ws.close()

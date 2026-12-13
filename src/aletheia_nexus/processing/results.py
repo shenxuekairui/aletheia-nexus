@@ -1337,13 +1337,166 @@ def make_result(
     return seal_result(result)
 
 
+_LEGACY_PDF_CITATION_KEYS = frozenset(
+    {
+        "source_id",
+        "block_id",
+        "page",
+        "quote",
+        "source_artifact_id",
+        "parsed_artifact_id",
+        "pdf_sha256",
+        "bbox",
+        "reading",
+        "support",
+    }
+)
+
+
+def _is_legacy_tabular_citation_pair(stored: dict, expected: dict) -> bool:
+    """True when ``stored`` is a pre-T10 unverified-page entry for a T10 tabular cell."""
+    if not isinstance(stored, dict) or not isinstance(expected, dict):
+        return False
+    if "source_kind" in stored or "locator_kind" in stored:
+        return False
+    if expected.get("source_kind") != "tabular_cell":
+        return False
+    if set(stored.keys()) != _LEGACY_PDF_CITATION_KEYS:
+        return False
+    if (
+        stored.get("reading") not in {"page-unverified", "visual-unverified"}
+        or stored.get("block_id") is not None
+        or stored.get("bbox") is not None
+        or stored.get("support") != "not-verified"
+    ):
+        return False
+    return all(
+        stored.get(k) == expected.get(k)
+        for k in (
+            "source_id",
+            "page",
+            "quote",
+            "source_artifact_id",
+            "parsed_artifact_id",
+            "pdf_sha256",
+        )
+    )
+
+
+def _item_citations(item: dict) -> list[dict]:
+    cits: list[dict] = []
+    for field in (item.get("fields") or {}).values():
+        if isinstance(field, dict):
+            cits.extend(field.get("citations") or [])
+    for step in item.get("steps") or []:
+        if isinstance(step, dict):
+            cits.extend(step.get("citations") or [])
+    cits.extend(item.get("citations") or [])
+    return cits
+
+
+def _matches_legacy_tabular_validation(
+    result: dict, stored: object, expected: dict
+) -> bool:
+    """Allow pre-T10 (3a4e79e) tabular-SI validations without weakening tamper checks."""
+    if not isinstance(stored, dict):
+        return False
+    allowed_keys = {
+        "record_states",
+        "citations",
+        "scientific_support",
+        "absence_scope",
+        "claim_states",
+        "unresolved_issue_locations",
+    }
+    if not set(stored.keys()) <= allowed_keys:
+        return False
+    for key in ("scientific_support", "absence_scope", "unresolved_issue_locations"):
+        if stored.get(key) != expected.get(key):
+            return False
+
+    stored_cits = stored.get("citations")
+    expected_cits = expected.get("citations")
+    if (
+        not isinstance(stored_cits, list)
+        or not isinstance(expected_cits, list)
+        or len(stored_cits) != len(expected_cits)
+    ):
+        return False
+
+    upgraded_sigs: set[tuple[str, int, str]] = set()
+    for s_cit, e_cit in zip(stored_cits, expected_cits):
+        if s_cit == e_cit:
+            continue
+        if _is_legacy_tabular_citation_pair(s_cit, e_cit):
+            upgraded_sigs.add(
+                (str(s_cit["source_id"]), int(s_cit["page"]), str(s_cit["quote"]))
+            )
+            continue
+        return False
+    if not upgraded_sigs:
+        return False
+
+    stored_records = stored.get("record_states")
+    expected_records = expected.get("record_states")
+    if not isinstance(stored_records, dict) or not isinstance(expected_records, dict):
+        return False
+    if set(stored_records.keys()) != set(expected_records.keys()):
+        return False
+    records_by_id = {
+        r["id"]: r for r in result.get("response", {}).get("records", []) if "id" in r
+    }
+    for rid, exp_state in expected_records.items():
+        s_state = stored_records[rid]
+        if s_state == exp_state:
+            continue
+        if exp_state == "source_located" and s_state == "review_required":
+            rec = records_by_id.get(rid)
+            if rec and any(
+                (str(c.get("source_id")), int(c.get("page", 0)), str(c.get("quote")))
+                in upgraded_sigs
+                for c in _item_citations(rec)
+            ):
+                continue
+        return False
+
+    stored_claims = stored.get("claim_states") or {}
+    expected_claims = expected.get("claim_states") or {}
+    if not isinstance(stored_claims, dict) or not isinstance(expected_claims, dict):
+        return False
+    claims = result.get("response", {}).get("claims", [])
+    for idx_str in set(stored_claims.keys()) | set(expected_claims.keys()):
+        s_cstate = stored_claims.get(idx_str)
+        e_cstate = expected_claims.get(idx_str)
+        if s_cstate == e_cstate:
+            continue
+        if (
+            e_cstate is None
+            and s_cstate == "review_required"
+            and idx_str.isdigit()
+            and int(idx_str) < len(claims)
+            and any(
+                (str(c.get("source_id")), int(c.get("page", 0)), str(c.get("quote")))
+                in upgraded_sigs
+                for c in _item_citations(claims[int(idx_str)])
+            )
+        ):
+            continue
+        return False
+
+    return True
+
+
 def verify_result(result: dict, *, verify_disk: bool = False) -> None:
     payload = {k: v for k, v in result.items() if k != "artifact_id"}
     if result.get("schema") != RESULT_SCHEMA or result.get(
         "artifact_id"
     ) != "an:extraction:sha256:" + digest(payload):
         raise ValueError("result identity mismatch")
-    if _review_validation(result) != result["validation"]:
+    expected = _review_validation(result)
+    if expected != result["validation"] and not _matches_legacy_tabular_validation(
+        result, result["validation"], expected
+    ):
         raise ValueError("result validation mismatch")
     if verify_disk:
         disk_report = verify_tabular_sources_on_disk(result)
