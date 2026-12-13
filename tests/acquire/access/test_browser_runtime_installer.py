@@ -6,9 +6,12 @@ from io import BytesIO
 from pathlib import Path
 from zipfile import ZipFile
 
+import httpx
 import pytest
 
-from aletheia_nexus.acquire.access.browser_engine import installer
+from aletheia_nexus.acquire.access.browser_engine import installer, runtime
+
+_REAL_HTTPX_CLIENT = httpx.Client
 
 
 @pytest.mark.parametrize(
@@ -38,30 +41,37 @@ class _Response(BytesIO):
 @pytest.mark.parametrize("unsafe", [False, True])
 def test_installer_provisions_only_new_private_runtime(monkeypatch, tmp_path, unsafe):
     url = "https://storage.googleapis.com/chrome-for-testing-public/155.0.1.2/win64/chrome-win64.zip"
-    manifest = json.dumps(
-        {
-            "channels": {
-                "Stable": {
-                    "version": "155.0.1.2",
-                    "downloads": {"chrome": [{"platform": "win64", "url": url}]},
-                }
-            }
-        }
-    ).encode()
     buffer = BytesIO()
     with ZipFile(buffer, "w") as archive:
         archive.writestr(
             "../escape.exe" if unsafe else "chrome-win64/chrome.exe", b"fixture binary"
         )
+    archive_bytes = buffer.getvalue()
+    archive_sha = hashlib.sha256(archive_bytes).hexdigest()
+    manifest = json.dumps(
+        {
+            "channels": {
+                "Stable": {
+                    "version": "155.0.1.2",
+                    "downloads": {
+                        "chrome": [
+                            {"platform": "win64", "url": url, "sha256": archive_sha}
+                        ]
+                    },
+                }
+            }
+        }
+    ).encode()
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setattr(
         installer,
         "urlopen",
         lambda address, **kw: _Response(
-            manifest if address == installer._MANIFEST else buffer.getvalue(), address
+            manifest if address == installer._MANIFEST else archive_bytes, address
         ),
     )
     monkeypatch.setattr(installer, "windows_browser_major", lambda path: 155)
+    monkeypatch.setattr(runtime, "windows_browser_major", lambda path: 155)
     root = tmp_path / ".aletheia-nexus/browser-runtimes"
     if unsafe:
         with pytest.raises(ValueError, match="unsafe path"):
@@ -71,9 +81,19 @@ def test_installer_provisions_only_new_private_runtime(monkeypatch, tmp_path, un
     else:
         assert installer.main() == 0
         binary = root / "chrome-155.0.1.2/chrome-win64/chrome.exe"
+        provenance_file = root / "chrome-155.0.1.2" / runtime.PROVENANCE_FILENAME
         assert binary.read_bytes() == b"fixture binary"
-        assert installer.main() == 0  # Existing runtime is not replaced.
+        assert provenance_file.is_file()
+        provenance = json.loads(provenance_file.read_text(encoding="utf-8"))
+        assert provenance["verification_mode"] == "manifest_sha256"
+        assert provenance["archive_sha256"] == archive_sha
+        assert (
+            provenance["executable_sha256"]
+            == hashlib.sha256(b"fixture binary").hexdigest()
+        )
+        assert installer.main() == 0  # Existing verified runtime is reused.
         assert binary.read_bytes() == b"fixture binary"
+        assert runtime.fixed_portable_browser() == binary
     assert not list(root.glob("an-runtime-*"))
 
 
@@ -263,10 +283,13 @@ def test_installer_mirror_fail_closed_and_sha256_verification(monkeypatch, tmp_p
     assert installed.read_bytes() == b"mirror binary payload"
 
 
-def test_installer_authenticode_helper_is_safe_on_non_pe_and_rejects_tampered(tmp_path):
+def test_installer_authenticode_helper_rejects_non_pe_tampered_and_non_google_pe(
+    tmp_path,
+):
     non_pe = tmp_path / "fixture.exe"
     non_pe.write_bytes(b"fixture binary")
-    assert installer._verify_windows_authenticode(non_pe) is None
+    with pytest.raises(ValueError, match="Authenticode"):
+        installer._verify_windows_authenticode(non_pe)
 
     if os.name == "nt":
         # A malformed/truncated MZ file must fail closed under WinVerifyTrust
@@ -274,6 +297,16 @@ def test_installer_authenticode_helper_is_safe_on_non_pe_and_rejects_tampered(tm
         fake_mz.write_bytes(b"MZ" + b"\x00" * 128)
         with pytest.raises(ValueError, match="Authenticode"):
             installer._verify_windows_authenticode(fake_mz)
+
+        # Signed non-Google system binary (e.g., Edge or Notepad) must fail closed on publisher check
+        for signed_non_google in (
+            Path("C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe"),
+            Path("C:/Windows/System32/notepad.exe"),
+        ):
+            if signed_non_google.is_file():
+                with pytest.raises(ValueError, match="Google publisher"):
+                    installer._verify_windows_authenticode(signed_non_google)
+                break
 
 
 @pytest.mark.parametrize("fake_ip", ["198.18.0.1", "2001:2::1"])
@@ -444,3 +477,158 @@ def test_installer_proxy_delegates_dns_while_blocking_literal_ssrf_and_redirects
     assert (
         tmp_path / f".aletheia-nexus/browser-runtimes/chrome-155.0.2.3/{binary_suffix}"
     ).read_bytes() == b"proxied binary"
+
+
+def _patch_httpx_mock(monkeypatch, handler):
+    transport = httpx.MockTransport(handler)
+
+    def _client_factory(**kwargs):
+        filtered = {k: v for k, v in kwargs.items() if k != "proxy"}
+        return _REAL_HTTPX_CLIENT(transport=transport, **filtered)
+
+    monkeypatch.setattr(installer.httpx, "Client", _client_factory)
+
+
+def test_installer_httpx_mock_transport_redirect_hop_ssrf_rejected(
+    monkeypatch, tmp_path
+):
+    """P2-M3-01: Per-hop redirect SSRF validation blocks private/metadata targets under httpx.MockTransport."""
+    mirror_base = "https://mirror.example.edu/cft"
+
+    def fake_getaddrinfo(host, port, type=0):
+        ip = "169.254.169.254" if host == "internal-meta.example" else "93.184.216.34"
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, port))]
+
+    monkeypatch.setattr(installer.socket, "getaddrinfo", fake_getaddrinfo)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+
+    seen_urls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_urls.append(str(request.url))
+        if str(request.url).endswith("last-known-good-versions-with-downloads.json"):
+            return httpx.Response(
+                302,
+                headers={"Location": "https://internal-meta.example/latest/meta-data"},
+            )
+        pytest.fail(f"Must not connect to SSRF redirect target: {request.url}")
+
+    _patch_httpx_mock(monkeypatch, handler)
+    with pytest.raises(ValueError, match="non-public"):
+        installer.main(mirror_base_url=mirror_base)
+    assert seen_urls == [f"{mirror_base}/last-known-good-versions-with-downloads.json"]
+
+
+@pytest.mark.parametrize("use_content_length", [True, False])
+def test_installer_httpx_mock_transport_rejects_oversize_archive(
+    monkeypatch, tmp_path, use_content_length
+):
+    """P2-M3-01: Rejects archives exceeding _MAX_ARCHIVE via Content-Length or streamed body."""
+    platform_name, _ = installer._runtime_platform()
+    mirror_base = "https://mirror.example.edu/cft"
+    archive_url = f"{mirror_base}/155.0.2.3/{platform_name}/chrome-{platform_name}.zip"
+
+    monkeypatch.setattr(
+        installer.socket,
+        "getaddrinfo",
+        lambda host, port, type=0: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))
+        ],
+    )
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(installer, "_MAX_ARCHIVE", 1024)
+
+    oversized = b"A" * 2048
+    archive_sha = hashlib.sha256(oversized).hexdigest()
+    manifest_bytes = json.dumps(
+        {
+            "channels": {
+                "Stable": {
+                    "version": "155.0.2.3",
+                    "downloads": {
+                        "chrome": [
+                            {
+                                "platform": platform_name,
+                                "url": archive_url,
+                                "sha256": archive_sha,
+                            }
+                        ]
+                    },
+                }
+            }
+        }
+    ).encode("utf-8")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if str(request.url).endswith(".json"):
+            return httpx.Response(200, content=manifest_bytes)
+        headers = {"Content-Length": str(len(oversized))} if use_content_length else {}
+        return httpx.Response(200, content=oversized, headers=headers)
+
+    _patch_httpx_mock(monkeypatch, handler)
+    with pytest.raises(ValueError, match="exceeds size limit"):
+        installer.main(mirror_base_url=mirror_base)
+
+    root = tmp_path / ".aletheia-nexus/browser-runtimes"
+    assert not (root / "chrome-155.0.2.3").exists()
+    assert not list(root.glob("an-runtime-*"))
+
+
+def test_installer_httpx_mock_transport_rejects_corrupted_zip_testzip(
+    monkeypatch, tmp_path
+):
+    """P2-M3-01: Corrupted ZIP payload failing ZipFile.testzip() fails closed without leaving staging files."""
+    platform_name, binary_suffix = installer._runtime_platform()
+    mirror_base = "https://mirror.example.edu/cft"
+    archive_url = f"{mirror_base}/155.0.2.3/{platform_name}/chrome-{platform_name}.zip"
+
+    monkeypatch.setattr(
+        installer.socket,
+        "getaddrinfo",
+        lambda host, port, type=0: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))
+        ],
+    )
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+
+    buffer = BytesIO()
+    with ZipFile(buffer, "w") as archive:
+        archive.writestr(binary_suffix, b"0123456789ABCDEF" * 4)
+    corrupted = bytearray(buffer.getvalue())
+    idx = bytes(corrupted).find(b"0123456789ABCDEF")
+    assert idx != -1
+    corrupted[idx] ^= 0xFF
+    corrupted_bytes = bytes(corrupted)
+    corrupted_sha = hashlib.sha256(corrupted_bytes).hexdigest()
+
+    manifest_bytes = json.dumps(
+        {
+            "channels": {
+                "Stable": {
+                    "version": "155.0.2.3",
+                    "downloads": {
+                        "chrome": [
+                            {
+                                "platform": platform_name,
+                                "url": archive_url,
+                                "sha256": corrupted_sha,
+                            }
+                        ]
+                    },
+                }
+            }
+        }
+    ).encode("utf-8")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if str(request.url).endswith(".json"):
+            return httpx.Response(200, content=manifest_bytes)
+        return httpx.Response(200, content=corrupted_bytes)
+
+    _patch_httpx_mock(monkeypatch, handler)
+    with pytest.raises(ValueError, match="Corrupted browser archive entry"):
+        installer.main(mirror_base_url=mirror_base)
+
+    root = tmp_path / ".aletheia-nexus/browser-runtimes"
+    assert not (root / "chrome-155.0.2.3").exists()
+    assert not list(root.glob("an-runtime-*"))

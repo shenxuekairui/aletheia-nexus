@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -36,16 +37,37 @@ def test_default_channel_skips_unfixed_stable_browser(monkeypatch):
 @pytest.mark.skipif(browser_engine.os.name != "nt", reason="Windows PE discovery")
 def test_portable_runtime_ignores_affected_and_unknown_versions(monkeypatch, tmp_path):
     root = tmp_path / ".aletheia-nexus/browser-runtimes"
-    paths = [root / f"chrome-{v}/chrome-win64/chrome.exe" for v in (153, 155, 156)]
+    versions = ("153.0.0.0", "155.0.0.0", "156.0.0.0")
+    paths = [root / f"chrome-{v}/chrome-win64/chrome.exe" for v in versions]
     for path in paths:
         path.parent.mkdir(parents=True)
-        path.touch()
+        path.write_bytes(b"fixture-browser")
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setattr(
         browser_engine,
         "windows_browser_major",
         lambda p: {paths[0]: 153, paths[1]: 155, paths[2]: None}[p],
     )
+    # Without an-runtime-provenance.json, managed portable runtimes are rejected.
+    assert browser_engine.fixed_portable_browser() is None
+
+    for version, path in zip(versions, paths, strict=True):
+        provenance = browser_engine.build_runtime_provenance(
+            version=version,
+            platform_name="win64",
+            executable_relpath="chrome-win64/chrome.exe",
+            executable_sha256=browser_engine.sha256_file(path),
+            archive_sha256="a" * 64,
+            verification_mode="manifest_sha256",
+            source_type="official",
+            manifest_url="https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json",
+            archive_url=f"https://storage.googleapis.com/chrome-for-testing-public/{version}/win64/chrome-win64.zip",
+            proxy_used=False,
+            allow_fake_ip=False,
+        )
+        (path.parents[1] / browser_engine.PROVENANCE_FILENAME).write_text(
+            json.dumps(provenance), encoding="utf-8"
+        )
     assert browser_engine.fixed_portable_browser() == paths[1]
 
 

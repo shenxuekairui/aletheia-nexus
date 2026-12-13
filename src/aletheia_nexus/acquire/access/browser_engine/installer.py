@@ -23,7 +23,17 @@ from zipfile import ZipFile
 
 import httpx
 
-from aletheia_nexus.acquire.access.browser_engine.runtime import windows_browser_major
+from aletheia_nexus.acquire.access.browser_engine.runtime import (
+    PROVENANCE_FILENAME,
+    build_runtime_provenance,
+    parse_version_tuple,
+    read_runtime_provenance,
+    sha256_file,
+    verify_portable_runtime_dir,
+    windows_browser_major,
+    windows_browser_version,
+)
+from aletheia_nexus.core.logging_utils import is_reparse_point
 
 _STDLIB_URLOPEN = urlopen
 
@@ -42,6 +52,7 @@ _FAKE_IP_NETWORK = ipaddress.ip_network("198.18.0.0/15")
 _FAKE_IPV6_NETWORK = ipaddress.ip_network("2001:2::/48")
 _FAKE_IP_NETWORKS = (_FAKE_IP_NETWORK, _FAKE_IPV6_NETWORK)
 _SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+_EXPECTED_GOOGLE_PUBLISHERS = frozenset({"google llc", "google inc", "google inc."})
 _LOCAL_HOST_SUFFIXES = (".localhost", ".local")
 _AMBIGUOUS_NUMERIC_HOST = re.compile(
     r"^(?:0x[0-9a-f]+|[0-9]+)(?:\.(?:0x[0-9a-f]+|[0-9]+))*$",
@@ -74,14 +85,75 @@ def _runtime_major(executable: Path, platform_name: str) -> int | None:
     return int(match[1]) if match else None
 
 
-def _verify_windows_authenticode(executable: Path) -> bool | None:
-    """Verify embedded Windows Authenticode signature when present on a PE binary."""
-    if os.name != "nt" or not executable.is_file():
-        return None
+def _extract_windows_signer_identity(wintrust, h_state_data) -> tuple[str, str, str]:
+    """Read (CN, O, simple_display) from the verified WinVerifyTrust signer chain."""
+    if not h_state_data:
+        return "", "", ""
+
+    class _CryptProviderCert(ctypes.Structure):
+        _fields_ = [
+            ("cbStruct", ctypes.wintypes.DWORD),
+            ("pCert", ctypes.c_void_p),
+        ]
+
+    wt = ctypes.wintypes
+    crypt32 = ctypes.WinDLL("crypt32", use_last_error=True)
+    wintrust.WTHelperProvDataFromStateData.argtypes = [wt.HANDLE]
+    wintrust.WTHelperProvDataFromStateData.restype = ctypes.c_void_p
+    wintrust.WTHelperGetProvSignerFromChain.argtypes = [
+        ctypes.c_void_p,
+        wt.DWORD,
+        wt.BOOL,
+        wt.DWORD,
+    ]
+    wintrust.WTHelperGetProvSignerFromChain.restype = ctypes.c_void_p
+    wintrust.WTHelperGetProvCertFromChain.argtypes = [ctypes.c_void_p, wt.DWORD]
+    wintrust.WTHelperGetProvCertFromChain.restype = ctypes.POINTER(_CryptProviderCert)
+    crypt32.CertGetNameStringW.argtypes = [
+        ctypes.c_void_p,
+        wt.DWORD,
+        wt.DWORD,
+        ctypes.c_void_p,
+        wt.LPWSTR,
+        wt.DWORD,
+    ]
+    crypt32.CertGetNameStringW.restype = wt.DWORD
+
+    prov_data = wintrust.WTHelperProvDataFromStateData(h_state_data)
+    if not prov_data:
+        return "", "", ""
+    signer = wintrust.WTHelperGetProvSignerFromChain(prov_data, 0, False, 0)
+    if not signer:
+        return "", "", ""
+    cert_ptr = wintrust.WTHelperGetProvCertFromChain(signer, 0)
+    if not cert_ptr or not cert_ptr.contents.pCert:
+        return "", "", ""
+    pcert = cert_ptr.contents.pCert
+
+    def _cert_attr(name_type: int, oid: bytes | None) -> str:
+        buf = ctypes.create_unicode_buffer(512)
+        param = ctypes.c_char_p(oid) if oid is not None else None
+        count = crypt32.CertGetNameStringW(pcert, name_type, 0, param, buf, 512)
+        return buf.value.strip() if count > 1 else ""
+
+    cn = _cert_attr(3, b"2.5.4.3")
+    org = _cert_attr(3, b"2.5.4.10")
+    simple = _cert_attr(4, None)
+    return cn, org, simple
+
+
+def _verify_windows_authenticode(executable: Path) -> bool:
+    """Strictly verify a Windows PE Authenticode signature from Google/Chrome."""
+    if os.name != "nt":
+        raise ValueError("Windows Authenticode verification requires Windows")
+    if not executable.is_file() or is_reparse_point(executable):
+        raise ValueError("Downloaded browser executable is missing or unsafe")
     try:
         with executable.open("rb") as handle:
             if handle.read(2) != b"MZ":
-                return None
+                raise ValueError(
+                    "Browser binary is not a Windows PE executable; Authenticode verification failed"
+                )
     except OSError as exc:
         raise ValueError("Unable to inspect downloaded browser executable") from exc
 
@@ -151,20 +223,35 @@ def _verify_windows_authenticode(executable: Path) -> bool | None:
         status = int(
             wintrust.WinVerifyTrust(None, ctypes.byref(action_guid), ctypes.byref(wtd))
         )
+        code = status & 0xFFFFFFFF
+        if code == 0x800B0100:  # TRUST_E_NOSIGNATURE
+            raise ValueError(
+                "Browser binary Authenticode signature is missing (TRUST_E_NOSIGNATURE)"
+            )
+        if code != 0:
+            raise ValueError(
+                f"Browser binary Authenticode signature verification failed (0x{code:08x})"
+            )
+        cn, org, simple = _extract_windows_signer_identity(wintrust, wtd.hWVTStateData)
+        cn_norm = cn.lower()
+        org_norm = org.lower()
+        simple_norm = simple.lower()
+        publisher_match = (
+            cn_norm in _EXPECTED_GOOGLE_PUBLISHERS
+            or simple_norm in _EXPECTED_GOOGLE_PUBLISHERS
+        ) and (not org_norm or org_norm in _EXPECTED_GOOGLE_PUBLISHERS)
+        if not publisher_match:
+            found_label = cn or org or simple or "<unknown>"
+            raise ValueError(
+                f"Browser binary Authenticode publisher {found_label!r} is not an expected Google publisher"
+            )
+        return True
     finally:
         wtd.dwStateAction = 2  # WTD_STATEACTION_CLOSE
         try:
             wintrust.WinVerifyTrust(None, ctypes.byref(action_guid), ctypes.byref(wtd))
         except Exception:
             pass
-    code = status & 0xFFFFFFFF
-    if code == 0:
-        return True
-    if code == 0x800B0100:  # TRUST_E_NOSIGNATURE
-        return None
-    raise ValueError(
-        f"Browser binary Authenticode signature verification failed (0x{code:08x})"
-    )
 
 
 def _resolve_proxy(proxy: str | None) -> str | None:
@@ -271,7 +358,7 @@ def _validate_https_public_url(
             infos = socket.getaddrinfo(lowered, port, type=socket.SOCK_STREAM)
         except socket.gaierror as exc:
             raise ValueError(f"Could not resolve host: {hostname}") from exc
-        addresses = {item[4][0].split("%", 1)[0] for item in infos if item[4]}
+        addresses = {str(item[4][0]).split("%", 1)[0] for item in infos if item[4]}
         if not addresses:
             raise ValueError(f"Host resolved to no addresses: {hostname}")
         for address in addresses:
@@ -545,10 +632,8 @@ def main(
     )
     stable = json.loads(manifest_bytes)["channels"]["Stable"]
     version = stable["version"]
-    if (
-        not re.fullmatch(r"\d+\.\d+\.\d+\.\d+", version)
-        or int(version.split(".")[0]) < 155
-    ):
+    expected_version_tuple = parse_version_tuple(version)
+    if expected_version_tuple is None or expected_version_tuple[0] < 155:
         raise ValueError("Stable manifest does not contain a fixed browser >=155")
 
     download_row = next(
@@ -563,7 +648,6 @@ def main(
         and explicit_sha != manifest_sha
     ):
         raise ValueError("Manifest sha256 does not match --sha256")
-    resolved_sha = explicit_sha or manifest_sha
 
     raw_archive_url = download_row["url"]
     url = validate_archive_hop(
@@ -572,7 +656,13 @@ def main(
         else _trusted_archive_url(raw_archive_url)
     )
 
-    if resolved_sha is None and mirror_base is not None:
+    if explicit_sha is not None:
+        resolved_sha: str | None = explicit_sha
+        verification_mode = "explicit_sha256"
+    elif manifest_sha is not None:
+        resolved_sha = manifest_sha
+        verification_mode = "manifest_sha256"
+    elif mirror_base is not None:
         checksum_url = f"{url}.sha256"
         try:
             _, checksum_bytes, _ = _stream_url(
@@ -590,19 +680,53 @@ def main(
             raise ValueError(
                 "Custom mirror requires a valid SHA-256 checksum (--sha256, manifest sha256, or <archive>.sha256)"
             ) from exc
+        verification_mode = "mirror_sha256_file"
+    elif platform_name == "win64":
+        resolved_sha = None
+        verification_mode = "windows_authenticode_and_pe_version"
+    else:
+        raise ValueError(
+            f"Refusing unverified {platform_name} install: official Chrome for Testing "
+            "manifest did not include a sha256 checksum. Supply --sha256 <64-hex> "
+            "or use a mirror providing a verified .sha256 checksum."
+        )
 
     root = Path.home() / ".aletheia-nexus/browser-runtimes"
+    if root.exists() and is_reparse_point(root):
+        raise ValueError("AN runtime root must not be a symlink or reparse point")
     destination = root / f"chrome-{version}"
     executable = destination / binary_suffix
     if destination.exists():
-        if _runtime_major(executable, platform_name) != int(version.split(".")[0]):
-            raise RuntimeError("Existing runtime is incomplete; refusing to overwrite")
+        verified_existing = verify_portable_runtime_dir(
+            destination,
+            expected_version=version,
+            platform_name=platform_name,
+            major_probe=(
+                (lambda exe: _runtime_major(exe, platform_name))
+                if platform_name == "win64"
+                else None
+            ),
+        )
+        if verified_existing is None:
+            raise RuntimeError(
+                "Existing runtime failed integrity/provenance verification; refusing reuse or overwrite"
+            )
+        existing_provenance = read_runtime_provenance(destination)
+        if resolved_sha is not None and (
+            existing_provenance is None
+            or existing_provenance.get("archive_sha256") != resolved_sha
+        ):
+            raise RuntimeError(
+                "Existing runtime checksum does not match expected SHA-256; refusing reuse or overwrite"
+            )
         print(f"AN runtime already available: {executable}")
         return 0
     root.mkdir(parents=True, exist_ok=True)
+    if is_reparse_point(root):
+        raise ValueError("AN runtime root must not be a symlink or reparse point")
     with tempfile.TemporaryDirectory(prefix="an-runtime-", dir=root) as temporary:
         stage = Path(temporary)
-        if stage.resolve().parent != root.resolve():
+        if is_reparse_point(stage) or stage.resolve().parent != root.resolve():
             raise ValueError("Temporary runtime directory is outside AN runtime root")
         archive = stage / "chrome.zip"
         source_label = (
@@ -621,11 +745,14 @@ def main(
 
         unpacked = stage / "unpacked"
         unpacked.mkdir()
+        unpacked_resolved = unpacked.resolve()
         with ZipFile(archive) as bundle:
             total = 0
             for entry in bundle.infolist():
+                if ((entry.external_attr >> 16) & 0o170000) == 0o120000:
+                    raise ValueError("Browser archive contains an unsafe symlink entry")
                 target = (unpacked / entry.filename).resolve()
-                if not target.is_relative_to(unpacked.resolve()):
+                if not target.is_relative_to(unpacked_resolved):
                     raise ValueError("Browser archive contains an unsafe path")
                 total += entry.file_size
                 if total > 2 * _MAX_ARCHIVE:
@@ -637,16 +764,64 @@ def main(
             if platform_name == "linux64":
                 for entry in bundle.infolist():
                     target = unpacked / entry.filename
-                    if target.is_file():
+                    if target.is_file() and not is_reparse_point(target):
                         # Restore executable bits, never set setuid/setgid bits.
                         target.chmod((entry.external_attr >> 16) & 0o777 or 0o644)
         unpacked_executable = unpacked / binary_suffix
-        if _runtime_major(unpacked_executable, platform_name) != int(
-            version.split(".")[0]
+        if (
+            not unpacked_executable.is_file()
+            or is_reparse_point(unpacked_executable)
+            or not unpacked_executable.resolve().is_relative_to(unpacked_resolved)
         ):
-            raise ValueError("Downloaded binary version does not match manifest")
+            raise ValueError("Downloaded browser archive is missing its executable")
         if resolved_sha is None:
-            _verify_windows_authenticode(unpacked_executable)
+            if platform_name != "win64":
+                raise ValueError(
+                    f"Refusing unverified {platform_name} binary without SHA-256"
+                )
+            if _verify_windows_authenticode(unpacked_executable) is not True:
+                raise ValueError(
+                    "Downloaded Windows browser binary failed Authenticode signature verification"
+                )
+            pe_version = windows_browser_version(unpacked_executable)
+            if pe_version != expected_version_tuple:
+                raise ValueError(
+                    f"Downloaded Windows binary PE version {pe_version} does not match manifest version {expected_version_tuple}"
+                )
+        else:
+            if (
+                _runtime_major(unpacked_executable, platform_name)
+                != expected_version_tuple[0]
+            ):
+                raise ValueError("Downloaded binary version does not match manifest")
+            if platform_name == "win64":
+                pe_version = windows_browser_version(unpacked_executable)
+                if pe_version is not None and pe_version != expected_version_tuple:
+                    raise ValueError(
+                        f"Downloaded Windows binary PE version {pe_version} does not match manifest version {expected_version_tuple}"
+                    )
+
+        executable_sha = sha256_file(unpacked_executable)
+        provenance_payload = build_runtime_provenance(
+            version=version,
+            platform_name=platform_name,
+            executable_relpath=binary_suffix,
+            executable_sha256=executable_sha,
+            archive_sha256=actual_sha,
+            verification_mode=verification_mode,
+            source_type="mirror" if mirror_base is not None else "official",
+            manifest_url=manifest_url,
+            archive_url=url,
+            proxy_used=proxy_url is not None,
+            allow_fake_ip=allow_fake_ip,
+            authenticode_verified=(
+                verification_mode == "windows_authenticode_and_pe_version"
+            ),
+        )
+        (unpacked / PROVENANCE_FILENAME).write_text(
+            json.dumps(provenance_payload, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
         # Move only our new staging directory; never replace an existing runtime.
         if destination.exists():
             raise RuntimeError(

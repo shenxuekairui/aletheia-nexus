@@ -1,5 +1,6 @@
 """Public/CNKI boundaries shared by the integrated acquisition entry points."""
 
+import json
 from pathlib import Path
 
 import pytest
@@ -73,21 +74,40 @@ def test_only_known_cnki_advertising_pdf_is_excluded(url, excluded):
 def test_portable_runtime_versions_sort_numerically(monkeypatch, tmp_path):
     if runtime.os.name != "nt" and not runtime.sys.platform.startswith("linux"):
         pytest.skip("Only supported portable platforms")
-    suffix = (
-        "chrome-win64/chrome.exe"
-        if runtime.os.name == "nt"
-        else "chrome-linux64/chrome"
-    )
+    is_win = runtime.os.name == "nt"
+    platform_name = "win64" if is_win else "linux64"
+    suffix = "chrome-win64/chrome.exe" if is_win else "chrome-linux64/chrome"
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setattr(runtime, "windows_browser_major", lambda p: 155)
+    versions = ("155.0.9.1", "155.0.10.1")
     paths = []
-    for version in ("155.0.9.1", "155.0.10.1"):
+    for version in versions:
         path = (
             tmp_path / ".aletheia-nexus/browser-runtimes" / f"chrome-{version}" / suffix
         )
         path.parent.mkdir(parents=True)
-        path.touch()
+        path.write_bytes(b"fixture-browser")
         paths.append(path)
+    # Provenance-less managed directories must be rejected.
+    assert runtime.fixed_portable_browser() is None
+
+    for version, path in zip(versions, paths, strict=True):
+        provenance = runtime.build_runtime_provenance(
+            version=version,
+            platform_name=platform_name,
+            executable_relpath=suffix,
+            executable_sha256=runtime.sha256_file(path),
+            archive_sha256="b" * 64,
+            verification_mode="manifest_sha256",
+            source_type="official",
+            manifest_url="https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json",
+            archive_url=f"https://storage.googleapis.com/chrome-for-testing-public/{version}/{platform_name}/chrome-{platform_name}.zip",
+            proxy_used=False,
+            allow_fake_ip=False,
+        )
+        (path.parents[1] / runtime.PROVENANCE_FILENAME).write_text(
+            json.dumps(provenance), encoding="utf-8"
+        )
     assert runtime.fixed_portable_browser() == paths[1]
 
 

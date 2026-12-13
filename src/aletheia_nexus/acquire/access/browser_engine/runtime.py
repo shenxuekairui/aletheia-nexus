@@ -1,12 +1,34 @@
 """Select safe runtimes without touching profiles or clearing download history."""
 
+from __future__ import annotations
+
 import ctypes
+import hashlib
+import json
 import os
+import re
 import sys
+from collections.abc import Callable
+from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
+
+from aletheia_nexus.core.logging_utils import is_reparse_point
 
 # Chromium issue 556160935: DevToolsDownloadManagerDelegate history-loading UAF.
 _AFFECTED_DOWNLOAD_MAJORS = frozenset({152, 153, 154})
+PROVENANCE_FILENAME = "an-runtime-provenance.json"
+PROVENANCE_FORMAT = "an-runtime-provenance-v1"
+_VERSION_4PART_RE = re.compile(r"^\d+\.\d+\.\d+\.\d+$")
+_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
+_ALLOWED_VERIFICATION_MODES = frozenset(
+    {
+        "explicit_sha256",
+        "manifest_sha256",
+        "mirror_sha256_file",
+        "windows_authenticode_and_pe_version",
+    }
+)
 
 
 def affected_download_version(version: str) -> bool:
@@ -16,9 +38,26 @@ def affected_download_version(version: str) -> bool:
         return False
 
 
-def windows_browser_major(path: Path) -> int | None:
-    """Read PE version resources; never execute a binary to inspect its version."""
-    if os.name != "nt" or not path.is_file():
+def sha256_file(path: Path) -> str:
+    """Compute lowercase SHA-256 hex digest of a file via bounded streaming reads."""
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while chunk := handle.read(1024 * 1024):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def parse_version_tuple(version: str) -> tuple[int, int, int, int] | None:
+    """Parse a strict 4-part dotted browser version ``a.b.c.d``."""
+    if not isinstance(version, str) or not _VERSION_4PART_RE.fullmatch(version):
+        return None
+    parts = tuple(int(part) for part in version.split("."))
+    return (parts[0], parts[1], parts[2], parts[3])
+
+
+def windows_browser_version(path: Path) -> tuple[int, int, int, int] | None:
+    """Read PE VS_FIXEDFILEINFO 4-part version; never execute a binary."""
+    if os.name != "nt" or not path.is_file() or is_reparse_point(path):
         return None
     try:
         api = ctypes.WinDLL("version", use_last_error=True)
@@ -47,14 +86,192 @@ def windows_browser_major(path: Path) -> int | None:
             data, "\\", ctypes.byref(value), ctypes.byref(length)
         ):
             return None
-        if length.value < 16:
+        if length.value < 16 or value.value is None:
             return None
         fixed = ctypes.string_at(value.value, 16)
         if int.from_bytes(fixed[:4], "little") != 0xFEEF04BD:
             return None
-        return int.from_bytes(fixed[8:12], "little") >> 16
+        ms = int.from_bytes(fixed[8:12], "little")
+        ls = int.from_bytes(fixed[12:16], "little")
+        return (ms >> 16, ms & 0xFFFF, ls >> 16, ls & 0xFFFF)
     except (OSError, AttributeError, ValueError):
         return None
+
+
+def windows_browser_major(path: Path) -> int | None:
+    """Read PE version resources; never execute a binary to inspect its version."""
+    version = windows_browser_version(path)
+    return version[0] if version is not None else None
+
+
+def build_runtime_provenance(
+    *,
+    version: str,
+    platform_name: str,
+    executable_relpath: str,
+    executable_sha256: str,
+    archive_sha256: str,
+    verification_mode: str,
+    source_type: str,
+    manifest_url: str,
+    archive_url: str,
+    proxy_used: bool,
+    allow_fake_ip: bool,
+    authenticode_verified: bool = False,
+    authenticode_subject: str | None = None,
+) -> dict[str, Any]:
+    """Create the persisted integrity and provenance record for an AN runtime."""
+    return {
+        "format": PROVENANCE_FORMAT,
+        "provenance_version": 1,
+        "version": version,
+        "platform": platform_name,
+        "executable_relpath": executable_relpath,
+        "executable_sha256": executable_sha256.lower(),
+        "archive_sha256": archive_sha256.lower(),
+        "verification_mode": verification_mode,
+        "source_type": source_type,
+        "manifest_url": manifest_url,
+        "archive_url": archive_url,
+        "proxy_used": bool(proxy_used),
+        "proxy_dns_boundary": (
+            "delegated_to_proxy_with_literal_ip_origin_and_redirect_validation"
+            if proxy_used
+            else "local_dns_and_hop_ssrf_validated"
+        ),
+        "allow_fake_ip": bool(allow_fake_ip),
+        "authenticode_verified": bool(authenticode_verified),
+        "authenticode_subject": authenticode_subject,
+        "installed_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+def read_runtime_provenance(runtime_dir: Path) -> dict[str, Any] | None:
+    """Read and minimally validate the runtime provenance JSON file."""
+    provenance_path = runtime_dir / PROVENANCE_FILENAME
+    if (
+        not provenance_path.is_file()
+        or is_reparse_point(runtime_dir)
+        or is_reparse_point(provenance_path)
+    ):
+        return None
+    try:
+        payload = json.loads(provenance_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def _has_reparse_ancestor(path: Path, stop_dir: Path) -> bool:
+    """Return True if ``path`` or any intermediate segment up to ``stop_dir`` is a reparse point."""
+    current = path
+    resolved_stop = stop_dir.resolve()
+    while True:
+        if is_reparse_point(current):
+            return True
+        if current == stop_dir or current.resolve() == resolved_stop:
+            return False
+        parent = current.parent
+        if parent == current:
+            return True
+        current = parent
+
+
+def verify_portable_runtime_dir(
+    runtime_dir: Path,
+    *,
+    expected_version: str | None = None,
+    platform_name: str | None = None,
+    major_probe: Callable[[Path], int | None] | None = None,
+) -> Path | None:
+    """Verify managed portable runtime provenance, executable SHA-256, and safety."""
+    if not runtime_dir.is_dir() or is_reparse_point(runtime_dir):
+        return None
+    target_platform = platform_name
+    if target_platform is None:
+        if os.name == "nt":
+            target_platform = "win64"
+        elif sys.platform.startswith("linux"):
+            target_platform = "linux64"
+        else:
+            return None
+    if target_platform == "win64":
+        expected_suffix = "chrome-win64/chrome.exe"
+    elif target_platform == "linux64":
+        expected_suffix = "chrome-linux64/chrome"
+    else:
+        return None
+
+    if not runtime_dir.name.startswith("chrome-"):
+        return None
+    folder_version = runtime_dir.name.removeprefix("chrome-")
+    version_tuple = parse_version_tuple(folder_version)
+    if version_tuple is None:
+        return None
+    if version_tuple[0] < 155 or version_tuple[0] in _AFFECTED_DOWNLOAD_MAJORS:
+        return None
+    if expected_version is not None and folder_version != expected_version:
+        return None
+
+    provenance = read_runtime_provenance(runtime_dir)
+    if provenance is None:
+        return None
+    if provenance.get("format") != PROVENANCE_FORMAT:
+        return None
+    if provenance.get("provenance_version") != 1:
+        return None
+    if provenance.get("version") != folder_version:
+        return None
+    if provenance.get("platform") != target_platform:
+        return None
+    if provenance.get("executable_relpath") != expected_suffix:
+        return None
+
+    verification_mode = provenance.get("verification_mode")
+    if verification_mode not in _ALLOWED_VERIFICATION_MODES:
+        return None
+    if verification_mode == "windows_authenticode_and_pe_version":
+        if (
+            target_platform != "win64"
+            or provenance.get("authenticode_verified") is not True
+        ):
+            return None
+
+    recorded_exe_sha = provenance.get("executable_sha256")
+    recorded_archive_sha = provenance.get("archive_sha256")
+    if not isinstance(recorded_exe_sha, str) or not _SHA256_HEX_RE.fullmatch(
+        recorded_exe_sha
+    ):
+        return None
+    if not isinstance(recorded_archive_sha, str) or not _SHA256_HEX_RE.fullmatch(
+        recorded_archive_sha
+    ):
+        return None
+
+    executable = runtime_dir / expected_suffix
+    if not executable.is_file() or _has_reparse_ancestor(executable, runtime_dir):
+        return None
+    try:
+        if not executable.resolve().is_relative_to(runtime_dir.resolve()):
+            return None
+        actual_exe_sha = sha256_file(executable)
+    except OSError:
+        return None
+    if actual_exe_sha != recorded_exe_sha:
+        return None
+
+    if target_platform == "win64":
+        probe = major_probe or windows_browser_major
+        major = probe(executable)
+        if (
+            major is None
+            or major != version_tuple[0]
+            or major < 155
+            or major in _AFFECTED_DOWNLOAD_MAJORS
+        ):
+            return None
+
+    return executable
 
 
 def installed_browser_candidates():
@@ -81,28 +298,29 @@ def fixed_installed_browser() -> tuple[str, Path] | None:
 
 
 def fixed_portable_browser() -> Path | None:
-    """Use only an already-provisioned AN-owned Chrome for Testing runtime."""
-    if os.name != "nt" and not sys.platform.startswith("linux"):
+    """Use only an already-provisioned, integrity-verified AN Chrome for Testing runtime."""
+    if os.name == "nt":
+        platform_name = "win64"
+    elif sys.platform.startswith("linux"):
+        platform_name = "linux64"
+    else:
         return None
     root = Path.home() / ".aletheia-nexus/browser-runtimes"
-    candidates = []
-    suffix = "chrome-win64/chrome.exe" if os.name == "nt" else "chrome-linux64/chrome"
-    for path in root.glob(f"chrome-*/{suffix}"):
-        try:
-            version = tuple(
-                int(part)
-                for part in path.parents[1].name.removeprefix("chrome-").split(".")
-            )
-        except ValueError:
+    if not root.is_dir() or is_reparse_point(root):
+        return None
+    candidates: list[tuple[tuple[int, int, int, int], Path]] = []
+    for runtime_dir in root.glob("chrome-*"):
+        verified = verify_portable_runtime_dir(
+            runtime_dir,
+            platform_name=platform_name,
+            major_probe=windows_browser_major if platform_name == "win64" else None,
+        )
+        if verified is None:
             continue
-        if os.name == "nt":
-            major = windows_browser_major(path)
-        else:
-            # Provisioning validated the binary; launch checks its actual version
-            # again before navigation. Folder names are only selection hints.
-            major = version[0]
-        if major is not None and major >= 155:
-            candidates.append(((major, *version[1:]), path))
+        version_tuple = parse_version_tuple(runtime_dir.name.removeprefix("chrome-"))
+        if version_tuple is None:
+            continue
+        candidates.append((version_tuple, verified))
     return (
         max(candidates, key=lambda item: (item[0], str(item[1])))[1]
         if candidates

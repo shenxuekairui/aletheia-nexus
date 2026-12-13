@@ -1291,13 +1291,29 @@ def entrypoint(argv: list[str] | None = None) -> int:
 
         parser = argparse.ArgumentParser(
             prog="aletheia-nexus browser-install",
-            description="Provision official stable Chrome for Testing in AN's private directory; no profiles or system browsers are modified.",
+            description=(
+                "Provision official stable Chrome for Testing in AN's private directory "
+                "with strict SHA-256 (or Windows Google Authenticode + 4-part PE version) "
+                "verification and an-runtime-provenance.json receipts; no profiles or "
+                "system browsers are modified."
+            ),
+            epilog=(
+                "Proxy DNS trust boundary: when --proxy (or HTTPS_PROXY/HTTP_PROXY) is "
+                "active, hostname DNS resolution is delegated to the proxy "
+                "(should_resolve_dns=False), while HTTPS-only, origin, literal IP, "
+                "local-hostname, and per-redirect-hop SSRF validation remain enforced locally."
+            ),
         )
         parser.add_argument(
             "--proxy",
             default=None,
             metavar="URL",
-            help="Proxy URL for browser provisioning (http://, https://, or socks5://; defaults to HTTPS_PROXY/HTTP_PROXY).",
+            help=(
+                "Proxy URL for browser provisioning (http://, https://, or socks5://; "
+                "defaults to HTTPS_PROXY/HTTP_PROXY). Delegates hostname DNS resolution "
+                "to the proxy while keeping literal IP, origin, and redirect-hop checks "
+                "enforced locally."
+            ),
         )
         parser.add_argument(
             "--mirror-base-url",
@@ -1309,7 +1325,7 @@ def entrypoint(argv: list[str] | None = None) -> int:
             "--sha256",
             default=None,
             metavar="HEX",
-            help="Expected 64-character hex SHA-256 checksum for the downloaded browser archive.",
+            help="Expected 64-character hex SHA-256 checksum for the downloaded browser archive (required on Linux if manifest omits sha256; mismatch always fails).",
         )
         parser.add_argument(
             "--allow-fake-ip",
