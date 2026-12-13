@@ -854,3 +854,189 @@ def test_ws_fetch_worker_handles_attached_event_before_attach_reply(tmp_path):
                 cap.close()
         finally:
             server.shutdown()
+
+
+def test_attempt_browser_route_failure_and_response_normalizes_chrome_error_url(
+    monkeypatch, tmp_path
+):
+    article_url = "https://pubs.aip.org/aip/adv/article/10.1063/5.0345451"
+    pdf_url = "https://pubs.aip.org/aip/adv/article-pdf/doi/10.1063/5.0345451/085043.pdf"
+    referrer_url = "https://pubs.aip.org/aip/adv/issue/1"
+    source = FullTextCandidate(
+        doi="10.1063/5.0345451",
+        url=article_url,
+        provenance=(DiscoveryProvider.OPENALEX,),
+        host_type=HostType.PUBLISHER,
+        url_type=CandidateUrlType.LANDING_PAGE,
+        source_name="pubs.aip.org",
+    )
+
+    class FailingGotoPage:
+        def __init__(self) -> None:
+            self.url = article_url
+            self.context = SimpleNamespace(pages=[self])
+            self._listeners: dict[str, list] = {}
+
+        def is_closed(self) -> bool:
+            return False
+
+        def on(self, event: str, cb) -> None:
+            self._listeners.setdefault(event, []).append(cb)
+
+        def off(self, event: str, cb) -> None:
+            if event in self._listeners and cb in self._listeners[event]:
+                self._listeners[event].remove(cb)
+
+        def wait_for_timeout(self, _ms: int) -> None:
+            pass
+
+        def goto(self, _url: str, **_kwargs):
+            self.url = "chrome-error://chromewebdata/"
+            raise RuntimeError("net::ERR_BLOCKED_BY_CLIENT")
+
+    class FailingCapture:
+        active = True
+        started = True
+        uses_browser_download_behavior = False
+        supports_native_viewer_save = False
+        too_large_detected = False
+
+        def wait(self, _page, _timeout, expected_url=None):
+            return None
+
+        def close(self) -> None:
+            pass
+
+    cfg = BrowserAccessConfig(
+        interactive=False,
+        navigation_timeout=2,
+        request_timeout=2,
+    )
+
+    # 1. Navigation failure after Fetch.failRequest(BlockedByClient) leaves page.url
+    # at chrome-error://chromewebdata/; finish_route must normalize final_url.
+    goto_page = FailingGotoPage()
+    attempt_with_ref = browser_route.attempt_browser_route(
+        goto_page.context,
+        goto_page,
+        source=source,
+        output_dir=tmp_path / "nav_ref",
+        expected_title="AIP Error Guard",
+        config=cfg,
+        _navigate_source=True,
+        _allow_access_handoff=False,
+        _allow_runtime_pdf_handoff=False,
+        _native_download_capture=FailingCapture(),
+        _navigation_referrer=referrer_url,
+    )
+    assert attempt_with_ref.status == BrowserAttemptStatus.NAVIGATION_ERROR
+    assert attempt_with_ref.final_url == referrer_url
+    assert not str(attempt_with_ref.final_url or "").startswith("chrome-error://")
+
+    goto_page_no_ref = FailingGotoPage()
+    attempt_without_ref = browser_route.attempt_browser_route(
+        goto_page_no_ref.context,
+        goto_page_no_ref,
+        source=source,
+        output_dir=tmp_path / "nav_noref",
+        expected_title="AIP Error Guard",
+        config=cfg,
+        _navigate_source=True,
+        _allow_access_handoff=False,
+        _allow_runtime_pdf_handoff=False,
+        _native_download_capture=FailingCapture(),
+    )
+    assert attempt_without_ref.status == BrowserAttemptStatus.NAVIGATION_ERROR
+    assert attempt_without_ref.final_url == article_url
+    assert not str(attempt_without_ref.final_url or "").startswith("chrome-error://")
+
+    # 2. Post-click failure path where page.url becomes chrome-error://chromewebdata/
+    # and pending_browser_responses() feeds _browser_response_to_file_attempt (~line 4441).
+    class PostClickErrorPage:
+        def __init__(self) -> None:
+            self.url = article_url
+            self.context = SimpleNamespace(pages=[self])
+            self._listeners: dict[str, list] = {}
+
+        def is_closed(self) -> bool:
+            return False
+
+        def on(self, event: str, cb) -> None:
+            self._listeners.setdefault(event, []).append(cb)
+
+        def off(self, event: str, cb) -> None:
+            if event in self._listeners and cb in self._listeners[event]:
+                self._listeners[event].remove(cb)
+
+        def wait_for_timeout(self, _ms: int) -> None:
+            pass
+
+        def content(self) -> str:
+            return (
+                "<html><head>"
+                '<meta name="citation_doi" content="10.1063/5.0345451">'
+                "<title>AIP Error Guard</title>"
+                "</head><body><h1>AIP Error Guard</h1></body></html>"
+            )
+
+        def title(self) -> str:
+            return "AIP Error Guard"
+
+        def evaluate(self, *_args, **_kwargs):
+            return ""
+
+    click_page = PostClickErrorPage()
+    resolve_calls = {"count": 0}
+
+    def fake_resolve_page_challenge(*_args, **_kwargs):
+        resolve_calls["count"] += 1
+        if resolve_calls["count"] == 2:
+            click_page.url = "chrome-error://chromewebdata/"
+            bad_resp = SimpleNamespace(
+                url=pdf_url,
+                status=200,
+                headers={"content-type": "application/pdf"},
+                body=lambda: b"<html>blocked</html>",
+                request=SimpleNamespace(timing={"responseEnd": 10}, frame=None),
+            )
+            for cb in click_page._listeners.get("response", []):
+                cb(bad_resp)
+        return ChallengeReport(kind=ChallengeKind.NONE), (), False
+
+    monkeypatch.setattr(
+        browser_route,
+        "_report_for_page",
+        lambda _p: ChallengeReport(kind=ChallengeKind.NONE),
+    )
+    monkeypatch.setattr(browser_route, "_wait_for_ieee_article_controls", lambda _p: None)
+    monkeypatch.setattr(browser_route, "_resolve_page_challenge", fake_resolve_page_challenge)
+    monkeypatch.setattr(browser_route, "_trigger_embedded_pdf_frame_fetch", lambda *_a, **_k: None)
+    monkeypatch.setattr(browser_route, "_trigger_pdf_viewer_same_origin_fetch", lambda *_a, **_k: None)
+    monkeypatch.setattr(browser_route, "_trigger_pdf_viewer_save", lambda *_a, **_k: None)
+    monkeypatch.setattr(browser_route, "_click_semantic_pdf_control", lambda _p: True)
+    monkeypatch.setattr(browser_route, "_observe_pdf_popups", lambda *_a, **_k: ([], [], False))
+    monkeypatch.setattr(browser_route, "native_pdf_url", lambda *_a, **_k: None)
+
+    click_attempt = browser_route.attempt_browser_route(
+        click_page.context,
+        click_page,
+        source=source,
+        output_dir=tmp_path / "post_click",
+        expected_title="AIP Error Guard",
+        config=cfg,
+        _navigate_source=False,
+        _allow_access_handoff=False,
+        _allow_runtime_pdf_handoff=False,
+        _native_download_capture=FailingCapture(),
+        _navigation_referrer=referrer_url,
+    )
+    assert click_attempt.status == BrowserAttemptStatus.RETRIEVAL_FAILED
+    assert click_attempt.final_url == referrer_url
+    assert not str(click_attempt.final_url or "").startswith("chrome-error://")
+    assert len(click_attempt.file_attempts) >= 1
+    assert click_attempt.file_attempts[0].method == "browser_response"
+    assert click_attempt.file_attempts[0].source_page_url == pdf_url
+    assert all(
+        not str(fa.source_page_url or "").startswith("chrome-error://")
+        for fa in click_attempt.file_attempts
+    )

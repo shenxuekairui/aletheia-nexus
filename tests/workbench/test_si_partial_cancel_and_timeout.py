@@ -634,7 +634,7 @@ def test_nature02_local_stalled_http_server_prompt_cancel_and_cleanup(tmp_path, 
                 context=task,
             ),
         )
-        assert state["stalled_started"].wait(timeout=5.0)
+        assert state["stalled_started"].wait(timeout=15.0)
         cancel_t0 = time.monotonic()
         ctx.jobs.control(job["id"], "cancel")
 

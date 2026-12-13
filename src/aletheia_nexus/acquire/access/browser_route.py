@@ -3074,6 +3074,14 @@ def _attempt_browser_route(
                 ),
                 *evidence,
             )
+        if str(final_url or "").strip().lower().startswith("chrome-error://"):
+            final_url = _safe_http_page_url(
+                failed_native_candidate.url
+                if failed_native_candidate is not None
+                else None,
+                _navigation_referrer,
+                source.url,
+            )
         return BrowserAccessAttempt(
             source_candidate=source,
             final_url=final_url,
@@ -3144,7 +3152,12 @@ def _attempt_browser_route(
             attempt, challenge = _request_pdf_candidate(
                 context,
                 candidate=candidate,
-                source_page_url=page.url,
+                source_page_url=_safe_http_page_url(
+                    getattr(page, "url", None),
+                    getattr(candidate, "url", None),
+                    _navigation_referrer,
+                    source.url,
+                ),
                 output_dir=output_dir,
                 expected_title=expected_title,
                 config=config,
@@ -3750,7 +3763,11 @@ def _attempt_browser_route(
                     file_attempts.append(
                         BrowserFileAttempt(
                             candidate=source,
-                            source_page_url=getattr(page, "url", None) or source.url,
+                            source_page_url=_safe_http_page_url(
+                                getattr(page, "url", None),
+                                _navigation_referrer,
+                                source.url,
+                            ),
                             method="cdp_browser_download",
                             error="AcquisitionTooLargeError",
                         )
@@ -4438,7 +4455,12 @@ def _attempt_browser_route(
                 attempt = _browser_response_to_file_attempt(
                     response,
                     parent=source,
-                    source_page_url=page.url,
+                    source_page_url=_safe_http_page_url(
+                        getattr(page, "url", None),
+                        getattr(response, "url", None),
+                        _navigation_referrer,
+                        source.url,
+                    ),
                     output_dir=output_dir,
                     expected_title=expected_title,
                     config=config,
