@@ -801,6 +801,27 @@ class LibraryService:
             attachment["exists"] = Path(attachment["path"]).is_file()
         return row
 
+    def _cache_single_row_unlocked(self, state: dict, row: dict) -> None:
+        if state["attachments"] != self._last_attachments:
+            self._last_rows.clear()
+            self._last_row_stats.clear()
+            self._last_attachments = deepcopy(state["attachments"])
+        pid = row["id"]
+        self._last_rows[pid] = deepcopy(row)
+        paths = (
+            row["pdf_path"],
+            row["sidecar_path"],
+            str(find_json_path(Path(row["pdf_path"]).with_suffix(".library.json"))),
+        )
+        stats: dict[str, tuple[int, int, int] | None] = {}
+        for p in paths:
+            try:
+                st = Path(p).stat()
+                stats[p] = (st.st_mtime_ns, st.st_size, st.st_ino)
+            except OSError:
+                stats[p] = None
+        self._last_row_stats[pid] = stats
+
     def get(self, paper_id):
         # Per-title translation and selection actions must not rescan every PDF.
         # A row cache only serves metadata; file mutations and research material
@@ -810,7 +831,52 @@ class LibraryService:
             cached = self._get_cached_unlocked(state, paper_id)
             if cached is not None:
                 return cached
+            stored = state["papers"].get(paper_id)
+            rel_pdf = stored.get("pdf") if isinstance(stored, dict) else None
+            if isinstance(rel_pdf, str) and rel_pdf:
+                try:
+                    row = self._find_by_pdf_path_unlocked(state, self.root / rel_pdf)
+                except (OSError, ValueError):
+                    row = None
+                if row is not None and row.get("id") == paper_id:
+                    self._cache_single_row_unlocked(state, row)
+                    return row
         return next((r for r in self.scan()["items"] if r["id"] == paper_id), None)
+
+    def get_many(self, paper_ids) -> list[dict]:
+        """Look up multiple paper rows by ID without scanning unrelated library papers."""
+        ordered_ids = list(dict.fromkeys(str(pid) for pid in paper_ids if pid))
+        if not ordered_ids:
+            return []
+        found: dict[str, dict] = {}
+        missing: list[str] = []
+        with self._locked():
+            state = self._load()
+            for pid in ordered_ids:
+                cached = self._get_cached_unlocked(state, pid)
+                if cached is not None:
+                    found[pid] = cached
+                    continue
+                stored = state["papers"].get(pid)
+                rel_pdf = stored.get("pdf") if isinstance(stored, dict) else None
+                if isinstance(rel_pdf, str) and rel_pdf:
+                    try:
+                        row = self._find_by_pdf_path_unlocked(
+                            state, self.root / rel_pdf
+                        )
+                    except (OSError, ValueError):
+                        row = None
+                    if row is not None and row.get("id") == pid:
+                        self._cache_single_row_unlocked(state, row)
+                        found[pid] = row
+                        continue
+                missing.append(pid)
+        if missing:
+            by_id = {r["id"]: r for r in self.scan()["items"]}
+            for pid in missing:
+                if pid in by_id:
+                    found[pid] = by_id[pid]
+        return [found[pid] for pid in ordered_ids if pid in found]
 
     def _resolve_attachment(
         self,
@@ -1766,10 +1832,11 @@ class LibraryService:
         return self._section("selection")
 
     def set_selection(self, ids, *, mode="replace"):
-        known = {r["id"] for r in self.scan()["items"]}
         ids = list(dict.fromkeys(ids))
-        if not set(ids) <= known:
-            raise ValueError("selection contains unknown paper identities")
+        if ids:
+            found_ids = {r["id"] for r in self.get_many(ids)}
+            if not set(ids) <= found_ids:
+                raise ValueError("selection contains unknown paper identities")
         with self._locked():
             state = self._load()
             if mode == "replace":
@@ -1873,10 +1940,12 @@ class LibraryService:
         return self._section("collections")
 
     def save_collection(self, name, ids):
-        known = {r["id"] for r in self.scan()["items"]}
-        if not set(ids) <= known:
-            raise ValueError("collection contains unknown papers")
-        return self._save_named("collections", name, list(dict.fromkeys(ids)))
+        unique_ids = list(dict.fromkeys(ids))
+        if unique_ids:
+            found_ids = {r["id"] for r in self.get_many(unique_ids)}
+            if not set(unique_ids) <= found_ids:
+                raise ValueError("collection contains unknown papers")
+        return self._save_named("collections", name, unique_ids)
 
     def filters(self):
         return self._section("filters")

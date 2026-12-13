@@ -171,17 +171,25 @@ class TranslationPresenter:
         if not unique_ids:
             rows = []
         else:
-            scan_fn = getattr(self.ctx.library, "scan", None)
-            if callable(scan_fn):
-                by_id = {
-                    row["id"]: row
-                    for row in ((scan_fn() or {}).get("items") or [])
+            get_many = getattr(self.ctx.library, "get_many", None)
+            if callable(get_many):
+                rows = [
+                    row
+                    for row in get_many(unique_ids)
                     if isinstance(row, dict) and row.get("id")
-                }
-                rows = [by_id[pid] for pid in unique_ids if pid in by_id]
+                ]
             else:
-                rows = [self.ctx.library.get(pid) for pid in unique_ids]
-                rows = [r for r in rows if r]
+                scan_fn = getattr(self.ctx.library, "scan", None)
+                if callable(scan_fn):
+                    by_id = {
+                        row["id"]: row
+                        for row in ((scan_fn() or {}).get("items") or [])
+                        if isinstance(row, dict) and row.get("id")
+                    }
+                    rows = [by_id[pid] for pid in unique_ids if pid in by_id]
+                else:
+                    rows = [self.ctx.library.get(pid) for pid in unique_ids]
+                    rows = [r for r in rows if r]
         retranslate_flag = bool(force or mode == "all")
         scope = title_translation_scope(
             rows,

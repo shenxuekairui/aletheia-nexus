@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import hashlib
+import os
 from copy import deepcopy
+from dataclasses import fields
 from pathlib import Path
 from threading import RLock
 from typing import Any
@@ -142,7 +144,11 @@ def is_large_normalization_input(text: str) -> bool:
 
 def cleanup_staged_uploads(workspace: str | Path, paths: list[str | Path]) -> int:
     """Safely remove staged upload files under <workspace>/uploads/<uuid>/ and empty uuid dirs."""
-    ws_root = Path(workspace).resolve()
+    ws_lex = Path(os.path.abspath(workspace))
+    uploads_lex = ws_lex / "uploads"
+    if is_reparse_point(ws_lex) or is_reparse_point(uploads_lex):
+        return 0
+    ws_root = ws_lex.resolve()
     uploads_root = (ws_root / "uploads").resolve()
     removed = 0
     candidate_dirs: set[Path] = set()
@@ -150,14 +156,28 @@ def cleanup_staged_uploads(workspace: str | Path, paths: list[str | Path]) -> in
         if not raw:
             continue
         p = Path(raw)
+        lex = Path(os.path.abspath(p))
+        matched_lex_root = None
+        if lex != uploads_root and lex.is_relative_to(uploads_root):
+            matched_lex_root = uploads_root
+        elif lex != uploads_lex and lex.is_relative_to(uploads_lex):
+            matched_lex_root = uploads_lex
+        if matched_lex_root is None:
+            continue
         try:
             if any(
                 is_reparse_point(part)
-                for part in (p, *p.parents)
-                if part == uploads_root or part.is_relative_to(uploads_root)
+                for part in (lex, *lex.parents)
+                if part == matched_lex_root or part.is_relative_to(matched_lex_root)
             ):
                 continue
-            resolved = p.resolve()
+            if ".." in p.parts and any(
+                is_reparse_point(part)
+                for part in (p, *p.parents)
+                if part == matched_lex_root or part.is_relative_to(matched_lex_root)
+            ):
+                continue
+            resolved = lex.resolve()
         except OSError:
             continue
         if resolved == uploads_root or not resolved.is_relative_to(uploads_root):
@@ -768,6 +788,7 @@ class AcquirePresenter:
             else bool(acq_settings.get("browser_enabled", False))
         )
         browser_allowed = bool(eff_browser_enabled and not eff_public_only)
+        browser_cfg: BrowserAccessConfig | None = None
         if browser_allowed:
             raw_browser = (
                 acq_settings.get("browser")
@@ -785,11 +806,46 @@ class AcquirePresenter:
                     target_profile, profile_root=profile_root
                 )
             effective_profile = clean_profile
+            if raw_browser:
+                valid_fields = {f.name for f in fields(BrowserAccessConfig)}
+                defaults_browser = ui_acquisition_defaults()["browser"]
+                browser_opts = {
+                    k: v
+                    for k, v in {**defaults_browser, **raw_browser}.items()
+                    if k in valid_fields
+                }
+                if clean_profile is not None:
+                    browser_opts["profile_name"] = clean_profile
+                    effective_profile = clean_profile
+                elif target_profile is not None:
+                    effective_profile = str(target_profile).strip()
+                if browser_opts.get("executable_path"):
+                    browser_opts["executable_path"] = (
+                        validate_custom_browser_executable(
+                            browser_opts["executable_path"]
+                        )
+                    )
+                browser_cfg = BrowserAccessConfig(**browser_opts)
+                validate_browser_profile_policy(browser_cfg)
         else:
             effective_profile = None
 
         svc = StandaloneSupplementService(self.ctx.library)
-        call_options = {
+        call_options: dict[str, Any] = {
+            "max_files": int(max_files),
+            "max_bytes": int(max_size_mib) * 1024 * 1024,
+            "include_peer_review": bool(include_peer_review),
+            "public_only": eff_public_only,
+            "browser_enabled": eff_browser_enabled,
+            "interaction_timeout": int(interaction_timeout),
+            "auto_resume_interaction": bool(auto_resume_interaction),
+        }
+        if browser_cfg is not None:
+            call_options["browser_config"] = browser_cfg
+        else:
+            call_options["browser_profile"] = effective_profile
+            call_options["browser_session"] = effective_profile
+        param_options = {
             "max_files": int(max_files),
             "max_bytes": int(max_size_mib) * 1024 * 1024,
             "include_peer_review": bool(include_peer_review),
@@ -799,9 +855,6 @@ class AcquirePresenter:
             "browser_session": effective_profile,
             "interaction_timeout": int(interaction_timeout),
             "auto_resume_interaction": bool(auto_resume_interaction),
-        }
-        param_options = {
-            **call_options,
             "browser_allowed": browser_allowed,
         }
         return self.ctx.jobs.submit(

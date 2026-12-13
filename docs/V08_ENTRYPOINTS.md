@@ -2,6 +2,8 @@
 
 [English](V08_ENTRYPOINTS.en.md) · 中文主文档
 
+> **历史文档说明**：本页为 v0.8.2（代码快照 `8e3e82b`）冻结的历史入口说明与工程记录（含文中保留的 `scripts/` 示例路径与 `2763` 等历史快照数据），未改写为 v0.9.0 现状。当前 v0.9.0 入口、工作台手册与基准测试请见[README](../README.md)、[用户手册](USER_MANUAL.md)、[工作台手册](WORKBENCH_USER_GUIDE.md)及 `benchmarks/`。
+
 本指南对应 v0.8.2 源码；发行身份以 GitHub Releases 与 PyPI 项目页为准，源码或发布包以实际检出的提交、安装版本为准。两个入口共用
 `ResearchApplication → research-task/v1 → run_task → export_results`。
 规划只决定要整理什么，科研提取才读取论文；计划不是已核实的科学结论。

@@ -2,6 +2,8 @@
 
 [中文主文档](V08_ENTRYPOINTS.md) · English translation
 
+> **Historical Note**: This page is a frozen v0.8.2 (snapshot `8e3e82b`) historical entry-point guide and execution record (preserving its historical `scripts/` example paths and `2763` snapshot figures verbatim); it has not been rewritten to reflect v0.9.0 release state. For current v0.9.0 entry points, workbench docs, and benchmark runners, see [README](../README.en.md), [User Manual](USER_MANUAL.en.md), [Workbench Guide](WORKBENCH_USER_GUIDE.en.md), and `benchmarks/`.
+
 This guide covers the v0.8.2 source. GitHub Releases and the PyPI project page establish release identity; use the actual checked-out commit or installed package version. Both entry points share
 `ResearchApplication → research-task/v1 → run_task → export_results`.
 Planning determines what to organize; scientific extraction reads the papers. A plan is not a verified scientific conclusion.

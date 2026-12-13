@@ -523,6 +523,10 @@ def acquisition_worker(
                 )
                 if callable(finder) and new_pdf:
                     current_paper = finder(new_pdf) or ctx.library.get(paper_id)
+                elif callable(finder) and (target_pdf or paper.get("pdf_path")):
+                    current_paper = finder(
+                        target_pdf or paper.get("pdf_path")
+                    ) or ctx.library.get(paper_id)
                 else:
                     current_paper = ctx.library.get(paper_id)
             update_paths(row, paper_id, current=current_paper)

@@ -68,12 +68,20 @@ class SelectionBasket:
                 "ids": [],
                 "groups": [],
             }
-        by_id = {
-            row["id"]: row
-            for row in ((self.ctx.library.scan() or {}).get("items") or [])
-            if isinstance(row, dict) and row.get("id")
-        }
-        rows = [by_id[item_id] for item_id in selected_ids if item_id in by_id]
+        get_many = getattr(self.ctx.library, "get_many", None)
+        if callable(get_many):
+            rows = [
+                row
+                for row in get_many(selected_ids)
+                if isinstance(row, dict) and row.get("id")
+            ]
+        else:
+            by_id = {
+                row["id"]: row
+                for row in ((self.ctx.library.scan() or {}).get("items") or [])
+                if isinstance(row, dict) and row.get("id")
+            }
+            rows = [by_id[item_id] for item_id in selected_ids if item_id in by_id]
         groups = catalog_groups(rows)
         return {
             "paper_count": len(groups),

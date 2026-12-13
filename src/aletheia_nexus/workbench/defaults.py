@@ -1,5 +1,6 @@
 """First-use UI preferences; CLI/MCP engine defaults remain unchanged."""
 
+import os
 from importlib.util import find_spec
 from pathlib import Path
 
@@ -333,11 +334,15 @@ def validate_custom_browser_executable(raw_path: str | Path | None) -> str | Non
     for part in (candidate, *candidate.parents):
         if is_reparse_point(part):
             raise ValueError("自定义浏览器路径不能包含符号链接或 Windows 目录联接。")
-    if not candidate.exists() or not candidate.is_file():
+    abs_candidate = Path(os.path.abspath(candidate))
+    for part in (abs_candidate, *abs_candidate.parents):
+        if is_reparse_point(part):
+            raise ValueError("自定义浏览器路径不能包含符号链接或 Windows 目录联接。")
+    if not abs_candidate.exists() or not abs_candidate.is_file():
         raise ValueError(
             "指定的浏览器程序路径不存在或不是常规文件，请检查后重试，或留空以恢复自动检测。"
         )
-    return str(candidate)
+    return str(abs_candidate)
 
 
 def _detect_read_only_browser(executable: str | None = None) -> tuple[str | None, bool]:

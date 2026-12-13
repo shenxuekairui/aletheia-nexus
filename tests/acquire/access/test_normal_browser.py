@@ -388,7 +388,9 @@ def test_session_launches_normal_and_preserves_window_on_exit(
     launcher.ProfileLease(session.profile_dir).close()
 
 
-@pytest.mark.parametrize("mode", ["normal", "managed"])
+@pytest.mark.parametrize(
+    "mode", [pytest.param("normal", marks=pytest.mark.slow), "managed"]
+)
 @pytest.mark.parametrize("direct", [False, True])
 def test_safe_provider_reconnect_preserves_network_mode(
     monkeypatch, tmp_path, mode, direct

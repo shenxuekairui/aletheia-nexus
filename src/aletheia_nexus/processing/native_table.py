@@ -12,6 +12,7 @@ import csv
 import hashlib
 import io
 import json
+import os
 import posixpath
 import re
 from pathlib import Path
@@ -165,6 +166,22 @@ def _styles(read_part, part):
     return out
 
 
+def _assert_no_reparse_ancestors(path: Path) -> None:
+    """Reject symlinks and Windows junctions/reparse points at leaf or any ancestor."""
+    raw = Path(path)
+    for part in (raw, *raw.parents):
+        if is_reparse_point(part):
+            raise ValueError(
+                "Native table path must not be or traverse a symbolic link or reparse point"
+            )
+    abs_path = Path(os.path.abspath(raw))
+    for part in (abs_path, *abs_path.parents):
+        if is_reparse_point(part):
+            raise ValueError(
+                "Native table path must not be or traverse a symbolic link or reparse point"
+            )
+
+
 def read_native_xlsx(
     path: str | Path,
     *,
@@ -193,6 +210,7 @@ def read_native_xlsx(
             "sheets must be a nonempty sequence of unique exact sheet names"
         )
     path = Path(path)
+    _assert_no_reparse_ancestors(path)
     with path.open("rb") as source:
         source_hash = hashlib.file_digest(source, "sha256").hexdigest()
     warnings = {
@@ -510,10 +528,7 @@ def read_native_delimited(
     ):
         raise ValueError("Delimited table resource limits must be positive integers")
     path_obj = Path(path)
-    if is_reparse_point(path_obj):
-        raise ValueError(
-            "Delimited table path must not be a symbolic link or reparse point"
-        )
+    _assert_no_reparse_ancestors(path_obj)
     if delimiter is None:
         suffix = path_obj.suffix.lower()
         if suffix == ".csv":

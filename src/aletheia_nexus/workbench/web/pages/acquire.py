@@ -1518,19 +1518,21 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                 if trans_cfg.get("enabled") and trans_cfg.get("consent")
                 else None
             )
-            job = presenter.submit_paper_acquisition(
-                state["rows"],
-                state["request_map"],
-                default_folder=state["default_folder"],
-                default_tags=state["default_tags"],
-                parameters=state["params"],
-                workflow=state["workflow"],
-                preview_dirty=state["dirty"],
-                refresh=bool(state["refresh"]),
-                consent_grant=grant,
-                consent_text=state["text"],
-            )
-            _reset_translation_consent()
+            try:
+                job = presenter.submit_paper_acquisition(
+                    state["rows"],
+                    state["request_map"],
+                    default_folder=state["default_folder"],
+                    default_tags=state["default_tags"],
+                    parameters=state["params"],
+                    workflow=state["workflow"],
+                    preview_dirty=state["dirty"],
+                    refresh=bool(state["refresh"]),
+                    consent_grant=grant,
+                    consent_text=state["text"],
+                )
+            finally:
+                _reset_translation_consent()
             state["refresh"] = False
             refresh_cb.set_value(False)
             ui.notify(

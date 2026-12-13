@@ -46,7 +46,7 @@ specifies article publication online in February 2025 and volume year 2025;
 Crossref's 2024 date corresponds to the accepted manuscript, so this corpus
 records 2025. Do not silently refresh these fields on future runs: any
 correction should be reviewed and documented as a benchmark revision.
-`python scripts/verify_frozen_benchmark.py` checks the two inputs still have
+`python benchmarks/verify_frozen_benchmark.py` checks the two inputs still have
 the same ordered, unique DOI set and that all 20 frozen rows retain their
 required fields. The local RC script and hosted fast CI run this guard.
 

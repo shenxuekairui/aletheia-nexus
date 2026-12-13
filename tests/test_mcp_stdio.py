@@ -24,6 +24,7 @@ from mcp.types import Implementation
 pytestmark = pytest.mark.mcp
 
 
+@pytest.mark.slow
 def test_stdio_history_optional_directory_read_and_reexport_without_key(
     tmp_path, monkeypatch
 ):
@@ -158,6 +159,7 @@ def test_stdio_history_optional_directory_read_and_reexport_without_key(
     assert parent.read_bytes() == original_bytes
 
 
+@pytest.mark.slow
 def test_stdio_background_preparation_partial_reuse_and_scope(tmp_path, monkeypatch):
     papers = tmp_path / "论文"
     papers.mkdir()
@@ -255,6 +257,7 @@ def test_stdio_background_preparation_partial_reuse_and_scope(tmp_path, monkeypa
     assert {p: sha256_file(p) for p in original_hashes} == original_hashes
 
 
+@pytest.mark.slow
 def test_stdio_local_tools_and_permissions(tmp_path):
     papers = tmp_path / "papers"
     papers.mkdir()

@@ -20,7 +20,7 @@ def metadata_column_state(state: list[dict], valid_fields: set[str]) -> list[dic
 
 def status_pill_cell_renderer() -> str:
     """XSS-safe AG Grid cellRenderer JS using Tufte dot-and-ink structure."""
-    return """(params) => {
+    return r"""(params) => {
         if (!params.value || typeof params.value !== 'object') return params.value ?? '';
         const span = document.createElement('span');
         const tone = String(params.value.tone || 'neutral').replace(/[^a-z-]/g, '');
