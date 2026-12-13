@@ -409,6 +409,12 @@ def _supports_playwright_page_downloads(context, *, is_incognito: bool = False) 
     return bool(browser_opts) or "selectorEngines" in opts
 
 
+_DOWNLOAD_FETCH_PATTERNS = [
+    {"urlPattern": "*", "resourceType": "Document", "requestStage": "Response"},
+    {"urlPattern": "*", "resourceType": "Other", "requestStage": "Response"},
+]
+
+
 class CdpDownloadCapture:
     """Capture native Chromium downloads without corrupting shared context settings.
 
@@ -447,6 +453,7 @@ class CdpDownloadCapture:
         self._timed_out_guids: set[str] = set()
         self._stream_unavailable_guids: set[str] = set()
         self._inline_pdf_captures: dict[str, _InlinePdfCapture] = {}
+        self._inline_pdf_in_progress: int = 0
         self._listeners: dict[str, list] = {}
         self._owned_frame_id: str | None = None
         self._owned_frame_ids: set[str] = set()
@@ -469,6 +476,7 @@ class CdpDownloadCapture:
             fetch_session = None
             raw_observer = None
             target_info: dict = {}
+            detail_target_id: str | None = None
             try:
                 staging_dir.mkdir(parents=True, exist_ok=False)
                 fetch_session = context.new_cdp_session(page)
@@ -483,19 +491,12 @@ class CdpDownloadCapture:
                         target_info = info_resp.get("targetInfo") or {}
                 except Exception:
                     target_info = {}
-                detail_target_id = target_info.get("targetId")
-                if isinstance(detail_target_id, str) and detail_target_id:
-                    self._owned_target_ids.add(detail_target_id)
+                raw_tid = target_info.get("targetId")
+                if isinstance(raw_tid, str) and raw_tid:
+                    detail_target_id = raw_tid
+                    self._owned_target_ids.add(raw_tid)
                 self._staging_dir = staging_dir
-                self._fetch_session = fetch_session
-                self._fetch_paused_handler = self._on_fetch_paused
-                fetch_session.on("Fetch.requestPaused", self._fetch_paused_handler)
-                fetch_session.send(
-                    "Fetch.enable",
-                    {"patterns": [{"urlPattern": "*", "requestStage": "Response"}]},
-                )
             except Exception:
-                self._fetch_session = None
                 self._staging_dir = None
                 if fetch_session is not None:
                     try:
@@ -539,14 +540,62 @@ class CdpDownloadCapture:
                     context, is_incognito=is_incognito
                 )
             )
-            if self._track_popups:
-                self._start_popup_watcher(context)
-                if callable(getattr(context, "on", None)):
+
+            ws_armed = False
+            if detail_target_id is not None:
+                ws_armed = self._start_ws_fetch_worker(
+                    context, main_target_id=detail_target_id
+                )
+            if ws_armed:
+                if fetch_session is not None:
                     try:
-                        self._context_page_handler = self._on_context_page
-                        context.on("page", self._context_page_handler)
+                        self._cdp_detach(fetch_session, timeout=0.2)
                     except Exception:
-                        self._context_page_handler = None
+                        pass
+                    fetch_session = None
+            else:
+                try:
+                    self._fetch_session = fetch_session
+                    self._fetch_paused_handler = self._on_fetch_paused
+                    fetch_session.on("Fetch.requestPaused", self._fetch_paused_handler)
+                    fetch_session.send(
+                        "Fetch.enable",
+                        {"patterns": _DOWNLOAD_FETCH_PATTERNS},
+                    )
+                except Exception:
+                    self._fetch_session = None
+                    self._fetch_paused_handler = None
+                    self._staging_dir = None
+                    if fetch_session is not None:
+                        try:
+                            self._cdp_detach(fetch_session, timeout=0.2)
+                        except Exception:
+                            pass
+                    if self._session is not None and raw_observer is not None:
+                        try:
+                            self._cdp_detach(raw_observer, timeout=0.2)
+                        except Exception:
+                            pass
+                    self._session = None
+                    if self._page_download_handler is not None:
+                        remove = getattr(page, "remove_listener", None)
+                        if callable(remove):
+                            try:
+                                remove("download", self._page_download_handler)
+                            except Exception:
+                                pass
+                        self._page_download_handler = None
+                    shutil.rmtree(staging_dir, ignore_errors=True)
+                    return
+                if self._track_popups:
+                    self._start_ws_fetch_worker(context)
+
+            if self._track_popups and callable(getattr(context, "on", None)):
+                try:
+                    self._context_page_handler = self._on_context_page
+                    context.on("page", self._context_page_handler)
+                except Exception:
+                    self._context_page_handler = None
             return
 
         browser = getattr(context, "browser", None)
@@ -609,10 +658,12 @@ class CdpDownloadCapture:
         for child in tree_node.get("childFrames") or ():
             self._record_frame_tree(child)
 
-    def _start_popup_watcher(self, context) -> None:
+    def _start_ws_fetch_worker(
+        self, context, *, main_target_id: str | None = None
+    ) -> bool:
         endpoint = getattr(context, "_an_cdp_endpoint", None)
         if not isinstance(endpoint, str) or not endpoint.strip():
-            return
+            return False
         from .cdp_relay import _browser_websocket
 
         raw_endpoint = endpoint.strip()
@@ -623,22 +674,23 @@ class CdpDownloadCapture:
                 else _browser_websocket(raw_endpoint)
             )
         except Exception:
-            return
+            return False
         if not ws_url:
-            return
+            return False
         try:
             from websockets.sync.client import connect
         except Exception:
-            return
+            return False
 
         ready = threading.Event()
         stop = threading.Event()
         send_lock = threading.Lock()
         seq = 0
         pending_cmds: dict[int, tuple[threading.Event, dict[str, object]]] = {}
-        popup_sessions: dict[str, str] = {}
+        tracked_sessions: dict[str, str] = {}
         work_queue: queue.Queue[tuple[str, dict] | None] = queue.Queue()
         ws_holder: list[object] = []
+        main_armed = main_target_id is None
 
         def send_fire_and_forget(payload: dict) -> None:
             with send_lock:
@@ -660,7 +712,7 @@ class CdpDownloadCapture:
             holder: dict[str, object] = {}
             with send_lock:
                 if stop.is_set() or not ws_holder:
-                    raise RuntimeError("Popup CDP watcher closed")
+                    raise RuntimeError("CDP WS fetch worker closed")
                 nonlocal seq
                 seq += 1
                 req_id = seq
@@ -679,9 +731,9 @@ class CdpDownloadCapture:
             if not ev.wait(timeout=wait_budget):
                 with send_lock:
                     pending_cmds.pop(req_id, None)
-                raise TimeoutError(f"CDP popup command timed out: {method}")
+                raise TimeoutError(f"CDP WS command timed out: {method}")
             if holder.get("closed"):
-                raise RuntimeError("Popup CDP watcher closed")
+                raise RuntimeError("CDP WS fetch worker closed")
             reply = holder.get("msg")
             if not isinstance(reply, dict):
                 return {}
@@ -704,6 +756,14 @@ class CdpDownloadCapture:
                     pass
 
         def reader_run() -> None:
+            nonlocal main_armed, seq
+            attach_main_id: int | None = None
+            enable_main_id: int | None = None
+            auto_attach_id: int | None = None
+            main_sid: str | None = None
+            main_fetch_sent = False
+            main_ready_flag = main_target_id is None
+            auto_attach_ready = not self._track_popups
             try:
                 with connect(
                     ws_url,
@@ -715,23 +775,42 @@ class CdpDownloadCapture:
                 ) as ws:
                     with send_lock:
                         ws_holder.append(ws)
-                        nonlocal seq
-                        seq += 1
-                        init_id = seq
-                        ws.send(
-                            json.dumps(
-                                {
-                                    "id": init_id,
-                                    "method": "Target.setAutoAttach",
-                                    "params": {
-                                        "autoAttach": True,
-                                        "waitForDebuggerOnStart": True,
-                                        "flatten": True,
-                                        "filter": [{"type": "page", "exclude": False}],
-                                    },
-                                }
+                        if main_target_id is not None:
+                            seq += 1
+                            attach_main_id = seq
+                            ws.send(
+                                json.dumps(
+                                    {
+                                        "id": attach_main_id,
+                                        "method": "Target.attachToTarget",
+                                        "params": {
+                                            "targetId": main_target_id,
+                                            "flatten": True,
+                                        },
+                                    }
+                                )
                             )
-                        )
+                        if self._track_popups:
+                            seq += 1
+                            auto_attach_id = seq
+                            ws.send(
+                                json.dumps(
+                                    {
+                                        "id": auto_attach_id,
+                                        "method": "Target.setAutoAttach",
+                                        "params": {
+                                            "autoAttach": True,
+                                            "waitForDebuggerOnStart": True,
+                                            "flatten": True,
+                                            "filter": [
+                                                {"type": "page", "exclude": False}
+                                            ],
+                                        },
+                                    }
+                                )
+                            )
+                        if main_ready_flag and auto_attach_ready:
+                            ready.set()
                     while not stop.is_set():
                         raw = ws.recv()
                         if not raw:
@@ -739,8 +818,56 @@ class CdpDownloadCapture:
                         msg = json.loads(raw)
                         msg_id = msg.get("id")
                         if msg_id is not None:
-                            if msg_id == init_id:
-                                ready.set()
+                            if msg_id == attach_main_id:
+                                attached_sid = (msg.get("result") or {}).get(
+                                    "sessionId"
+                                )
+                                if (
+                                    isinstance(attached_sid, str)
+                                    and attached_sid
+                                    and "error" not in msg
+                                ):
+                                    if main_sid is None:
+                                        main_sid = attached_sid
+                                        with self._get_state_lock():
+                                            tracked_sessions[attached_sid] = (
+                                                main_target_id or ""
+                                            )
+                                    if not main_fetch_sent:
+                                        main_fetch_sent = True
+                                        with send_lock:
+                                            if not stop.is_set() and ws_holder:
+                                                seq += 1
+                                                enable_main_id = seq
+                                                ws_holder[0].send(
+                                                    json.dumps(
+                                                        {
+                                                            "id": enable_main_id,
+                                                            "sessionId": main_sid,
+                                                            "method": "Fetch.enable",
+                                                            "params": {
+                                                                "patterns": _DOWNLOAD_FETCH_PATTERNS
+                                                            },
+                                                        }
+                                                    )
+                                                )
+                                            else:
+                                                main_ready_flag = True
+                                elif main_sid is None:
+                                    main_ready_flag = True
+                                if main_ready_flag and auto_attach_ready:
+                                    ready.set()
+                                continue
+                            if msg_id == enable_main_id:
+                                main_armed = "error" not in msg
+                                main_ready_flag = True
+                                if main_ready_flag and auto_attach_ready:
+                                    ready.set()
+                                continue
+                            if msg_id == auto_attach_id:
+                                auto_attach_ready = True
+                                if main_ready_flag and auto_attach_ready:
+                                    ready.set()
                                 continue
                             with send_lock:
                                 pending = pending_cmds.pop(msg_id, None)
@@ -758,11 +885,59 @@ class CdpDownloadCapture:
                             opener_id = info.get("openerId")
                             opener_frame = info.get("openerFrameId")
                             waiting = bool(params.get("waitingForDebugger"))
-                            if not sid:
+                            if not isinstance(sid, str) or not sid:
+                                continue
+                            if main_target_id is not None and tid == main_target_id:
+                                if waiting:
+                                    send_fire_and_forget(
+                                        {
+                                            "sessionId": sid,
+                                            "method": "Runtime.runIfWaitingForDebugger",
+                                        }
+                                    )
+                                if main_sid is None:
+                                    main_sid = sid
+                                    with self._get_state_lock():
+                                        tracked_sessions[sid] = tid
+                                    if not main_fetch_sent:
+                                        main_fetch_sent = True
+                                        with send_lock:
+                                            if not stop.is_set() and ws_holder:
+                                                seq += 1
+                                                enable_main_id = seq
+                                                ws_holder[0].send(
+                                                    json.dumps(
+                                                        {
+                                                            "id": enable_main_id,
+                                                            "sessionId": sid,
+                                                            "method": "Fetch.enable",
+                                                            "params": {
+                                                                "patterns": _DOWNLOAD_FETCH_PATTERNS
+                                                            },
+                                                        }
+                                                    )
+                                                )
+                                            else:
+                                                main_ready_flag = True
+                                        if main_ready_flag and auto_attach_ready:
+                                            ready.set()
+                                elif sid != main_sid:
+                                    send_fire_and_forget(
+                                        {
+                                            "method": "Target.detachFromTarget",
+                                            "params": {"sessionId": sid},
+                                        }
+                                    )
                                 continue
                             with self._get_state_lock():
-                                is_owned_popup = (
+                                already_tracked = bool(
                                     isinstance(tid, str)
+                                    and tid in tracked_sessions.values()
+                                )
+                                is_owned_popup = (
+                                    self._track_popups
+                                    and not already_tracked
+                                    and isinstance(tid, str)
                                     and bool(tid)
                                     and (
                                         opener_id in self._owned_target_ids
@@ -773,20 +948,13 @@ class CdpDownloadCapture:
                                 if is_owned_popup:
                                     self._owned_target_ids.add(tid)
                                     self._ws_popup_target_ids.add(tid)
-                                    popup_sessions[sid] = tid
+                                    tracked_sessions[sid] = tid
                             if is_owned_popup:
                                 send_fire_and_forget(
                                     {
                                         "sessionId": sid,
                                         "method": "Fetch.enable",
-                                        "params": {
-                                            "patterns": [
-                                                {
-                                                    "urlPattern": "*",
-                                                    "requestStage": "Response",
-                                                }
-                                            ]
-                                        },
+                                        "params": {"patterns": _DOWNLOAD_FETCH_PATTERNS},
                                     }
                                 )
                                 if waiting:
@@ -813,12 +981,12 @@ class CdpDownloadCapture:
                         elif method == "Target.detachedFromTarget":
                             sid = params.get("sessionId")
                             with self._get_state_lock():
-                                popup_sessions.pop(sid, None)
+                                tracked_sessions.pop(sid, None)
                         elif method == "Fetch.requestPaused":
                             sid = msg.get("sessionId")
                             with self._get_state_lock():
-                                is_tracked_popup = bool(sid and sid in popup_sessions)
-                            if not is_tracked_popup:
+                                is_tracked = bool(sid and sid in tracked_sessions)
+                            if not is_tracked:
                                 continue
                             request_id = params.get("requestId")
                             if not request_id:
@@ -866,7 +1034,7 @@ class CdpDownloadCapture:
             for ws in ws_list:
                 try:
                     with self._get_state_lock():
-                        tracked_sids = list(popup_sessions)
+                        tracked_sids = list(tracked_sessions)
                     for sid in tracked_sids:
                         try:
                             ws.send(
@@ -888,7 +1056,14 @@ class CdpDownloadCapture:
             reader_thread.join(timeout=1.0)
             worker_thread.join(timeout=1.0)
 
+        if main_target_id is not None and not main_armed:
+            close_watcher()
+            return False
         self._popup_watcher_close = close_watcher
+        return True
+
+    def _start_popup_watcher(self, context) -> None:
+        self._start_ws_fetch_worker(context)
 
     def _on_context_page(self, popup_page) -> None:
         if popup_page is None or popup_page is self._page:
@@ -944,7 +1119,7 @@ class CdpDownloadCapture:
             popup_cdp.on("Fetch.requestPaused", on_paused)
             popup_cdp.send(
                 "Fetch.enable",
-                {"patterns": [{"urlPattern": "*", "requestStage": "Response"}]},
+                {"patterns": _DOWNLOAD_FETCH_PATTERNS},
             )
             self._popup_page_sessions[id(popup_page)] = (popup_page, popup_cdp, on_paused)
         except Exception:
@@ -1341,7 +1516,8 @@ class CdpDownloadCapture:
 
         max_bytes = self._max_bytes
         if max_bytes is not None and declared_bytes > max_bytes:
-            self._too_large_guids.add(guid)
+            with self._get_state_lock():
+                self._too_large_guids.add(guid)
             try:
                 self._cdp_send(
                     session,
@@ -1372,6 +1548,11 @@ class CdpDownloadCapture:
             (time.monotonic() + stream_timeout) if stream_timeout is not None else None
         )
         digest = hashlib.sha256()
+        with self._get_state_lock():
+            self._inline_pdf_in_progress = (
+                getattr(self, "_inline_pdf_in_progress", 0) + 1
+            )
+        in_progress_active = True
         try:
             try:
                 remaining = (
@@ -1399,7 +1580,8 @@ class CdpDownloadCapture:
                 stream_handle = None
 
             if not stream_handle:
-                self._stream_unavailable_guids.add(guid)
+                with self._get_state_lock():
+                    self._stream_unavailable_guids.add(guid)
                 try:
                     session.send("Fetch.continueResponse", {"requestId": request_id})
                 except Exception:
@@ -1476,8 +1658,8 @@ class CdpDownloadCapture:
 
             raw_bytes = dest.read_bytes()
             is_pdf = b"%PDF-" in raw_bytes[:1024]
-            if is_pdf:
-                with self._get_state_lock():
+            with self._get_state_lock():
+                if is_pdf:
                     self._inline_pdf_captures[guid] = _InlinePdfCapture(
                         url=req_url,
                         path=dest,
@@ -1485,7 +1667,12 @@ class CdpDownloadCapture:
                         sha256=digest.hexdigest(),
                         frame_id=frame_id,
                     )
-            else:
+                if in_progress_active:
+                    self._inline_pdf_in_progress = max(
+                        0, getattr(self, "_inline_pdf_in_progress", 1) - 1
+                    )
+                    in_progress_active = False
+            if not is_pdf:
                 dest.unlink(missing_ok=True)
 
             forward_headers = [
@@ -1540,6 +1727,12 @@ class CdpDownloadCapture:
                 self._cdp_send(session, method, params, timeout=0.2)
             except Exception:
                 pass
+        finally:
+            if in_progress_active:
+                with self._get_state_lock():
+                    self._inline_pdf_in_progress = max(
+                        0, getattr(self, "_inline_pdf_in_progress", 1) - 1
+                    )
 
     def _drain_page_downloads(self) -> None:
         pending_list = getattr(self, "_pending_page_downloads", None)
@@ -1718,6 +1911,11 @@ class CdpDownloadCapture:
         with self._get_state_lock():
             return bool(getattr(self, "_inline_pdf_captures", None))
 
+    @property
+    def inline_pdf_in_progress(self) -> bool:
+        with self._get_state_lock():
+            return bool(getattr(self, "_inline_pdf_in_progress", 0))
+
     def wait_inline_pdf(
         self,
         page,
@@ -1735,6 +1933,7 @@ class CdpDownloadCapture:
         captures = getattr(self, "_inline_pdf_captures", None)
         if not self.active or captures is None:
             return None
+        saw_in_progress = self.inline_pdf_in_progress
         deadline = time.monotonic() + max(0.0, timeout)
         while True:
             if callable(cancel_check) and cancel_check():
@@ -1773,8 +1972,23 @@ class CdpDownloadCapture:
                 except OSError:
                     continue
                 return item.path, item.url or str(getattr(page, "url", "") or "")
+            in_progress_now = self.inline_pdf_in_progress
+            if in_progress_now:
+                saw_in_progress = True
             if time.monotonic() >= deadline:
                 return None
+            if saw_in_progress and not in_progress_now:
+                with self._get_state_lock():
+                    has_match = any(
+                        (expected_url is None or item.url == expected_url)
+                        and (
+                            expected_frame_ids is None
+                            or item.frame_id in expected_frame_ids
+                        )
+                        for item in captures.values()
+                    )
+                if not has_match:
+                    return None
             page.wait_for_timeout(100)
 
     def inline_pdf_sha256(self, path: Path) -> str | None:

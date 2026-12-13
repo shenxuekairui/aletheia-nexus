@@ -30,6 +30,7 @@ from aletheia_nexus.acquire.access.browser_engine.runtime import (
     affected_download_version,
     fixed_installed_browser,
     fixed_portable_browser,
+    safe_installed_browser,
 )
 from aletheia_nexus.acquire.access.browser_engine.viewer import is_pdf_document_url
 from aletheia_nexus.acquire.access.browser_route import (
@@ -251,18 +252,58 @@ def is_secondary_sso_bounce_url(url: str) -> bool:
     return bool(_SSO_BOUNCE_PATH_RE.search(parts.path or ""))
 
 
+def _bounded_cdp_call(session, method: str, *args) -> None:
+    try:
+        if getattr(session, "_impl_obj", None) is not None:
+            bounded_read(session, method, *args, timeout=0.5)
+        else:
+            getattr(session, method)(*args)
+    except Exception:
+        pass
+
+
 def _is_allowed_browser_url(request_url: str, *, allow_fake_ip: bool = False) -> bool:
     lowered = request_url.lower()
-    if not lowered.startswith(("http://", "https://")):
+    if lowered.startswith("ws://"):
+        target_url = "http://" + request_url[5:]
+    elif lowered.startswith("wss://"):
+        target_url = "https://" + request_url[6:]
+    elif lowered.startswith(("http://", "https://")):
+        target_url = request_url
+    else:
         return lowered.startswith(_SAFE_INTERNAL_SCHEMES)
     try:
         if allow_fake_ip:
-            validate_browser_network_url(request_url, allow_fake_ip=True)
+            validate_browser_network_url(target_url, allow_fake_ip=True)
         else:
-            validate_browser_network_url(request_url)
+            validate_browser_network_url(target_url)
     except (TypeError, ValueError):
         return False
     return True
+
+
+def _extract_pdf_response_headers(response) -> dict[str, str] | None:
+    raw_status = getattr(response, "status", None)
+    if raw_status is not None:
+        status_code = int(raw_status)
+        if status_code < 200 or status_code >= 300:
+            return None
+    headers = dict(response.headers)
+    lowered_headers = {str(k).lower(): str(v) for k, v in headers.items()}
+    if lowered_headers.get("cf-mitigated"):
+        return None
+    content_type = (lowered_headers.get("content-type") or "").lower()
+    disposition = (lowered_headers.get("content-disposition") or "").lower()
+    path = urlsplit(str(response.url)).path.lower()
+    if not (
+        "application/pdf" in content_type
+        or ".pdf" in disposition
+        or path.endswith(".pdf")
+        or "/pdfdirect/" in path
+        or "/doi/pdf/" in path
+    ):
+        return None
+    return headers
 
 
 def _route_request_page(request):
@@ -446,17 +487,8 @@ def _install_context_event_capture(
                     pg = _route_request_page(request)
                     if pg is not None and not is_controlled_page(pg):
                         return
-            headers = dict(response.headers)
-            content_type = (headers.get("content-type") or "").lower()
-            disposition = (headers.get("content-disposition") or "").lower()
-            path = urlsplit(str(response.url)).path.lower()
-            if not (
-                "application/pdf" in content_type
-                or ".pdf" in disposition
-                or path.endswith(".pdf")
-                or "/pdfdirect/" in path
-                or "/doi/pdf/" in path
-            ):
+            headers = _extract_pdf_response_headers(response)
+            if headers is None:
                 return
 
             if not snapshot_pdf_responses:
@@ -821,7 +853,7 @@ def _normalize_routes(
 
 
 def _default_browser_channel() -> str | None:
-    selected = fixed_installed_browser()
+    selected = fixed_installed_browser() or safe_installed_browser()
     return selected[0] if selected else None
 
 
@@ -1128,19 +1160,17 @@ class BrowserSession:
 
             def on_page_response(response, *, finished: bool = False) -> None:
                 try:
-                    headers = dict(response.headers)
-                    content_type = (headers.get("content-type") or "").lower()
-                    disposition = (headers.get("content-disposition") or "").lower()
-                    path = urlsplit(str(response.url)).path.lower()
-                    if not (
-                        "application/pdf" in content_type
-                        or ".pdf" in disposition
-                        or path.endswith(".pdf")
-                        or "/pdfdirect/" in path
-                        or "/doi/pdf/" in path
-                    ):
+                    headers = _extract_pdf_response_headers(response)
+                    if headers is None:
                         return
-                    content_length = headers.get("content-length")
+                    content_length = next(
+                        (
+                            v
+                            for k, v in headers.items()
+                            if str(k).lower() == "content-length"
+                        ),
+                        None,
+                    )
                     if content_length and max_bytes is not None:
                         try:
                             if int(content_length) > max_bytes:
@@ -1191,9 +1221,6 @@ class BrowserSession:
                 self._page_listeners[pid] = (page, listeners)
             except Exception:
                 pass
-
-        if self._attached_external:
-            self._install_page_request_guard(page)
 
         context = self._context
         if (
@@ -1302,6 +1329,17 @@ class BrowserSession:
                     except Exception:
                         pass
 
+                def _set_focus_emulation(enabled: bool) -> None:
+                    fetch_session.send(
+                        "Emulation.setFocusEmulationEnabled",
+                        {"enabled": bool(enabled)},
+                    )
+
+                try:
+                    page._an_set_focus_emulation = _set_focus_emulation
+                except Exception:
+                    pass
+
                 # Track per-owned-page Network PDF responses for normal-mode
                 # inline PDF recovery without touching Browser.setDownloadBehavior.
                 network_pdfs: deque[tuple[str, str, int | None]] = deque(maxlen=16)
@@ -1363,12 +1401,18 @@ class BrowserSession:
 
                 self._page_fetch_sessions[pid] = fetch_session
             except Exception:
+                self._page_fetch_sessions.pop(pid, None)
                 self._page_network_pdfs.pop(pid, None)
-                if fetch_session is not None:
+                if hasattr(page, "_an_set_focus_emulation"):
                     try:
-                        fetch_session.detach()
+                        delattr(page, "_an_set_focus_emulation")
                     except Exception:
                         pass
+                if fetch_session is not None:
+                    _bounded_cdp_call(fetch_session, "detach")
+
+        if self._attached_external and pid not in self._page_fetch_sessions:
+            self._install_page_request_guard(page)
 
     def _unregister_controlled_page(self, page) -> None:
         if page is None:
@@ -1377,11 +1421,12 @@ class BrowserSession:
         self._controlled_pages.discard(pid)
         self._adopted_pages.discard(pid)
         self._page_network_pdfs.pop(pid, None)
-        if hasattr(page, "_an_capture_inline_pdf"):
-            try:
-                delattr(page, "_an_capture_inline_pdf")
-            except Exception:
-                pass
+        for attr_name in ("_an_capture_inline_pdf", "_an_set_focus_emulation"):
+            if hasattr(page, attr_name):
+                try:
+                    delattr(page, attr_name)
+                except Exception:
+                    pass
         route_entry = self._page_route_handlers.pop(pid, None)
         if route_entry is not None:
             target_page, guard = route_entry
@@ -1403,18 +1448,9 @@ class BrowserSession:
                         pass
         fetch_session = self._page_fetch_sessions.pop(pid, None)
         if fetch_session is not None:
-            try:
-                fetch_session.send("Fetch.disable")
-            except Exception:
-                pass
-            try:
-                fetch_session.send("Network.disable")
-            except Exception:
-                pass
-            try:
-                fetch_session.detach()
-            except Exception:
-                pass
+            _bounded_cdp_call(fetch_session, "send", "Fetch.disable")
+            _bounded_cdp_call(fetch_session, "send", "Network.disable")
+            _bounded_cdp_call(fetch_session, "detach")
 
     def _setup_external_target_tracking(
         self, browser, context, *, endpoint: str | None = None
@@ -1692,28 +1728,20 @@ class BrowserSession:
         for pid in list(self._page_fetch_sessions):
             fetch_session = self._page_fetch_sessions.pop(pid, None)
             if fetch_session is not None:
-                try:
-                    fetch_session.send("Fetch.disable")
-                except Exception:
-                    pass
-                try:
-                    fetch_session.send("Network.disable")
-                except Exception:
-                    pass
-                try:
-                    fetch_session.detach()
-                except Exception:
-                    pass
+                _bounded_cdp_call(fetch_session, "send", "Fetch.disable")
+                _bounded_cdp_call(fetch_session, "send", "Network.disable")
+                _bounded_cdp_call(fetch_session, "detach")
 
         for pid in list(self._page_listeners):
             entry = self._page_listeners.pop(pid, None)
             if entry is not None:
                 target_page, listeners = entry
-                if hasattr(target_page, "_an_capture_inline_pdf"):
-                    try:
-                        delattr(target_page, "_an_capture_inline_pdf")
-                    except Exception:
-                        pass
+                for attr_name in ("_an_capture_inline_pdf", "_an_set_focus_emulation"):
+                    if hasattr(target_page, attr_name):
+                        try:
+                            delattr(target_page, attr_name)
+                        except Exception:
+                            pass
                 remove = getattr(target_page, "remove_listener", None)
                 if callable(remove):
                     for event_name, callback in listeners:
@@ -1745,18 +1773,11 @@ class BrowserSession:
                     except Exception:
                         pass
             if browser_fetch_enabled:
-                try:
-                    target_session.send("Fetch.disable")
-                except Exception:
-                    pass
-            try:
-                target_session.send("Target.setDiscoverTargets", {"discover": False})
-            except Exception:
-                pass
-            try:
-                target_session.detach()
-            except Exception:
-                pass
+                _bounded_cdp_call(target_session, "send", "Fetch.disable")
+            _bounded_cdp_call(
+                target_session, "send", "Target.setDiscoverTargets", {"discover": False}
+            )
+            _bounded_cdp_call(target_session, "detach")
 
         self._controlled_pages.clear()
         self._adopted_pages.clear()
@@ -2138,6 +2159,7 @@ class BrowserSession:
                     elapsed_seconds=time.perf_counter() - started_at,
                 )
 
+            self._blocked_unsafe_urls.clear()
             self._pdf_responses.clear()
             self._downloads.clear()
             attempt = attempt_browser_route(
@@ -2147,7 +2169,7 @@ class BrowserSession:
                 output_dir=output_dir,
                 expected_title=expected_title,
                 config=self.config,
-                session_blocked_urls=None,
+                session_blocked_urls=self._blocked_unsafe_urls,
                 session_pdf_responses=self._pdf_responses,
                 session_downloads=self._downloads,
                 _navigate_source=False,
@@ -2165,6 +2187,7 @@ class BrowserSession:
             elif "UNIQUE_DOI_CONFIRMED" in attempt.evidence and attempt.final_url:
                 self.confirm_article_page(normalized_doi, attempt.final_url)
 
+            self._blocked_unsafe_urls.clear()
             self._pdf_responses.clear()
             self._downloads.clear()
             if attempt.status == BrowserAttemptStatus.INTERACTION_REQUIRED:

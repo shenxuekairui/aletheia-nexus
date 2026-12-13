@@ -543,7 +543,7 @@ def test_cdp_attach_reuses_existing_page_without_navigating_or_closing(
         assert observed["context"] is context
         assert observed["page"] is page
         assert observed["navigate_source"] is False
-        assert observed["blocked_urls"] is None
+        assert observed["blocked_urls"] == []
 
     assert manager.playwright.chromium.endpoint == "http://127.0.0.1:9222"
     assert page.closed is False

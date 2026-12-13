@@ -25,6 +25,7 @@ from .runtime import (
     fixed_installed_browser,
     fixed_portable_browser,
     installed_browser_candidates,
+    safe_installed_browser,
 )
 
 
@@ -290,9 +291,12 @@ def _executable(chromium, *, channel: str | None, executable_path) -> Path:
                 "--browser-launch-mode managed."
             )
         installed = fixed_installed_browser()
+        safe_installed = None if installed else safe_installed_browser()
         portable = fixed_portable_browser()
         if channel is None and installed:
             selected = installed[1]
+        elif channel is None and safe_installed:
+            selected = safe_installed[1]
         elif channel is None and portable:
             selected = portable
         else:

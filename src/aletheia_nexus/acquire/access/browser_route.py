@@ -827,6 +827,31 @@ def _resolve_page_challenge(
     # legitimate SSO, MFA, CAPTCHA or other account verification. AN never records
     # credentials or challenge answers; it only observes when the page becomes usable.
     if config.interaction_callback is not None:
+        setter = getattr(page, "_an_set_focus_emulation", None)
+        if callable(setter):
+            try:
+                setter(False)
+            except Exception:
+                pass
+        else:
+            page_ctx = getattr(page, "context", None)
+            if page_ctx is not None and callable(
+                getattr(page_ctx, "new_cdp_session", None)
+            ):
+                cdp = None
+                try:
+                    cdp = page_ctx.new_cdp_session(page)
+                    cdp.send(
+                        "Emulation.setFocusEmulationEnabled", {"enabled": False}
+                    )
+                except Exception:
+                    pass
+                finally:
+                    if cdp is not None:
+                        try:
+                            cdp.detach()
+                        except Exception:
+                            pass
         try:
             page.bring_to_front()
         except Exception:
@@ -2545,7 +2570,15 @@ def _response_is_pdf_candidate(response) -> bool:
     """Recognize PDF responses even when a publisher uses a generic MIME type."""
 
     try:
+        status = getattr(response, "status", None)
+        if status is not None and not (200 <= int(status) < 300):
+            return False
         headers = response.headers
+        if any(
+            str(k).lower() == "cf-mitigated" and bool(v)
+            for k, v in headers.items()
+        ):
+            return False
         content_type = (headers.get("content-type") or "").lower()
         disposition = (headers.get("content-disposition") or "").lower()
         path = urlsplit(str(response.url)).path.lower()
@@ -3235,9 +3268,17 @@ def _attempt_browser_route(
                 if (
                     cap is not None
                     and not getattr(cap, "supports_native_viewer_save", True)
-                    and getattr(cap, "inline_pdf_started", False)
+                    and (
+                        getattr(cap, "inline_pdf_started", False)
+                        or getattr(cap, "inline_pdf_in_progress", False)
+                    )
                 ):
-                    inline_saved = cap.wait_inline_pdf(page, 0.0)
+                    inline_wait = (
+                        min(max(float(config.request_timeout) * 4.0, 60.0), 180.0)
+                        if getattr(cap, "inline_pdf_in_progress", False)
+                        else 0.0
+                    )
+                    inline_saved = cap.wait_inline_pdf(page, inline_wait)
                     if inline_saved is not None:
                         path, inline_url = inline_saved
                         captured = _download_to_file_attempt(
@@ -3573,9 +3614,17 @@ def _attempt_browser_route(
                     )
             if (
                 not getattr(native_download, "supports_native_viewer_save", True)
-                and getattr(native_download, "inline_pdf_started", False)
+                and (
+                    getattr(native_download, "inline_pdf_started", False)
+                    or getattr(native_download, "inline_pdf_in_progress", False)
+                )
             ):
-                inline_saved = native_download.wait_inline_pdf(page, 0.0)
+                inline_wait = (
+                    min(max(float(config.request_timeout) * 4.0, 60.0), 180.0)
+                    if getattr(native_download, "inline_pdf_in_progress", False)
+                    else 0.0
+                )
+                inline_saved = native_download.wait_inline_pdf(page, inline_wait)
                 if inline_saved is not None:
                     saved_path, inline_url = inline_saved
                     inline_attempt = _download_to_file_attempt(

@@ -2,6 +2,7 @@
 
 import ctypes
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -77,6 +78,41 @@ def fixed_installed_browser() -> tuple[str, Path] | None:
             major = windows_browser_major(path)
             if major is not None and major >= 155:
                 return channel, path
+    return None
+
+
+def safe_installed_browser() -> tuple[str, Path] | None:
+    """Return an installed Edge/Chrome binary outside the affected 152-154 range."""
+    fixed = fixed_installed_browser()
+    if fixed is not None:
+        return fixed
+    if os.name == "nt":
+        for channel, path in installed_browser_candidates():
+            major = windows_browser_major(path)
+            if major is not None and major not in _AFFECTED_DOWNLOAD_MAJORS:
+                return channel, path
+        return None
+    if sys.platform == "darwin":
+        for channel, product, binary in (
+            ("msedge", "Microsoft Edge.app", "Microsoft Edge"),
+            ("chrome", "Google Chrome.app", "Google Chrome"),
+        ):
+            candidate = Path("/Applications") / product / "Contents/MacOS" / binary
+            if candidate.is_file():
+                return channel, candidate
+        return None
+    if sys.platform.startswith("linux"):
+        for channel, binary in (
+            ("msedge", "microsoft-edge"),
+            ("msedge", "microsoft-edge-stable"),
+            ("chrome", "google-chrome"),
+            ("chrome", "google-chrome-stable"),
+        ):
+            found = shutil.which(binary)
+            if found:
+                candidate = Path(found)
+                if candidate.is_file():
+                    return channel, candidate
     return None
 
 
