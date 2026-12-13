@@ -7,6 +7,7 @@ import math
 from copy import deepcopy
 from dataclasses import fields
 from pathlib import Path
+from typing import Any
 
 
 def acquisition_workflow_preferences(value=None, *, translation_defaults=None):
@@ -754,7 +755,7 @@ def reacquire_supplements_for_papers(
     context=None,
 ) -> dict:
     """Re-acquire SI for already-imported library papers into their shared SI/ folder."""
-    from contextlib import nullcontext
+    from contextlib import AbstractContextManager, nullcontext
 
     from aletheia_nexus.acquire.access.browser import (
         BrowserSession,
@@ -826,6 +827,7 @@ def reacquire_supplements_for_papers(
         and not bool(settings_acq.get("public_only"))
     )
 
+    session_cm: AbstractContextManager[Any]
     if use_browser:
         valid_fields = {f.name for f in fields(BrowserAccessConfig)}
         defaults_browser: dict = dict(ui_acquisition_defaults()["browser"])

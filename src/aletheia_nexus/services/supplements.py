@@ -438,7 +438,9 @@ def discover_attachments(
         return {"status": "IDENTITY_NOT_CONFIRMED", "items": []}
     contexts = SupplementMarkup(attachment_role)
     contexts.feed(html)
-    found, seen, excluded = [], set(), []
+    found: list[Any] = []
+    seen: set[Any] = set()
+    excluded: list[dict[str, Any]] = []
     # Explicit publisher metadata can carry files absent from visible anchors.
     # It is considered only after the same sole-parent-DOI gate above.
     links = contexts.candidates()
@@ -1203,8 +1205,10 @@ def discover_supplement_candidates(
         if page_urls is not None
         else _source_page_candidates(sidecar, doi)
     )
-    discoveries, errors, diagnostics = [], [], []
-    inventory_sources = []
+    discoveries: list[dict[str, Any]] = []
+    errors: list[dict[str, Any]] = []
+    diagnostics: list[dict[str, Any]] = []
+    inventory_sources: list[dict[str, Any]] = []
     parent_title = title
     if page_fetch is None:
         if allow_fake_ip:
@@ -1445,7 +1449,7 @@ def discover_supplement_candidates(
             )
             # An actual DOI resolver redirect establishes a publisher origin
             # beyond the known families; attachments remain same-host only.
-            hops = getattr(page, "redirects", ())
+            hops: tuple[Any, ...] = tuple(getattr(page, "redirects", ()) or ())
             official = official or (
                 url == "https://doi.org/" + doi
                 and getattr(page, "requested_url", None) == url
@@ -1702,7 +1706,7 @@ def discover_supplement_candidates(
         diagnostics.extend(errors)
         errors = repository_errors
     # Preserve all observations in the inventory, but fetch a same-role URL once.
-    unique = {}
+    unique: dict[str, dict[str, Any]] = {}
     for item in discoveries:
         current = unique.setdefault(candidate_id(item), dict(item))
         for field in ("expected_size", "expected_md5"):
@@ -1872,28 +1876,111 @@ def _acquire_supplements(
         or not records.resolve().is_relative_to(directory.resolve())
     ):
         raise ValueError("unsafe_SI_record_directory")
-    _raise_if_cancelled(
-        context=context,
-        cancel_check=cancel_check,
-        cancel_event=cancel_event,
-        pump=getattr(getattr(browser, "session", None), "pump_events", None)
-        if browser is not None
-        else None,
-    )
-    discovery = discover_supplement_candidates(
-        doi=main.doi,
-        title=main.title,
-        source_record=sidecar,
-        page_urls=page_urls,
-        max_bytes=max_bytes,
-        timeout=timeout,
-        page_fetch=page_fetch,
-        browser=browser,
-        allow_fake_ip=allow_fake_ip,
-        cancel_check=cancel_check,
-        cancel_event=cancel_event,
-        register_cancel_hook=register_cancel_hook,
-    )
+    discoveries: list[dict[str, Any]] = []
+    errors: list[dict[str, Any]] = []
+    diagnostics: list[dict[str, Any]] = []
+    items: list[dict[str, Any]] = []
+    deliveries: list[dict[str, Any]] = []
+    discovery_state: dict[str, Any] = {}
+    reconciled_inventory: dict[str, Any] | None = None
+    inv_path: Path | None = None
+
+    def _build_cancelled_inventory() -> dict[str, Any]:
+        existing = discovery_state.get("discovery")
+        if isinstance(existing, dict) and isinstance(existing.get("inventory"), dict):
+            return existing["inventory"]
+        fallback_sources: list[dict[str, Any]] = []
+        record_source(
+            fallback_sources,
+            "article",
+            "official_article",
+            {"status": "CANCELLED", "reason": "CANCELLED"},
+        )
+        return reconcile_inventory(main.doi, fallback_sources, [])
+
+    def _persist_inventory(
+        stop_reason: str | None = None,
+        *,
+        inventory_override: dict[str, Any] | None = None,
+    ):
+        base_inventory = (
+            inventory_override
+            if inventory_override is not None
+            else discovery_state["discovery"]["inventory"]
+        )
+        reconciled = reconcile_delivery(
+            base_inventory,
+            deliveries,
+            excluded_roles=() if include_peer_review else ("PEER_REVIEW",),
+            max_files=max_files,
+            stop_reason=stop_reason,
+        )
+        discovery_executed = any(
+            source.get("status") != "NOT_CHECKED"
+            for source in reconciled.get("sources", ())
+        )
+        if (
+            not (discoveries or items or deliveries or discovery_executed)
+            and stop_reason != "CANCELLED"
+        ):
+            return reconciled, None
+        candidate_inv = records / f"{main.pdf_path.stem}.si-inventory.json"
+        if not candidate_inv.resolve().is_relative_to(records.resolve()):
+            raise ValueError("unsafe_SI_inventory_path")
+        try:
+            atomic_json(candidate_inv, reconciled)
+            return reconciled, candidate_inv
+        except Exception as inv_exc:
+            diagnostics.append(
+                {
+                    "status": "SI_INVENTORY_WRITE_FAILED",
+                    "error": type(inv_exc).__name__,
+                }
+            )
+            return reconciled, None
+
+    try:
+        _raise_if_cancelled(
+            context=context,
+            cancel_check=cancel_check,
+            cancel_event=cancel_event,
+            pump=getattr(getattr(browser, "session", None), "pump_events", None)
+            if browser is not None
+            else None,
+        )
+        discovery = discover_supplement_candidates(
+            doi=main.doi,
+            title=main.title,
+            source_record=sidecar,
+            page_urls=page_urls,
+            max_bytes=max_bytes,
+            timeout=timeout,
+            page_fetch=page_fetch,
+            browser=browser,
+            allow_fake_ip=allow_fake_ip,
+            cancel_check=cancel_check,
+            cancel_event=cancel_event,
+            register_cancel_hook=register_cancel_hook,
+        )
+        discovery_state["discovery"] = discovery
+    except BaseException as exc:
+        from aletheia_nexus.workbench.jobs import TaskCancelled
+
+        inner_err = exc.error if isinstance(exc, SIWaitStopped) else exc
+        if isinstance(inner_err, (TaskCancelled, AcquisitionCancelledError)):
+            try:
+                _persist_inventory(
+                    stop_reason="CANCELLED",
+                    inventory_override=_build_cancelled_inventory(),
+                )
+            except Exception:
+                pass
+            if isinstance(inner_err, TaskCancelled) and isinstance(exc, SIWaitStopped):
+                raise inner_err from exc
+            if isinstance(inner_err, AcquisitionCancelledError):
+                raise TaskCancelled(str(inner_err)) from exc
+            raise
+        raise
     discoveries, errors, diagnostics = (
         discovery[k] for k in ("items", "errors", "diagnostics")
     )
@@ -1911,40 +1998,9 @@ def _acquire_supplements(
         )
     discovery_truncated = discovery["truncated"]
     repository_provenance = discovery["repository_provenance"]
-    items: list[dict[str, Any]] = []
-    deliveries: list[dict[str, Any]] = []
     by_content = _seed_known_content(
         main, directory, library, diagnostics=diagnostics
     )
-
-    def _persist_inventory(stop_reason=None):
-        reconciled = reconcile_delivery(
-            discovery["inventory"],
-            deliveries,
-            excluded_roles=() if include_peer_review else ("PEER_REVIEW",),
-            max_files=max_files,
-            stop_reason=stop_reason,
-        )
-        discovery_executed = any(
-            source.get("status") != "NOT_CHECKED"
-            for source in reconciled.get("sources", ())
-        )
-        if not (discoveries or items or deliveries or discovery_executed):
-            return reconciled, None
-        candidate_inv = records / f"{main.pdf_path.stem}.si-inventory.json"
-        if not candidate_inv.resolve().is_relative_to(records.resolve()):
-            raise ValueError("unsafe_SI_inventory_path")
-        try:
-            atomic_json(candidate_inv, reconciled)
-            return reconciled, candidate_inv
-        except Exception as inv_exc:
-            diagnostics.append(
-                {
-                    "status": "SI_INVENTORY_WRITE_FAILED",
-                    "error": type(inv_exc).__name__,
-                }
-            )
-            return reconciled, None
 
     # Boundary 1: persist initial discovery inventory
     reconciled_inventory, inv_path = _persist_inventory()
@@ -2146,6 +2202,8 @@ def _acquire_supplements(
                         try:
                             # Exclusive creation protects against concurrent downloads;
                             # no successful attachment can be overwritten.
+                            if temporary is None:
+                                raise ValueError("missing_temporary_attachment")
                             with target.open("xb") as output, temporary.open(
                                 "rb"
                             ) as source:

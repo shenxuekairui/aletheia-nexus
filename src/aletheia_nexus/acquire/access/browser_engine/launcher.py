@@ -110,7 +110,7 @@ class ProfileLease:
                     else:
                         import fcntl
 
-                        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)  # type: ignore[attr-defined]
                     break
                 except OSError as exc:
                     if should_abort is not None and should_abort():
@@ -279,6 +279,7 @@ def _startup_endpoint(port: int, startup_url: str) -> str | None:
 
 
 def _executable(chromium, *, channel: str | None, executable_path) -> Path:
+    selected: Path | None
     if executable_path is not None:
         selected = Path(executable_path).expanduser()
     elif channel == "chromium":

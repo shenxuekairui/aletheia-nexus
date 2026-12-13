@@ -32,7 +32,9 @@ from aletheia_nexus.content.local import register_local_pdf
 from aletheia_nexus.core.artifact_paths import acquisition_sidecar_path
 from aletheia_nexus.core.paper_request import PaperRequest
 from aletheia_nexus.services import (
+    standalone_supplements,
     supplement_figshare,
+    supplement_inventory,
     supplement_repositories,
     supplements,
 )
@@ -991,3 +993,249 @@ def test_f3_standalone_acquire_many_cancelled_receipt_projects_partial_inventory
     finally:
         ctx.jobs.close(wait=True)
         ctx.research.close()
+
+
+def test_wiley01_standalone_acquire_many_cancelled_during_si_article_page_interaction_wait(
+    tmp_path, monkeypatch
+):
+    _stub_offline_repo_discovery(monkeypatch)
+    ctx = create_context(tmp_path / "lib", tmp_path / "ws")
+    try:
+        doi = "10.1002/wiley-01-cancel"
+        doi_hash = hashlib.sha256(doi.encode()).hexdigest()[:16]
+
+        sources = []
+        supplement_inventory.record_source(
+            sources,
+            "article",
+            "official_article",
+            {"status": "INTERACTION_REQUIRED"},
+            transport="browser",
+        )
+        discovery_inventory = supplement_inventory.reconcile_inventory(doi, sources, [])
+
+        monkeypatch.setattr(
+            standalone_supplements,
+            "discover_supplement_candidates",
+            lambda **_k: {
+                "items": [],
+                "inventory": discovery_inventory,
+                "title": "Wiley Discovery Cancel Fixture",
+                "errors": [
+                    {
+                        "status": "INTERACTION_REQUIRED",
+                        "error": "attachment_interaction_required",
+                    }
+                ],
+                "diagnostics": [],
+                "truncated": False,
+                "repository_provenance": None,
+            },
+        )
+
+        fake_browser_session = SimpleNamespace(
+            config=BrowserAccessConfig(),
+            pump_events=lambda *_a: None,
+        )
+        svc = StandaloneSupplementService(ctx.library)
+        req = PaperRequest(doi=doi, title="Wiley Discovery Cancel Fixture")
+        raised: list[BaseException] = []
+
+        def run_job(task):
+            try:
+                return svc.acquire_many(
+                    [req],
+                    context=task,
+                    browser_session=fake_browser_session,
+                    interaction_timeout=10.0,
+                    metadata_lookup=lambda d: SimpleNamespace(
+                        doi=d,
+                        title="Wiley Discovery Cancel Fixture",
+                        url="https://onlinelibrary.wiley.com/doi/10.1002/wiley-01-cancel",
+                        authors=(),
+                        journal="Wiley",
+                        year=2025,
+                        publisher="Wiley",
+                    ),
+                    pmc_lookup=lambda *_a: None,
+                )
+            except BaseException as exc:
+                raised.append(exc)
+                raise
+
+        job = ctx.jobs.submit(
+            "si_acquisition",
+            "Wiley-01 discovery interaction cancel",
+            [asdict(req)],
+            run_job,
+        )
+
+        deadline = time.monotonic() + 5.0
+        interaction_stage = None
+        while time.monotonic() < deadline:
+            snap = ctx.jobs.get(job["id"])
+            if snap and snap.get("status") == "INTERACTION_REQUIRED":
+                interaction_stage = (snap.get("interaction") or {}).get("stage")
+                break
+            time.sleep(0.02)
+        assert interaction_stage == "si_article_page"
+
+        ctx.jobs.control(job["id"], "cancel")
+        receipt = wait_job(ctx.jobs, job["id"], timeout=5.0)
+
+        assert len(raised) == 1 and isinstance(raised[0], TaskCancelled)
+        assert receipt["status"] == "CANCELLED"
+        assert receipt["finished_at"] is not None
+        assert len(receipt["records"]) == 1
+
+        rec = receipt["records"][0]
+        assert rec["status"] == "CANCELLED"
+        assert rec["inventory_path"] is not None
+        assert rec["inventory"] is not None
+
+        inv_path = (
+            ctx.library.root
+            / "SI"
+            / "independent"
+            / doi_hash
+            / "json"
+            / f"{doi_hash}.si-inventory.json"
+        )
+        assert inv_path.is_file()
+        assert Path(rec["inventory_path"]) == inv_path
+        inv = json.loads(inv_path.read_text(encoding="utf-8"))
+        assert inv["delivery"]["stop_reason"] == "CANCELLED"
+        assert inv["delivery"]["cancelled"] is True
+        assert rec["inventory"]["delivery"]["stop_reason"] == "CANCELLED"
+        assert rec["inventory"]["delivery"]["cancelled"] is True
+    finally:
+        ctx.jobs.close(wait=True)
+        ctx.research.close()
+
+
+def test_acquire_supplements_cancelled_during_discovery_persists_inventory_and_raises(
+    tmp_path, monkeypatch
+):
+    _stub_offline_repo_discovery(monkeypatch)
+    lib, main_pdf = _setup_bound_main(tmp_path, DOI_BOUND)
+
+    def cancel_during_discovery(*_a, **_k):
+        raise TaskCancelled("cancelled_during_article_discovery")
+
+    with pytest.raises(TaskCancelled, match="cancelled_during_article_discovery"):
+        acquire_supplements(
+            main_pdf,
+            library=lib,
+            page_urls=[ARTICLE_URL],
+            page_fetch=cancel_during_discovery,
+        )
+
+    inv_files = _find_inventories(main_pdf.parent / "SI")
+    assert len(inv_files) == 1
+    inv = json.loads(inv_files[0].read_text(encoding="utf-8"))
+    assert inv["delivery"]["stop_reason"] == "CANCELLED"
+    assert inv["delivery"]["cancelled"] is True
+    assert inv["delivery"]["status"] == "CANCELLED"
+
+
+@pytest.mark.parametrize("uses_browser_download_behavior", [False, True])
+def test_native_file_removes_empty_browser_downloads_staging_when_no_unclaimed(
+    tmp_path, monkeypatch, uses_browser_download_behavior
+):
+    si_dir = tmp_path / "SI"
+    si_dir.mkdir()
+    delivered_si = si_dir / "paper__SI-01.pdf"
+    delivered_si.write_bytes(pdf_bytes(title="Already Saved SI"))
+    si_json = si_dir / "json"
+    si_json.mkdir()
+    delivered_receipt = si_json / "paper__SI-01.pdf.attachment.json"
+    delivered_receipt.write_text('{"status": "SAVED"}\n', encoding="utf-8")
+
+    browser_downloads = si_dir / "_browser-downloads"
+    staging = browser_downloads / "11111111222233334444555566667777"
+    staging.mkdir(parents=True)
+    # 32-hex GUID file written by CDP Fetch / download staging (not in owned_guids)
+    guid_hex_file = staging / "0123456789abcdef0123456789abcdef"
+    guid_hex_file.write_bytes(b"staged-binary-payload")
+
+    class Capture:
+        active = True
+        _context_params = {}
+
+        def __init__(self, _context, _directory):
+            self.uses_browser_download_behavior = uses_browser_download_behavior
+            self.handlers = {}
+            self.session = SimpleNamespace(
+                on=self.handlers.__setitem__,
+                send=lambda *_: None,
+                remove_listener=lambda *_: None,
+            )
+            self.staging_dir = staging
+
+        def has_unclaimed_downloads(self, *_a, **_k):
+            return False
+
+        def wait(self, *_a, **_k):
+            return None
+
+        def close(self, **_k):
+            pass
+
+    class Page:
+        main_frame = object()
+        url = "https://www.nature.com/s2.docx"
+        handlers = {}
+
+        def route(self, pattern, *_a):
+            pass
+
+        def unroute(self, pattern, *_a):
+            pass
+
+        def on(self, name, handler):
+            self.handlers[name] = handler
+
+        def remove_listener(self, name, _handler):
+            pass
+
+        def goto(self, *_a, **_k):
+            pass
+
+        def is_closed(self):
+            return False
+
+        def close(self):
+            pass
+
+        def wait_for_timeout(self, _):
+            pass
+
+    context = SimpleNamespace(
+        new_page=Page,
+        new_cdp_session=lambda _: SimpleNamespace(
+            send=lambda *_: {"frameTree": {"frame": {"id": "f1"}}},
+            on=lambda *_: None,
+            remove_listener=lambda *_: None,
+            detach=lambda: None,
+        ),
+    )
+    adapter = supplements_browser.SupplementBrowserTransport(
+        SimpleNamespace(_context=context, config=BrowserAccessConfig()),
+        doi=DOI_BOUND,
+    )
+    monkeypatch.setattr(supplements_browser, "CdpDownloadCapture", Capture)
+
+    with pytest.raises((TaskCancelled, SIWaitStopped)):
+        adapter._native_file(
+            "https://www.nature.com/s2.docx",
+            source_page=ARTICLE_URL,
+            output_dir=si_dir,
+            max_bytes=1024 * 1024,
+            timeout=10,
+            cancel_check=lambda: True,
+        )
+
+    assert not staging.exists()
+    assert not browser_downloads.exists()
+    assert delivered_si.read_bytes() == pdf_bytes(title="Already Saved SI")
+    assert delivered_receipt.read_text(encoding="utf-8") == '{"status": "SAVED"}\n'

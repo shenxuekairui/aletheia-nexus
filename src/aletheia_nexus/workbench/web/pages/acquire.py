@@ -171,6 +171,7 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                                 ui.label("01").classes("an-step-badge")
                                 ui.label("输入论文清单").classes("an-section-title")
                             with ui.row().classes("gap-2 items-center"):
+                                text_box: Any
                                 ui.upload(
                                     label="上传 TXT / CSV / JSON",
                                     auto_upload=True,
@@ -294,6 +295,8 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
 
                             trans_cfg = state["workflow"].setdefault("title_translation", {})
                             trans_opts = trans_cfg.setdefault("options", {})
+                            trans_consent_cb: Any
+                            trans_consent_box: Any
 
                             def _toggle_translation(checked: bool) -> None:
                                 trans_cfg["enabled"] = checked

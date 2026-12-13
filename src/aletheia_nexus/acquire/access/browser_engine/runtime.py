@@ -48,7 +48,7 @@ def windows_browser_major(path: Path) -> int | None:
             data, "\\", ctypes.byref(value), ctypes.byref(length)
         ):
             return None
-        if length.value < 16:
+        if length.value < 16 or value.value is None:
             return None
         fixed = ctypes.string_at(value.value, 16)
         if int.from_bytes(fixed[:4], "little") != 0xFEEF04BD:

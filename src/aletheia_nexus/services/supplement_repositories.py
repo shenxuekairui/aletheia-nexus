@@ -13,6 +13,7 @@ import re
 import unicodedata
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
+from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit, urlunsplit
 from xml.etree import ElementTree
 
@@ -397,7 +398,7 @@ def discover_pmc_version_attachments(
         # Index names once, without authorizing any URL. Keep all candidates,
         # including duplicates/wrong origins: only the explicit JATS filename
         # selects entries for the unchanged strict _object gate below.
-        media_by_name = {}
+        media_by_name: dict[str, list[str]] = {}
         for value in media:
             if not isinstance(value, str):
                 continue
@@ -409,7 +410,9 @@ def discover_pmc_version_attachments(
         # Reuse existing role and extension policy without a second downloader.
         from .supplements import _SUFFIXES, attachment_role
 
-        items, errors, seen = [], [], set()
+        items: list[dict[str, Any]] = []
+        errors: list[dict[str, Any]] = []
+        seen: set[Any] = set()
         empty_placeholders, resolved_contexts, diagnostics = [], set(), []
         scanned, scanned_nodes, truncated = 0, 0, False
         for node, context in _supplement_nodes(article):

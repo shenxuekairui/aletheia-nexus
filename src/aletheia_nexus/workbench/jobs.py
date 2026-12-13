@@ -10,6 +10,7 @@ from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
 from threading import Condition, Event, Lock, RLock
+from typing import Any
 from uuid import uuid4
 
 from aletheia_nexus.core.logging_utils import (
@@ -143,7 +144,10 @@ def _project_cancelled_partial_result(receipt: dict) -> dict | None:
     projected_items: list[dict] = []
     for rec in latest.values():
         if independent_si:
-            nested = rec.get("result") if isinstance(rec.get("result"), dict) else {}
+            raw_nested = rec.get("result")
+            nested: dict[str, Any] = (
+                raw_nested if isinstance(raw_nested, dict) else {}
+            )
             entry = {
                 **deepcopy(nested),
                 **{
@@ -466,7 +470,9 @@ class TaskManager:
         # Existing engines are synchronous and do not share the library's file
         # transaction lock. Queue their material access against physical moves.
         self._materials = Lock()
-        self._receipts, self._controls, self._futures = {}, {}, {}
+        self._receipts: dict[str, dict[str, Any]] = {}
+        self._controls: dict[str, dict[str, Any]] = {}
+        self._futures: dict[str, Any] = {}
         self._cancel_events: dict[str, Event] = {}
         self._cancel_hooks: dict[str, dict[int, Callable[[], object]]] = {}
         self._hook_seq = 0
@@ -677,7 +683,7 @@ class TaskManager:
                         context.checkpoint()
                 owns_materials = True
                 context.checkpoint()
-            running_updates = {"status": "RUNNING"}
+            running_updates: dict[str, Any] = {"status": "RUNNING"}
             with self._condition:
                 if self._receipts[job_id].get("waiting_reason") == "materials_lock":
                     running_updates["waiting_reason"] = None
@@ -685,7 +691,7 @@ class TaskManager:
             self._update(job_id, **running_updates)
             result = worker(context)
             if callable(result):
-                error = {
+                callable_error = {
                     "type": "ValueError",
                     "code": "worker_returned_callable",
                     "cause_type": "ValueError",
@@ -698,11 +704,13 @@ class TaskManager:
                         "job_failed",
                         job_id,
                         error_code="worker_returned_callable",
-                        root_cause=error,
+                        root_cause=callable_error,
                     )
                 except Exception:
                     pass
-                self._update(job_id, status="FAILED", finished_at=now(), error=error)
+                self._update(
+                    job_id, status="FAILED", finished_at=now(), error=callable_error
+                )
                 return
             # A cancellation requested during an indivisible operation does not
             # undo a completed file transaction or hide delivered results.
@@ -737,7 +745,7 @@ class TaskManager:
         except TaskCancelled:
             with self._condition:
                 current_receipt = self._receipts[job_id]
-                cancel_updates = {
+                cancel_updates: dict[str, Any] = {
                     "status": "CANCELLED",
                     "finished_at": now(),
                     "stage": "已在安全边界取消；已完成结果保留",

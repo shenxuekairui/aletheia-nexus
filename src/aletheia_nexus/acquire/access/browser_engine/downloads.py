@@ -11,8 +11,10 @@ import re
 import shutil
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 from urllib.parse import unquote
 from uuid import uuid4
 
@@ -462,8 +464,8 @@ class CdpDownloadCapture:
         self._tracked_pages: list[object] = [page] if page is not None else []
         self._popup_page_sessions: dict[int, tuple[object, object, object]] = {}
         self._popup_download_listeners: list[object] = []
-        self._context_page_handler = None
-        self._popup_watcher_close = None
+        self._context_page_handler: Any = None
+        self._popup_watcher_close: Callable[[], None] | None = None
         self._pending_page_downloads: list[object] = []
         self._page_download_handler = None
         self._fetch_paused_handler = None
@@ -634,10 +636,11 @@ class CdpDownloadCapture:
                 },
             )
         except Exception:
-            try:
-                session.detach()
-            except Exception:
-                pass
+            if session is not None:
+                try:
+                    session.detach()
+                except Exception:
+                    pass
             shutil.rmtree(staging_dir, ignore_errors=True)
             return
 
@@ -689,7 +692,7 @@ class CdpDownloadCapture:
         pending_cmds: dict[int, tuple[threading.Event, dict[str, object]]] = {}
         tracked_sessions: dict[str, str] = {}
         work_queue: queue.Queue[tuple[str, dict] | None] = queue.Queue()
-        ws_holder: list[object] = []
+        ws_holder: list[Any] = []
         main_armed = main_target_id is None
 
         def send_fire_and_forget(payload: dict) -> None:
@@ -945,7 +948,7 @@ class CdpDownloadCapture:
                                         or opener_frame in self._owned_frame_ids
                                     )
                                 )
-                                if is_owned_popup:
+                                if is_owned_popup and isinstance(tid, str):
                                     self._owned_target_ids.add(tid)
                                     self._ws_popup_target_ids.add(tid)
                                     tracked_sessions[sid] = tid
@@ -980,8 +983,9 @@ class CdpDownloadCapture:
                                 )
                         elif method == "Target.detachedFromTarget":
                             sid = params.get("sessionId")
-                            with self._get_state_lock():
-                                tracked_sessions.pop(sid, None)
+                            if isinstance(sid, str):
+                                with self._get_state_lock():
+                                    tracked_sessions.pop(sid, None)
                         elif method == "Fetch.requestPaused":
                             sid = msg.get("sessionId")
                             with self._get_state_lock():
@@ -1182,6 +1186,7 @@ class CdpDownloadCapture:
 
     @property
     def started(self) -> bool:
+        self._drain_page_downloads()
         with self._get_state_lock():
             return bool(self._transfers)
 
@@ -1235,7 +1240,7 @@ class CdpDownloadCapture:
             and getattr(session, "_impl_obj", None) is not None
             and getattr(send, "__func__", None) is getattr(type(session), "send", None)
         )
-        if is_unpatched_playwright:
+        if is_unpatched_playwright and timeout is not None:
             if params is None:
                 return bounded_read(
                     session, "send", method, timeout=max(0.001, timeout)

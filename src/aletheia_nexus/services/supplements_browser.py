@@ -11,10 +11,12 @@ from __future__ import annotations
 import base64
 import hashlib
 import re
+import shutil
 import time
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from urllib.parse import unquote, urlsplit
 from uuid import uuid4
 
@@ -750,7 +752,8 @@ class SupplementBrowserTransport:
         self._check_cancelled(cancel_check)
         if not callable(getattr(context, "new_page", None)):
             raise SupplementBrowserError("browser_parent_page_not_available")
-        pending, visited = list(candidates), set()
+        pending = list(candidates)
+        visited: set[str] = set()
         route_limit = min(4, self.session.config.max_source_routes)
         while pending and len(visited) < route_limit and time.monotonic() < deadline:
             self._check_cancelled(cancel_check)
@@ -763,7 +766,7 @@ class SupplementBrowserTransport:
             self._owned_pages.append(page)
             blocked, pdf_targets = [], []
             downloads = []
-            probe_downloads = []
+            probe_downloads: list[dict[str, Any]] = []
             probe_fetch_session = None
             probe_fetch_handler = None
             probe_owned_frame_id = None
@@ -1823,18 +1826,28 @@ class SupplementBrowserTransport:
             [],
             [],
         )
-        owned_frames, cancelled, completed = set(), set(), set()
-        pdf_responses, inline_responses = [], []
-        finished_requests, read_responses = set(), set()
-        captured_inline_pdfs = []
-        network_responses, network_finished, network_read_ids = {}, set(), set()
+        owned_frames: set[str] = set()
+        cancelled: set[str] = set()
+        completed: set[str] = set()
+        pdf_responses: list[Any] = []
+        inline_responses: list[Any] = []
+        finished_requests: set[int] = set()
+        read_responses: set[int] = set()
+        captured_inline_pdfs: list[Any] = []
+        network_responses: dict[str, dict[str, Any]] = {}
+        network_finished: set[str] = set()
+        network_read_ids: set[str] = set()
         viewer_attempted = False
         frame_session = None
         inline_fetch_session = None
         inline_fetch_handler = None
+        navigated_handler: Any = None
+        attached_handler: Any = None
+        unclaimed_tab_download_seen = False
         retained = False
         started = time.monotonic()
-        progress_bytes, progressed_at = {}, [started]
+        progress_bytes: dict[str, int] = {}
+        progressed_at = [started]
         navigation_response, navigation_error, navigation_error_code = None, None, None
 
         def guard(route):
@@ -1867,6 +1880,7 @@ class SupplementBrowserTransport:
             route.fallback()
 
         def begun(event):
+            nonlocal unclaimed_tab_download_seen
             guid = event.get("guid")
             event_url = event.get("url")
             if (
@@ -1888,21 +1902,26 @@ class SupplementBrowserTransport:
             url_matched = isinstance(event_url, str) and (
                 event_url in owned_urls or _comparable_url(event_url) in owned_urls
             )
+            event_frame = event.get("frameId")
             if (
                 url_matched
-                and event.get("frameId") in owned_frames
+                and event_frame in owned_frames
                 and isinstance(guid, str)
                 and re.fullmatch(r"[A-Za-z0-9-]{1,128}", guid)
             ):
                 owned_guids[guid] = event_url
-            elif url_matched or event.get("frameId") in owned_frames:
+            elif url_matched or event_frame in owned_frames:
+                if event_frame not in owned_frames:
+                    unclaimed_tab_download_seen = True
                 self.diagnostics.append(
                     {
                         "status": "BROWSER_NATIVE_DOWNLOAD_NOT_CORRELATED",
                         "request_url_matched": url_matched,
-                        "owned_frame_matched": event.get("frameId") in owned_frames,
+                        "owned_frame_matched": event_frame in owned_frames,
                     }
                 )
+            elif event_frame not in owned_frames:
+                unclaimed_tab_download_seen = True
 
         def progress(event):
             guid = event.get("guid")
@@ -2312,6 +2331,7 @@ class SupplementBrowserTransport:
                 ) and isinstance(frame.get("id"), str):
                     owned_frames.add(frame["id"])
 
+            navigated_handler = navigated
             frame_session.on("Page.frameNavigated", navigated)
 
             def attached(event):
@@ -2320,6 +2340,7 @@ class SupplementBrowserTransport:
                 ):
                     owned_frames.add(event["frameId"])
 
+            attached_handler = attached
             frame_session.on("Page.frameAttached", attached)
             try:
                 frame_session.on("Network.responseReceived", _on_network_response)
@@ -2682,6 +2703,7 @@ class SupplementBrowserTransport:
         finally:
             # Restore browser defaults, but do not delete unrelated transfers the
             # user may have initiated in another tab of this owned AN context.
+            unconfirmed_cancel_guids: set[str] = set()
             if capture.active and getattr(
                 capture, "uses_browser_download_behavior", True
             ):
@@ -2694,6 +2716,7 @@ class SupplementBrowserTransport:
                         cancelled.add(guid)
                     except Exception:
                         if guid not in completed:
+                            unconfirmed_cancel_guids.add(guid)
                             self.diagnostics.append(
                                 {
                                     "status": "BROWSER_DOWNLOAD_CANCEL_UNCONFIRMED",
@@ -2758,12 +2781,13 @@ class SupplementBrowserTransport:
             if frame_session is not None:
                 frame_remove = getattr(frame_session, "remove_listener", None)
                 if callable(frame_remove):
-                    for event_name, handler in (
-                        ("Page.frameNavigated", locals().get("navigated")),
-                        ("Page.frameAttached", locals().get("attached")),
+                    handler_pairs: tuple[tuple[str, Any], ...] = (
+                        ("Page.frameNavigated", navigated_handler),
+                        ("Page.frameAttached", attached_handler),
                         ("Network.responseReceived", _on_network_response),
                         ("Network.loadingFinished", _on_network_finished),
-                    ):
+                    )
+                    for event_name, handler in handler_pairs:
                         if handler is not None:
                             try:
                                 frame_remove(event_name, handler)
@@ -2774,7 +2798,33 @@ class SupplementBrowserTransport:
                 except Exception:
                     pass
             if capture.staging_dir is not None:
-                for guid in owned_guids.keys() & (completed | cancelled):
+                cleanup_guids: set[str] = set(owned_guids.keys())
+                capture_transfers = getattr(capture, "_transfers", None)
+                if isinstance(capture_transfers, dict):
+                    lock_fn = getattr(capture, "_get_state_lock", None)
+                    if callable(lock_fn):
+                        with lock_fn():
+                            transfer_items = list(capture_transfers.items())
+                    else:
+                        transfer_items = list(capture_transfers.items())
+                    for t_guid, transfer in transfer_items:
+                        if getattr(transfer, "frame_id", None) in owned_frames:
+                            if isinstance(t_guid, str):
+                                cleanup_guids.add(t_guid)
+                            t_path = getattr(transfer, "path", None)
+                            if (
+                                t_guid not in unconfirmed_cancel_guids
+                                and isinstance(t_path, Path)
+                            ):
+                                try:
+                                    if t_path.resolve().is_relative_to(
+                                        capture.staging_dir.resolve()
+                                    ):
+                                        t_path.unlink(missing_ok=True)
+                                except OSError:
+                                    pass
+                cleanup_guids -= unconfirmed_cancel_guids
+                for guid in cleanup_guids:
                     if isinstance(guid, str) and re.fullmatch(
                         r"[A-Za-z0-9-]{1,128}", guid
                     ):
@@ -2783,33 +2833,22 @@ class SupplementBrowserTransport:
                                 (capture.staging_dir / name).unlink(missing_ok=True)
                             except OSError:
                                 pass
-                has_unclaimed = False
+                has_unclaimed = unclaimed_tab_download_seen
                 has_unclaimed_fn = getattr(capture, "has_unclaimed_downloads", None)
                 if callable(has_unclaimed_fn):
                     try:
-                        has_unclaimed = bool(has_unclaimed_fn(owned_frames))
+                        has_unclaimed = has_unclaimed or bool(
+                            has_unclaimed_fn(owned_frames)
+                        )
                     except Exception:
                         has_unclaimed = True
-                if (
-                    not has_unclaimed
-                    and not getattr(capture, "uses_browser_download_behavior", True)
-                ):
-                    try:
-                        for entry in capture.staging_dir.iterdir():
-                            if entry.is_file() and (
-                                entry.suffix.casefold() in {".crdownload", ".part"}
-                                or (
-                                    entry.name.startswith("inline-")
-                                    and entry.suffix.casefold() == ".pdf"
-                                )
-                            ):
-                                entry.unlink(missing_ok=True)
-                    except OSError:
-                        pass
-                    try:
-                        capture.staging_dir.rmdir()
-                    except OSError:
-                        pass
+                if not has_unclaimed and not unconfirmed_cancel_guids:
+                    shutil.rmtree(capture.staging_dir, ignore_errors=True)
+                    if capture.staging_dir.parent.name == "_browser-downloads":
+                        try:
+                            capture.staging_dir.parent.rmdir()
+                        except OSError:
+                            pass
             if not retained:
                 if not page.is_closed():
                     page.close()

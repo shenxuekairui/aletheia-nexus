@@ -39,6 +39,7 @@ from .supplement_inventory import (
     reconcile_delivery,
     reconcile_inventory,
     record_delivery,
+    record_source,
 )
 from .supplement_repositories import _title
 from .supplements import (
@@ -169,7 +170,7 @@ class StandaloneSupplementService:
         if not base.exists():
             return {"items": [], "warnings": [], "pending": 0}
         state = self.library._load()
-        bindings = {}
+        bindings: dict[str, list[Any]] = {}
         for value in state.get("attachments", {}).values():
             for identifier in value.get("standalone_ids", []):
                 bindings.setdefault(identifier, []).append(value["parent_id"])
@@ -328,7 +329,7 @@ class StandaloneSupplementService:
             or not callable(getattr(context, "wait_interaction", None))
         ):
             return None
-        gate = next(
+        gate: dict[str, Any] = next(
             (
                 item
                 for item in reversed(browser.diagnostics)
@@ -401,62 +402,74 @@ class StandaloneSupplementService:
             if browser is not None
             else None
         )
-        _raise_if_cancelled(
-            context=context,
-            cancel_check=cancel_check,
-            cancel_event=cancel_event,
-            pump=pump_fn,
-        )
-        diagnostics, metadata, items, source_record = [], None, [], None
-        # Registered official repositories supply an exact DOI-bound parent title.
-        publisher_metadata = (
-            metadata_lookup is None
-            and not title
-            and any(doi.startswith(prefix) for prefix, *_ in PUBLISHERS.values())
-        )
-        if not publisher_metadata:
-            try:
-                model = (metadata_lookup or get_metadata)(doi)
-                metadata = asdict(model)
-                if normalize_doi(model.doi) != doi:
-                    raise ValueError("DOI metadata identity mismatch")
-                if title and model.title and _title(title) != _title(model.title):
-                    raise ValueError("requested SI title conflicts with DOI metadata")
-                title = (
-                    parse_html(model.title or title or "").visible_text.strip() or None
-                )
-                if model.url:
-                    source_record = {
-                        "candidate": {
-                            "url": model.url,
-                            "host_type": "publisher",
-                            "url_type": "landing_page",
-                        }
-                    }
-                metadata = {
-                    key: metadata.get(key)
-                    for key in [
-                        "doi",
-                        "title",
-                        "authors",
-                        "journal",
-                        "year",
-                        "publisher",
-                    ]
-                }
-            except ValueError:
-                raise
-            except Exception as exc:
-                diagnostics.append(
-                    {"status": "METADATA_UNAVAILABLE", "error": type(exc).__name__}
-                )
-        prefix = None
-        try:
-            prefix = (pmc_lookup or self._pmc_prefix)(doi, timeout)
-        except Exception as exc:
-            diagnostics.append(
-                {"status": "PMC_LOOKUP_UNAVAILABLE", "error": type(exc).__name__}
+        doi_hash = hashlib.sha256(doi.encode()).hexdigest()[:16]
+        directory = self.library.path(ROOT / doi_hash)
+        diagnostics: list[dict[str, Any]] = []
+        metadata: dict[str, Any] | None = None
+        items: list[dict[str, Any]] = []
+        source_record = None
+        deliveries: list[dict[str, Any]] = []
+        all_candidates: list[dict[str, Any]] = []
+        discovery_state: dict[str, Any] = {}
+        reconciled_inventory: dict[str, Any] | None = None
+        inv_path: Path | None = None
+
+        def _build_cancelled_inventory() -> dict[str, Any]:
+            existing = discovery_state.get("discovery")
+            if isinstance(existing, dict) and isinstance(
+                existing.get("inventory"), dict
+            ):
+                return existing["inventory"]
+            fallback_sources: list[dict[str, Any]] = []
+            record_source(
+                fallback_sources,
+                "article",
+                "official_article",
+                {"status": "CANCELLED", "reason": "CANCELLED"},
             )
+            return reconcile_inventory(doi, fallback_sources, [])
+
+        def _persist_inventory(
+            stop_reason: str | None = None,
+            *,
+            inventory_override: dict[str, Any] | None = None,
+        ):
+            base_inventory = (
+                inventory_override
+                if inventory_override is not None
+                else discovery_state["discovery"]["inventory"]
+            )
+            reconciled = reconcile_delivery(
+                base_inventory,
+                deliveries,
+                excluded_roles=() if include_peer_review else ("PEER_REVIEW",),
+                max_files=max_files,
+                stop_reason=stop_reason,
+            )
+            discovery_executed = any(
+                source.get("status") != "NOT_CHECKED"
+                for source in reconciled.get("sources", ())
+            )
+            if (
+                not (all_candidates or items or deliveries or discovery_executed)
+                and stop_reason != "CANCELLED"
+            ):
+                return reconciled, None
+            candidate_inv = self.library.path(
+                directory / "json" / f"{doi_hash}.si-inventory.json"
+            )
+            try:
+                atomic_json(candidate_inv, reconciled)
+                return reconciled, candidate_inv
+            except Exception as inv_exc:
+                diagnostics.append(
+                    {
+                        "status": "SI_INVENTORY_WRITE_FAILED",
+                        "error": type(inv_exc).__name__,
+                    }
+                )
+                return reconciled, None
+
         discovery_cancel_kwargs: dict[str, Any] = {}
         if cancel_check is not None:
             discovery_cancel_kwargs["cancel_check"] = cancel_check
@@ -464,62 +477,154 @@ class StandaloneSupplementService:
             discovery_cancel_kwargs["cancel_event"] = cancel_event
         if register_cancel_hook is not None:
             discovery_cancel_kwargs["register_cancel_hook"] = register_cancel_hook
-        discovery = discover_supplement_candidates(
-            doi=doi,
-            title=title,
-            source_record=source_record,
-            pmc_version_prefix=prefix,
-            allow_publisher_title=True,
-            timeout=timeout,
-            max_bytes=max_bytes,
-            page_fetch=page_fetch,
-            browser=browser,
-            allow_fake_ip=allow_fake_ip,
-            **discovery_cancel_kwargs,
-        )
+
         interaction_skipped = False
-        while any(
-            error.get("status") == "INTERACTION_REQUIRED"
-            for error in discovery["errors"]
-        ):
-            decision = self._wait_for_browser(
-                browser, context, doi, "si_article_page", interaction_timeout
+        try:
+            _raise_if_cancelled(
+                context=context,
+                cancel_check=cancel_check,
+                cancel_event=cancel_event,
+                pump=pump_fn,
             )
-            if decision is not True:
-                interaction_skipped = decision is False
-                break
-            diagnostics.extend(discovery["diagnostics"])
-            diagnostics.extend(discovery["errors"])
-            previous_discovery = discovery
-            # A manual retry reuses the retained page, without repeating public
-            # metadata/registry requests or crawling more publisher routes.
+            # Registered official repositories supply an exact DOI-bound parent title.
+            publisher_metadata = (
+                metadata_lookup is None
+                and not title
+                and any(doi.startswith(prefix) for prefix, *_ in PUBLISHERS.values())
+            )
+            if not publisher_metadata:
+                try:
+                    model = (metadata_lookup or get_metadata)(doi)
+                    metadata = asdict(model)
+                    if normalize_doi(model.doi) != doi:
+                        raise ValueError("DOI metadata identity mismatch")
+                    if title and model.title and _title(title) != _title(model.title):
+                        raise ValueError("requested SI title conflicts with DOI metadata")
+                    title = (
+                        parse_html(model.title or title or "").visible_text.strip()
+                        or None
+                    )
+                    if model.url:
+                        source_record = {
+                            "candidate": {
+                                "url": model.url,
+                                "host_type": "publisher",
+                                "url_type": "landing_page",
+                            }
+                        }
+                    metadata = {
+                        key: metadata.get(key)
+                        for key in [
+                            "doi",
+                            "title",
+                            "authors",
+                            "journal",
+                            "year",
+                            "publisher",
+                        ]
+                    }
+                except ValueError:
+                    raise
+                except Exception as exc:
+                    from aletheia_nexus.workbench.jobs import TaskCancelled
+
+                    if isinstance(
+                        exc, (TaskCancelled, AcquisitionCancelledError, SIWaitStopped)
+                    ):
+                        raise
+                    diagnostics.append(
+                        {"status": "METADATA_UNAVAILABLE", "error": type(exc).__name__}
+                    )
+            prefix = None
+            try:
+                prefix = (pmc_lookup or self._pmc_prefix)(doi, timeout)
+            except Exception as exc:
+                from aletheia_nexus.workbench.jobs import TaskCancelled
+
+                if isinstance(
+                    exc, (TaskCancelled, AcquisitionCancelledError, SIWaitStopped)
+                ):
+                    raise
+                diagnostics.append(
+                    {"status": "PMC_LOOKUP_UNAVAILABLE", "error": type(exc).__name__}
+                )
             discovery = discover_supplement_candidates(
                 doi=doi,
                 title=title,
-                page_urls=[],
+                source_record=source_record,
+                pmc_version_prefix=prefix,
+                allow_publisher_title=True,
                 timeout=timeout,
+                max_bytes=max_bytes,
+                page_fetch=page_fetch,
                 browser=browser,
                 allow_fake_ip=allow_fake_ip,
                 **discovery_cancel_kwargs,
             )
-            previous_sources = previous_discovery["inventory"]["sources"]
-            checked = {
-                s["id"] for s in previous_sources if s["status"] != "NOT_CHECKED"
-            }
-            sources = previous_sources + [
-                s
-                for s in discovery["inventory"]["sources"]
-                if s["status"] != "NOT_CHECKED" or s["id"] not in checked
-            ]
-            observations = previous_discovery["items"] + discovery["items"]
-            discovery["inventory"] = reconcile_inventory(doi, sources, observations)
-            discovery["items"] = list(
-                {candidate_id(i): i for i in observations}.values()
-            )
-            if not discovery["items"] and not discovery["errors"]:
-                discovery["errors"].extend(
-                    incomplete_discovery_errors(discovery["inventory"])
+            discovery_state["discovery"] = discovery
+            while any(
+                error.get("status") == "INTERACTION_REQUIRED"
+                for error in discovery["errors"]
+            ):
+                decision = self._wait_for_browser(
+                    browser, context, doi, "si_article_page", interaction_timeout
                 )
+                if decision is not True:
+                    interaction_skipped = decision is False
+                    break
+                diagnostics.extend(discovery["diagnostics"])
+                diagnostics.extend(discovery["errors"])
+                previous_discovery = discovery
+                # A manual retry reuses the retained page, without repeating public
+                # metadata/registry requests or crawling more publisher routes.
+                discovery = discover_supplement_candidates(
+                    doi=doi,
+                    title=title,
+                    page_urls=[],
+                    timeout=timeout,
+                    browser=browser,
+                    allow_fake_ip=allow_fake_ip,
+                    **discovery_cancel_kwargs,
+                )
+                previous_sources = previous_discovery["inventory"]["sources"]
+                checked = {
+                    s["id"] for s in previous_sources if s["status"] != "NOT_CHECKED"
+                }
+                sources = previous_sources + [
+                    s
+                    for s in discovery["inventory"]["sources"]
+                    if s["status"] != "NOT_CHECKED" or s["id"] not in checked
+                ]
+                observations = previous_discovery["items"] + discovery["items"]
+                discovery["inventory"] = reconcile_inventory(doi, sources, observations)
+                discovery["items"] = list(
+                    {candidate_id(i): i for i in observations}.values()
+                )
+                if not discovery["items"] and not discovery["errors"]:
+                    discovery["errors"].extend(
+                        incomplete_discovery_errors(discovery["inventory"])
+                    )
+                discovery_state["discovery"] = discovery
+        except BaseException as exc:
+            from aletheia_nexus.workbench.jobs import TaskCancelled
+
+            inner_err = exc.error if isinstance(exc, SIWaitStopped) else exc
+            if isinstance(inner_err, (TaskCancelled, AcquisitionCancelledError)):
+                try:
+                    _persist_inventory(
+                        stop_reason="CANCELLED",
+                        inventory_override=_build_cancelled_inventory(),
+                    )
+                except Exception:
+                    pass
+                if isinstance(inner_err, TaskCancelled) and isinstance(
+                    exc, SIWaitStopped
+                ):
+                    raise inner_err from exc
+                if isinstance(inner_err, AcquisitionCancelledError):
+                    raise TaskCancelled(str(inner_err)) from exc
+                raise
+            raise
         diagnostics.extend(discovery["diagnostics"])
         title = (
             parse_html(discovery.get("title") or title or "").visible_text.strip()
@@ -550,41 +655,7 @@ class StandaloneSupplementService:
         by_url = {
             (item["record"]["source_url_sha256"], item["role"]): item for item in cached
         }
-        directory = self.library.path(
-            ROOT / hashlib.sha256(doi.encode()).hexdigest()[:16]
-        )
         by_content = {(item["role"], item["sha256"]): item for item in cached}
-        deliveries: list[dict[str, Any]] = []
-        doi_hash = hashlib.sha256(doi.encode()).hexdigest()[:16]
-
-        def _persist_inventory(stop_reason=None):
-            reconciled = reconcile_delivery(
-                discovery["inventory"],
-                deliveries,
-                excluded_roles=() if include_peer_review else ("PEER_REVIEW",),
-                max_files=max_files,
-                stop_reason=stop_reason,
-            )
-            discovery_executed = any(
-                source.get("status") != "NOT_CHECKED"
-                for source in reconciled.get("sources", ())
-            )
-            if not (all_candidates or items or deliveries or discovery_executed):
-                return reconciled, None
-            candidate_inv = self.library.path(
-                directory / "json" / f"{doi_hash}.si-inventory.json"
-            )
-            try:
-                atomic_json(candidate_inv, reconciled)
-                return reconciled, candidate_inv
-            except Exception as inv_exc:
-                diagnostics.append(
-                    {
-                        "status": "SI_INVENTORY_WRITE_FAILED",
-                        "error": type(inv_exc).__name__,
-                    }
-                )
-                return reconciled, None
 
         # Boundary 1: persist initial discovery inventory
         reconciled_inventory, inv_path = _persist_inventory(

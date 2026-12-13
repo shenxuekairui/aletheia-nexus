@@ -11,6 +11,7 @@ import json
 import re
 import unicodedata
 from pathlib import PurePosixPath
+from typing import Any
 from urllib.parse import unquote, urlsplit
 
 import httpx
@@ -204,7 +205,7 @@ def _discover_attachments(
         not title and not allow_publisher_title
     ):
         return {"status": "NOT_SUPPORTED", "items": []}
-    result = {
+    result: dict[str, Any] = {
         "status": "NOT_FOUND",
         "items": [],
         "diagnostics": [],

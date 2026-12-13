@@ -854,4 +854,3 @@ def test_ws_fetch_worker_handles_attached_event_before_attach_reply(tmp_path):
                 cap.close()
         finally:
             server.shutdown()
-

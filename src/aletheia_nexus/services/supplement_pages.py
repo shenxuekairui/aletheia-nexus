@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 from contextlib import contextmanager
 from types import SimpleNamespace
+from typing import Any
 
 import httpx
 
@@ -23,7 +24,11 @@ class _BinaryDirectoryResponse(Exception):
 def expand_supplement_pages(discovery, *, fetch, doi, title, timeout):
     from .supplements import _official_link, discover_attachments
 
-    files, errors, diagnostics, seen, sources = [], [], [], set(), []
+    files: list[dict[str, Any]] = []
+    errors: list[dict[str, Any]] = []
+    diagnostics: list[dict[str, Any]] = []
+    seen: set[Any] = set()
+    sources: list[dict[str, Any]] = []
 
     def exclusions(page):
         for item in page.get("excluded", []):
