@@ -1,28 +1,38 @@
-# 溯光 (Aletheia Nexus) Windows Lightweight Installer Packaging
+# 溯光（Aletheia Nexus）Windows 轻量安装包构建说明
 
-This directory contains the reproducible Inno Setup 6 build pipeline for the lightweight Windows installer of **溯光 (Aletheia Nexus)**.
+[English](README.en.md)
 
-## Bundled Components (No Chromium Bundled)
-- **Embedded Python `3.12.10` (`win_amd64`)**: `python-3.12.10-embed-amd64.zip` (SHA-256 pinned in `build_installer.ps1`) with `python312._pth` configured for isolated `Lib\site-packages`.
-- **`aletheia-nexus[ui,ocr]` locked wheels**: Installed offline from the build-time `cp312`/`win_amd64` wheelhouse.
-- **Poppler (`v26.09.0-0`)**: `pdftoppm.exe` and runtime DLLs (SHA-256 pinned in `build_installer.ps1`).
-- **Tesseract OCR**: `tesseract.exe`, runtime DLLs, `eng.traineddata`, `osd.traineddata`, and SHA-256-verified `chi_sim.traineddata` (`tessdata_fast`).
-- **Browser Runtime Omitted Intentionally**: Does **not** bundle the ~700 MB Chromium archive. Installed instances automatically reuse compatible system Edge/Chrome (`>=155`), or users can run `aletheia-nexus.cmd browser-install [--proxy URL] [--mirror-base-url URL]`.
+本目录包含 **溯光（Aletheia Nexus）** Windows 轻量安装包的锁定与 Inno Setup 6 构建流水线。
 
-## Build Command
-Run from the repository root (PowerShell):
+## 打包内容（不捆绑 Chromium）
+- **嵌入式 Python `3.12.10`（`win_amd64`）**：`python-3.12.10-embed-amd64.zip`（在 `build_installer.ps1` 中固定 SHA-256），并配置独立的 `python312._pth` 指向 `Lib\site-packages`。
+- **与 `uv.lock` 严格一致的 `aletheia-nexus[ui,ocr]` 依赖**：通过 `packaging/windows/lock_requirements.py` 按 `cp312` / `win_amd64` 平台标记直接从 `uv.lock` 解析全部依赖与 SHA-256 摘要，清理 `$OutDir\wheelhouse` 中的陈旧或漂移 wheel，并使用 `pip download/install --require-hashes --no-deps` 严格校验后离线安装（绝不修改 `uv.lock`）。
+- **Poppler（`v26.09.0-0`）**：`pdftoppm.exe` 与运行时 DLL（在 `build_installer.ps1` 中固定 SHA-256）。
+- **Tesseract OCR（`5.4.0.20240606`，UB-Mannheim Windows 分发版，Apache-2.0）**：`tesseract.exe`、全部 51 个运行时 DLL、`eng.traineddata`、`osd.traineddata`、`configs`、`tessconfigs`、再分发许可 `doc/LICENSE` 与 `doc/AUTHORS` 均由 `packaging/windows/tesseract_manifest.json` 固定版本、文件大小与 SHA-256（拒绝任何未锁定额外 DLL 或摘要偏差）；`chi_sim.traineddata`（`tessdata_fast`）另行校验固定 SHA-256。
+- **构建工具缓存**：在线构建时将 `setuptools` wheel 缓存至 `<AssetCacheDir>\build-tools`，以便后续 `-SkipDownload` 离线构建通过 `--no-index --find-links` 离线编译项目 wheel。
+- **不捆绑浏览器内核**：默认复用本机兼容的 Edge/Chrome（`>=155`），或由用户按需执行 `aletheia-nexus.cmd browser-install [--proxy URL] [--mirror-base-url URL]`。
+
+## 构建命令
+在仓库根目录运行 PowerShell：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File packaging\windows\build_installer.ps1 -OutDir F:\path\to\isolated-build
 ```
 
-Optional flags:
-- `-AssetCacheDir <dir>`: Reuse verified downloaded archives across builds.
-- `-TesseractDir <dir>`: Override local Tesseract installation path (default: `C:\Program Files\Tesseract-OCR`).
-- `-SkipDownload`: Build completely offline using cached assets and wheelhouse.
+常用参数：
+- `-OutDir <dir>`：隔离构建与产物输出目录（默认 `<repo>\dist\windows`）。
+- `-AssetCacheDir <dir>`：跨构建复用已校验的下载归档与 `build-tools` 缓存。
+- `-TesseractDir <dir>`：覆盖本机 Tesseract 安装目录（默认 `C:\Program Files\Tesseract-OCR`）。
+- `-SkipDownload`：完全离线模式，复用缓存归档与 `$OutDir\wheelhouse`，仍执行全部 SHA-256、`uv.lock` 与 `tesseract_manifest.json` 校验。
 
-## Security & Data-Safety Invariants
-1. **Non-Admin Default**: `PrivilegesRequired=lowest` with `DefaultDirName={localappdata}\Programs\Aletheia Nexus`, supporting `/CURRENTUSER` and `/VERYSILENT`.
-2. **Environment Isolation**: `launch_workbench.cmd` and `aletheia-nexus.cmd` clear host `PYTHONPATH`, `PYTHONHOME`, `VIRTUAL_ENV`, and `PYTHONUSERBASE`, prepending only bundled `python`, `poppler\Library\bin`, and `tesseract` to `PATH`.
-3. **User Data Preservation**: `[Files]` and `[UninstallDelete]` never touch `library`, `library_state_dir`, `workspace`, or `%USERPROFILE%\.aletheia-nexus` on overwrite upgrade or uninstall.
-4. **Asset Integrity**: Every downloaded binary archive (`python-3.12.10-embed-amd64.zip`, `Release-26.09.0-0.zip`, `chi_sim.traineddata`) is verified against a pinned SHA-256 checksum before extraction.
+## 输出清单与产物
+- `<OutDir>\locked-requirements-cp312-win_amd64.txt`：含 `--hash=sha256:...` 的平台锁定需求列表。
+- `<OutDir>\wheelhouse-lock.json`：对应 `uv.lock` 的 wheel 文件名与摘要清单。
+- `<OutDir>\staging-manifest.json`：规范化暂存清单，记录已安装分发版（来自 `.dist-info\METADATA`）、wheelhouse 摘要、外部资产摘要及 staged `aletheia_nexus` 运行时 `.py` 计数与摘要。
+- `<OutDir>\installer\AletheiaNexus-Setup-<version>-win64.exe` 及 `.sha256`。
+
+## 安全与数据保护不变量
+1. **非管理员默认安装**：`PrivilegesRequired=lowest`，支持 `/CURRENTUSER /VERYSILENT /DIR=<isolated_path>`。
+2. **环境隔离**：`launch_workbench.cmd` 与 `aletheia-nexus.cmd` 清空宿主 `PYTHONPATH`、`PYTHONHOME`、`VIRTUAL_ENV`、`PYTHONUSERBASE`，仅将打包内置 `python`、`poppler\Library\bin` 与 `tesseract` 前置到 `PATH`。
+3. **用户数据不变性**：覆盖升级与卸载仅清理应用自有的 `python\__pycache__` 与 `python\Lib\site-packages`，绝不触碰用户 `library`、`library_state_dir`、`workspace` 或 `%USERPROFILE%\.aletheia-nexus`。
+4. **全链路摘要校验**：嵌入式 Python、Poppler、Tesseract 主程序/DLL/语言包、wheelhouse 均在暂存与打包前逐项校验 SHA-256。

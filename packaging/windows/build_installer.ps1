@@ -3,9 +3,11 @@
     Build the lightweight Windows installer (.exe) for 溯光 (Aletheia Nexus).
 
 .DESCRIPTION
-    Stages embedded Python 3.12.10, locked cp312/win_amd64 wheels for aletheia-nexus[ui,ocr],
-    Poppler (pdftoppm), and Tesseract (eng + chi_sim) into an isolated build directory,
-    then compiles packaging/windows/aletheia-nexus.iss with Inno Setup 6 (ISCC.exe).
+    Stages embedded Python 3.12.10, uv.lock-pinned cp312/win_amd64 wheels for
+    aletheia-nexus[ui,ocr] (verified with --require-hashes), Poppler (pdftoppm),
+    and manifest-pinned Tesseract (eng + osd + chi_sim) into an isolated build
+    directory, emits staging-manifest.json, then compiles
+    packaging/windows/aletheia-nexus.iss with Inno Setup 6 (ISCC.exe).
     Does NOT bundle Chromium (~700 MB saved).
 
 .PARAMETER OutDir
@@ -18,7 +20,8 @@
     Path to an existing Tesseract-OCR installation (defaults to C:\Program Files\Tesseract-OCR).
 
 .PARAMETER SkipDownload
-    Reuse cached archives in -AssetCacheDir without accessing the network (still verifies SHA-256).
+    Reuse cached archives and wheelhouse in offline mode without accessing the network
+    (still verifies all SHA-256 digests and uv.lock pins).
 #>
 param(
     [string]$OutDir = "",
@@ -42,8 +45,9 @@ $AssetCacheDir = [System.IO.Path]::GetFullPath($AssetCacheDir)
 $StagingDir = Join-Path $OutDir "staging"
 $WheelDir = Join-Path $OutDir "wheelhouse"
 $InstallerOutDir = Join-Path $OutDir "installer"
+$BuildToolsDir = Join-Path $AssetCacheDir "build-tools"
 
-New-Item -ItemType Directory -Force -Path $OutDir, $AssetCacheDir, $WheelDir, $InstallerOutDir | Out-Null
+New-Item -ItemType Directory -Force -Path $OutDir, $AssetCacheDir, $WheelDir, $InstallerOutDir, $BuildToolsDir | Out-Null
 
 # Pinned official upstream assets & SHA-256 digests
 $PythonEmbedVersion = "3.12.10"
@@ -58,13 +62,17 @@ $PopplerSha256 = "7a6f256a0ddf7536182246a5733331bf4677cbcc34f4663774947ad34556c8
 $ChiSimUrl = "https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/main/chi_sim.traineddata"
 $ChiSimSha256 = "a5fcb6f0db1e1d6d8522f39db4e848f05984669172e584e8d76b6b3141e1f730"
 
-function Resolve-PipInvoker {
+function Resolve-BuildPython {
     if (Get-Command py -ErrorAction SilentlyContinue) {
         foreach ($ver in @("-3.14", "-3.13", "-3.12", "-3.11")) {
             try {
                 & py $ver -m pip --version 2>$null | Out-Null
                 if ($LASTEXITCODE -eq 0) {
-                    return @{ Exe = "py"; PrefixArgs = @($ver, "-m", "pip") }
+                    return @{
+                        Exe = "py"
+                        PythonPrefix = @($ver)
+                        PipPrefix = @($ver, "-m", "pip")
+                    }
                 }
             } catch {}
         }
@@ -76,11 +84,28 @@ function Resolve-PipInvoker {
         try {
             & $candidate -m pip --version 2>$null | Out-Null
             if ($LASTEXITCODE -eq 0) {
-                return @{ Exe = $candidate; PrefixArgs = @("-m", "pip") }
+                return @{
+                    Exe = $candidate
+                    PythonPrefix = @()
+                    PipPrefix = @("-m", "pip")
+                }
             }
         } catch {}
     }
-    throw "A Python interpreter with pip is required to build the wheelhouse."
+    throw "A Python >=3.11 interpreter with pip is required to build the wheelhouse."
+}
+
+function Invoke-LockHelper {
+    param(
+        [hashtable]$BuildPy,
+        [string[]]$HelperArgs
+    )
+    $LockScript = Join-Path $PSScriptRoot "lock_requirements.py"
+    $fullArgs = @() + $BuildPy.PythonPrefix + @($LockScript) + $HelperArgs
+    & $BuildPy.Exe @fullArgs
+    if ($LASTEXITCODE -ne 0) {
+        throw "lock_requirements.py failed (exit code $LASTEXITCODE): $($HelperArgs -join ' ')"
+    }
 }
 
 function Resolve-IsccPath {
@@ -161,14 +186,31 @@ if ($PyprojectContent -notmatch '(?m)^version\s*=\s*"([^"]+)"') {
 $AppVersion = $Matches[1]
 Write-Host "Building Aletheia Nexus Windows installer version $AppVersion"
 
-$Pip = Resolve-PipInvoker
+$BuildPy = Resolve-BuildPython
 $Iscc = Resolve-IsccPath
-Write-Host "Using pip: $($Pip.Exe) $($Pip.PrefixArgs -join ' ')"
+Write-Host "Using pip: $($BuildPy.Exe) $($BuildPy.PipPrefix -join ' ')"
 Write-Host "Using ISCC: $Iscc"
 
-if (-not (Test-Path -LiteralPath (Join-Path $TesseractDir "tesseract.exe"))) {
+$UvLockPath = Join-Path $RepoRoot "uv.lock"
+if (-not (Test-Path -LiteralPath $UvLockPath)) {
+    throw "Expected uv.lock at $UvLockPath"
+}
+
+$TesseractManifestPath = Join-Path $PSScriptRoot "tesseract_manifest.json"
+if (-not (Test-Path -LiteralPath $TesseractManifestPath)) {
+    throw "Expected Tesseract manifest at $TesseractManifestPath"
+}
+$TesseractManifest = Get-Content -LiteralPath $TesseractManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+
+$TesseractExe = Join-Path $TesseractDir "tesseract.exe"
+if (-not (Test-Path -LiteralPath $TesseractExe)) {
     throw "Tesseract not found at $TesseractDir. Pass -TesseractDir or install UB-Mannheim.TesseractOCR."
 }
+$TesseractVersionOutput = (& $TesseractExe --version | Select-Object -First 1)
+if ($LASTEXITCODE -ne 0 -or -not $TesseractVersionOutput.StartsWith($TesseractManifest.version_banner_prefix)) {
+    throw "Tesseract version mismatch at ${TesseractDir}: expected prefix '$($TesseractManifest.version_banner_prefix)', got '$TesseractVersionOutput'"
+}
+Write-Host "Verified host Tesseract banner: $TesseractVersionOutput"
 
 $PythonZip = Join-Path $AssetCacheDir "python-$PythonEmbedVersion-embed-amd64.zip"
 $PopplerZip = Join-Path $AssetCacheDir $PopplerFile
@@ -178,7 +220,15 @@ Ensure-VerifiedAsset -Url $PythonEmbedUrl -Destination $PythonZip -ExpectedSha25
 Ensure-VerifiedAsset -Url $PopplerUrl -Destination $PopplerZip -ExpectedSha256 $PopplerSha256
 Ensure-VerifiedAsset -Url $ChiSimUrl -Destination $ChiSimFile -ExpectedSha256 $ChiSimSha256
 
-# Clean staging & wheelhouse
+# Verify host Tesseract binaries, DLLs, configs, and chi_sim against tesseract_manifest.json before staging
+Invoke-LockHelper -BuildPy $BuildPy -HelperArgs @(
+    "--lock-file", $UvLockPath,
+    "--verify-tesseract", $TesseractDir,
+    "--tesseract-manifest", $TesseractManifestPath,
+    "--chi-sim-file", $ChiSimFile
+)
+
+# Clean staging
 if (Test-Path -LiteralPath $StagingDir) {
     Remove-Item -LiteralPath $StagingDir -Recurse -Force
 }
@@ -195,10 +245,59 @@ if (-not (Test-Path -LiteralPath $PthFile)) {
 $PthText = "python312.zip`r`n.`r`nLib\site-packages`r`nimport site`r`n"
 [System.IO.File]::WriteAllText($PthFile, $PthText, [System.Text.UTF8Encoding]::new($false))
 
-# 2. Build local aletheia-nexus wheel and resolve cp312 win_amd64 wheelhouse
+# 2. Generate uv.lock-pinned cp312/win_amd64 requirements (--require-hashes) and purge stale wheels
+$LockedReqFile = Join-Path $OutDir "locked-requirements-cp312-win_amd64.txt"
+$WheelhouseLockJson = Join-Path $OutDir "wheelhouse-lock.json"
+
+Invoke-LockHelper -BuildPy $BuildPy -HelperArgs @(
+    "--lock-file", $UvLockPath,
+    "--extras", "ui,ocr",
+    "--requirements-out", $LockedReqFile,
+    "--manifest-out", $WheelhouseLockJson,
+    "--purge-stale", $WheelDir
+)
+
+# Build local aletheia-nexus wheel cleanly (offline-capable via cached build-tools)
 Get-ChildItem -LiteralPath $WheelDir -Filter "aletheia_nexus-*.whl" -ErrorAction SilentlyContinue | Remove-Item -Force
-$buildWheelArgs = @() + $Pip.PrefixArgs + @("wheel", "--no-deps", "--wheel-dir", $WheelDir, $RepoRoot)
-& $Pip.Exe @buildWheelArgs
+$SetuptoolsWheels = Get-ChildItem -LiteralPath $BuildToolsDir -Filter "setuptools-*.whl" -ErrorAction SilentlyContinue
+if (-not $SetuptoolsWheels -and -not $SkipDownload) {
+    $dlBuildToolArgs = @() + $BuildPy.PipPrefix + @(
+        "download",
+        "--only-binary=:all:",
+        "--dest", $BuildToolsDir,
+        "setuptools>=77"
+    )
+    & $BuildPy.Exe @dlBuildToolArgs
+    if ($LASTEXITCODE -ne 0) {
+        throw "Failed to cache setuptools build tool in $BuildToolsDir"
+    }
+    $SetuptoolsWheels = Get-ChildItem -LiteralPath $BuildToolsDir -Filter "setuptools-*.whl" -ErrorAction SilentlyContinue
+}
+
+if ($SetuptoolsWheels) {
+    $buildWheelArgs = @() + $BuildPy.PipPrefix + @(
+        "wheel", "--no-deps", "--no-index", "--find-links", $BuildToolsDir,
+        "--wheel-dir", $WheelDir, $RepoRoot
+    )
+} else {
+    $hasSetuptools = $false
+    try {
+        $checkArgs = @() + $BuildPy.PythonPrefix + @("-c", "import setuptools")
+        & $BuildPy.Exe @checkArgs 2>$null | Out-Null
+        if ($LASTEXITCODE -eq 0) { $hasSetuptools = $true }
+    } catch {}
+    if (-not $hasSetuptools) {
+        if ($SkipDownload) {
+            throw "SkipDownload specified, but no cached setuptools wheel exists in $BuildToolsDir and setuptools is not installed."
+        }
+        throw "Failed to locate setuptools build backend."
+    }
+    $buildWheelArgs = @() + $BuildPy.PipPrefix + @(
+        "wheel", "--no-deps", "--no-build-isolation", "--wheel-dir", $WheelDir, $RepoRoot
+    )
+}
+
+& $BuildPy.Exe @buildWheelArgs
 if ($LASTEXITCODE -ne 0) {
     throw "Failed to build aletheia-nexus wheel"
 }
@@ -208,25 +307,41 @@ if (-not $AnWheel) {
 }
 
 if (-not $SkipDownload) {
-    $dlArgs = @() + $Pip.PrefixArgs + @(
+    $dlArgs = @() + $BuildPy.PipPrefix + @(
         "download",
         "--dest", $WheelDir,
+        "--no-deps",
+        "--require-hashes",
         "--python-version", "3.12",
         "--platform", "win_amd64",
         "--implementation", "cp",
         "--abi", "cp312",
         "--only-binary=:all:",
-        "$($AnWheel.FullName)[ui,ocr]"
+        "-r", $LockedReqFile
     )
-    & $Pip.Exe @dlArgs
+    & $BuildPy.Exe @dlArgs
     if ($LASTEXITCODE -ne 0) {
-        throw "Failed to download cp312/win_amd64 wheel dependencies"
+        throw "Failed to download locked cp312/win_amd64 wheel dependencies"
     }
+    Invoke-LockHelper -BuildPy $BuildPy -HelperArgs @(
+        "--lock-file", $UvLockPath,
+        "--extras", "ui,ocr",
+        "--purge-stale", $WheelDir
+    )
 }
+
+# Verify every wheel in $WheelDir matches uv.lock BEFORE pip install
+Invoke-LockHelper -BuildPy $BuildPy -HelperArgs @(
+    "--lock-file", $UvLockPath,
+    "--extras", "ui,ocr",
+    "--verify-wheelhouse", $WheelDir
+)
 
 $SitePackages = Join-Path $PythonStage "Lib\site-packages"
 New-Item -ItemType Directory -Force -Path $SitePackages | Out-Null
-$installArgs = @() + $Pip.PrefixArgs + @(
+
+# Install locked third-party wheels offline with --require-hashes --no-deps
+$installDepsArgs = @() + $BuildPy.PipPrefix + @(
     "install",
     "--no-index",
     "--find-links", $WheelDir,
@@ -237,12 +352,35 @@ $installArgs = @() + $Pip.PrefixArgs + @(
     "--abi", "cp312",
     "--only-binary=:all:",
     "--no-compile",
-    "$($AnWheel.FullName)[ui,ocr]"
+    "--no-deps",
+    "--require-hashes",
+    "-r", $LockedReqFile
 )
-& $Pip.Exe @installArgs
+& $BuildPy.Exe @installDepsArgs
 if ($LASTEXITCODE -ne 0) {
     throw "Failed to install locked cp312 wheels into staging site-packages"
 }
+
+# Install freshly built local aletheia-nexus wheel offline without transitive re-resolution
+$installAppArgs = @() + $BuildPy.PipPrefix + @(
+    "install",
+    "--no-index",
+    "--no-deps",
+    "--no-compile",
+    "--target", $SitePackages,
+    $AnWheel.FullName
+)
+& $BuildPy.Exe @installAppArgs
+if ($LASTEXITCODE -ne 0) {
+    throw "Failed to install aletheia-nexus wheel into staging site-packages"
+}
+
+# Re-verify wheelhouse integrity AFTER pip install
+Invoke-LockHelper -BuildPy $BuildPy -HelperArgs @(
+    "--lock-file", $UvLockPath,
+    "--extras", "ui,ocr",
+    "--verify-wheelhouse", $WheelDir
+)
 
 # Remove __pycache__ from staging to keep installer clean & deterministic
 Get-ChildItem -LiteralPath $StagingDir -Recurse -Directory -Filter "__pycache__" -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force
@@ -262,33 +400,43 @@ New-Item -ItemType Directory -Force -Path (Join-Path $PopplerStage "Library\bin"
 Copy-Item -Path (Join-Path $PopplerRoot.FullName "Library\bin\*") -Destination (Join-Path $PopplerStage "Library\bin") -Recurse -Force
 Remove-Item -LiteralPath $PopplerExtract -Recurse -Force
 
-# 4. Stage Tesseract runtime (tesseract.exe + DLLs + eng/osd/chi_sim tessdata)
+# 4. Stage manifest-pinned Tesseract runtime (tesseract.exe + DLLs + eng/osd/chi_sim + configs + Apache-2.0 LICENSE/AUTHORS)
 $TesseractStage = Join-Path $StagingDir "tesseract"
 $TessdataStage = Join-Path $TesseractStage "tessdata"
 New-Item -ItemType Directory -Force -Path $TessdataStage | Out-Null
-Copy-Item -LiteralPath (Join-Path $TesseractDir "tesseract.exe") -Destination $TesseractStage -Force
-Get-ChildItem -LiteralPath $TesseractDir -Filter "*.dll" | Copy-Item -Destination $TesseractStage -Force
 
-$HostTessdata = Join-Path $TesseractDir "tessdata"
-foreach ($item in @("eng.traineddata", "osd.traineddata", "configs", "tessconfigs")) {
-    $srcItem = Join-Path $HostTessdata $item
-    if (Test-Path -LiteralPath $srcItem) {
-        Copy-Item -LiteralPath $srcItem -Destination $TessdataStage -Recurse -Force
+foreach ($prop in $TesseractManifest.files.PSObject.Properties) {
+    $relWin = $prop.Name.Replace("/", "\")
+    $srcPath = Join-Path $TesseractDir $relWin
+    $dstPath = Join-Path $TesseractStage $relWin
+    $dstParent = Split-Path -Path $dstPath -Parent
+    if (-not (Test-Path -LiteralPath $dstParent)) {
+        New-Item -ItemType Directory -Force -Path $dstParent | Out-Null
     }
+    Copy-Item -LiteralPath $srcPath -Destination $dstPath -Force
 }
 Copy-Item -LiteralPath $ChiSimFile -Destination (Join-Path $TessdataStage "chi_sim.traineddata") -Force
+
+# Re-verify staged Tesseract files post-copy
+Invoke-LockHelper -BuildPy $BuildPy -HelperArgs @(
+    "--lock-file", $UvLockPath,
+    "--verify-tesseract", $TesseractStage,
+    "--tesseract-manifest", $TesseractManifestPath,
+    "--chi-sim-file", (Join-Path $TessdataStage "chi_sim.traineddata")
+)
 
 # 5. Stage launchers & license
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot "launch_workbench.cmd") -Destination $StagingDir -Force
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot "aletheia-nexus.cmd") -Destination $StagingDir -Force
 Copy-Item -LiteralPath (Join-Path $RepoRoot "LICENSE") -Destination $StagingDir -Force
 
-# 6. Smoke-verify staged embedded Python before compiling installer
+# 6. Smoke-verify staged embedded Python before emitting manifest & compiling installer
 $envBackup = @{
     PYTHONPATH = $env:PYTHONPATH
     PYTHONHOME = $env:PYTHONHOME
     VIRTUAL_ENV = $env:VIRTUAL_ENV
     PYTHONUSERBASE = $env:PYTHONUSERBASE
+    PYTHONDONTWRITEBYTECODE = $env:PYTHONDONTWRITEBYTECODE
     PATH = $env:PATH
 }
 try {
@@ -296,13 +444,14 @@ try {
     $env:PYTHONHOME = $null
     $env:VIRTUAL_ENV = $null
     $env:PYTHONUSERBASE = $null
+    $env:PYTHONDONTWRITEBYTECODE = "1"
     $env:PATH = "$PythonStage;$PopplerStage\Library\bin;$TesseractStage;C:\Windows\System32"
-    $verOut = & (Join-Path $PythonStage "python.exe") -m aletheia_nexus.cli --version
+    $verOut = & (Join-Path $PythonStage "python.exe") -B -m aletheia_nexus.cli --version
     if ($LASTEXITCODE -ne 0) {
         throw "Staged embedded Python CLI --version check failed"
     }
     Write-Host "Staged CLI check: $verOut"
-    & (Join-Path $PythonStage "python.exe") -c "import nicegui, playwright, pypdf, pdfminer, httpx, PIL, numpy, aletheia_nexus; print('staged-imports-ok')"
+    & (Join-Path $PythonStage "python.exe") -B -c "import nicegui, playwright, pypdf, pdfminer, httpx, PIL, numpy, aletheia_nexus; print('staged-imports-ok')"
     if ($LASTEXITCODE -ne 0) {
         throw "Staged embedded Python dependency import check failed"
     }
@@ -316,7 +465,25 @@ try {
     }
 }
 
-# 7. Compile Inno Setup installer
+Get-ChildItem -LiteralPath $StagingDir -Recurse -Directory -Filter "__pycache__" -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force
+
+# 7. Emit normalized staging-manifest.json in $OutDir
+$StagingManifestPath = Join-Path $OutDir "staging-manifest.json"
+Invoke-LockHelper -BuildPy $BuildPy -HelperArgs @(
+    "--lock-file", $UvLockPath,
+    "--extras", "ui,ocr",
+    "--emit-staging-manifest", $StagingManifestPath,
+    "--app-version", $AppVersion,
+    "--staging-dir", $StagingDir,
+    "--wheel-dir", $WheelDir,
+    "--python-zip", $PythonZip,
+    "--poppler-zip", $PopplerZip,
+    "--chi-sim-file", $ChiSimFile,
+    "--tesseract-manifest", $TesseractManifestPath,
+    "--build-tools-dir", $BuildToolsDir
+)
+
+# 8. Compile Inno Setup installer
 $IssPath = Join-Path $PSScriptRoot "aletheia-nexus.iss"
 & $Iscc "/DMyAppVersion=$AppVersion" "/DStagingDir=$StagingDir" "/DOutputDir=$InstallerOutDir" $IssPath
 if ($LASTEXITCODE -ne 0) {

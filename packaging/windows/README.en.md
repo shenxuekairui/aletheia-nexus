@@ -1,0 +1,38 @@
+# 溯光 (Aletheia Nexus) Windows Lightweight Installer Packaging
+
+[中文](README.md)
+
+This directory contains the reproducible Inno Setup 6 build and dependency-pinning pipeline for the lightweight Windows installer of **溯光 (Aletheia Nexus)**.
+
+## Bundled Components (No Chromium Bundled)
+- **Embedded Python `3.12.10` (`win_amd64`)**: `python-3.12.10-embed-amd64.zip` (SHA-256 pinned in `build_installer.ps1`) with `python312._pth` configured for isolated `Lib\site-packages`.
+- **`uv.lock`-pinned `aletheia-nexus[ui,ocr]` wheels**: `packaging/windows/lock_requirements.py` resolves all `cp312`/`win_amd64` runtime and transitive dependencies directly from `uv.lock` with SHA-256 digests, purges stale or drifted wheels from `$OutDir\wheelhouse`, and runs `pip download` / `pip install --no-index --require-hashes --no-deps` (never mutating `uv.lock`).
+- **Poppler (`v26.09.0-0`)**: `pdftoppm.exe` and runtime DLLs (SHA-256 pinned in `build_installer.ps1`).
+- **Tesseract OCR (`5.4.0.20240606`, UB-Mannheim Windows build, Apache-2.0)**: `tesseract.exe`, all 51 runtime DLLs, `eng.traineddata`, `osd.traineddata`, `configs`, `tessconfigs`, and redistribution notices (`doc/LICENSE`, `doc/AUTHORS`) are pinned by exact version, size, and SHA-256 in `packaging/windows/tesseract_manifest.json` (any unpinned extra DLL or hash mismatch fails the build); `chi_sim.traineddata` (`tessdata_fast`) is verified against its pinned SHA-256.
+- **Offline Build Tools Cache**: Online builds cache `setuptools` under `<AssetCacheDir>\build-tools` so subsequent `-SkipDownload` builds compile the local `aletheia-nexus` wheel via `--no-index --find-links`.
+- **Browser Runtime Omitted Intentionally**: Does **not** bundle the ~700 MB Chromium archive. Installed instances automatically reuse compatible system Edge/Chrome (`>=155`), or users can run `aletheia-nexus.cmd browser-install [--proxy URL] [--mirror-base-url URL]`.
+
+## Build Command
+Run from the repository root (PowerShell):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File packaging\windows\build_installer.ps1 -OutDir F:\path\to\isolated-build
+```
+
+Optional flags:
+- `-OutDir <dir>`: Isolated build and output directory (defaults to `<repo>\dist\windows`).
+- `-AssetCacheDir <dir>`: Reuse verified downloaded archives and `build-tools` across builds.
+- `-TesseractDir <dir>`: Override local Tesseract installation path (default: `C:\Program Files\Tesseract-OCR`).
+- `-SkipDownload`: Build completely offline using cached assets and wheelhouse (still enforces all SHA-256, `uv.lock`, and `tesseract_manifest.json` checks).
+
+## Generated Manifests & Artifacts
+- `<OutDir>\locked-requirements-cp312-win_amd64.txt`: `--require-hashes` requirements list generated from `uv.lock`.
+- `<OutDir>\wheelhouse-lock.json`: Locked wheel filenames and SHA-256 digests matching `uv.lock`.
+- `<OutDir>\staging-manifest.json`: Normalized staging manifest recording staged `.dist-info\METADATA` distributions, wheelhouse hashes, asset hashes, and staged `aletheia_nexus` runtime `.py` count/hashes.
+- `<OutDir>\installer\AletheiaNexus-Setup-<version>-win64.exe` and `.sha256`.
+
+## Security & Data-Safety Invariants
+1. **Non-Admin Default**: `PrivilegesRequired=lowest` with `DefaultDirName={localappdata}\Programs\Aletheia Nexus`, supporting `/CURRENTUSER`, `/VERYSILENT`, and `/DIR=<isolated_path>`.
+2. **Environment Isolation**: `launch_workbench.cmd` and `aletheia-nexus.cmd` clear host `PYTHONPATH`, `PYTHONHOME`, `VIRTUAL_ENV`, and `PYTHONUSERBASE`, prepending only bundled `python`, `poppler\Library\bin`, and `tesseract` to `PATH`.
+3. **User Data Preservation**: `[Files]` and `[UninstallDelete]` only clean app-owned `python\__pycache__` and `python\Lib\site-packages` on overwrite upgrade or uninstall, never touching `library`, `library_state_dir`, `workspace`, or `%USERPROFILE%\.aletheia-nexus`.
+4. **End-to-End Integrity Verification**: Embedded Python, Poppler, Tesseract binaries/DLLs/tessdata, and the wheelhouse are SHA-256 verified before and after staging.
