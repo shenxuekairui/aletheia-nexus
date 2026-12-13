@@ -26,6 +26,7 @@ from aletheia_nexus.content.backends import (
 )
 from aletheia_nexus.content.corpus import Corpus, CorpusDocument, search_corpus
 from aletheia_nexus.content.evidence import build_evidence_pack, evidence_markdown
+from aletheia_nexus.content.export import write_ai_export
 from aletheia_nexus.content.gate import _pdf_validation_session, sha256_file
 from aletheia_nexus.content.parser import ParserConfig
 from aletheia_nexus.content.query import match_score, query_terms
@@ -39,6 +40,7 @@ from aletheia_nexus.core.consent import (
     research_execute_fingerprint,
     research_plan_fingerprint,
 )
+from aletheia_nexus.core.identifiers.doi import normalize_doi
 from aletheia_nexus.core.logging_utils import is_reparse_point
 from aletheia_nexus.processing.contracts import TASK_SCHEMA, digest, validate_task
 from aletheia_nexus.processing.engine import write_json
@@ -48,12 +50,17 @@ from aletheia_nexus.processing.materials import (
 )
 from aletheia_nexus.processing.native_table import (
     NativeTableLimitError,
+    build_tabular_cell_index,
     format_native_table_evidence,
+    make_table_notice,
     read_native_delimited,
     read_native_xlsx,
+    summarize_tabular_sheets,
 )
 from aletheia_nexus.processing.provider import ProcessingError
 from aletheia_nexus.processing.results import (
+    _document_tabular_sources,
+    _parse_tabular_citation,
     export_results,
     revise_result,
     verify_result,
@@ -70,6 +77,64 @@ from .research_live import LiveResearchRuns, material_groups
 _TABULAR_SI_ROLES = frozenset({"SUPPLEMENT", "SI", "DATA", "SOURCE_DATA"})
 _TABULAR_SI_SUFFIXES = frozenset({".xlsx", ".csv", ".tsv"})
 _SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+_TABULAR_CELL_KEYS = frozenset(
+    {
+        "sheet",
+        "cell",
+        "cell_ref",
+        "row",
+        "column",
+        "literal",
+        "literal_value",
+        "value_kind",
+        "formula",
+        "formula_attributes",
+        "cached_value",
+        "cache_state",
+        "number_format",
+        "unit",
+        "is_blank",
+    }
+)
+
+
+def _build_tabular_source_entry(material: dict, validated_tab: dict) -> dict:
+    view = validated_tab["view"]
+    cell_index = build_tabular_cell_index(view)
+    cells = [
+        {k: v for k, v in cell.items() if k in _TABULAR_CELL_KEYS}
+        for cell in cell_index.values()
+    ]
+    sheets = summarize_tabular_sheets(view)
+    unselected = [
+        {
+            "sheet": str(s.get("sheet") or ""),
+            "state": str(s.get("state") or "visible"),
+            "reason": str(s.get("reason") or "not_selected_by_user_not_read"),
+        }
+        for s in (view.get("unselected_sheets") or [])
+    ]
+    att_path = validated_tab["att_path"]
+    return {
+        "paper_id": str(material["paper_id"]),
+        "source_id": str(material["id"]),
+        "attachment_id": str(validated_tab["id"]),
+        "attachment_filename": str(validated_tab["filename"]),
+        "attachment_sha256": str(validated_tab["att_sha256"]),
+        "receipt_sha256": str(validated_tab["receipt_sha256"]),
+        "path": str(att_path),
+        "receipt_path": str(validated_tab["receipt_path"]),
+        "role": str(validated_tab["role"]),
+        "source_format": str(
+            view.get("source_format") or att_path.suffix.lower().lstrip(".")
+        ),
+        "populated_cells": int(view.get("populated_cells") or len(cells)),
+        "sheets": sheets,
+        "unselected_sheets": unselected,
+        "cells": cells,
+        "table_notices": list(view.get("table_notices") or []),
+        "warnings": [str(w) for w in (view.get("warnings") or [])],
+    }
 
 
 def _table_notice(paper_id: str, filename: str, exc: NativeTableLimitError) -> dict:
@@ -522,24 +587,33 @@ class WorkbenchResearch:
         receipt_candidate = find_json_path(
             att_path.with_name(att_path.name + ".attachment.json")
         )
-        receipt_path = self._check_tabular_library_path(receipt_candidate)
         recorded_source = attachment.get("source")
-        if isinstance(recorded_source, str) and recorded_source.strip():
-            if self._check_tabular_library_path(recorded_source) != receipt_path:
-                raise ProcessingError("source_identity_mismatch")
+        if receipt_candidate.exists() or is_reparse_point(receipt_candidate):
+            receipt_path = self._check_tabular_library_path(receipt_candidate)
+            if isinstance(recorded_source, str) and recorded_source.strip():
+                if self._check_tabular_library_path(recorded_source) != receipt_path:
+                    raise ProcessingError("source_identity_mismatch")
+        elif (
+            isinstance(recorded_source, str)
+            and recorded_source.strip()
+            and recorded_source.strip().endswith(".standalone.json")
+        ):
+            receipt_path = self._check_tabular_library_path(recorded_source)
+        else:
+            receipt_path = self._check_tabular_library_path(receipt_candidate)
 
         receipt_bytes = receipt_path.read_bytes()
         receipt_sha = hashlib.sha256(receipt_bytes).hexdigest()
         receipt = json.loads(receipt_bytes.decode("utf-8-sig"))
         if not isinstance(receipt, dict):
             raise ProcessingError("invalid_sidecar")
-        if receipt.get("schema") not in {
+        schema = receipt.get("schema")
+        if schema not in {
             "aletheia-nexus/local-attachment/v1",
             "aletheia-nexus/attachment-source/v1",
+            "aletheia-nexus/standalone-attachment-source/v1",
         }:
             raise ProcessingError("unknown_sidecar_schema")
-        if receipt.get("status") not in {"REGISTERED", "SAVED"}:
-            raise ProcessingError("status_not_verified")
 
         att_sha = sha256_file(att_path)
         receipt_item_sha = receipt.get("sha256")
@@ -558,23 +632,63 @@ class WorkbenchResearch:
         role = attachment.get("role", "SUPPLEMENT")
         if receipt.get("role") is not None and receipt.get("role") != role:
             raise ProcessingError("source_identity_mismatch")
-        parent = receipt.get("parent")
-        if (
-            not isinstance(parent, dict)
-            or str(parent.get("pdf_sha256", "")).casefold()
-            != parent_identity["pdf_sha256"]
-            or (
-                parent.get("article_id") is not None
-                and parent.get("article_id") != parent_identity["article_id"]
-            )
-            or attachment.get("parent_id") not in {None, paper_id}
-            or (
-                attachment.get("parent_sha256") is not None
-                and str(attachment["parent_sha256"]).casefold()
+
+        standalone_path: Path | None = None
+        standalone_sha: str | None = None
+        if schema == "aletheia-nexus/standalone-attachment-source/v1":
+            if receipt.get("association_status") != "DOI_ONLY":
+                raise ProcessingError("status_not_verified")
+            parent_doi = parent_identity.get("doi")
+            rec_doi = receipt.get("doi")
+            if (
+                parent_doi
+                and rec_doi
+                and normalize_doi(rec_doi) != normalize_doi(parent_doi)
+            ):
+                raise ProcessingError("source_identity_mismatch")
+        else:
+            if receipt.get("status") not in {"REGISTERED", "SAVED"}:
+                raise ProcessingError("status_not_verified")
+            parent = receipt.get("parent")
+            if (
+                not isinstance(parent, dict)
+                or str(parent.get("pdf_sha256", "")).casefold()
                 != parent_identity["pdf_sha256"]
-            )
-        ):
-            raise ProcessingError("source_identity_mismatch")
+                or (
+                    parent.get("article_id") is not None
+                    and parent.get("article_id") != parent_identity["article_id"]
+                )
+                or attachment.get("parent_id") not in {None, paper_id}
+                or (
+                    attachment.get("parent_sha256") is not None
+                    and str(attachment["parent_sha256"]).casefold()
+                    != parent_identity["pdf_sha256"]
+                )
+            ):
+                raise ProcessingError("source_identity_mismatch")
+            standalone_origin = receipt.get("standalone_origin")
+            if isinstance(standalone_origin, dict) and standalone_origin.get(
+                "source_record"
+            ):
+                standalone_path = self._check_tabular_library_path(
+                    standalone_origin["source_record"]
+                )
+                standalone_bytes = standalone_path.read_bytes()
+                standalone_sha = hashlib.sha256(standalone_bytes).hexdigest()
+                expected_standalone_sha = standalone_origin.get("sha256")
+                if (
+                    expected_standalone_sha
+                    and standalone_sha != str(expected_standalone_sha).casefold()
+                ):
+                    raise ProcessingError("source_changed")
+                standalone_doc = json.loads(standalone_bytes.decode("utf-8-sig"))
+                if (
+                    not isinstance(standalone_doc, dict)
+                    or standalone_doc.get("schema")
+                    != "aletheia-nexus/standalone-attachment-source/v1"
+                    or str(standalone_doc.get("sha256") or "").casefold() != att_sha
+                ):
+                    raise ProcessingError("source_identity_mismatch")
 
         suffix = att_path.suffix.lower()
         view = (
@@ -589,6 +703,9 @@ class WorkbenchResearch:
             or sha256_file(receipt_path) != receipt_sha
         ):
             raise ProcessingError("source_changed")
+        if standalone_path is not None and standalone_sha is not None:
+            if sha256_file(standalone_path) != standalone_sha:
+                raise ProcessingError("source_changed")
         return {
             "id": attachment.get("id", "si_" + att_sha[:16]),
             "paper_id": paper_id,
@@ -598,6 +715,8 @@ class WorkbenchResearch:
             "receipt_path": receipt_path,
             "att_sha256": att_sha,
             "receipt_sha256": receipt_sha,
+            "standalone_path": standalone_path,
+            "standalone_sha256": standalone_sha,
             "parent_identity": parent_identity,
             "view": view,
             "note": note,
@@ -774,10 +893,33 @@ class WorkbenchResearch:
                             tab_att, paper_id, parent_identity
                         )
                     except NativeTableLimitError as exc:
+                        notice = make_table_notice(
+                            paper_id=paper_id,
+                            source_id=paper_id,
+                            attachment_id=tab_att.get(
+                                "id", "si_" + str(tab_att.get("sha256", ""))[:16]
+                            ),
+                            filename=att_name,
+                            attachment_sha256=tab_att.get("sha256"),
+                            reason=(
+                                exc.reason
+                                if getattr(exc, "reason", None)
+                                in {"max_cells_exceeded", "max_bytes_exceeded"}
+                                else (
+                                    "max_cells_exceeded"
+                                    if "max_cells" in str(exc)
+                                    else "max_bytes_exceeded"
+                                )
+                            ),
+                            available_sheets=exc.available_sheets,
+                            detail=str(exc),
+                        )
                         if _out_table_notices is not None:
-                            _out_table_notices.append(
-                                _table_notice(paper_id, att_name, exc)
-                            )
+                            _out_table_notices.append(notice)
+                        if parent_material is not None:
+                            parent_material.setdefault(
+                                "tabular_table_notices", []
+                            ).append(notice)
                         continue
                     except (OSError, ValueError, RuntimeError) as exc:
                         if errors is None:
@@ -1296,14 +1438,20 @@ class WorkbenchResearch:
                             ocr_diagnostics=ocr_diagnostics,
                         )
                 doc_out = {**deepcopy(found), "_paper_id": material["paper_id"]}
-                tabular_notes = [
-                    item["note"] for item in material.get("tabular_si", [])
-                ]
+                tabular_items = material.get("tabular_si", [])
+                tabular_notes = [item["note"] for item in tabular_items]
                 if tabular_notes:
                     doc_out["notes"] = [
                         *(doc_out.get("notes") or []),
                         *tabular_notes,
                     ]
+                if include_si and tabular_items:
+                    doc_out["tabular_sources"] = [
+                        _build_tabular_source_entry(material, item)
+                        for item in tabular_items
+                    ]
+                if include_si and material.get("tabular_table_notices"):
+                    doc_out["table_notices"] = list(material["tabular_table_notices"])
                 documents.append(doc_out)
                 if _out_checked_sources is not None and checked_source is not None:
                     key = digest(self._clean_documents([doc_out])[0])
@@ -1378,10 +1526,68 @@ class WorkbenchResearch:
             if not isinstance(value, dict):
                 raise ValueError("解析版本索引必须为 JSON 对象，请核对工作区记录")
             snapshots[name], hashes[name] = value, hashlib.sha256(data).hexdigest()
+        tabular_digests: list[tuple[str, str, str | None, str | None, str | None]] = []
+        for row in catalogue["items"]:
+            for att in row.get("attachments") or []:
+                raw_att_path = att.get("path") or att.get("pdf_path")
+                if not raw_att_path:
+                    continue
+                suffix = Path(raw_att_path).suffix.lower()
+                role = att.get("role", "SUPPLEMENT")
+                if suffix not in _TABULAR_SI_SUFFIXES or role not in _TABULAR_SI_ROLES:
+                    continue
+                att_sha_live: str | None = None
+                receipt_sha_live: str | None = None
+                standalone_sha_live: str | None = None
+                try:
+                    ap = self._check_tabular_library_path(raw_att_path)
+                    att_sha_live = sha256_file(ap)
+                except (OSError, ValueError, RuntimeError):
+                    att_sha_live = "unavailable"
+                raw_src = att.get("source")
+                rec_candidates: list[str | Path] = []
+                if isinstance(raw_src, str) and raw_src.strip():
+                    rec_candidates.append(raw_src)
+                try:
+                    rec_candidates.append(
+                        find_json_path(
+                            Path(raw_att_path).with_name(
+                                Path(raw_att_path).name + ".attachment.json"
+                            )
+                        )
+                    )
+                except (OSError, ValueError):
+                    pass
+                for cand in rec_candidates:
+                    try:
+                        rp = self._check_tabular_library_path(cand)
+                        rbytes = rp.read_bytes()
+                        receipt_sha_live = hashlib.sha256(rbytes).hexdigest()
+                        rdata = json.loads(rbytes.decode("utf-8-sig"))
+                        if isinstance(rdata, dict) and isinstance(
+                            rdata.get("standalone_origin"), dict
+                        ):
+                            srec = rdata["standalone_origin"].get("source_record")
+                            if isinstance(srec, str) and srec.strip():
+                                sp = self._check_tabular_library_path(srec)
+                                standalone_sha_live = sha256_file(sp)
+                        break
+                    except (OSError, ValueError, RuntimeError):
+                        receipt_sha_live = "unavailable"
+                tabular_digests.append(
+                    (
+                        str(row["id"]),
+                        str(raw_att_path),
+                        att_sha_live,
+                        receipt_sha_live,
+                        standalone_sha_live,
+                    )
+                )
         return {
             **snapshots,
             "papers": {row["id"]: row for row in catalogue["items"]},
             "signature": digest({"catalogue": catalogue, **hashes}),
+            "tabular_signature": digest(tabular_digests),
             "legacy_stamp": self._legacy_search_inventory() if include_legacy else None,
         }
 
@@ -1547,10 +1753,16 @@ class WorkbenchResearch:
             for item in items:
                 bind_path(item["att_path"], item["att_path"])
                 bind_path(item["receipt_path"], item["receipt_path"])
-                for fpath, expected_sha in (
+                file_pairs = [
                     (item["att_path"], item["att_sha256"]),
                     (item["receipt_path"], item["receipt_sha256"]),
-                ):
+                ]
+                if item.get("standalone_path") and item.get("standalone_sha256"):
+                    bind_path(item["standalone_path"], item["standalone_path"])
+                    file_pairs.append(
+                        (item["standalone_path"], item["standalone_sha256"])
+                    )
+                for fpath, expected_sha in file_pairs:
                     previous = files.setdefault(fpath, (expected_sha, "source_changed"))
                     if previous[0] != expected_sha:
                         raise ProcessingError("source_identity_mismatch")
@@ -1665,10 +1877,24 @@ class WorkbenchResearch:
             session.update(
                 key=key,
                 stamp=snapshot["signature"],
+                tabular_stamp=snapshot["tabular_signature"],
                 legacy_stamp=snapshot["legacy_stamp"],
             )
             session["bytes"] = self._search_session_size(session)
         self._validate_search_session(session)
+        if session.get("tabular_stamp") != snapshot["tabular_signature"]:
+            self._search_session = None
+            if snapshot["legacy_stamp"] is None:
+                snapshot["legacy_stamp"] = self._legacy_search_inventory()
+            session = self._build_search_session(ids, include_si, snapshot)
+            session.update(
+                key=key,
+                stamp=snapshot["signature"],
+                tabular_stamp=snapshot["tabular_signature"],
+                legacy_stamp=snapshot["legacy_stamp"],
+            )
+            session["bytes"] = self._search_session_size(session)
+            self._validate_search_session(session)
         corpus = session["corpus"]
         report = search_corpus(
             corpus,
@@ -1877,6 +2103,15 @@ class WorkbenchResearch:
                                 "receipt_path": str(item["receipt_path"]),
                                 "sha256": att_sha,
                                 "receipt_sha256": item["receipt_sha256"],
+                                **(
+                                    {
+                                        "standalone_path": str(item["standalone_path"]),
+                                        "standalone_sha256": item["standalone_sha256"],
+                                    }
+                                    if item.get("standalone_path")
+                                    and item.get("standalone_sha256")
+                                    else {}
+                                ),
                                 "paper_id": paper_id,
                                 "sheet": sheet_name,
                                 "row": row_num,
@@ -2346,10 +2581,388 @@ class WorkbenchResearch:
             "authorization_required": True,
         }
 
-    def citation_document(self, result_path, source_id):
+    def _resolve_tabular_attachment_on_disk(
+        self, ts: dict, parent_pdf_sha256: str
+    ) -> tuple[bool, str, Path | None, Path | None, bool]:
+        """Verify tabular attachment + receipt on disk, resolving post-rename moves via library."""
+        att_sha = str(ts.get("attachment_sha256") or "").casefold()
+        receipt_sha = (
+            str(ts["receipt_sha256"]).casefold() if ts.get("receipt_sha256") else None
+        )
+        raw_path = ts.get("path")
+        raw_receipt = ts.get("receipt_path")
+
+        def verify_pair(
+            cand_att: Path, cand_receipt: Path | None, *, via_rename: bool
+        ) -> tuple[bool, str, Path | None, Path | None, bool]:
+            if att_sha and sha256_file(cand_att) != att_sha:
+                return False, "sha256_mismatch", cand_att, cand_receipt, via_rename
+            if cand_receipt is None:
+                cand_receipt = find_json_path(
+                    cand_att.with_name(cand_att.name + ".attachment.json")
+                )
+            try:
+                checked_receipt = self._check_tabular_library_path(cand_receipt)
+            except FileNotFoundError:
+                return False, "missing_receipt", cand_att, None, via_rename
+            except (OSError, ValueError, ProcessingError):
+                return False, "sha256_mismatch", cand_att, None, via_rename
+            if receipt_sha and sha256_file(checked_receipt) != receipt_sha:
+                return False, "sha256_mismatch", cand_att, checked_receipt, via_rename
+            try:
+                rec_data = json.loads(checked_receipt.read_text(encoding="utf-8-sig"))
+            except (OSError, ValueError):
+                return False, "sha256_mismatch", cand_att, checked_receipt, via_rename
+            if not isinstance(rec_data, dict):
+                return False, "sha256_mismatch", cand_att, checked_receipt, via_rename
+            if att_sha and str(rec_data.get("sha256") or "").casefold() != att_sha:
+                return False, "sha256_mismatch", cand_att, checked_receipt, via_rename
+            standalone_origin = rec_data.get("standalone_origin")
+            if isinstance(standalone_origin, dict) and standalone_origin.get(
+                "source_record"
+            ):
+                try:
+                    sp = self._check_tabular_library_path(
+                        standalone_origin["source_record"]
+                    )
+                    if (
+                        standalone_origin.get("sha256")
+                        and sha256_file(sp)
+                        != str(standalone_origin["sha256"]).casefold()
+                    ):
+                        return (
+                            False,
+                            "sha256_mismatch",
+                            cand_att,
+                            checked_receipt,
+                            via_rename,
+                        )
+                except (OSError, ValueError, ProcessingError):
+                    return (
+                        False,
+                        "sha256_mismatch",
+                        cand_att,
+                        checked_receipt,
+                        via_rename,
+                    )
+            return True, "verified", cand_att, checked_receipt, via_rename
+
+        if raw_path:
+            try:
+                checked_att = self._check_tabular_library_path(raw_path)
+                checked_rec: Path | None = None
+                if raw_receipt:
+                    try:
+                        checked_rec = self._check_tabular_library_path(raw_receipt)
+                    except FileNotFoundError:
+                        checked_rec = None
+                return verify_pair(checked_att, checked_rec, via_rename=False)
+            except FileNotFoundError:
+                pass
+            except (OSError, ValueError, ProcessingError):
+                return False, "sha256_mismatch", None, None, False
+
+        if att_sha or ts.get("attachment_id") or receipt_sha:
+            expected_id = str(ts.get("attachment_id") or "")
+            expected_name = (
+                Path(raw_path).name
+                if raw_path
+                else str(ts.get("attachment_filename") or "")
+            )
+            fallback_mismatch: (
+                tuple[bool, str, Path | None, Path | None, bool] | None
+            ) = None
+            try:
+                papers = self.library.scan()["items"]
+            except (OSError, ValueError, RuntimeError):
+                papers = []
+            for paper in papers:
+                if (
+                    parent_pdf_sha256
+                    and str(paper.get("pdf_sha256") or "").casefold()
+                    != parent_pdf_sha256.casefold()
+                ):
+                    continue
+                for att in paper.get("attachments") or []:
+                    cand_raw = att.get("path") or att.get("pdf_path")
+                    if not cand_raw:
+                        continue
+                    try:
+                        cand_att = self._check_tabular_library_path(cand_raw)
+                        cand_rec_raw = att.get("source")
+                        cand_rec = (
+                            self._check_tabular_library_path(cand_rec_raw)
+                            if cand_rec_raw
+                            else None
+                        )
+                    except (OSError, ValueError, ProcessingError):
+                        continue
+                    exact_sha = bool(
+                        att_sha and str(att.get("sha256") or "").casefold() == att_sha
+                    )
+                    id_match = bool(
+                        expected_id and str(att.get("id") or "") == expected_id
+                    )
+                    receipt_match = bool(
+                        receipt_sha
+                        and cand_rec is not None
+                        and sha256_file(cand_rec) == receipt_sha
+                    )
+                    name_match = bool(expected_name and cand_att.name == expected_name)
+                    if not (exact_sha or id_match or receipt_match or name_match):
+                        continue
+                    ok, status, p_att, p_rec, via = verify_pair(
+                        cand_att, cand_rec, via_rename=True
+                    )
+                    if ok:
+                        return ok, status, p_att, p_rec, via
+                    if fallback_mismatch is None:
+                        fallback_mismatch = (ok, status, p_att, p_rec, via)
+            if fallback_mismatch is not None:
+                return fallback_mismatch
+        return False, "missing", None, None, False
+
+    def _select_tabular_source_for_citation(
+        self, entry: dict, citation: dict, tab_sources: list[dict]
+    ) -> tuple[dict | None, dict | None]:
+        parsed = _parse_tabular_citation(citation, entry, tab_sources) or {}
+        req_id = citation.get("attachment_id") or parsed.get("attachment_id")
+        req_sha = (
+            str(
+                citation.get("attachment_sha256")
+                or parsed.get("attachment_sha256")
+                or ""
+            ).casefold()
+            or None
+        )
+        file_hint = citation.get("attachment_filename") or parsed.get("file_hint")
+        sheet = citation.get("sheet") or parsed.get("sheet")
+        cell = citation.get("cell") or parsed.get("cell")
+        cell_ref = f"{sheet}!{cell}" if sheet and cell else None
+
+        candidates = list(tab_sources)
+        if req_id:
+            by_id = [ts for ts in candidates if ts.get("attachment_id") == req_id]
+            candidates = by_id if by_id else []
+        if req_sha and candidates:
+            by_sha = [
+                ts
+                for ts in candidates
+                if str(ts.get("attachment_sha256") or "").casefold() == req_sha
+            ]
+            candidates = by_sha if by_sha else []
+        if file_hint and candidates:
+            by_file = [
+                ts
+                for ts in candidates
+                if ts.get("attachment_filename") == file_hint
+                or Path(str(ts.get("attachment_filename") or "")).stem == file_hint
+                or str(ts.get("attachment_filename") or "").casefold()
+                == str(file_hint).casefold()
+                or Path(str(ts.get("attachment_filename") or "")).stem.casefold()
+                == str(file_hint).casefold()
+            ]
+            candidates = by_file if by_file else []
+        selected: dict | None = None
+        if len(candidates) == 1:
+            selected = candidates[0]
+        elif candidates and sheet:
+            with_sheet = [
+                ts
+                for ts in candidates
+                if any(s.get("sheet") == sheet for s in ts.get("sheets", []))
+                or any(
+                    c.get("sheet") == sheet for c in ts.get("cell_index", {}).values()
+                )
+            ]
+            if len(with_sheet) == 1:
+                selected = with_sheet[0]
+            elif len(with_sheet) > 1 and cell_ref:
+                matching = [
+                    ts for ts in with_sheet if cell_ref in (ts.get("cell_index") or {})
+                ]
+                selected = matching[0] if matching else with_sheet[0]
+            elif with_sheet:
+                selected = with_sheet[0]
+            else:
+                selected = candidates[0]
+        elif candidates:
+            selected = candidates[0]
+
+        notices: list[dict] = list(entry.get("table_notices") or [])
+        for ts in tab_sources:
+            for n in ts.get("table_notices") or []:
+                if n not in notices:
+                    notices.append(n)
+        matched_notice = None
+        for n in notices:
+            if req_id and n.get("attachment_id") == req_id:
+                matched_notice = n
+                break
+            if req_sha and str(n.get("attachment_sha256") or "").casefold() == req_sha:
+                matched_notice = n
+                break
+            fname = str(n.get("filename") or "")
+            if (
+                file_hint
+                and fname
+                and (
+                    fname.casefold() == str(file_hint).casefold()
+                    or Path(fname).stem.casefold() == str(file_hint).casefold()
+                )
+            ):
+                matched_notice = n
+                break
+            if sheet and sheet in (n.get("available_sheets") or []):
+                matched_notice = n
+                break
+        return selected, matched_notice
+
+    def citation_document(
+        self,
+        result_path,
+        source_id,
+        *,
+        citation: dict | None = None,
+        verify_tabular: bool = False,
+    ):
         result = read_json(self.app.path(result_path))
         verify_result(result)
         entry = next(d for d in result["package"]["documents"] if d["id"] == source_id)
+        tab_sources = _document_tabular_sources(entry)
+        is_tab = bool(
+            isinstance(citation, dict)
+            and (
+                citation.get("source_kind") == "tabular_cell"
+                or citation.get("locator_kind") == "tabular_cell"
+                or any(
+                    citation.get(k) is not None
+                    for k in (
+                        "attachment_id",
+                        "attachment_sha256",
+                        "attachment_filename",
+                        "sheet",
+                        "cell",
+                        "cell_ref",
+                    )
+                )
+                or _parse_tabular_citation(citation, entry, tab_sources) is not None
+            )
+        )
+        if is_tab and isinstance(citation, dict):
+            selected_ts, matched_notice = self._select_tabular_source_for_citation(
+                entry, citation, tab_sources
+            )
+            parent_source = entry.get("source") or {}
+            parent_pdf_sha = str(parent_source.get("pdf_sha256") or "")
+            if selected_ts is None:
+                return {
+                    "locator_kind": "tabular_cell",
+                    "source_id": source_id,
+                    "parent_paper_id": entry.get("_paper_id") or source_id,
+                    "parent_title": parent_source.get("title"),
+                    "parent_doi": parent_source.get("doi"),
+                    "attachment_id": citation.get("attachment_id")
+                    or (
+                        matched_notice.get("attachment_id") if matched_notice else None
+                    ),
+                    "attachment_filename": citation.get("attachment_filename")
+                    or (matched_notice.get("filename") if matched_notice else None),
+                    "attachment_sha256": citation.get("attachment_sha256")
+                    or (
+                        matched_notice.get("attachment_sha256")
+                        if matched_notice
+                        else None
+                    ),
+                    "receipt_sha256": citation.get("receipt_sha256"),
+                    "resolved_path": None,
+                    "resolved_receipt_path": None,
+                    "resolved_via_rename": False,
+                    "verification_status": "oversized" if matched_notice else "missing",
+                    "ok": False,
+                    "view": None,
+                    "sheets": [],
+                    "unselected_sheets": [],
+                    "table_notices": [matched_notice]
+                    if matched_notice
+                    else list(entry.get("table_notices") or []),
+                    "warnings": [],
+                    "citation": deepcopy(citation),
+                    "scientific_support": "not-verified",
+                }
+            ok, status, resolved_att, resolved_rec, via_rename = (
+                self._resolve_tabular_attachment_on_disk(selected_ts, parent_pdf_sha)
+            )
+            view = None
+            oversized_notice = matched_notice
+            if ok and resolved_att is not None:
+                try:
+                    view = (
+                        read_native_xlsx(resolved_att)
+                        if resolved_att.suffix.lower() == ".xlsx"
+                        else read_native_delimited(resolved_att)
+                    )
+                    expected_sha = str(
+                        selected_ts.get("attachment_sha256") or ""
+                    ).casefold()
+                    if (
+                        expected_sha
+                        and view.get("source_workbook_sha256") != expected_sha
+                    ):
+                        ok = False
+                        status = "sha256_mismatch"
+                        view = None
+                except NativeTableLimitError as exc:
+                    oversized_notice = oversized_notice or make_table_notice(
+                        paper_id=selected_ts.get("paper_id"),
+                        source_id=source_id,
+                        attachment_id=selected_ts.get("attachment_id"),
+                        filename=selected_ts.get("attachment_filename")
+                        or resolved_att.name,
+                        attachment_sha256=selected_ts.get("attachment_sha256"),
+                        reason=exc.reason or "max_cells_exceeded",
+                        available_sheets=exc.available_sheets,
+                        detail=str(exc),
+                    )
+                    status = "oversized"
+            notices = list(selected_ts.get("table_notices") or [])
+            if oversized_notice and oversized_notice not in notices:
+                notices.append(oversized_notice)
+            return {
+                "locator_kind": "tabular_cell",
+                "source_id": source_id,
+                "parent_paper_id": selected_ts.get("paper_id") or source_id,
+                "parent_title": parent_source.get("title"),
+                "parent_doi": parent_source.get("doi"),
+                "attachment_id": selected_ts.get("attachment_id"),
+                "attachment_filename": selected_ts.get("attachment_filename"),
+                "attachment_sha256": selected_ts.get("attachment_sha256"),
+                "receipt_sha256": selected_ts.get("receipt_sha256"),
+                "resolved_path": str(resolved_att) if resolved_att else None,
+                "resolved_receipt_path": str(resolved_rec) if resolved_rec else None,
+                "resolved_via_rename": via_rename,
+                "verification_status": status,
+                "ok": ok,
+                "view": view,
+                "cell_index": dict(selected_ts.get("cell_index") or {}),
+                "sheets": list(
+                    summarize_tabular_sheets(view)
+                    if view
+                    else (selected_ts.get("sheets") or [])
+                ),
+                "unselected_sheets": list(
+                    (view or {}).get("unselected_sheets")
+                    or selected_ts.get("unselected_sheets")
+                    or []
+                ),
+                "table_notices": notices,
+                "warnings": list(
+                    (view or {}).get("warnings") or selected_ts.get("warnings") or []
+                ),
+                "citation": deepcopy(citation),
+                "scientific_support": "not-verified",
+            }
+
         config = {
             "id": source_id,
             **{k: v for k, v in entry["locators"].items() if v is not None},
@@ -2359,6 +2972,21 @@ class WorkbenchResearch:
         )
         if source.identity != entry["source"]:
             raise ProcessingError("historical_source_identity_mismatch")
+        if verify_tabular and tab_sources:
+            parent_pdf_sha = str((entry.get("source") or {}).get("pdf_sha256") or "")
+            for ts in tab_sources:
+                ok, status, _, _, _ = self._resolve_tabular_attachment_on_disk(
+                    ts, parent_pdf_sha
+                )
+                if not ok:
+                    raise ProcessingError(
+                        "tabular_source_verification_failed",
+                        {
+                            "source_id": source_id,
+                            "attachment_id": ts.get("attachment_id"),
+                            "status": status,
+                        },
+                    )
         return config
 
     def pdf_document(self, paper_id, attachment_id=None):
@@ -2396,7 +3024,7 @@ class WorkbenchResearch:
         parent_path = self.app.path(result_path)
         parent = read_json(parent_path)
         for d in parent["package"]["documents"]:
-            self.citation_document(result_path, d["id"])
+            self.citation_document(result_path, d["id"], verify_tabular=True)
         child = revise_result(
             parent,
             {
@@ -2616,12 +3244,19 @@ class WorkbenchResearch:
                 or sha256_file(receipt_path) != tab["receipt_sha256"]
             ):
                 raise ProcessingError("source_changed")
+            if tab.get("standalone_path") and tab.get("standalone_sha256"):
+                sp = self._check_tabular_library_path(tab["standalone_path"])
+                if sha256_file(sp) != tab["standalone_sha256"]:
+                    raise ProcessingError("source_changed")
             tabular_entries.append(
                 {
                     "id": hit["id"],
+                    "attachment_id": tab.get("attachment_id")
+                    or ("si_" + str(tab["sha256"])[:16]),
                     "paper_id": tab["paper_id"],
                     "filename": tab["filename"],
                     "sha256": tab["sha256"],
+                    "receipt_sha256": tab.get("receipt_sha256"),
                     "sheet": tab["sheet"],
                     "row": tab["row"],
                     "coordinates": list(tab.get("coordinates") or []),
@@ -2631,6 +3266,7 @@ class WorkbenchResearch:
         if not entries and not tabular_entries:
             raise ValueError("Select evidence first")
 
+        selected_ids = [h["id"] for h in hits if h.get("id")]
         if entries:
             corpus_root = Path(
                 os.path.commonpath(
@@ -2645,6 +3281,9 @@ class WorkbenchResearch:
                 Corpus(corpus_root, list(entries.values()), [], []),
                 document_pages={k: sorted(v) for k, v in selections.items()},
                 context_pages=context_pages,
+                tabular_evidence=tabular_entries or None,
+                selected_hit_ids=selected_ids,
+                scope="selected_search_results",
             )
             for entry in entries.values():
                 matching = next(h for h in pdf_hits if h["artifact"] == str(entry.path))
@@ -2658,54 +3297,24 @@ class WorkbenchResearch:
                     "parsed",
                 ).verify()
         else:
-            chars = sum(len(item["text"]) for item in tabular_entries)
-            payload_base = {
-                "schema": "aletheia-nexus/evidence-pack/v1",
-                "scope": "selected_search_results",
-                "query": None,
-                "selected_hit_ids": [item["id"] for item in tabular_entries],
-                "context_pages": context_pages,
-                "coverage": {
-                    "completed": 0,
-                    "partial": 0,
-                    "failed": 0,
-                    "searched_documents": 0,
-                    "unsearched": [],
-                    "duplicates": [],
-                    "partial_documents": [],
-                    "complete": True,
-                },
-                "included": [],
-                "skipped": [],
-                "size": {
-                    "text_characters": chars,
-                    "approximate_tokens": (chars + 2) // 3,
-                    "token_estimate_method": "characters / 3; model-dependent estimate",
-                    "character_budget": None,
-                },
-                "notes": [
-                    "Tabular SI coordinates are 1-based rows with A1-style column letters.",
-                    "This bundle is created locally. No text or data is uploaded by AN.",
-                ],
-            }
-            payload_base["artifact_id"] = "an:evidence:sha256:" + digest(payload_base)
-            pack = payload_base
-        if tabular_entries:
-            pack["tabular_evidence"] = tabular_entries
+            pack = build_evidence_pack(
+                None,
+                context_pages=context_pages,
+                tabular_evidence=tabular_entries,
+                selected_hit_ids=selected_ids,
+                scope="selected_search_results",
+            )
         md_text = evidence_markdown(pack)
-        if tabular_entries:
-            tab_lines = ["", "## Tabular SI evidence", ""]
-            for item in tabular_entries:
-                coords = ", ".join(item["coordinates"])
-                tab_lines.append(
-                    f"- **{item['filename']}** (`{coords}`, sha256=`{item['sha256']}`): {item['text']}"
-                )
-            md_text = md_text.rstrip() + "\n" + "\n".join(tab_lines) + "\n"
         directory = self.workspace / "exports" / ("evidence-" + uuid4().hex[:12])
         write_json(directory / "evidence.json", pack)
-        (directory / "evidence.md").write_text(md_text, encoding="utf-8")
+        write_ai_export(directory / "evidence.md", md_text)
         return {
             "directory": str(directory),
+            "artifact_id": pack["artifact_id"],
+            "size": dict(pack["size"]),
+            "included_count": len(pack.get("included") or []),
+            "tabular_count": len(pack.get("tabular_evidence") or []),
+            "selected_hit_ids": list(pack.get("selected_hit_ids") or []),
             "outputs": [
                 str(directory / "evidence.json"),
                 str(directory / "evidence.md"),

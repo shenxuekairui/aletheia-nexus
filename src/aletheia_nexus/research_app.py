@@ -56,6 +56,8 @@ from aletheia_nexus.processing.native_table import (
 from aletheia_nexus.processing.provider import ProcessingError
 from aletheia_nexus.processing.readings import readings_identity
 from aletheia_nexus.processing.results import (
+    _check_tabular_disk_file,
+    _document_tabular_sources,
     export_results,
     revise_result,
     verify_result,
@@ -1163,6 +1165,10 @@ class ResearchApplication:
                 for locator in document.get("locators", {}).values():
                     if locator is not None:
                         self.path(locator)
+                for ts in _document_tabular_sources(document):
+                    for tkey in ("path", "receipt_path"):
+                        if ts.get(tkey):
+                            self.path(ts[tkey])
             verify_result(value)
         task = deepcopy(values[0]["task"])
         keys = ("type", "objective", "fields", "rules")
@@ -1520,6 +1526,10 @@ class ResearchApplication:
             for locator in document.get("locators", {}).values():
                 if locator is not None:
                     self.path(locator)
+            for ts in _document_tabular_sources(document):
+                for tkey in ("path", "receipt_path"):
+                    if ts.get(tkey):
+                        self.path(ts[tkey])
         verify_result(parent)
         for document in documents:
             config = {"id": document["id"], **document["locators"]}
@@ -1536,6 +1546,26 @@ class ResearchApplication:
                 != document.get("parsed_artifact_id")
             ):
                 raise ProcessingError("source_identity_mismatch")
+            for ts in _document_tabular_sources(document):
+                ok, err = _check_tabular_disk_file(ts)
+                if (
+                    not ok
+                    and err == "missing"
+                    and hasattr(self, "library")
+                    and ts.get("attachment_sha256")
+                ):
+                    ok = self._verify_renamed_tabular_source(
+                        ts, str((document.get("source") or {}).get("pdf_sha256") or "")
+                    )
+                if not ok:
+                    raise ProcessingError(
+                        "tabular_source_verification_failed",
+                        {
+                            "source_id": document["id"],
+                            "attachment_id": ts.get("attachment_id"),
+                            "status": err or "mismatch",
+                        },
+                    )
         child = revise_result(
             parent,
             {
@@ -1564,12 +1594,115 @@ class ResearchApplication:
             "network_access": False,
         }
 
+    def _verify_renamed_tabular_source(self, ts: dict, parent_pdf_sha256: str) -> bool:
+        att_sha = str(ts.get("attachment_sha256") or "").casefold()
+        receipt_sha = (
+            str(ts["receipt_sha256"]).casefold() if ts.get("receipt_sha256") else None
+        )
+        if not att_sha:
+            return False
+        try:
+            papers = self.library.scan()["items"]
+        except (OSError, ValueError, RuntimeError):
+            return False
+        for paper in papers:
+            if (
+                parent_pdf_sha256
+                and str(paper.get("pdf_sha256") or "").casefold()
+                != parent_pdf_sha256.casefold()
+            ):
+                continue
+            for att in paper.get("attachments") or []:
+                if str(att.get("sha256") or "").casefold() != att_sha:
+                    continue
+                cand_raw = att.get("path") or att.get("pdf_path")
+                if not cand_raw:
+                    continue
+                try:
+                    cand_att = self.path(cand_raw)
+                    cand_rec = self.path(att["source"]) if att.get("source") else None
+                except (OSError, ValueError, ProcessingError):
+                    continue
+                ok, _ = _check_tabular_disk_file(
+                    {
+                        **ts,
+                        "path": str(cand_att),
+                        "receipt_path": str(cand_rec) if cand_rec else None,
+                        "receipt_sha256": receipt_sha,
+                    }
+                )
+                if ok:
+                    return True
+        return False
+
     def read_research_result(self, result: str) -> dict:
         value = read_json(self.path(result))
         # Historical records remain readable after PDFs move or leave the
         # allowed roots. Do not dereference any stored source path here.
         # Re-export and actual document reads apply their own path boundary.
         verify_result(value)
+        sources_out = []
+        for d in value["package"]["documents"]:
+            item: dict = {
+                "id": d["id"],
+                "identity": d["source"],
+                "parsed_artifact_id": d["parsed_artifact_id"],
+            }
+            tab_srcs = _document_tabular_sources(d)
+            if tab_srcs:
+                item["tabular_sources"] = [
+                    {
+                        "paper_id": ts.get("paper_id"),
+                        "source_id": ts.get("source_id"),
+                        "attachment_id": ts.get("attachment_id"),
+                        "attachment_filename": ts.get("attachment_filename"),
+                        "attachment_sha256": ts.get("attachment_sha256"),
+                        "receipt_sha256": ts.get("receipt_sha256"),
+                        "role": ts.get("role"),
+                        "source_format": ts.get("source_format"),
+                        "populated_cells": ts.get("populated_cells"),
+                        "sheets": [
+                            {
+                                "sheet": s.get("sheet"),
+                                "state": s.get("state"),
+                                "dimension": s.get("dimension"),
+                                "populated_cells": s.get("populated_cells"),
+                            }
+                            for s in (ts.get("sheets") or [])
+                        ],
+                        "unselected_sheets": list(ts.get("unselected_sheets") or []),
+                        "table_notices": list(ts.get("table_notices") or []),
+                        "warnings": list(ts.get("warnings") or []),
+                    }
+                    for ts in tab_srcs
+                ]
+            if d.get("table_notices"):
+                item["table_notices"] = list(d["table_notices"])
+            sources_out.append(item)
+
+        tabular_citations = [
+            {
+                "source_id": cit.get("source_id"),
+                "parent_paper_id": cit.get("parent_paper_id"),
+                "attachment_id": cit.get("attachment_id"),
+                "attachment_filename": cit.get("attachment_filename"),
+                "attachment_sha256": cit.get("attachment_sha256"),
+                "receipt_sha256": cit.get("receipt_sha256"),
+                "sheet": cit.get("sheet"),
+                "cell": cit.get("cell"),
+                "cell_ref": cit.get("cell_ref"),
+                "literal_value": cit.get("literal_value"),
+                "formula": cit.get("formula"),
+                "cached_value": cit.get("cached_value"),
+                "cache_state": cit.get("cache_state"),
+                "reading": cit.get("reading"),
+                "scientific_support": cit.get("scientific_support", "not-verified"),
+                "table_notice": cit.get("table_notice"),
+                "quote": cit.get("quote"),
+            }
+            for cit in (value.get("validation") or {}).get("citations", [])
+            if cit.get("source_kind") == "tabular_cell"
+        ]
         return {
             "artifact_id": value["artifact_id"],
             "comparison": value["comparison"],
@@ -1578,14 +1711,11 @@ class ResearchApplication:
             "validation": value["validation"],
             "history": value["history"],
             "provider": value["provider"],
-            "sources": [
-                {
-                    "id": d["id"],
-                    "identity": d["source"],
-                    "parsed_artifact_id": d["parsed_artifact_id"],
-                }
-                for d in value["package"]["documents"]
-            ],
+            "sources": sources_out,
+            "tabular_citations": tabular_citations,
+            "scientific_support": (value.get("validation") or {}).get(
+                "scientific_support", "not-verified"
+            ),
             "source_byte_verification": "historical; use document source checks for current bytes",
             "network_access": False,
         }

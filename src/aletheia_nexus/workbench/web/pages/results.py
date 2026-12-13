@@ -9,12 +9,17 @@ from aletheia_nexus.workbench.web.components.action_guard import action_guard, j
 from aletheia_nexus.workbench.web.components.revision_dialog import open_revision_dialog
 from aletheia_nexus.workbench.web.components.source_reader import render_source_reader
 from aletheia_nexus.workbench.web.components.status_chip import status_chip
+from aletheia_nexus.workbench.web.components.tabular_reader import render_tabular_reader
 from aletheia_nexus.workbench.web.presenters.research_presenter import (
     ResearchPresenter,
 )
 from aletheia_nexus.workbench.web.presenters.results_presenter import (
     ResultsPresenter,
+    format_citation_button_label,
     format_citations_summary,
+    is_tabular_citation,
+    resolve_validated_citation,
+    tabular_coord_label,
 )
 
 
@@ -115,15 +120,21 @@ def render_results_page(
             left_col = ui.column().classes("w-full min-w-0 gap-3")
             right_col = ui.column().classes("w-full min-w-0 gap-3")
 
-    def locate_citation(source_id: str, page: int = 1, quote: str | None = None):
+    def locate_citation(
+        source_id: str,
+        page: int = 1,
+        quote: str | None = None,
+        *,
+        citation: dict[str, Any] | None = None,
+    ):
         bundle = state["bundle"]
         if not bundle:
             return
-        presenter.verify_citation_locator(bundle["path"], source_id)
         state["citation"] = {
             "source_id": source_id,
             "page": max(int(page or 1), 1),
             "quote": quote,
+            "raw_citation": dict(citation) if isinstance(citation, dict) else None,
         }
         render_right()
 
@@ -149,6 +160,25 @@ def render_results_page(
                 with ui.element("div").classes("an-reading-sheet w-full p-5"):
                     ui.label(f"未找到来源 ID：{cit['source_id']}").classes(
                         "an-warn-banner text-xs"
+                    )
+                return
+            raw_cit = cit.get("raw_citation") or cit
+            if is_tabular_citation(raw_cit):
+                locator_info = presenter.verify_citation_locator(
+                    bundle["path"], cit["source_id"], citation=raw_cit
+                )
+                with ui.element("div").classes(
+                    "an-reading-sheet w-full p-5 flex flex-col gap-2 sticky top-[74px] max-lg:static"
+                ):
+                    ui.label("表格 SI 原文核验").classes("an-tree-heading pt-0")
+                    embedded = ui.column().classes("w-full gap-2")
+                    att_label = locator_info.get("attachment_filename") or "SI 表格"
+                    render_tabular_reader(
+                        ctx,
+                        locator_info,
+                        citation=raw_cit,
+                        title=f"{alias_info['alias']} SI · {att_label}",
+                        container=embedded,
                     )
                 return
             doc_cfg = presenter.verify_citation_locator(
@@ -203,6 +233,33 @@ def render_results_page(
                             ).props("outline dense size=sm no-caps").tooltip(
                                 f"{raw_t} (source_id: {sid})"
                             )
+                            for ts in (info.get("document") or {}).get(
+                                "tabular_sources"
+                            ) or []:
+                                att_name = str(
+                                    ts.get("attachment_filename") or "SI 表格"
+                                )
+                                tab_cit = {
+                                    "source_id": sid,
+                                    "source_kind": "tabular_cell",
+                                    "attachment_id": ts.get("attachment_id"),
+                                    "attachment_filename": att_name,
+                                    "attachment_sha256": ts.get("attachment_sha256"),
+                                    "page": 1,
+                                    "block_id": None,
+                                    "quote": "",
+                                }
+                                ui.button(
+                                    f"{info['alias']} SI · {att_name}",
+                                    icon="table_chart",
+                                    on_click=action_guard(
+                                        lambda s=sid, tc=tab_cit: locate_citation(
+                                            s, 1, citation=tc
+                                        )
+                                    ),
+                                ).props("outline dense size=sm no-caps").tooltip(
+                                    f"表格 SI：{att_name} (SHA-256: {ts.get('attachment_sha256', '')})"
+                                )
 
                 with (
                     ui.tabs()
@@ -274,30 +331,86 @@ def render_results_page(
                                                     f"说明：{fobj['context']}"
                                                 ).classes("an-muted text-[11px]")
                                         with ui.row().classes(
-                                            "gap-1 shrink-0 items-center"
+                                            "gap-1 shrink-0 items-center flex-wrap"
                                         ):
-                                            seen_cits: set[tuple[str, int]] = set()
+                                            seen_cits: set[
+                                                tuple[str, str, str, str]
+                                            ] = set()
                                             for c in cits:
-                                                sid = str(c.get("source_id") or "")
-                                                pg = int(c.get("page") or 1)
-                                                if (sid, pg) in seen_cits:
+                                                enriched_c = resolve_validated_citation(
+                                                    c, bundle["raw"]
+                                                )
+                                                sid = str(
+                                                    enriched_c.get("source_id") or ""
+                                                )
+                                                pg = int(enriched_c.get("page") or 1)
+                                                is_tab = is_tabular_citation(enriched_c)
+                                                cit_key = (
+                                                    (
+                                                        sid,
+                                                        "tabular",
+                                                        str(
+                                                            enriched_c.get(
+                                                                "attachment_id"
+                                                            )
+                                                            or enriched_c.get(
+                                                                "attachment_sha256"
+                                                            )
+                                                            or ""
+                                                        ),
+                                                        tabular_coord_label(enriched_c),
+                                                    )
+                                                    if is_tab
+                                                    else (sid, "pdf", str(pg), "")
+                                                )
+                                                if cit_key in seen_cits:
                                                     continue
-                                                seen_cits.add((sid, pg))
-                                                if len(seen_cits) > 3:
+                                                seen_cits.add(cit_key)
+                                                if len(seen_cits) > 4:
                                                     break
-                                                alias = (aliases.get(sid) or {}).get(
-                                                    "alias"
-                                                ) or sid[:8]
-                                                ui.button(
-                                                    f"{alias} P.{pg}",
-                                                    on_click=action_guard(
-                                                        lambda s=sid, p=pg, q=c.get("quote"): (
-                                                            locate_citation(s, p, q)
-                                                        )
-                                                    ),
-                                                ).props(
-                                                    "flat dense size=sm color=primary"
-                                                ).classes("an-tabular")
+                                                btn_label = (
+                                                    format_citation_button_label(
+                                                        enriched_c, aliases
+                                                    )
+                                                )
+                                                reading = str(
+                                                    enriched_c.get("reading") or ""
+                                                )
+                                                warn_btn = is_tab and reading in {
+                                                    "tabular-cell-mismatch",
+                                                    "tabular-cell-unverified",
+                                                }
+                                                btn = (
+                                                    ui.button(
+                                                        btn_label,
+                                                        icon="warning_amber"
+                                                        if warn_btn
+                                                        else (
+                                                            "table_chart"
+                                                            if is_tab
+                                                            else None
+                                                        ),
+                                                        on_click=action_guard(
+                                                            lambda s=sid, p=pg, q=enriched_c.get("quote"), ec=enriched_c: (
+                                                                locate_citation(
+                                                                    s, p, q, citation=ec
+                                                                )
+                                                            )
+                                                        ),
+                                                    )
+                                                    .props(
+                                                        f"flat dense size=sm no-caps color={'warning' if warn_btn else 'primary'}"
+                                                    )
+                                                    .classes("an-tabular")
+                                                )
+                                                if warn_btn:
+                                                    btn.tooltip(
+                                                        "表格定位待核对，点击在右栏检验器查看详情"
+                                                    )
+                                                elif is_tab:
+                                                    btn.tooltip(
+                                                        f"点击查看表格 SI 单元格上下文 ({reading or 'tabular_cell'})"
+                                                    )
                                             ui.button(
                                                 icon="edit",
                                                 on_click=action_guard(
@@ -356,9 +469,34 @@ def render_results_page(
                                             )
                                         ),
                                     ).props("flat round dense size=sm")
+                                enriched_claim_cits = [
+                                    resolve_validated_citation(c, bundle["raw"])
+                                    for c in cits
+                                ]
                                 ui.label(
-                                    format_citations_summary(cits, aliases)
+                                    format_citations_summary(
+                                        enriched_claim_cits, aliases
+                                    )
                                 ).classes("an-muted text-[11px]")
+                                if enriched_claim_cits:
+                                    with ui.row().classes("gap-1 flex-wrap"):
+                                        for ec in enriched_claim_cits[:4]:
+                                            csid = str(ec.get("source_id") or "")
+                                            cpg = int(ec.get("page") or 1)
+                                            ui.button(
+                                                format_citation_button_label(
+                                                    ec, aliases
+                                                ),
+                                                on_click=action_guard(
+                                                    lambda s=csid, p=cpg, q=ec.get("quote"), cit_obj=ec: (
+                                                        locate_citation(
+                                                            s, p, q, citation=cit_obj
+                                                        )
+                                                    )
+                                                ),
+                                            ).props(
+                                                "flat dense size=sm no-caps color=primary"
+                                            ).classes("an-tabular")
 
                     # Requests & Issues tab
                     with ui.tab_panel(t_iss).classes("p-0 px-6 py-2 flex flex-col"):

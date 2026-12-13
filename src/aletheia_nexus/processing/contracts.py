@@ -145,16 +145,20 @@ def validate(value: object, schema: dict, path: str = "data") -> None:
     if "enum" in schema and value not in schema["enum"]:
         raise ValueError(f"{path}: unsupported value")
     if isinstance(value, dict):
-        if set(schema["required"]) - value.keys():
+        if set(schema.get("required", [])) - value.keys():
             raise ValueError(
-                f"{path}: missing required keys {sorted(set(schema['required']) - value.keys())}"
+                f"{path}: missing required keys {sorted(set(schema.get('required', [])) - value.keys())}"
             )
-        if value.keys() - schema["properties"].keys():
+        properties = schema.get("properties", {})
+        if schema.get("additionalProperties") is not True and (
+            value.keys() - properties.keys()
+        ):
             raise ValueError(
-                f"{path}: unknown keys {sorted(value.keys() - schema['properties'].keys())}"
+                f"{path}: unknown keys {sorted(value.keys() - properties.keys())}"
             )
         for key, child in value.items():
-            validate(child, schema["properties"][key], f"{path}.{key}")
+            if key in properties:
+                validate(child, properties[key], f"{path}.{key}")
     if isinstance(value, list):
         if "maxItems" in schema and len(value) > schema["maxItems"]:
             raise ValueError(f"{path}: at most {schema['maxItems']} items allowed")
@@ -172,6 +176,83 @@ CORRECTION = obj(
         "at": TEXT,
     }
 )
+TABLE_NOTICE = obj(
+    {
+        "paper_id": NULL_TEXT,
+        "source_id": NULL_TEXT,
+        "attachment_id": NULL_TEXT,
+        "filename": TEXT,
+        "attachment_sha256": NULL_TEXT,
+        "reason": TEXT,
+        "available_sheets": array(TEXT),
+        "detail": TEXT,
+        "max_cells": INTEGER,
+        "max_bytes": INTEGER,
+    },
+    ["filename", "reason"],
+)
+TABULAR_CELL = obj(
+    {
+        "sheet": TEXT,
+        "cell": TEXT,
+        "cell_ref": TEXT,
+        "row": INTEGER,
+        "column": TEXT,
+        "literal": NULL_TEXT,
+        "literal_value": NULL_TEXT,
+        "value_kind": NULL_TEXT,
+        "formula": NULL_TEXT,
+        "formula_attributes": {
+            "type": ["object", "null"],
+            "properties": {},
+            "required": [],
+            "additionalProperties": True,
+        },
+        "cached_value": NULL_TEXT,
+        "cache_state": NULL_TEXT,
+        "number_format": NULL_TEXT,
+        "unit": NULL_TEXT,
+        "is_blank": BOOLEAN,
+    },
+    ["sheet", "cell"],
+)
+TABULAR_SHEET = obj(
+    {
+        "sheet": TEXT,
+        "state": TEXT,
+        "source_part": NULL_TEXT,
+        "source_part_sha256": NULL_TEXT,
+        "dimension": NULL_TEXT,
+        "populated_cells": INTEGER,
+        "styled_empty_cells": INTEGER,
+        "merged_ranges": array(TEXT),
+        "cells": array(TABULAR_CELL),
+    },
+    ["sheet"],
+)
+TABULAR_SOURCE = obj(
+    {
+        "paper_id": NULL_TEXT,
+        "source_id": NULL_TEXT,
+        "attachment_id": TEXT,
+        "attachment_filename": TEXT,
+        "attachment_sha256": TEXT,
+        "receipt_sha256": NULL_TEXT,
+        "path": NULL_TEXT,
+        "receipt_path": NULL_TEXT,
+        "role": TEXT,
+        "source_format": TEXT,
+        "populated_cells": INTEGER,
+        "sheets": array(TABULAR_SHEET),
+        "unselected_sheets": array(
+            obj({"sheet": TEXT, "state": TEXT, "reason": TEXT}, ["sheet"])
+        ),
+        "cells": array(TABULAR_CELL),
+        "table_notices": array(TABLE_NOTICE),
+        "warnings": array(TEXT),
+    },
+    ["attachment_id", "attachment_filename", "attachment_sha256"],
+)
 DOCUMENT = obj(
     {
         "id": TEXT,
@@ -183,6 +264,8 @@ DOCUMENT = obj(
         "image_layout": choice("page", "page_and_tiles"),
         "notes": array(TEXT),
         "corrections": array(CORRECTION),
+        "tabular_sources": array(TABULAR_SOURCE),
+        "table_notices": array(TABLE_NOTICE),
     },
     ["id"],
 )
@@ -263,6 +346,7 @@ TASK = obj(
         "source_assembly": choice("model", "preserve_readings"),
         "material_presentation": choice("compact"),
         "export_formats": array(choice(*EXPORT_FORMATS)),
+        "table_notices": array(TABLE_NOTICE),
     },
     ["schema", "id", "type", "objective", "documents", "fields"],
 )
@@ -410,6 +494,21 @@ CITATION = obj(
     {"source_id": TEXT, "block_id": NULL_TEXT, "page": INTEGER, "quote": TEXT}
 )
 CITATIONS = array(CITATION)
+TABULAR_CITATION = obj(
+    {
+        "source_id": TEXT,
+        "block_id": NULL_TEXT,
+        "page": INTEGER,
+        "quote": TEXT,
+        "attachment_id": NULL_TEXT,
+        "attachment_sha256": NULL_TEXT,
+        "attachment_filename": NULL_TEXT,
+        "sheet": NULL_TEXT,
+        "cell": NULL_TEXT,
+    },
+    ["source_id", "block_id", "page", "quote"],
+)
+TABULAR_CITATIONS = array(TABULAR_CITATION)
 NATURE = choice("reported", "author_interpretation", "ai_synthesis")
 CLAIM = obj({"text": TEXT, "nature": NATURE, "citations": CITATIONS})
 ISSUE = obj(
@@ -444,9 +543,17 @@ REQUEST = obj(
 )
 
 
-def response_schema(task: dict, *, comparison: bool = False) -> dict:
+def response_schema(
+    task: dict, *, comparison: bool = False, tabular_locators: bool = False
+) -> dict:
+    citations_schema = TABULAR_CITATIONS if tabular_locators else CITATIONS
+    claim_schema = (
+        obj({"text": TEXT, "nature": NATURE, "citations": citations_schema})
+        if tabular_locators
+        else CLAIM
+    )
     if comparison:
-        return obj({"claims": array(CLAIM), "issues": array(ISSUE)})
+        return obj({"claims": array(claim_schema), "issues": array(ISSUE)})
     fields = {}
     step_limit = {} if task.get("include_steps", True) else {"maxItems": 0}
     for field in task["fields"]:
@@ -492,7 +599,7 @@ def response_schema(task: dict, *, comparison: bool = False) -> dict:
                         "a substitute for the answer in value."
                     ),
                 },
-                "citations": CITATIONS,
+                "citations": citations_schema,
                 "step_ids": {**array(TEXT), **step_limit},
             }
         )
@@ -502,7 +609,7 @@ def response_schema(task: dict, *, comparison: bool = False) -> dict:
             "order": INTEGER,
             "description": TEXT,
             "nature": NATURE,
-            "citations": CITATIONS,
+            "citations": citations_schema,
         }
     )
     record = obj(
@@ -518,7 +625,7 @@ def response_schema(task: dict, *, comparison: bool = False) -> dict:
         {
             "records": array(record),
             "claims": {
-                **array(CLAIM),
+                **array(claim_schema),
                 **({} if task.get("include_claims", True) else {"maxItems": 0}),
             },
             "issues": array(ISSUE),

@@ -6,14 +6,20 @@ import csv
 import html
 import io
 import json
+import re
 from copy import deepcopy
 from pathlib import Path
 from string import ascii_letters, ascii_lowercase
 
 from aletheia_nexus.content.export import write_ai_export
 from aletheia_nexus.content.gate import sha256_file
+from aletheia_nexus.core.logging_utils import is_reparse_point
 
 from .contracts import digest, export_formats, response_schema, validate
+from .native_table import (
+    build_tabular_cell_index,
+    parse_tabular_evidence_note,
+)
 from .provider import ProcessingError
 
 RESULT_SCHEMA = "aletheia-nexus/extraction-result/v1"
@@ -30,6 +36,648 @@ NATURE_LABELS = {
     "author_interpretation": "作者解释",
     "ai_synthesis": "AI 归纳",
 }
+
+
+_TABULAR_FORMULA_ONLY_RE = re.compile(
+    r"^\[formula=(?P<formula>.*?); cache=(?P<cache>[^\]]+)\]$"
+)
+_TABULAR_FORMULA_VAL_RE = re.compile(r"^(?P<val>.*?) \[formula=(?P<formula>.*)\]$")
+
+
+def _document_tabular_sources(document: dict) -> list[dict]:
+    """Return normalized tabular source descriptors for one package document."""
+    sources: list[dict] = []
+    seen_keys: set[tuple[str, str]] = set()
+    doc_id = str(document.get("id") or "")
+    fallback_paper_id = (
+        document.get("_paper_id")
+        or (document.get("source") or {}).get("paper_id")
+        or doc_id
+    )
+    for raw_ts in document.get("tabular_sources") or []:
+        att_sha = str(
+            raw_ts.get("attachment_sha256") or raw_ts.get("sha256") or ""
+        ).casefold()
+        att_filename = str(
+            raw_ts.get("attachment_filename") or raw_ts.get("filename") or ""
+        )
+        att_id = str(
+            raw_ts.get("attachment_id")
+            or raw_ts.get("id")
+            or ("si_" + att_sha[:16] if att_sha else "si_unknown")
+        )
+        if isinstance(raw_ts.get("cell_index"), dict):
+            cell_index = raw_ts["cell_index"]
+        elif raw_ts.get("cells"):
+            cell_index = {
+                str(c.get("cell_ref") or f"{c['sheet']}!{c['cell']}"): c
+                for c in raw_ts["cells"]
+            }
+        elif raw_ts.get("sheets") and any(
+            "rows" in s or "cells" in s for s in raw_ts["sheets"]
+        ):
+            if any("rows" in s for s in raw_ts["sheets"]):
+                cell_index = build_tabular_cell_index({"sheets": raw_ts["sheets"]})
+            else:
+                cell_index = {}
+                for sheet in raw_ts["sheets"]:
+                    sname = str(sheet.get("sheet") or "")
+                    for cell in sheet.get("cells", []):
+                        cref = str(cell.get("cell_ref") or f"{sname}!{cell['cell']}")
+                        cell_index[cref] = {"sheet": sname, **cell, "cell_ref": cref}
+        else:
+            cell_index = {}
+        normalized = {
+            **raw_ts,
+            "paper_id": raw_ts.get("paper_id") or fallback_paper_id,
+            "source_id": raw_ts.get("source_id") or doc_id,
+            "attachment_id": att_id,
+            "attachment_filename": att_filename,
+            "attachment_sha256": att_sha,
+            "receipt_sha256": (
+                str(raw_ts["receipt_sha256"]).casefold()
+                if raw_ts.get("receipt_sha256")
+                else None
+            ),
+            "sheets": list(raw_ts.get("sheets") or []),
+            "unselected_sheets": list(raw_ts.get("unselected_sheets") or []),
+            "table_notices": list(raw_ts.get("table_notices") or []),
+            "cell_index": cell_index,
+        }
+        sources.append(normalized)
+        seen_keys.add((att_sha, att_filename))
+    for idx, note in enumerate(document.get("notes") or []):
+        parsed = parse_tabular_evidence_note(note)
+        if parsed is None:
+            continue
+        sha = parsed["attachment_sha256"]
+        fname = parsed["attachment_filename"]
+        if any(
+            (sha and k_sha == sha) or (fname and k_name == fname)
+            for k_sha, k_name in seen_keys
+        ):
+            continue
+        sources.append(
+            {
+                "paper_id": fallback_paper_id,
+                "source_id": doc_id,
+                "attachment_id": "si_" + sha[:16] if sha else f"si_note_{idx + 1}",
+                "attachment_filename": fname,
+                "attachment_sha256": sha,
+                "receipt_sha256": None,
+                "path": None,
+                "receipt_path": None,
+                "sheets": parsed["sheets"],
+                "unselected_sheets": [],
+                "table_notices": [],
+                "cell_index": parsed["cell_index"],
+            }
+        )
+        seen_keys.add((sha, fname))
+    return sources
+
+
+def _known_tabular_sheet_names(document: dict, tab_sources: list[dict]) -> list[str]:
+    names: set[str] = set()
+    for ts in tab_sources:
+        for s in ts.get("sheets", []):
+            if s.get("sheet"):
+                names.add(str(s["sheet"]))
+        for s in ts.get("unselected_sheets", []):
+            if s.get("sheet"):
+                names.add(str(s["sheet"]))
+        for cell in ts.get("cell_index", {}).values():
+            if cell.get("sheet"):
+                names.add(str(cell["sheet"]))
+    for notice in document.get("table_notices") or []:
+        for s in notice.get("available_sheets") or []:
+            if s:
+                names.add(str(s))
+    return sorted(names, key=len, reverse=True)
+
+
+def _split_tabular_rhs(
+    raw_rhs: str,
+) -> tuple[str | None, str | None, str | None]:
+    """Extract (quoted_literal, quoted_formula, quoted_cache) from quote RHS."""
+    rhs = raw_rhs
+    next_cell_m = re.search(r" \| [^\s!|]+![A-Z]+[1-9][0-9]*=", rhs)
+    if next_cell_m is not None:
+        rhs = rhs[: next_cell_m.start()]
+    only_m = _TABULAR_FORMULA_ONLY_RE.fullmatch(rhs.strip())
+    if only_m is not None:
+        return None, only_m.group("formula"), only_m.group("cache")
+    val_m = _TABULAR_FORMULA_VAL_RE.fullmatch(rhs)
+    if val_m is not None:
+        val = val_m.group("val")
+        return _decode_tabular_quote_val(val), val_m.group("formula"), "cached"
+    return _decode_tabular_quote_val(rhs), None, None
+
+
+def _decode_tabular_quote_val(val: str) -> str:
+    if val.startswith('"') and val.endswith('"'):
+        try:
+            decoded = json.loads(val)
+            if isinstance(decoded, str) and any(
+                ch in decoded for ch in ("\n", "\r", "\t")
+            ):
+                return decoded
+        except (ValueError, TypeError):
+            pass
+    return val
+
+
+def _parse_tabular_citation(
+    citation: dict, document: dict, tab_sources: list[dict]
+) -> dict | None:
+    """Detect whether ``citation`` targets a tabular cell and extract its locator."""
+    has_explicit = any(
+        citation.get(k) is not None
+        for k in (
+            "attachment_id",
+            "attachment_sha256",
+            "attachment_filename",
+            "sheet",
+            "cell",
+        )
+    )
+    notices = list(document.get("table_notices") or [])
+    if not has_explicit and not tab_sources and not notices:
+        return None
+    if not has_explicit and citation.get("block_id") is not None:
+        if any(
+            b["id"] == citation["block_id"] and b["page"] == citation["page"]
+            for b in document.get("blocks", [])
+        ):
+            return None
+
+    quote = str(citation.get("quote") or "")
+    file_hint = citation.get("attachment_filename")
+    sheet = citation.get("sheet")
+    cell = citation.get("cell")
+    quoted_literal: str | None = None
+    quoted_formula: str | None = None
+    quoted_cache: str | None = None
+    has_rhs = False
+
+    known_sheets = _known_tabular_sheet_names(document, tab_sources)
+    matched_ref = None
+    if known_sheets:
+        sheet_alt = "|".join(re.escape(s) for s in known_sheets)
+        known_re = re.compile(
+            rf"(?:^|[\s(:：])(?:(?P<file>[^\s!|]+)!)?(?P<sheet>{sheet_alt})!(?P<cell>[A-Z]+[1-9][0-9]*)(?:\s*=\s*(?P<rhs>.+))?"
+        )
+        matched_ref = known_re.search(quote)
+    if matched_ref is None:
+        generic_re = re.compile(
+            r"(?:^|[\s(:：])(?:(?P<file>[^\s!|]+)!)?(?P<sheet>[^!\n|=]+?)!(?P<cell>[A-Z]+[1-9][0-9]*)(?:\s*=\s*(?P<rhs>.+))?"
+        )
+        matched_ref = generic_re.search(quote)
+
+    if matched_ref is not None:
+        if not file_hint and matched_ref.group("file"):
+            file_hint = matched_ref.group("file").strip()
+        if not sheet:
+            sheet = matched_ref.group("sheet").strip()
+        if not cell:
+            cell = matched_ref.group("cell").strip()
+        if matched_ref.group("rhs") is not None:
+            has_rhs = True
+            quoted_literal, quoted_formula, quoted_cache = _split_tabular_rhs(
+                matched_ref.group("rhs")
+            )
+    elif has_explicit:
+        if quote:
+            quoted_literal = quote
+            has_rhs = True
+    else:
+        return None
+
+    return {
+        "attachment_id": citation.get("attachment_id"),
+        "attachment_sha256": (
+            str(citation["attachment_sha256"]).casefold()
+            if citation.get("attachment_sha256")
+            else None
+        ),
+        "file_hint": str(file_hint) if file_hint else None,
+        "sheet": str(sheet) if sheet else None,
+        "cell": str(cell).upper() if cell else None,
+        "quoted_literal": quoted_literal,
+        "quoted_formula": quoted_formula,
+        "quoted_cache": quoted_cache,
+        "has_rhs": has_rhs,
+    }
+
+
+def _matching_notice_for(
+    notices: list[dict],
+    *,
+    attachment_id: str | None = None,
+    attachment_sha256: str | None = None,
+    file_hint: str | None = None,
+    sheet: str | None = None,
+) -> dict | None:
+    for notice in notices:
+        if attachment_id and notice.get("attachment_id") == attachment_id:
+            return notice
+        if (
+            attachment_sha256
+            and str(notice.get("attachment_sha256") or "").casefold()
+            == attachment_sha256.casefold()
+        ):
+            return notice
+        fname = str(notice.get("filename") or "")
+        if (
+            file_hint
+            and fname
+            and (
+                fname == file_hint
+                or Path(fname).stem == file_hint
+                or fname.casefold() == file_hint.casefold()
+                or Path(fname).stem.casefold() == file_hint.casefold()
+            )
+        ):
+            return notice
+        if sheet and sheet in (notice.get("available_sheets") or []):
+            return notice
+    return None
+
+
+def _tabular_literal_matches(quoted: str | None, actual: str | None) -> bool:
+    if quoted is None or actual is None:
+        return False
+    if quoted == actual:
+        return True
+    if quoted != "" and actual != "" and _quotation(quoted) == _quotation(actual):
+        return True
+    return False
+
+
+def _check_tabular_disk_file(ts: dict) -> tuple[bool, str | None]:
+    """Verify live attachment & receipt bytes on disk when paths are present."""
+    raw_path = ts.get("path")
+    if raw_path:
+        path = Path(raw_path)
+        cur = path
+        while True:
+            if is_reparse_point(cur):
+                return False, "sha256_mismatch"
+            if cur.parent == cur:
+                break
+            cur = cur.parent
+        if not path.is_file():
+            return False, "missing"
+        expected_sha = str(ts.get("attachment_sha256") or "").casefold()
+        if expected_sha and sha256_file(path) != expected_sha:
+            return False, "sha256_mismatch"
+    raw_receipt = ts.get("receipt_path")
+    expected_rsha = str(ts.get("receipt_sha256") or "").casefold()
+    if raw_receipt and expected_rsha:
+        rpath = Path(raw_receipt)
+        if is_reparse_point(rpath) or not rpath.is_file():
+            return False, "missing"
+        if sha256_file(rpath) != expected_rsha:
+            return False, "sha256_mismatch"
+    return True, None
+
+
+def _resolve_tabular_citation(
+    citation: dict,
+    document: dict,
+    tab_sources: list[dict],
+    parsed: dict,
+    *,
+    verify_disk: bool = False,
+) -> tuple[dict, bool]:
+    doc_id = str(document.get("id") or "")
+    fallback_paper_id = (
+        document.get("_paper_id")
+        or (document.get("source") or {}).get("paper_id")
+        or doc_id
+    )
+    all_notices: list[dict] = list(document.get("table_notices") or [])
+    for ts in tab_sources:
+        for notice in ts.get("table_notices") or []:
+            if notice not in all_notices:
+                all_notices.append(notice)
+
+    req_att_id = parsed["attachment_id"]
+    req_sha = parsed["attachment_sha256"]
+    file_hint = parsed["file_hint"]
+    sheet = parsed["sheet"]
+    cell = parsed["cell"]
+    cell_ref = f"{sheet}!{cell}" if sheet and cell else None
+
+    candidates = list(tab_sources)
+    selected: dict | None = None
+    failure_kind: str | None = None
+
+    if req_att_id:
+        by_id = [ts for ts in candidates if ts.get("attachment_id") == req_att_id]
+        if not by_id:
+            failure_kind = "missing_attachment"
+            candidates = []
+        else:
+            candidates = by_id
+
+    if req_sha and candidates:
+        by_sha = [
+            ts
+            for ts in candidates
+            if str(ts.get("attachment_sha256") or "").casefold() == req_sha
+        ]
+        if not by_sha:
+            selected = candidates[0]
+            failure_kind = "sha256_mismatch"
+            candidates = []
+        else:
+            candidates = by_sha
+
+    if file_hint and candidates:
+        exact_file = [
+            ts
+            for ts in candidates
+            if ts.get("attachment_filename") == file_hint
+            or Path(str(ts.get("attachment_filename") or "")).stem == file_hint
+        ]
+        if not exact_file:
+            exact_file = [
+                ts
+                for ts in candidates
+                if str(ts.get("attachment_filename") or "").casefold()
+                == file_hint.casefold()
+                or Path(str(ts.get("attachment_filename") or "")).stem.casefold()
+                == file_hint.casefold()
+            ]
+        if not exact_file:
+            failure_kind = "missing_attachment"
+            candidates = []
+        else:
+            candidates = exact_file
+
+    if candidates and selected is None:
+        if len(candidates) == 1:
+            selected = candidates[0]
+        elif sheet:
+            with_sheet = [
+                ts
+                for ts in candidates
+                if any(s.get("sheet") == sheet for s in ts.get("sheets", []))
+                or any(
+                    c.get("sheet") == sheet for c in ts.get("cell_index", {}).values()
+                )
+            ]
+            if len(with_sheet) == 1:
+                selected = with_sheet[0]
+            elif len(with_sheet) > 1 and cell_ref:
+                matching_val = [
+                    ts
+                    for ts in with_sheet
+                    if cell_ref in ts.get("cell_index", {})
+                    and (
+                        not parsed["has_rhs"]
+                        or _tabular_literal_matches(
+                            parsed["quoted_literal"],
+                            ts["cell_index"][cell_ref].get("literal_value"),
+                        )
+                    )
+                ]
+                if len(matching_val) == 1:
+                    selected = matching_val[0]
+                elif len(matching_val) > 1:
+                    selected = matching_val[0]
+                    failure_kind = "ambiguous_attachment"
+                else:
+                    selected = with_sheet[0]
+            elif with_sheet:
+                selected = with_sheet[0]
+            else:
+                selected = candidates[0]
+        else:
+            selected = candidates[0]
+
+    notice = _matching_notice_for(
+        all_notices,
+        attachment_id=selected.get("attachment_id") if selected else req_att_id,
+        attachment_sha256=(selected.get("attachment_sha256") if selected else req_sha),
+        file_hint=file_hint
+        or (selected.get("attachment_filename") if selected else None),
+        sheet=sheet,
+    )
+
+    if selected is None:
+        reading = (
+            "tabular-cell-mismatch"
+            if failure_kind == "sha256_mismatch"
+            else "tabular-cell-unverified"
+        )
+        located = {
+            **citation,
+            "source_artifact_id": document["source"]["artifact_id"],
+            "parsed_artifact_id": document.get("parsed_artifact_id"),
+            "pdf_sha256": document["source"]["pdf_sha256"],
+            "bbox": None,
+            "source_kind": "tabular_cell",
+            "locator_kind": "tabular_cell",
+            "parent_paper_id": fallback_paper_id,
+            "attachment_id": req_att_id
+            or (notice.get("attachment_id") if notice else None),
+            "attachment_filename": file_hint
+            or (notice.get("filename") if notice else None),
+            "attachment_sha256": req_sha
+            or (notice.get("attachment_sha256") if notice else None),
+            "receipt_sha256": None,
+            "sheet": sheet,
+            "cell": cell,
+            "cell_ref": cell_ref,
+            "literal_value": None,
+            "formula": parsed["quoted_formula"],
+            "cached_value": None,
+            "cache_state": parsed["quoted_cache"],
+            "value_kind": None,
+            "unit": None,
+            "table_notice": notice,
+            "reading": reading,
+            "support": "not-verified",
+            "scientific_support": "not-verified",
+        }
+        return located, True
+
+    att_sha = str(selected.get("attachment_sha256") or "")
+    cell_index = selected.get("cell_index") or {}
+    cell_entry = cell_index.get(cell_ref) if cell_ref else None
+
+    if (
+        failure_kind == "sha256_mismatch"
+        or selected.get("integrity_error")
+        or selected.get("sha256_mismatch")
+    ):
+        reading = "tabular-cell-mismatch"
+        review = True
+    elif selected.get("missing"):
+        reading = "tabular-cell-unverified"
+        review = True
+    elif failure_kind == "ambiguous_attachment":
+        reading = "tabular-cell-unverified"
+        review = True
+    else:
+        disk_ok, disk_err = (
+            _check_tabular_disk_file(selected) if verify_disk else (True, None)
+        )
+        if not disk_ok:
+            reading = (
+                "tabular-cell-mismatch"
+                if disk_err == "sha256_mismatch"
+                else "tabular-cell-unverified"
+            )
+            review = True
+        else:
+            known_sheets = {
+                str(s.get("sheet"))
+                for s in selected.get("sheets", [])
+                if s.get("sheet")
+            } | {str(c.get("sheet")) for c in cell_index.values() if c.get("sheet")}
+            unselected = {
+                str(s.get("sheet"))
+                for s in selected.get("unselected_sheets", [])
+                if s.get("sheet")
+            }
+            if (
+                not sheet
+                or not cell
+                or sheet in unselected
+                or sheet not in known_sheets
+            ):
+                reading = "tabular-cell-unverified"
+                review = True
+            elif cell_entry is None or cell_entry.get("is_blank"):
+                reading = "tabular-cell-unverified"
+                review = True
+            elif cell_entry.get("cache_state") in {"missing", "empty"} or (
+                cell_entry.get("formula") is not None
+                and cell_entry.get("literal_value") is None
+            ):
+                reading = "tabular-cell-unverified"
+                review = True
+            elif (
+                parsed["quoted_formula"] is not None
+                and cell_entry.get("formula") is not None
+                and parsed["quoted_formula"] != cell_entry.get("formula")
+            ):
+                reading = "tabular-cell-mismatch"
+                review = True
+            elif parsed["has_rhs"] and not _tabular_literal_matches(
+                parsed["quoted_literal"], cell_entry.get("literal_value")
+            ):
+                reading = "tabular-cell-mismatch"
+                review = True
+            else:
+                reading = "tabular-cell-located"
+                review = False
+
+    located = {
+        **citation,
+        "source_artifact_id": document["source"]["artifact_id"],
+        "parsed_artifact_id": document.get("parsed_artifact_id"),
+        "pdf_sha256": document["source"]["pdf_sha256"],
+        "bbox": None,
+        "source_kind": "tabular_cell",
+        "locator_kind": "tabular_cell",
+        "parent_paper_id": selected.get("paper_id") or fallback_paper_id,
+        "attachment_id": selected.get("attachment_id"),
+        "attachment_filename": selected.get("attachment_filename"),
+        "attachment_sha256": att_sha or None,
+        "receipt_sha256": selected.get("receipt_sha256"),
+        "sheet": sheet,
+        "cell": cell,
+        "cell_ref": cell_ref,
+        "literal_value": cell_entry.get("literal_value") if cell_entry else None,
+        "formula": cell_entry.get("formula")
+        if cell_entry
+        else parsed["quoted_formula"],
+        "cached_value": cell_entry.get("cached_value") if cell_entry else None,
+        "cache_state": (
+            cell_entry.get("cache_state") if cell_entry else parsed["quoted_cache"]
+        ),
+        "value_kind": cell_entry.get("value_kind") if cell_entry else None,
+        "unit": cell_entry.get("unit") if cell_entry else None,
+        "table_notice": notice,
+        "reading": reading,
+        "support": "not-verified",
+        "scientific_support": "not-verified",
+    }
+    return located, review
+
+
+def verify_tabular_sources_on_disk(result_or_package: dict) -> dict:
+    """Verify tabular attachment and receipt SHA-256 on disk without mutating artifacts."""
+    package = (
+        result_or_package.get("package")
+        if "package" in result_or_package
+        else result_or_package
+    )
+    attachments: list[dict] = []
+    all_ok = True
+    by_att_key: dict[tuple[str, str], dict] = {}
+    for doc in (package or {}).get("documents", []):
+        for ts in _document_tabular_sources(doc):
+            ok, err = _check_tabular_disk_file(ts)
+            if not ok:
+                all_ok = False
+            row = {
+                "source_id": doc.get("id"),
+                "paper_id": ts.get("paper_id"),
+                "attachment_id": ts.get("attachment_id"),
+                "attachment_filename": ts.get("attachment_filename"),
+                "attachment_sha256": ts.get("attachment_sha256"),
+                "receipt_sha256": ts.get("receipt_sha256"),
+                "path": ts.get("path"),
+                "receipt_path": ts.get("receipt_path"),
+                "status": "verified" if ok else (err or "mismatch"),
+                "ok": ok,
+            }
+            attachments.append(row)
+            if ts.get("attachment_id"):
+                by_att_key[(str(doc.get("id")), str(ts["attachment_id"]))] = row
+            if ts.get("attachment_sha256"):
+                by_att_key[(str(doc.get("id")), str(ts["attachment_sha256"]))] = row
+
+    checked_citations: list[dict] = []
+    for cit in (result_or_package.get("validation") or {}).get("citations", []):
+        if cit.get("source_kind") != "tabular_cell":
+            continue
+        sid = str(cit.get("source_id") or "")
+        match = by_att_key.get(
+            (sid, str(cit.get("attachment_id") or ""))
+        ) or by_att_key.get((sid, str(cit.get("attachment_sha256") or "").casefold()))
+        ok = True if match is None else bool(match["ok"])
+        status = "verified" if ok else match["status"]
+        if not ok:
+            all_ok = False
+        checked_citations.append(
+            {
+                "source_id": sid,
+                "attachment_id": cit.get("attachment_id"),
+                "attachment_sha256": cit.get("attachment_sha256"),
+                "cell_ref": cit.get("cell_ref"),
+                "status": status,
+                "ok": ok,
+                "reading": cit.get("reading")
+                if ok
+                else (
+                    "tabular-cell-mismatch"
+                    if status == "sha256_mismatch"
+                    else "tabular-cell-unverified"
+                ),
+            }
+        )
+    return {
+        "ok": all_ok,
+        "state": "verified" if all_ok else "review_required",
+        "attachments": attachments,
+        "citations": checked_citations,
+    }
 
 
 def _quotation(text: str) -> str:
@@ -206,6 +854,12 @@ def _resolve_same_source_locations(
                     document = documents.get(citation["source_id"])
                     if document is None:
                         continue
+                    tab_sources = _document_tabular_sources(document)
+                    if (
+                        _parse_tabular_citation(citation, document, tab_sources)
+                        is not None
+                    ):
+                        continue
                     quote = _quotation(citation["quote"])
                     if not quote or "..." in quote or "…" in quote:
                         continue
@@ -304,9 +958,18 @@ def _source_quote_basis(citation: dict, quote: str, document: dict) -> dict | No
 
 
 def check_response(
-    response: dict, task: dict, package: dict, *, comparison: bool = False
+    response: dict,
+    task: dict,
+    package: dict,
+    *,
+    comparison: bool = False,
+    verify_disk: bool = False,
 ) -> dict:
-    validate(response, response_schema(task, comparison=comparison), "response")
+    validate(
+        response,
+        response_schema(task, comparison=comparison, tabular_locators=True),
+        "response",
+    )
     if (
         not response.get("records")
         and not response["claims"]
@@ -315,6 +978,9 @@ def check_response(
     ):
         raise ProcessingError("empty_result_without_explanation")
     documents = {d["id"]: d for d in package["documents"]}
+    tabular_by_doc = {
+        did: _document_tabular_sources(doc) for did, doc in documents.items()
+    }
     image_pages = {(i["source_id"], i["page"]) for i in package["images"]}
     locations = []
 
@@ -323,7 +989,26 @@ def check_response(
     def locate_citation(citation: dict) -> bool:
         review = False
         document = documents.get(citation["source_id"])
-        if document is None or citation["page"] not in document["pages_requested"]:
+        if document is None:
+            raise ProcessingError("invalid_citation")
+        tab_sources = tabular_by_doc.get(citation["source_id"], [])
+        parsed_tab = _parse_tabular_citation(citation, document, tab_sources)
+        if parsed_tab is not None:
+            if citation["page"] < 1 or (
+                document.get("source", {}).get("page_count") is not None
+                and citation["page"] > document["source"]["page_count"]
+            ):
+                raise ProcessingError("invalid_citation")
+            located, tab_review = _resolve_tabular_citation(
+                citation,
+                document,
+                tab_sources,
+                parsed_tab,
+                verify_disk=verify_disk,
+            )
+            locations.append(located)
+            return tab_review
+        if citation["page"] not in document["pages_requested"]:
             raise ProcessingError("invalid_citation")
         block = next(
             (
@@ -515,7 +1200,13 @@ def check_response(
         start = len(locations)
         citations(claim["citations"])
         if not claim["citations"] or any(
-            c["reading"] in {"page-unverified", "parsed-quotation-unverified"}
+            c["reading"]
+            in {
+                "page-unverified",
+                "parsed-quotation-unverified",
+                "tabular-cell-mismatch",
+                "tabular-cell-unverified",
+            }
             or not c["quote"].strip()
             for c in locations[start:]
         ):
@@ -613,7 +1304,11 @@ def make_result(
     *,
     comparison: bool = False,
 ) -> dict:
-    validate(response, response_schema(task, comparison=comparison), "response")
+    validate(
+        response,
+        response_schema(task, comparison=comparison, tabular_locators=True),
+        "response",
+    )
     response, adjustments = resolve_citation_source_ids(response, package, version=2)
     result = {
         "schema": RESULT_SCHEMA,
@@ -642,7 +1337,7 @@ def make_result(
     return seal_result(result)
 
 
-def verify_result(result: dict) -> None:
+def verify_result(result: dict, *, verify_disk: bool = False) -> None:
     payload = {k: v for k, v in result.items() if k != "artifact_id"}
     if result.get("schema") != RESULT_SCHEMA or result.get(
         "artifact_id"
@@ -650,6 +1345,10 @@ def verify_result(result: dict) -> None:
         raise ValueError("result identity mismatch")
     if _review_validation(result) != result["validation"]:
         raise ValueError("result validation mismatch")
+    if verify_disk:
+        disk_report = verify_tabular_sources_on_disk(result)
+        if not disk_report["ok"]:
+            raise ProcessingError("tabular_source_verification_failed", disk_report)
 
 
 def _revision_target(revision: dict) -> str:
@@ -860,12 +1559,54 @@ def _csv(value: object) -> str:
     return "'" + text if text.lstrip().startswith(("=", "+", "-", "@")) else text
 
 
+def _find_validated_citation(
+    citation: dict, validated_citations: list[dict]
+) -> dict | None:
+    for item in validated_citations:
+        if all(item.get(k) == v for k, v in citation.items()):
+            return item
+    return None
+
+
+def _enrich_export_citation(citation: dict, validated_citations: list[dict]) -> dict:
+    validated = _find_validated_citation(citation, validated_citations)
+    if validated is None or validated.get("source_kind") != "tabular_cell":
+        return citation
+    enriched = dict(citation)
+    for key in (
+        "source_kind",
+        "locator_kind",
+        "parent_paper_id",
+        "attachment_id",
+        "attachment_filename",
+        "attachment_sha256",
+        "receipt_sha256",
+        "sheet",
+        "cell",
+        "cell_ref",
+        "literal_value",
+        "formula",
+        "cached_value",
+        "cache_state",
+        "value_kind",
+        "unit",
+        "table_notice",
+        "reading",
+        "support",
+        "scientific_support",
+    ):
+        if key in validated:
+            enriched[key] = validated[key]
+    return enriched
+
+
 def export_results(
     results: list[dict], task: dict, output: Path, *, sources: dict | None = None
 ) -> list[str]:
     formats = export_formats(task)
     sources = sources or {}
     identities = {}
+    tabular_paths: dict[tuple[str, str], str] = {}
     for result in results:
         verify_result(result)
         for document in result["package"]["documents"]:
@@ -877,11 +1618,24 @@ def export_results(
             pdf = document.get("locators", {}).get("pdf")
             if pdf:
                 sources.setdefault(document["id"], pdf)
+            for ts in _document_tabular_sources(document):
+                tpath = ts.get("path")
+                tsha = str(ts.get("attachment_sha256") or "").casefold()
+                if tpath and tsha:
+                    tabular_paths.setdefault((sid, tsha), str(tpath))
     valid_links = {}
     for sid, pdf in sources.items():
         try:
             if sha256_file(Path(pdf)) == identities.get(sid):
                 valid_links[sid] = pdf
+        except OSError:
+            pass
+    valid_tabular_links: dict[tuple[str, str], str] = {}
+    for (sid, tsha), tpath in tabular_paths.items():
+        try:
+            candidate = Path(tpath)
+            if not is_reparse_point(candidate) and sha256_file(candidate) == tsha:
+                valid_tabular_links[(sid, tsha)] = tpath
         except OSError:
             pass
     field_ids = [f["id"] for f in task["fields"]]
@@ -934,32 +1688,53 @@ def export_results(
         ["claim_index", "text", "nature", "state", "result_id", "sources"]
     )
     reference_numbers = {}
-    references = []
+    references: list[dict] = []
 
-    def refs(citations: list) -> str:
+    def refs(citations: list, validated_citations: list[dict]) -> str:
         numbers = []
         for citation in citations:
-            key = digest(citation)
+            enriched = _enrich_export_citation(citation, validated_citations)
+            key = digest(enriched)
             if key not in reference_numbers:
                 reference_numbers[key] = len(references) + 1
-                references.append(citation)
+                references.append(enriched)
             numbers.append(f"[{reference_numbers[key]}]")
         return " ".join(numbers)
 
     for result in results:
         verify_result(result)
+        validated_citations = result["validation"].get("citations", [])
+        source_docs = []
+        for d in result["package"]["documents"]:
+            doc_entry = {
+                "id": d["id"],
+                "source": d["source"],
+                "parsed_artifact_id": d["parsed_artifact_id"],
+            }
+            tab_srcs = _document_tabular_sources(d)
+            if tab_srcs:
+                doc_entry["tabular_sources"] = [
+                    {
+                        "attachment_id": ts.get("attachment_id"),
+                        "attachment_filename": ts.get("attachment_filename"),
+                        "attachment_sha256": ts.get("attachment_sha256"),
+                        "receipt_sha256": ts.get("receipt_sha256"),
+                        "paper_id": ts.get("paper_id"),
+                        "sheets": [s.get("sheet") for s in ts.get("sheets", [])],
+                    }
+                    for ts in tab_srcs
+                ]
+            if d.get("table_notices"):
+                doc_entry["table_notices"] = d["table_notices"]
+            source_docs.append(doc_entry)
         provenance = {
             "result_id": result["artifact_id"],
-            "package_id": result["package"]["artifact_id"],
+            "package_id": result["package"].get("artifact_id"),
             "provider": result["provider"],
-            "source_documents": [
-                {
-                    "id": d["id"],
-                    "source": d["source"],
-                    "parsed_artifact_id": d["parsed_artifact_id"],
-                }
-                for d in result["package"]["documents"]
-            ],
+            "scientific_support": result["validation"].get(
+                "scientific_support", "not-verified"
+            ),
+            "source_documents": source_docs,
         }
         unresolved_issues = result["validation"].get("unresolved_issue_locations", {})
         if unresolved_issues:
@@ -995,10 +1770,11 @@ def export_results(
             )
             row = [record["id"], record["subject"], record["stage"]]
             record_citations = []
+            record_provenance = []
             step_orders = {step["id"]: step["order"] for step in record["steps"]}
             for definition in task["fields"]:
                 field = record["fields"][definition["id"]]
-                references_text = refs(field["citations"])
+                references_text = refs(field["citations"], validated_citations)
                 value_text = _md(field["value"])
                 if field["context"]:
                     value_text += "<br>说明：" + _md(field["context"])
@@ -1015,7 +1791,18 @@ def export_results(
                         for k in ("value", "raw_value", "unit", "status", "context")
                     ]
                 )
-                record_citations.extend(field["citations"])
+                for cit in field["citations"]:
+                    record_citations.append(
+                        _enrich_export_citation(cit, validated_citations)
+                    )
+                    matched_val = _find_validated_citation(cit, validated_citations)
+                    if matched_val is not None:
+                        record_provenance.append(matched_val)
+            for step in record["steps"]:
+                for cit in step["citations"]:
+                    matched_val = _find_validated_citation(cit, validated_citations)
+                    if matched_val is not None:
+                        record_provenance.append(matched_val)
             writer.writerow(
                 [_csv(v) for v in row]
                 + [
@@ -1031,7 +1818,7 @@ def export_results(
             lines.append("")
             for step in record["steps"]:
                 lines.append(
-                    f"{step['order']}. {_md(step['description'])} ({NATURE_LABELS[step['nature']]}) {refs(step['citations'])}"
+                    f"{step['order']}. {_md(step['description'])} ({NATURE_LABELS[step['nature']]}) {refs(step['citations'], validated_citations)}"
                 )
             lines.append("")
             jsonl.append(
@@ -1040,6 +1827,7 @@ def export_results(
                         "schema": "aletheia-nexus/research-record/v1",
                         **record,
                         **provenance,
+                        "citation_provenance": record_provenance,
                         "state": result["validation"]["record_states"][record["id"]],
                     },
                     ensure_ascii=False,
@@ -1051,6 +1839,15 @@ def export_results(
                 .get("claim_states", {})
                 .get(str(index), "review_required")
             )
+            enriched_claim_cits = [
+                _enrich_export_citation(c, validated_citations)
+                for c in claim["citations"]
+            ]
+            claim_provenance = [
+                v
+                for c in claim["citations"]
+                if (v := _find_validated_citation(c, validated_citations)) is not None
+            ]
             claim_writer.writerow(
                 [
                     index,
@@ -1058,7 +1855,7 @@ def export_results(
                     claim["nature"],
                     claim_state,
                     result["artifact_id"],
-                    _csv(json.dumps(claim["citations"], ensure_ascii=False)),
+                    _csv(json.dumps(enriched_claim_cits, ensure_ascii=False)),
                 ]
             )
             claim_jsonl.append(
@@ -1068,6 +1865,7 @@ def export_results(
                         "claim_index": index,
                         **claim,
                         **provenance,
+                        "citation_provenance": claim_provenance,
                         "state": claim_state,
                     },
                     ensure_ascii=False,
@@ -1075,7 +1873,7 @@ def export_results(
             )
             lines.extend(
                 [
-                    f"- {_md(claim['text'])} ({NATURE_LABELS[claim['nature']]}) {refs(claim['citations'])}",
+                    f"- {_md(claim['text'])} ({NATURE_LABELS[claim['nature']]}) {refs(claim['citations'], validated_citations)}",
                     "",
                 ]
             )
@@ -1111,6 +1909,34 @@ def export_results(
         lines.extend(["## 原文入口", ""])
     for number, citation in enumerate(references, 1):
         sid = citation["source_id"]
+        if citation.get("source_kind") == "tabular_cell":
+            att_name = citation.get("attachment_filename") or "SI"
+            coord_label = (
+                citation.get("cell_ref")
+                or f"{citation.get('sheet') or '?'}!{citation.get('cell') or '?'}"
+            )
+            label = f"{sid} SI {att_name} · {coord_label}"
+            att_sha = str(citation.get("attachment_sha256") or "").casefold()
+            if (sid, att_sha) in valid_tabular_links:
+                link = f"[{label}]({Path(valid_tabular_links[(sid, att_sha)]).resolve().as_uri()})"
+            else:
+                link = label + "（本地附件不可用或哈希不匹配；请按结果中的哈希定位）"
+            lit = citation.get("literal_value")
+            meta_parts = [
+                f"attachment_id={_md(citation.get('attachment_id') or '-')}",
+                f"attachment_sha256={_md(att_sha or '-')}",
+                f"sheet={_md(citation.get('sheet') or '-')}",
+                f"cell={_md(citation.get('cell') or '-')}",
+                f"literal_value={_md(lit if lit is not None else 'null')}",
+                f"reading={_md(citation.get('reading') or 'tabular-cell-unverified')}",
+                f"scientific_support={_md(citation.get('scientific_support') or 'not-verified')}",
+            ]
+            if citation.get("formula"):
+                meta_parts.append(f"formula={_md(citation['formula'])}")
+            lines.append(
+                f"[{number}] {link}：{_md(citation['quote'])}（{', '.join(meta_parts)}）"
+            )
+            continue
         label = f"{sid} PDF p.{citation['page']}"
         link = (
             f"[{label}]({Path(valid_links[sid]).resolve().as_uri()}#page={citation['page']})"

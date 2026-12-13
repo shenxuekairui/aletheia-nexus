@@ -348,6 +348,40 @@ class LibraryService:
     def _relative(self, value):
         return self.path(value).relative_to(self.root).as_posix()
 
+    def _invalidate_cache(self):
+        self._catalog = None
+        self._catalog_fingerprint = None
+        self._source_payloads.clear()
+        self._file_stats.clear()
+        self._last_rows.clear()
+        self._last_row_stats.clear()
+        self._last_attachments.clear()
+
+    def _same_root(self, other_root) -> bool:
+        if not isinstance(other_root, str) or not other_root.strip():
+            return False
+        try:
+            resolved = Path(other_root).resolve()
+        except OSError:
+            return False
+        if os.name == "nt":
+            return _key(resolved) == _key(self.root)
+        return resolved == self.root
+
+    def _paths_equal(self, a, b) -> bool:
+        if a is None and b is None:
+            return True
+        if a is None or b is None:
+            return False
+        try:
+            pa = self.path(a)
+            pb = self.path(b)
+        except (ValueError, OSError):
+            return str(a) == str(b)
+        if os.name == "nt":
+            return _key(pa) == _key(pb)
+        return pa == pb
+
     def _load(self):
         if not self.state_path.exists():
             return {
@@ -2353,7 +2387,7 @@ class LibraryService:
         A journal is fsynced before each move. A killed process leaves a recoverable
         journal; ``rollback`` validates the bytes before restoring every old path.
         """
-        if preview.get("root") != str(self.root):
+        if not self._same_root(preview.get("root")):
             raise ValueError("rename preview belongs to a different library")
         expected = deepcopy(preview)
         fingerprint = expected.pop("fingerprint", None)
@@ -2365,6 +2399,7 @@ class LibraryService:
         ):
             raise ValueError("rename preview changed; generate a new preview")
         selected = [r for r in preview["items"] if r["status"] == "READY"]
+        selected_ids = {row["id"] for row in selected}
         moves = [deepcopy(m) for row in selected for m in row["moves"]]
         operation_id = "rename_" + uuid4().hex
         journal_path = self._journal_path(operation_id)
@@ -2391,6 +2426,74 @@ class LibraryService:
                 raise ValueError(
                     "references changed after preview: " + ", ".join(risks[:8])
                 )
+            move_dst_by_src_key = {}
+            for move in moves:
+                src_key = _key(self.path(move["source"]))
+                rel_dst = self._relative(move["target"])
+                if (
+                    src_key in move_dst_by_src_key
+                    and move_dst_by_src_key[src_key] != rel_dst
+                ):
+                    raise ValueError(
+                        "ambiguous duplicate move source: " + str(move["source"])
+                    )
+                move_dst_by_src_key[src_key] = rel_dst
+            paper_moves = {}
+            for item in selected:
+                paper_id = item["id"]
+                stored = state["papers"].get(paper_id)
+                if stored is None:
+                    continue
+                before_aliases = deepcopy(stored.get("aliases"))
+                after_aliases = list(stored.get("aliases") or [])
+                if item["old_path"] != item["new_path"]:
+                    after_aliases.append(self._relative(item["old_path"]))
+                after_pdf = self._relative(item["new_path"])
+                after_sidecar = self._relative(
+                    json_output_path(
+                        Path(item["new_path"]).with_suffix(".acquisition.json")
+                    )
+                )
+                paper_moves[paper_id] = {
+                    "before": {
+                        "pdf": stored.get("pdf"),
+                        "sidecar": stored.get("sidecar"),
+                        "aliases": before_aliases,
+                    },
+                    "after": {
+                        "pdf": after_pdf,
+                        "sidecar": after_sidecar,
+                        "aliases": after_aliases,
+                    },
+                }
+            attachment_moves = {}
+            for att_id, attachment in state["attachments"].items():
+                before_att = {
+                    "path": deepcopy(attachment.get("path")),
+                    "sidecar": deepcopy(attachment.get("sidecar")),
+                    "source": deepcopy(attachment.get("source")),
+                }
+                after_att = deepcopy(before_att)
+                changed_att = False
+                for field in ("path", "sidecar", "source"):
+                    val = before_att.get(field)
+                    if isinstance(val, str) and val.strip():
+                        try:
+                            src_key = _key(self.path(val))
+                        except (ValueError, OSError):
+                            continue
+                        if src_key in move_dst_by_src_key:
+                            if attachment.get("parent_id") not in selected_ids:
+                                raise ValueError(
+                                    f"attachment {att_id} belongs to unselected paper"
+                                )
+                            after_att[field] = move_dst_by_src_key[src_key]
+                            changed_att = True
+                if changed_att:
+                    attachment_moves[att_id] = {
+                        "before": before_att,
+                        "after": after_att,
+                    }
             journal = {
                 "schema": "aletheia-nexus/file-operation/v1",
                 "id": operation_id,
@@ -2399,6 +2502,8 @@ class LibraryService:
                 "root": str(self.root),
                 "preview": deepcopy(preview),
                 "moves": moves,
+                "paper_moves": paper_moves,
+                "attachment_moves": attachment_moves,
                 "metadata_before": deepcopy(state),
                 "errors": [],
             }
@@ -2429,34 +2534,19 @@ class LibraryService:
                         raise ValueError("file changed during move")
                     move["state"] = "MOVED"
                     _write(journal_path, journal)
-                for item in selected:
-                    stored = state["papers"][item["id"]]
-                    if item["old_path"] != item["new_path"]:
-                        stored.setdefault("aliases", []).append(
-                            self._relative(item["old_path"])
-                        )
-                    stored["pdf"] = self._relative(item["new_path"])
-                    stored["sidecar"] = self._relative(
-                        json_output_path(
-                            Path(item["new_path"]).with_suffix(".acquisition.json")
-                        )
-                    )
-                for attachment in state["attachments"].values():
-                    for move in moves:
-                        rel_move_src = self._relative(move["source"])
-                        rel_move_dst = self._relative(move["target"])
-                        if attachment["path"] == rel_move_src:
-                            attachment["path"] = rel_move_dst
-                        if attachment.get("sidecar") == rel_move_src:
-                            attachment["sidecar"] = rel_move_dst
-                        if isinstance(attachment.get("source"), str):
-                            try:
-                                rel_att_src = self._relative(attachment["source"])
-                            except ValueError:
-                                rel_att_src = None
-                            if rel_att_src == rel_move_src:
-                                attachment["source"] = rel_move_dst
+                for paper_id, rec in paper_moves.items():
+                    stored = state["papers"].get(paper_id)
+                    if stored is not None:
+                        stored["aliases"] = deepcopy(rec["after"]["aliases"])
+                        stored["pdf"] = rec["after"]["pdf"]
+                        stored["sidecar"] = rec["after"]["sidecar"]
+                for att_id, rec in attachment_moves.items():
+                    stored_att = state["attachments"].get(att_id)
+                    if stored_att is not None:
+                        for field in ("path", "sidecar", "source"):
+                            stored_att[field] = deepcopy(rec["after"][field])
                 _write(self.state_path, state)
+                self._invalidate_cache()
                 journal.update(status="COMPLETED", completed_at=_now())
                 _write(journal_path, journal)
             except Exception as exc:
@@ -2466,14 +2556,204 @@ class LibraryService:
                 self._rollback(journal, journal_path)
             return deepcopy(journal)
 
+    def _resolve_rollback_scope(self, journal):
+        before = journal.get("metadata_before") or {}
+        preview_items = (journal.get("preview") or {}).get("items") or []
+        selected_items = [
+            item for item in preview_items if item.get("status") == "READY"
+        ]
+        selected_ids = {item["id"] for item in selected_items if "id" in item}
+
+        if "paper_moves" in journal:
+            if not isinstance(journal["paper_moves"], dict):
+                raise ValueError("invalid paper_moves in journal")
+            paper_moves = journal["paper_moves"]
+        else:
+            paper_moves = {}
+            before_papers = before.get("papers") or {}
+            for item in selected_items:
+                paper_id = item.get("id")
+                if not paper_id:
+                    continue
+                old_paper = before_papers.get(paper_id)
+                if old_paper is None:
+                    continue
+                before_pdf = old_paper.get("pdf")
+                before_sidecar = old_paper.get("sidecar")
+                before_aliases = deepcopy(old_paper.get("aliases"))
+                if item.get("new_path"):
+                    after_pdf = self._relative(item["new_path"])
+                    after_sidecar = self._relative(
+                        json_output_path(
+                            self.path(item["new_path"]).with_suffix(".acquisition.json")
+                        )
+                    )
+                else:
+                    after_pdf = before_pdf
+                    after_sidecar = before_sidecar
+                paper_moves[paper_id] = {
+                    "before": {
+                        "pdf": before_pdf,
+                        "sidecar": before_sidecar,
+                        "aliases": before_aliases,
+                    },
+                    "after": {
+                        "pdf": after_pdf,
+                        "sidecar": after_sidecar,
+                    },
+                }
+
+        if "attachment_moves" in journal:
+            if not isinstance(journal["attachment_moves"], dict):
+                raise ValueError("invalid attachment_moves in journal")
+            attachment_moves = journal["attachment_moves"]
+        else:
+            # Legacy journal without attachment_moves: infer strictly from
+            # journal["moves"] + selected paper IDs, normalizing both relative and
+            # legacy absolute paths under self.root, failing closed on ambiguity.
+            move_by_src_key = {}
+            for move in journal.get("moves") or []:
+                src_key = _key(self.path(move["source"]))
+                dst_rel = self._relative(move["target"])
+                if src_key in move_by_src_key and move_by_src_key[src_key] != dst_rel:
+                    raise ValueError(
+                        "rollback ambiguous legacy move: " + str(move["source"])
+                    )
+                move_by_src_key[src_key] = dst_rel
+            claimed_primary_keys = {}
+            attachment_moves = {}
+            before_attachments = before.get("attachments") or {}
+            for att_id, old_att in before_attachments.items():
+                if not isinstance(old_att, dict):
+                    continue
+                parent_id = old_att.get("parent_id")
+                before_rec = {
+                    "path": deepcopy(old_att.get("path")),
+                    "sidecar": deepcopy(old_att.get("sidecar")),
+                    "source": deepcopy(old_att.get("source")),
+                }
+                after_rec = deepcopy(before_rec)
+                matched_any = False
+                for field in ("path", "sidecar", "source"):
+                    val = before_rec.get(field)
+                    if isinstance(val, str) and val.strip():
+                        try:
+                            src_key = _key(self.path(val))
+                        except (ValueError, OSError) as exc:
+                            if parent_id in selected_ids:
+                                raise ValueError(
+                                    "rollback unsafe legacy attachment path: " + val
+                                ) from exc
+                            continue
+                        if src_key in move_by_src_key:
+                            if parent_id not in selected_ids:
+                                raise ValueError(
+                                    "rollback ambiguous legacy attachment ownership: "
+                                    + str(att_id)
+                                )
+                            if field == "path":
+                                if (
+                                    src_key in claimed_primary_keys
+                                    and claimed_primary_keys[src_key] != att_id
+                                ):
+                                    raise ValueError(
+                                        "rollback ambiguous legacy attachment path: "
+                                        + val
+                                    )
+                                claimed_primary_keys[src_key] = att_id
+                            after_rec[field] = move_by_src_key[src_key]
+                            matched_any = True
+                if matched_any:
+                    attachment_moves[att_id] = {
+                        "before": before_rec,
+                        "after": after_rec,
+                    }
+
+        return paper_moves, attachment_moves
+
+    def _preflight_registry_conflicts(
+        self, journal, state, paper_moves, attachment_moves
+    ):
+        committed = bool(
+            journal.get("completed_at") or journal.get("status") == "COMPLETED"
+        )
+        for paper_id, rec in paper_moves.items():
+            if paper_id not in state["papers"]:
+                raise ValueError(
+                    f"rollback conflict: paper {paper_id} is missing from registry"
+                )
+            cur_paper = state["papers"][paper_id]
+            before_p = rec["before"]
+            after_p = rec["after"]
+            for field in ("pdf", "sidecar"):
+                exp_before = before_p.get(field)
+                exp_after = after_p.get(field)
+                cur_val = cur_paper.get(field)
+                if self._paths_equal(exp_after, exp_before):
+                    if not self._paths_equal(cur_val, exp_after):
+                        raise ValueError(
+                            f"rollback conflict: paper {paper_id} {field} was subsequently modified"
+                        )
+                elif committed:
+                    if not self._paths_equal(cur_val, exp_after):
+                        raise ValueError(
+                            f"rollback conflict: paper {paper_id} {field} was subsequently moved or modified"
+                        )
+                else:
+                    if not (
+                        self._paths_equal(cur_val, exp_before)
+                        or self._paths_equal(cur_val, exp_after)
+                    ):
+                        raise ValueError(
+                            f"rollback conflict: paper {paper_id} {field} was modified after interrupted operation"
+                        )
+        for att_id, rec in attachment_moves.items():
+            if att_id not in state["attachments"]:
+                raise ValueError(
+                    f"rollback conflict: attachment {att_id} is missing from registry"
+                )
+            cur_att = state["attachments"][att_id]
+            before_a = rec["before"]
+            after_a = rec["after"]
+            for field in ("path", "sidecar", "source"):
+                exp_before = before_a.get(field)
+                exp_after = after_a.get(field)
+                if self._paths_equal(exp_after, exp_before):
+                    continue
+                cur_val = cur_att.get(field)
+                if committed:
+                    if not self._paths_equal(cur_val, exp_after):
+                        raise ValueError(
+                            f"rollback conflict: attachment {att_id} {field} was subsequently moved or modified"
+                        )
+                else:
+                    if not (
+                        self._paths_equal(cur_val, exp_before)
+                        or self._paths_equal(cur_val, exp_after)
+                    ):
+                        raise ValueError(
+                            f"rollback conflict: attachment {att_id} {field} was modified after interrupted operation"
+                        )
+
     def _rollback(self, journal, journal_path):
         try:
-            # Preflight the entire rollback before changing any bytes.
+            # Preflight both registry scope/conflicts and every file hash/collision
+            # before changing any bytes on disk or mutating library.json.
+            state = self._load()
+            paper_moves, attachment_moves = self._resolve_rollback_scope(journal)
+            self._preflight_registry_conflicts(
+                journal, state, paper_moves, attachment_moves
+            )
             recovery = []
             for move in reversed(journal["moves"]):
                 original = self.path(move["source"])
-                stage, target = self.path(move["stage"]), self.path(move["target"])
-                present = [p for p in (stage, target) if p.exists() and p != original]
+                stage = self.path(move["stage"]) if move.get("stage") else None
+                target = self.path(move["target"])
+                present = [
+                    p
+                    for p in (stage, target)
+                    if p is not None and p.exists() and _key(p) != _key(original)
+                ]
                 if original.exists():
                     if sha256_file(original) != move["sha256"]:
                         raise ValueError(
@@ -2484,6 +2764,12 @@ class LibraryService:
                             raise ValueError("rollback target changed: " + str(p))
                     recovery.append((move, None, present))
                 else:
+                    if original.parent.exists() and any(
+                        _key(p) == _key(original) for p in original.parent.iterdir()
+                    ):
+                        raise ValueError(
+                            "rollback would overwrite changed source: " + str(original)
+                        )
                     if not present or any(
                         sha256_file(p) != move["sha256"] for p in present
                     ):
@@ -2492,7 +2778,7 @@ class LibraryService:
                         )
                     recovery.append((move, present[0], present[1:]))
             for move, source, redundant in recovery:
-                original = Path(move["source"])
+                original = self.path(move["source"])
                 if source:
                     original.parent.mkdir(parents=True, exist_ok=True)
                     _link_or_verified_copy(
@@ -2503,26 +2789,28 @@ class LibraryService:
                     p.unlink()
                 move["state"] = "RESTORED"
                 _write(journal_path, journal)
-            # Restore only path-related registry state. Keep later user metadata,
-            # selections, views and tags saved after the operation.
+            # Restore only path-related registry state for items touched by this
+            # operation. Preserve unrelated papers, later attachments, and later
+            # edits to metadata, tags, selections, views, filters, and collections.
             state = self._load()
-            before = journal["metadata_before"]
-            for item in journal["preview"]["items"]:
-                if item["status"] != "READY":
-                    continue
-                old = before["papers"].get(item["id"])
-                if old and item["id"] in state["papers"]:
+            for paper_id, rec in paper_moves.items():
+                if paper_id in state["papers"]:
+                    old = rec["before"]
                     for key in ("pdf", "sidecar", "aliases"):
-                        state["papers"][item["id"]][key] = deepcopy(old.get(key))
-            for attachment_id, old in before["attachments"].items():
+                        state["papers"][paper_id][key] = deepcopy(old.get(key))
+            for attachment_id, rec in attachment_moves.items():
                 if attachment_id in state["attachments"]:
+                    old_att = rec["before"]
                     for key in ("path", "sidecar", "source"):
-                        state["attachments"][attachment_id][key] = old.get(key)
+                        state["attachments"][attachment_id][key] = deepcopy(
+                            old_att.get(key)
+                        )
             _write(self.state_path, state)
+            self._invalidate_cache()
             journal.update(status="ROLLED_BACK", rolled_back_at=_now())
         except Exception as exc:
             journal["status"] = "ROLLBACK_REQUIRED"
-            journal["errors"].append(str(exc))
+            journal.setdefault("errors", []).append(str(exc))
         _write(journal_path, journal)
         return deepcopy(journal)
 
@@ -2530,7 +2818,7 @@ class LibraryService:
         path = self._journal_path(operation_id)
         with self._locked():
             journal = _read(path)
-            if journal.get("root") != str(self.root):
+            if not self._same_root(journal.get("root")):
                 raise ValueError("operation belongs to a different library")
             if journal.get("status") == "ROLLED_BACK":
                 return journal

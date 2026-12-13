@@ -4,14 +4,13 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from uuid import uuid4
 
 from aletheia_nexus.content.artifact import ParsedArtifact
 from aletheia_nexus.content.corpus import content_units
 from aletheia_nexus.content.schema import PARSED_DOCUMENT_SCHEMA
+from aletheia_nexus.core.atomic import atomic_write_text
 
 AI_EXPORT_SCHEMA = "aletheia-nexus/ai-export/v1"
 EXPORTER_NAME = "canonical-document-exporter"
@@ -354,17 +353,12 @@ def write_ai_export(path: str | Path, payload: str, *, overwrite: bool = False) 
                 "AI export must not overwrite a canonical parsed artifact, "
                 "source PDF, or acquisition sidecar"
             )
-    target.parent.mkdir(parents=True, exist_ok=True)
-    # Repeating a long destination name can exceed Windows MAX_PATH even when
-    # the final path is valid. A same-directory UUID still permits atomic replace.
-    temporary = target.with_name(f".{uuid4().hex}.part")
-    try:
-        # Serializers already choose line endings (CSV uses CRLF). Translating
-        # them again on Windows corrupts row separators and embedded field text.
-        with temporary.open("x", encoding="utf-8", newline="") as handle:
-            handle.write(payload)
-        os.replace(temporary, target)
-    except Exception:
-        temporary.unlink(missing_ok=True)
-        raise
-    return target
+    # Serializers already choose line endings (CSV uses CRLF). Translating
+    # them again on Windows corrupts row separators and embedded field text.
+    return atomic_write_text(
+        target,
+        payload,
+        encoding="utf-8",
+        newline="",
+        overwrite=overwrite,
+    )

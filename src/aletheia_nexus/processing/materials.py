@@ -10,7 +10,7 @@ import shutil
 import struct
 import subprocess
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -19,9 +19,19 @@ from aletheia_nexus.content.corpus import Corpus, CorpusDocument, search_corpus
 from aletheia_nexus.content.evidence import build_evidence_pack
 from aletheia_nexus.content.gate import sha256_file, validate_parser_input
 from aletheia_nexus.content.query import match_score, query_terms
+from aletheia_nexus.core.logging_utils import is_reparse_point
 
 from .contracts import digest
-from .native_table import TABULAR_EVIDENCE_PREFIX
+from .native_table import (
+    TABULAR_EVIDENCE_PREFIX,
+    NativeTableLimitError,
+    build_tabular_cell_index,
+    make_table_notice,
+    parse_tabular_evidence_note,
+    read_native_delimited,
+    read_native_xlsx,
+    summarize_tabular_sheets,
+)
 from .provider import ProcessingError
 
 PACKAGE_SCHEMA = "aletheia-nexus/task-package/v1"
@@ -119,43 +129,58 @@ def model_material(package: dict) -> dict:
     documents = []
     for document in package["documents"]:
         source = document["source"]
-        documents.append(
-            {
-                "id": document["id"],
-                "source": {
-                    key: source.get(key)
-                    for key in ("title", "doi", "document_role", "page_count", "parent")
-                },
-                "pages_requested": document["pages_requested"],
-                "omitted_pages": document["omitted_pages"],
-                "image_pages": sorted(
-                    {
-                        image["page"]
-                        for image in package["images"]
-                        if image["source_id"] == document["id"]
-                    }
-                ),
-                "blocks": [
-                    {
-                        key: block.get(key)
-                        for key in (
-                            "id",
-                            "page",
-                            "text",
-                            "kind",
-                            "uncertain",
-                            "content_region",
-                        )
-                    }
-                    for block in document["blocks"]
-                ],
-                "tables": document.get("tables", []),
-                "figures": _model_figures(document),
-                "warnings": _model_warnings(document),
-                "notes": document["notes"],
-                "corrections": document["corrections"],
-            }
-        )
+        projected_doc = {
+            "id": document["id"],
+            "source": {
+                key: source.get(key)
+                for key in ("title", "doi", "document_role", "page_count", "parent")
+            },
+            "pages_requested": document["pages_requested"],
+            "omitted_pages": document["omitted_pages"],
+            "image_pages": sorted(
+                {
+                    image["page"]
+                    for image in package["images"]
+                    if image["source_id"] == document["id"]
+                }
+            ),
+            "blocks": [
+                {
+                    key: block.get(key)
+                    for key in (
+                        "id",
+                        "page",
+                        "text",
+                        "kind",
+                        "uncertain",
+                        "content_region",
+                    )
+                }
+                for block in document["blocks"]
+            ],
+            "tables": document.get("tables", []),
+            "figures": _model_figures(document),
+            "warnings": _model_warnings(document),
+            "notes": document["notes"],
+            "corrections": document["corrections"],
+        }
+        if document.get("table_notices"):
+            projected_doc["table_notices"] = [
+                {
+                    key: notice.get(key)
+                    for key in (
+                        "attachment_id",
+                        "attachment_sha256",
+                        "filename",
+                        "reason",
+                        "available_sheets",
+                        "detail",
+                    )
+                    if notice.get(key) is not None
+                }
+                for notice in document["table_notices"]
+            ]
+        documents.append(projected_doc)
     reading_guidance = [
         "Parser warnings and not-interpreted describe unverified automated "
         "transcription, not an inability to read supplied images. Inspect the "
@@ -169,16 +194,20 @@ def model_material(package: dict) -> dict:
         "Warnings are grouped by code and detail with affected pages and "
         "occurrence counts; full diagnostics remain in the local package.",
     ]
-    if any(
+    has_tabular = any(
         isinstance(note, str) and note.startswith(TABULAR_EVIDENCE_PREFIX)
         for doc in documents
         for note in doc.get("notes", [])
-    ):
+    ) or any(
+        bool(doc.get("tabular_sources")) or bool(doc.get("table_notices"))
+        for doc in package["documents"]
+    )
+    if has_tabular:
         reading_guidance.append(
             "Tabular SI coordinate notes preserve exact sheet!cell coordinates and raw "
             "source literals without formula recalculation or unit conversion; cite the "
             "parent source_id (page 1, block_id null) alongside the exact sheet!cell "
-            "coordinate and literal."
+            "coordinate and literal (or attachment_stem!sheet!cell=literal)."
         )
     return {
         "projection_version": MODEL_PROJECTION_VERSION,
@@ -191,6 +220,194 @@ def model_material(package: dict) -> dict:
     }
 
 
+def _check_tabular_path_safe(path: Path) -> Path:
+    current = path
+    while True:
+        if is_reparse_point(current):
+            raise ProcessingError("source_changed")
+        if current.parent == current:
+            break
+        current = current.parent
+    return path.resolve()
+
+
+def _verify_tabular_source_files(entry: dict) -> None:
+    raw_path = entry.get("path")
+    expected_sha = str(entry.get("attachment_sha256") or "").casefold()
+    if raw_path:
+        att_path = _check_tabular_path_safe(Path(raw_path))
+        if not att_path.is_file():
+            raise ProcessingError("source_changed")
+        if expected_sha and sha256_file(att_path) != expected_sha:
+            raise ProcessingError("source_changed")
+    raw_receipt = entry.get("receipt_path")
+    expected_receipt_sha = str(entry.get("receipt_sha256") or "").casefold()
+    if raw_receipt and expected_receipt_sha:
+        receipt_path = _check_tabular_path_safe(Path(raw_receipt))
+        if not receipt_path.is_file():
+            raise ProcessingError("source_changed")
+        if sha256_file(receipt_path) != expected_receipt_sha:
+            raise ProcessingError("source_changed")
+
+
+def _normalize_tabular_source(
+    raw_ts: dict,
+    *,
+    source_id: str,
+    base: Path,
+    paper_id: str | None = None,
+) -> dict:
+    att_sha = str(
+        raw_ts.get("attachment_sha256") or raw_ts.get("sha256") or ""
+    ).casefold()
+    att_filename = str(
+        raw_ts.get("attachment_filename") or raw_ts.get("filename") or ""
+    )
+    att_id = str(
+        raw_ts.get("attachment_id")
+        or raw_ts.get("id")
+        or ("si_" + att_sha[:16] if att_sha else "si_unknown")
+    )
+    receipt_sha = raw_ts.get("receipt_sha256")
+    receipt_sha_norm = str(receipt_sha).casefold() if receipt_sha else None
+
+    raw_path = raw_ts.get("path")
+    resolved_path: str | None = None
+    if raw_path:
+        cand = Path(raw_path)
+        if not cand.is_absolute():
+            cand = base / cand
+        resolved_path = str(_check_tabular_path_safe(cand))
+        if not att_filename:
+            att_filename = Path(resolved_path).name
+
+    raw_receipt = raw_ts.get("receipt_path")
+    resolved_receipt: str | None = None
+    if raw_receipt:
+        rcand = Path(raw_receipt)
+        if not rcand.is_absolute():
+            rcand = base / rcand
+        resolved_receipt = str(_check_tabular_path_safe(rcand))
+
+    entry: dict = {
+        "paper_id": raw_ts.get("paper_id") or paper_id or source_id,
+        "source_id": raw_ts.get("source_id") or source_id,
+        "attachment_id": att_id,
+        "attachment_filename": att_filename,
+        "attachment_sha256": att_sha,
+        "receipt_sha256": receipt_sha_norm,
+        "path": resolved_path,
+        "receipt_path": resolved_receipt,
+        "role": str(raw_ts.get("role") or "SUPPLEMENT"),
+        "source_format": raw_ts.get("source_format")
+        or (Path(att_filename).suffix.lower().lstrip(".") if att_filename else None),
+        "sheets": deepcopy(list(raw_ts.get("sheets") or [])),
+        "unselected_sheets": deepcopy(list(raw_ts.get("unselected_sheets") or [])),
+        "table_notices": deepcopy(list(raw_ts.get("table_notices") or [])),
+        "warnings": list(raw_ts.get("warnings") or []),
+    }
+    for flag in ("integrity_error", "sha256_mismatch", "missing"):
+        if raw_ts.get(flag) is not None:
+            entry[flag] = raw_ts[flag]
+    _verify_tabular_source_files(entry)
+
+    cell_index: dict[str, dict] = {}
+    if isinstance(raw_ts.get("cell_index"), dict):
+        cell_index = deepcopy(raw_ts["cell_index"])
+    elif raw_ts.get("cells"):
+        for cell in raw_ts["cells"]:
+            cell_ref = str(cell.get("cell_ref") or f"{cell['sheet']}!{cell['cell']}")
+            cell_index[cell_ref] = deepcopy(cell)
+    elif entry["sheets"] and any("rows" in s or "cells" in s for s in entry["sheets"]):
+        if any("rows" in s for s in entry["sheets"]):
+            cell_index = build_tabular_cell_index({"sheets": entry["sheets"]})
+        else:
+            for sheet in entry["sheets"]:
+                sname = str(sheet.get("sheet") or "")
+                for cell in sheet.get("cells", []):
+                    cell_ref = str(cell.get("cell_ref") or f"{sname}!{cell['cell']}")
+                    cell_index[cell_ref] = {
+                        "sheet": sname,
+                        **deepcopy(cell),
+                        "cell_ref": cell_ref,
+                    }
+
+    if not cell_index and not entry["sheets"] and resolved_path:
+        att_path = Path(resolved_path)
+        suffix = att_path.suffix.lower()
+        try:
+            view = (
+                read_native_xlsx(att_path)
+                if suffix == ".xlsx"
+                else read_native_delimited(att_path)
+            )
+            if att_sha and view.get("source_workbook_sha256") != att_sha:
+                raise ProcessingError("source_changed")
+            entry["sheets"] = summarize_tabular_sheets(view)
+            entry["unselected_sheets"] = list(view.get("unselected_sheets") or [])
+            entry["warnings"] = list(view.get("warnings") or [])
+            entry["populated_cells"] = int(view.get("populated_cells") or 0)
+            entry["source_format"] = view.get("source_format") or suffix.lstrip(".")
+            cell_index = build_tabular_cell_index(view)
+            if view.get("table_notices"):
+                entry["table_notices"].extend(deepcopy(view["table_notices"]))
+        except NativeTableLimitError as exc:
+            entry["table_notices"].append(
+                make_table_notice(
+                    paper_id=entry["paper_id"],
+                    source_id=source_id,
+                    attachment_id=att_id,
+                    filename=att_filename or att_path.name,
+                    attachment_sha256=att_sha or None,
+                    reason=exc.reason or "max_cells_exceeded",
+                    available_sheets=exc.available_sheets,
+                    detail=str(exc),
+                )
+            )
+
+    entry["cell_index"] = cell_index
+    entry["populated_cells"] = int(
+        raw_ts.get("populated_cells") or len(cell_index) or 0
+    )
+    return entry
+
+
+def _derive_tabular_sources_from_notes(config: dict, identity: dict) -> list[dict]:
+    derived: list[dict] = []
+    source_id = str(config.get("id") or identity.get("article_id") or "")
+    paper_id = str(config.get("paper_id") or identity.get("paper_id") or source_id)
+    for idx, note in enumerate(config.get("notes", [])):
+        parsed = parse_tabular_evidence_note(note)
+        if parsed is None:
+            continue
+        sha = parsed.get("attachment_sha256") or ""
+        att_id = "si_" + sha[:16] if sha else f"si_note_{idx + 1}"
+        derived.append(
+            {
+                "paper_id": paper_id,
+                "source_id": source_id,
+                "attachment_id": att_id,
+                "attachment_filename": parsed["attachment_filename"],
+                "attachment_sha256": sha,
+                "receipt_sha256": None,
+                "path": None,
+                "receipt_path": None,
+                "role": "SUPPLEMENT",
+                "source_format": Path(parsed["attachment_filename"])
+                .suffix.lower()
+                .lstrip(".")
+                or None,
+                "sheets": parsed["sheets"],
+                "unselected_sheets": [],
+                "cell_index": parsed["cell_index"],
+                "populated_cells": parsed["populated_cells"],
+                "table_notices": [],
+                "warnings": [],
+            }
+        )
+    return derived
+
+
 @dataclass
 class Source:
     config: dict
@@ -198,6 +415,7 @@ class Source:
     sidecar: Path
     identity: dict
     artifact: ParsedArtifact | None
+    tabular_sources: list[dict] = field(default_factory=list)
 
     def verify(self) -> None:
         if (
@@ -209,6 +427,8 @@ class Source:
             current = ParsedArtifact.load(self.artifact.path)
             if current.document["artifact_id"] != self.artifact.document["artifact_id"]:
                 raise ProcessingError("parsed_artifact_changed")
+        for ts in self.tabular_sources:
+            _verify_tabular_source_files(ts)
 
 
 def load_source(config: dict, base: Path, mode: str) -> Source:
@@ -277,7 +497,25 @@ def load_source(config: dict, base: Path, mode: str) -> Source:
         block = blocks.get(correction["block_id"])
         if block is None or block["text"] != correction["original"]:
             raise ValueError("correction must retain the exact original block reading")
-    return Source(deepcopy(config), pdf, gated.sidecar_path, identity, artifact)
+    tabular_sources = [
+        _normalize_tabular_source(
+            ts,
+            source_id=str(config.get("id") or identity.get("article_id") or ""),
+            base=base,
+            paper_id=config.get("paper_id"),
+        )
+        for ts in config.get("tabular_sources", [])
+    ]
+    if not tabular_sources:
+        tabular_sources = _derive_tabular_sources_from_notes(config, identity)
+    return Source(
+        deepcopy(config),
+        pdf,
+        gated.sidecar_path,
+        identity,
+        artifact,
+        tabular_sources=tabular_sources,
+    )
 
 
 def render_page(
@@ -437,7 +675,11 @@ def task_has_si(task: dict, sources: list[Source] | None = None) -> bool:
         for source in sources:
             if source.identity.get("document_role") == "SUPPLEMENT":
                 return True
+            if source.tabular_sources:
+                return True
     for doc in task.get("documents", []):
+        if doc.get("tabular_sources") or doc.get("table_notices"):
+            return True
         if any(
             isinstance(note, str) and note.startswith(TABULAR_EVIDENCE_PREFIX)
             for note in doc.get("notes", [])
@@ -520,12 +762,27 @@ def build_package(
                 for n in config.get("notes", [])
                 if isinstance(n, str) and n.startswith(TABULAR_EVIDENCE_PREFIX)
             ]
+            tabular_haystack_parts = list(tabular_notes)
+            for ts in source.tabular_sources:
+                if ts.get("attachment_filename"):
+                    tabular_haystack_parts.append(str(ts["attachment_filename"]))
+                for cell in ts.get("cell_index", {}).values():
+                    if cell.get("literal") is not None:
+                        tabular_haystack_parts.append(
+                            f"{cell.get('cell_ref')}={cell['literal']}"
+                        )
+            for notice in config.get("table_notices") or []:
+                if notice.get("filename"):
+                    tabular_haystack_parts.append(str(notice["filename"]))
+                tabular_haystack_parts.extend(
+                    str(s) for s in (notice.get("available_sheets") or [])
+                )
             if (
-                tabular_notes
+                tabular_haystack_parts
                 and count >= 1
                 and 1 not in pages
                 and match_score(
-                    "\n".join(tabular_notes),
+                    "\n".join(tabular_haystack_parts),
                     query_terms(task["query"], exact=False),
                     mode="or",
                 )
@@ -604,6 +861,20 @@ def build_package(
         )
         entry.setdefault("parsed_artifact_id", None)
         entry.setdefault("blocks", [])
+        doc_tabular_sources = deepcopy(source.tabular_sources)
+        if not doc_tabular_sources:
+            doc_tabular_sources = _derive_tabular_sources_from_notes(
+                config, source.identity
+            )
+        if doc_tabular_sources:
+            entry["tabular_sources"] = doc_tabular_sources
+        doc_table_notices = list(deepcopy(config.get("table_notices") or []))
+        for ts in doc_tabular_sources:
+            for notice in ts.get("table_notices") or []:
+                if notice not in doc_table_notices:
+                    doc_table_notices.append(deepcopy(notice))
+        if doc_table_notices:
+            entry["table_notices"] = doc_table_notices
         for page in image_pages[sid]:
             tiled = source.config.get("image_layout") == "page_and_tiles"
             pieces = (

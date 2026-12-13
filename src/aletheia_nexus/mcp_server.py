@@ -255,7 +255,7 @@ def create_server(app: ResearchApplication):
     def export_research_results(
         results: list[str], name: str = "research", formats: list[str] | None = None
     ) -> dict[str, Any]:
-        """Re-export compatible verified local results as Markdown/CSV/JSONL; no API."""
+        """Re-export compatible verified local results (including tabular SI provenance) as Markdown/CSV/JSONL; no API."""
         return app.export_research_results(results, name, formats)
 
     @tool
@@ -309,7 +309,7 @@ def create_server(app: ResearchApplication):
 
     @tool
     def read_research_result(result: str) -> dict[str, Any]:
-        """Read existing extraction, references, validation and revision history locally.
+        """Read existing extraction, references, tabular SI provenance, validation and revision history locally.
         Result integrity does not certify current source bytes or scientific correctness.
         """
         return app.read_research_result(result)

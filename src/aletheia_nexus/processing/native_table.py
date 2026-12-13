@@ -15,6 +15,7 @@ import json
 import posixpath
 import re
 from pathlib import Path
+from typing import Any
 from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
@@ -409,8 +410,11 @@ def read_native_xlsx(
         warnings=sorted(warnings),
         resource_usage={
             "uncompressed_bytes_read": uncompressed_bytes,
+            "max_cells": max_cells,
+            "max_uncompressed_bytes": max_uncompressed_bytes,
             "parts_read": sorted(read_parts),
         },
+        table_notices=[],
     )
     return result
 
@@ -632,6 +636,7 @@ def read_native_delimited(
             "max_bytes": max_bytes,
             "max_cells": max_cells,
         },
+        "table_notices": [],
     }
 
 
@@ -696,3 +701,231 @@ def format_native_table_evidence(
             reason="max_bytes_exceeded",
         )
     return text
+
+
+def make_table_notice(
+    *,
+    filename: str,
+    reason: str,
+    available_sheets: list[str] | tuple[str, ...] = (),
+    detail: str = "",
+    paper_id: str | None = None,
+    source_id: str | None = None,
+    attachment_id: str | None = None,
+    attachment_sha256: str | None = None,
+    max_cells: int | None = None,
+    max_bytes: int | None = None,
+) -> dict[str, Any]:
+    """Build a canonical limit/truncation notice for oversized or partial tables."""
+    notice: dict[str, Any] = {
+        "filename": filename,
+        "reason": reason,
+        "available_sheets": list(available_sheets),
+        "detail": detail,
+    }
+    if paper_id is not None:
+        notice["paper_id"] = paper_id
+    if source_id is not None:
+        notice["source_id"] = source_id
+    if attachment_id is not None:
+        notice["attachment_id"] = attachment_id
+    if attachment_sha256 is not None:
+        notice["attachment_sha256"] = attachment_sha256
+    if max_cells is not None:
+        notice["max_cells"] = max_cells
+    if max_bytes is not None:
+        notice["max_bytes"] = max_bytes
+    return notice
+
+
+def build_tabular_cell_index(view: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Build a coordinate-keyed index preserving exact literals, formulas, and cache state."""
+    index: dict[str, dict[str, Any]] = {}
+    for sheet in view.get("sheets", []):
+        sheet_name = str(sheet.get("sheet") or "")
+        for row in sheet.get("rows", []):
+            row_num = int(row["row"])
+            for cell in row.get("cells", []):
+                if isinstance(cell, dict):
+                    col = str(cell.get("column") or "")
+                    coord = str(cell.get("cell") or f"{col}{row_num}")
+                    literal = cell.get("literal")
+                    if literal is None and "literal_value" in cell:
+                        literal = cell.get("literal_value")
+                    kind = cell.get("value_kind") or cell.get("type")
+                    formula = cell.get("formula")
+                    cache_state = cell.get("cache_state")
+                    number_format = cell.get("number_format")
+                    formula_attrs = cell.get("formula_attributes")
+                    unit = cell.get("unit")
+                else:
+                    col = str(cell[0])
+                    coord = f"{col}{row_num}"
+                    literal = cell[1]
+                    kind = cell[2] if len(cell) > 2 else None
+                    formula = cell[3] if len(cell) > 3 else None
+                    cache_state = cell[4] if len(cell) > 4 else "not_a_formula"
+                    number_format = cell[5] if len(cell) > 5 else None
+                    formula_attrs = cell[6] if len(cell) > 6 else None
+                    unit = None
+                is_formula = (
+                    formula is not None
+                    or bool(formula_attrs)
+                    or (cache_state not in {None, "not_a_formula"})
+                )
+                resolved_formula = (
+                    formula
+                    if formula is not None
+                    else ("shared" if formula_attrs else None)
+                )
+                cached_value = (
+                    literal
+                    if is_formula and cache_state == "cached" and literal is not None
+                    else None
+                )
+                is_blank = (not is_formula) and (literal is None or literal == "")
+                cell_ref = f"{sheet_name}!{coord}"
+                index[cell_ref] = {
+                    "sheet": sheet_name,
+                    "cell": coord,
+                    "cell_ref": cell_ref,
+                    "row": row_num,
+                    "column": col,
+                    "literal": literal,
+                    "literal_value": literal,
+                    "value_kind": "blank" if is_blank and kind is None else kind,
+                    "formula": resolved_formula,
+                    "formula_attributes": formula_attrs,
+                    "cached_value": cached_value,
+                    "cache_state": cache_state or "not_a_formula",
+                    "number_format": number_format,
+                    "unit": unit,
+                    "is_blank": is_blank,
+                }
+    return index
+
+
+def summarize_tabular_sheets(view: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return compact per-sheet metadata from a native-source-grid/v1 view."""
+    summaries: list[dict[str, Any]] = []
+    for sheet in view.get("sheets", []):
+        summaries.append(
+            {
+                "sheet": str(sheet.get("sheet") or ""),
+                "state": str(sheet.get("state") or "visible"),
+                "source_part": sheet.get("source_part"),
+                "source_part_sha256": sheet.get("source_part_sha256"),
+                "dimension": sheet.get("dimension"),
+                "populated_cells": int(sheet.get("populated_cells") or 0),
+                "styled_empty_cells": int(sheet.get("styled_empty_cells") or 0),
+                "merged_ranges": list(sheet.get("merged_ranges") or []),
+            }
+        )
+    return summaries
+
+
+_NOTE_FORMULA_ONLY_RE = re.compile(
+    r"^\[formula=(?P<formula>.*?); cache=(?P<cache>[^\]]+)\]$"
+)
+_NOTE_FORMULA_VAL_RE = re.compile(r"^(?P<val>.*?) \[formula=(?P<formula>.*)\]$")
+
+
+def parse_tabular_evidence_note(note: str) -> dict[str, Any] | None:
+    """Parse ``format_native_table_evidence`` text back into attachment & cell metadata."""
+    if not isinstance(note, str) or not note.startswith(TABULAR_EVIDENCE_PREFIX):
+        return None
+    lines = note.splitlines()
+    if not lines:
+        return None
+    header = lines[0]
+    prefix_paren = TABULAR_EVIDENCE_PREFIX + " ("
+    if not header.startswith(prefix_paren) or not header.endswith("):"):
+        return None
+    inner = header[len(prefix_paren) : -2]
+    if ", sha256=" not in inner:
+        return None
+    filename, sha256 = inner.rsplit(", sha256=", 1)
+    filename = filename.strip()
+    sha256 = sha256.strip().casefold()
+
+    sheets: list[str] = []
+    cell_index: dict[str, dict[str, Any]] = {}
+    current_sheet: str | None = None
+    for raw_line in lines[1:]:
+        if raw_line.startswith("Sheet: "):
+            current_sheet = raw_line[len("Sheet: ") :]
+            if current_sheet not in sheets:
+                sheets.append(current_sheet)
+            continue
+        if not current_sheet or not raw_line:
+            continue
+        sep = re.compile(
+            rf"(?:^| \| ){re.escape(current_sheet)}!(?P<cell>(?P<col>[A-Z]+)(?P<row>[1-9][0-9]*))="
+        )
+        matches = list(sep.finditer(raw_line))
+        for idx, m in enumerate(matches):
+            val_start = m.end()
+            val_end = (
+                matches[idx + 1].start() if idx + 1 < len(matches) else len(raw_line)
+            )
+            rhs = raw_line[val_start:val_end]
+            coord = m.group("cell")
+            col = m.group("col")
+            row_num = int(m.group("row"))
+            cell_ref = f"{current_sheet}!{coord}"
+
+            literal: str | None
+            formula: str | None = None
+            cache_state = "not_a_formula"
+            cached_value: str | None = None
+
+            only_m = _NOTE_FORMULA_ONLY_RE.fullmatch(rhs)
+            if only_m is not None:
+                literal = None
+                formula = only_m.group("formula")
+                cache_state = only_m.group("cache")
+            else:
+                val_m = _NOTE_FORMULA_VAL_RE.fullmatch(rhs)
+                if val_m is not None:
+                    raw_val = val_m.group("val")
+                    formula = val_m.group("formula")
+                    cache_state = "cached"
+                else:
+                    raw_val = rhs
+                if raw_val.startswith('"') and raw_val.endswith('"'):
+                    try:
+                        decoded = json.loads(raw_val)
+                        if isinstance(decoded, str) and any(
+                            ch in decoded for ch in ("\n", "\r", "\t")
+                        ):
+                            raw_val = decoded
+                    except (ValueError, TypeError):
+                        pass
+                literal = raw_val
+                if cache_state == "cached":
+                    cached_value = literal
+
+            cell_index[cell_ref] = {
+                "sheet": current_sheet,
+                "cell": coord,
+                "cell_ref": cell_ref,
+                "row": row_num,
+                "column": col,
+                "literal": literal,
+                "literal_value": literal,
+                "value_kind": None,
+                "formula": formula,
+                "formula_attributes": None,
+                "cached_value": cached_value,
+                "cache_state": cache_state,
+                "number_format": None,
+                "unit": None,
+                "is_blank": False,
+            }
+    return {
+        "attachment_filename": filename,
+        "attachment_sha256": sha256,
+        "sheets": [{"sheet": s, "state": "visible"} for s in sheets],
+        "cell_index": cell_index,
+        "populated_cells": len(cell_index),
+    }

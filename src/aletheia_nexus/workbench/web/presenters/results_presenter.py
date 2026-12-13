@@ -2,10 +2,111 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from aletheia_nexus.workbench.revisions import revision_history_rows
 from aletheia_nexus.workbench.scientific_text import scientific_filename_text
+
+_TABULAR_REF_RE = re.compile(
+    r"(?:^|[\s(:：])(?:[^\s!|]+!)?(?P<ref>[^!\n|=]+?![A-Z]+[1-9][0-9]*)(?:\s*=|$|\s|\|)"
+)
+
+
+def is_tabular_citation(citation: dict[str, Any] | None) -> bool:
+    if not isinstance(citation, dict):
+        return False
+    if citation.get("source_kind") == "tabular_cell" or (
+        citation.get("locator_kind") == "tabular_cell"
+    ):
+        return True
+    if any(
+        citation.get(k) is not None
+        for k in (
+            "attachment_id",
+            "attachment_sha256",
+            "attachment_filename",
+            "sheet",
+            "cell",
+            "cell_ref",
+        )
+    ):
+        return True
+    if citation.get("block_id") is None and isinstance(citation.get("quote"), str):
+        return _TABULAR_REF_RE.search(citation["quote"]) is not None
+    return False
+
+
+def tabular_coord_label(citation: dict[str, Any]) -> str:
+    if citation.get("cell_ref"):
+        return str(citation["cell_ref"])
+    if citation.get("sheet") and citation.get("cell"):
+        return f"{citation['sheet']}!{citation['cell']}"
+    quote = str(citation.get("quote") or "")
+    matched = _TABULAR_REF_RE.search(quote)
+    if matched is not None:
+        return matched.group("ref").strip()
+    return str(
+        citation.get("sheet")
+        or citation.get("cell")
+        or citation.get("attachment_filename")
+        or "SI"
+    )
+
+
+def resolve_validated_citation(
+    citation: dict[str, Any], raw_result: dict[str, Any] | None
+) -> dict[str, Any]:
+    """Attach validation provenance (reading, attachment_sha256, sheet/cell, literal) onto a citation."""
+    if not isinstance(raw_result, dict):
+        return dict(citation)
+    validated_list = (raw_result.get("validation") or {}).get("citations") or []
+    matched = None
+    for item in validated_list:
+        if not isinstance(item, dict):
+            continue
+        if all(item.get(k) == v for k, v in citation.items()):
+            matched = item
+            break
+    if matched is None:
+        return dict(citation)
+    enriched = dict(citation)
+    for key in (
+        "source_kind",
+        "locator_kind",
+        "parent_paper_id",
+        "attachment_id",
+        "attachment_filename",
+        "attachment_sha256",
+        "receipt_sha256",
+        "sheet",
+        "cell",
+        "cell_ref",
+        "literal_value",
+        "formula",
+        "cached_value",
+        "cache_state",
+        "value_kind",
+        "unit",
+        "table_notice",
+        "reading",
+        "support",
+        "scientific_support",
+    ):
+        if key in matched:
+            enriched[key] = matched[key]
+    return enriched
+
+
+def format_citation_button_label(
+    citation: dict[str, Any], aliases: dict[str, dict[str, Any]]
+) -> str:
+    sid = str(citation.get("source_id") or "")
+    alias = (aliases.get(sid) or {}).get("alias") or sid[:8]
+    if is_tabular_citation(citation):
+        return f"{alias} SI · {tabular_coord_label(citation)}"
+    pg = int(citation.get("page") or 1)
+    return f"{alias} P.{pg}"
 
 
 def result_version_label(summary: dict[str, Any]) -> str:
@@ -89,8 +190,11 @@ def format_citations_summary(
     for c in citations:
         sid = str(c.get("source_id") or "")
         alias = (aliases.get(sid) or {}).get("alias") or sid[:10]
-        page = c.get("page")
-        parts.append(f"{alias} 第{page}页" if page else alias)
+        if is_tabular_citation(c):
+            parts.append(f"{alias} SI · {tabular_coord_label(c)}")
+        else:
+            page = c.get("page")
+            parts.append(f"{alias} 第{page}页" if page else alias)
     return "；".join(parts)
 
 
@@ -108,6 +212,7 @@ class ResultsPresenter:
         raw = self.ctx.research.read_result(path)
         aliases = build_source_aliases(raw)
         resp = raw.get("response") or {}
+        validation = raw.get("validation") or {}
         return {
             "path": path,
             "raw": raw,
@@ -119,11 +224,23 @@ class ResultsPresenter:
             "requests": list(resp.get("requests") or []),
             "history_rows": revision_history_rows(raw),
             "source_count": len(aliases),
+            "validated_citations": list(validation.get("citations") or []),
+            "scientific_support": str(
+                validation.get("scientific_support") or "not-verified"
+            ),
         }
 
     def verify_citation_locator(
-        self, result_path: str, source_id: str
+        self,
+        result_path: str,
+        source_id: str,
+        *,
+        citation: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        if citation is not None:
+            return self.ctx.research.citation_document(
+                result_path, source_id, citation=citation
+            )
         return self.ctx.research.citation_document(result_path, source_id)
 
     def create_supplement_task(

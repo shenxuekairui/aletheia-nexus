@@ -5,12 +5,19 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from aletheia_nexus.content.gate import sha256_file
+from aletheia_nexus.processing.native_table import (
+    NativeTableLimitError,
+    read_native_delimited,
+    read_native_xlsx,
+)
 from aletheia_nexus.workbench.web.components.action_guard import action_guard, json_view
 from aletheia_nexus.workbench.web.components.catalog_source_picker import (
     submit_catalog_sources,
 )
 from aletheia_nexus.workbench.web.components.source_reader import render_source_reader
 from aletheia_nexus.workbench.web.components.status_chip import status_chip
+from aletheia_nexus.workbench.web.components.tabular_reader import render_tabular_reader
 from aletheia_nexus.workbench.web.presenters.search_presenter import (
     SearchPresenter,
     hit_display_title,
@@ -192,15 +199,87 @@ def render_search_page(app_ctx, query_params=None) -> None:
                 "an-reading-sheet w-full flex flex-col gap-2"
             ):
                 embedded = ui.column().classes("w-full gap-2")
-                render_source_reader(
-                    ctx,
-                    app_ctx.files,
-                    hit["document"],
-                    page=int(hit.get("page") or 1),
-                    title=hit_display_title(hit),
-                    container=embedded,
-                    quote=hit.get("quote") or hit.get("snippet") or hit.get("text"),
-                )
+                if hit.get("tabular_si"):
+                    tab = hit["tabular_si"]
+                    att_path = Path(str(tab.get("path") or ""))
+                    expected_sha = str(tab.get("sha256") or "").casefold()
+                    view = None
+                    status = "missing"
+                    ok = False
+                    if att_path.is_file():
+                        try:
+                            if sha256_file(att_path) == expected_sha:
+                                view = (
+                                    read_native_xlsx(att_path)
+                                    if att_path.suffix.lower() == ".xlsx"
+                                    else read_native_delimited(att_path)
+                                )
+                                ok = True
+                                status = "verified"
+                            else:
+                                status = "sha256_mismatch"
+                        except NativeTableLimitError:
+                            status = "oversized"
+                        except OSError:
+                            status = "missing"
+                    src_meta = (
+                        hit.get("source") if isinstance(hit.get("source"), dict) else {}
+                    )
+                    coord = str(tab.get("coordinate") or "")
+                    cell_part = coord.split("!", 1)[1] if "!" in coord else None
+                    cit_stub = {
+                        "source_id": str(tab.get("paper_id") or ""),
+                        "source_kind": "tabular_cell",
+                        "attachment_id": tab.get("attachment_id"),
+                        "attachment_filename": tab.get("filename"),
+                        "attachment_sha256": tab.get("sha256"),
+                        "receipt_sha256": tab.get("receipt_sha256"),
+                        "sheet": tab.get("sheet"),
+                        "cell": cell_part,
+                        "cell_ref": coord or None,
+                        "reading": "tabular-cell-located"
+                        if ok
+                        else "tabular-cell-unverified",
+                        "scientific_support": "not-verified",
+                        "quote": hit.get("text") or "",
+                    }
+                    locator_info = {
+                        "locator_kind": "tabular_cell",
+                        "parent_title": hit_display_title(hit),
+                        "parent_doi": hit.get("doi") or src_meta.get("doi"),
+                        "parent_paper_id": tab.get("paper_id"),
+                        "attachment_id": tab.get("attachment_id"),
+                        "attachment_filename": tab.get("filename"),
+                        "attachment_sha256": tab.get("sha256"),
+                        "receipt_sha256": tab.get("receipt_sha256"),
+                        "verification_status": status,
+                        "ok": ok,
+                        "view": view,
+                        "sheets": (view or {}).get("sheets") or [],
+                        "unselected_sheets": (view or {}).get("unselected_sheets")
+                        or [],
+                        "table_notices": [],
+                        "warnings": (view or {}).get("warnings") or [],
+                        "citation": cit_stub,
+                        "scientific_support": "not-verified",
+                    }
+                    render_tabular_reader(
+                        ctx,
+                        locator_info,
+                        citation=cit_stub,
+                        title=hit_display_title(hit),
+                        container=embedded,
+                    )
+                else:
+                    render_source_reader(
+                        ctx,
+                        app_ctx.files,
+                        hit["document"],
+                        page=int(hit.get("page") or 1),
+                        title=hit_display_title(hit),
+                        container=embedded,
+                        quote=hit.get("quote") or hit.get("snippet") or hit.get("text"),
+                    )
 
     def render_hits():
         hits_col.clear()
@@ -278,9 +357,11 @@ def render_search_page(app_ctx, query_params=None) -> None:
                 ui.label(hit_display_title(h)).classes(
                     "font-semibold text-[13px] line-clamp-2 grow an-serif leading-snug"
                 )
-                ui.label(f"{role_label} · P.{h.get('page', 1)}").classes(
-                    "an-id-badge shrink-0"
-                )
+                ui.label(
+                    f"SI · {h['tabular_si'].get('coordinate') or '表格'}"
+                    if h.get("tabular_si")
+                    else f"{role_label} · P.{h.get('page', 1)}"
+                ).classes("an-id-badge shrink-0")
             if h.get("doi"):
                 ui.label(str(h["doi"])).classes("an-mono text-[11px] an-muted")
             if snippet:
@@ -377,11 +458,23 @@ def render_search_page(app_ctx, query_params=None) -> None:
     def _export_pack():
         hits = (state["report"] or {}).get("hits") or []
         exported = presenter.export_hits_pack(hits, context_pages=1)
+        size = exported.get("size") or {}
+        artifact_id = exported.get("artifact_id") or ""
+        included_count = int(exported.get("included_count") or 0)
+        tabular_count = int(exported.get("tabular_count") or 0)
         with (
             ui.dialog() as dlg,
             ui.card().classes("an-modal-card w-[640px] max-w-[95vw] p-5 gap-3"),
         ):
             ui.label("已生成本地检索证据包").classes("text-lg font-bold")
+            if artifact_id:
+                ui.label(f"证据包编号：{artifact_id}").classes(
+                    "an-mono text-xs an-muted break-all"
+                )
+            ui.label(
+                f"正文来源 {included_count} 份 · 表格 SI 条目 {tabular_count} 条 · "
+                f"{int(size.get('text_characters') or 0)} 字符 / 约 {int(size.get('approximate_tokens') or 0)} Tokens"
+            ).classes("text-xs font-medium an-tabular")
             for out_path in exported.get("outputs") or []:
                 try:
                     href = app_ctx.files.register(out_path)
