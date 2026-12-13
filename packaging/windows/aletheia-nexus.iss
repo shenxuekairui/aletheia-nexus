@@ -58,8 +58,19 @@ Name: "{autoprograms}\{#MyAppShortcutName}"; Filename: "{app}\launch_workbench.c
 Name: "{autoprograms}\Aletheia Nexus CLI"; Filename: "{app}\aletheia-nexus.cmd"; Parameters: "--help"; WorkingDir: "{app}"; IconFilename: "{app}\python\python.exe"; Comment: "Aletheia Nexus Command-Line Interface"
 Name: "{autodesktop}\{#MyAppShortcutName}"; Filename: "{app}\launch_workbench.cmd"; WorkingDir: "{app}"; IconFilename: "{app}\python\python.exe"; Tasks: desktopicon; Comment: "启动溯光本地科研工作台"
 
+[InstallDelete]
+; Clean app-owned Python site-packages/bytecode and bundled runtime trees before
+; extracting an overwrite/upgrade build so stale wheels or DLLs cannot survive.
+; NEVER delete user library, library_state_dir, workspace, or %USERPROFILE%\.aletheia-nexus.
+Type: filesandordirs; Name: "{app}\python\__pycache__"
+Type: filesandordirs; Name: "{app}\python\Lib\site-packages"
+Type: filesandordirs; Name: "{app}\poppler"
+Type: filesandordirs; Name: "{app}\tesseract"
+
 [UninstallDelete]
 ; Clean only app-owned Python bytecode/site-packages caches inside {app}.
 ; NEVER delete user library, library_state_dir, workspace, or %USERPROFILE%\.aletheia-nexus.
 Type: filesandordirs; Name: "{app}\python\__pycache__"
 Type: filesandordirs; Name: "{app}\python\Lib\site-packages"
+Type: filesandordirs; Name: "{app}\poppler"
+Type: filesandordirs; Name: "{app}\tesseract"

@@ -258,13 +258,23 @@ def test_07_build_installer_ps1_enforces_locked_offline_pipeline() -> None:
     assert "--verify-wheelhouse" in ps1
     assert "--verify-tesseract" in ps1
     assert "--emit-staging-manifest" in ps1
+    assert '"--upgrade"' in ps1
     assert "4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3" in ps1
     assert "7a6f256a0ddf7536182246a5733331bf4677cbcc34f4663774947ad34556c8d0" in ps1
     assert "a5fcb6f0db1e1d6d8522f39db4e848f05984669172e584e8d76b6b3141e1f730" in ps1
 
     assert "PrivilegesRequired=lowest" in iss
     assert "AppId={{7D5D2E38-9E8A-4B46-A8B3-7A7C5E8F0900}" in iss
-    assert "{app}\\python\\Lib\\site-packages" in iss
+    assert "[InstallDelete]" in iss
+    assert "[UninstallDelete]" in iss
+    for block in (
+        iss.split("[InstallDelete]", 1)[1].split("[UninstallDelete]", 1)[0],
+        iss.split("[UninstallDelete]", 1)[1],
+    ):
+        assert "{app}\\python\\__pycache__" in block
+        assert "{app}\\python\\Lib\\site-packages" in block
+        assert "{app}\\poppler" in block
+        assert "{app}\\tesseract" in block
 
 
 def test_07_emit_staging_manifest_validates_dist_info_and_runtime_py(

@@ -367,6 +367,7 @@ $installAppArgs = @() + $BuildPy.PipPrefix + @(
     "--no-index",
     "--no-deps",
     "--no-compile",
+    "--upgrade",
     "--target", $SitePackages,
     $AnWheel.FullName
 )

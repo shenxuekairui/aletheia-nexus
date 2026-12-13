@@ -34,5 +34,5 @@ Optional flags:
 ## Security & Data-Safety Invariants
 1. **Non-Admin Default**: `PrivilegesRequired=lowest` with `DefaultDirName={localappdata}\Programs\Aletheia Nexus`, supporting `/CURRENTUSER`, `/VERYSILENT`, and `/DIR=<isolated_path>`.
 2. **Environment Isolation**: `launch_workbench.cmd` and `aletheia-nexus.cmd` clear host `PYTHONPATH`, `PYTHONHOME`, `VIRTUAL_ENV`, and `PYTHONUSERBASE`, prepending only bundled `python`, `poppler\Library\bin`, and `tesseract` to `PATH`.
-3. **User Data Preservation**: `[Files]` and `[UninstallDelete]` only clean app-owned `python\__pycache__` and `python\Lib\site-packages` on overwrite upgrade or uninstall, never touching `library`, `library_state_dir`, `workspace`, or `%USERPROFILE%\.aletheia-nexus`.
+3. **User Data Preservation**: `[InstallDelete]` and `[UninstallDelete]` only clean app-owned directories inside `{app}` (`python\__pycache__`, `python\Lib\site-packages`, `poppler`, and `tesseract`) on overwrite upgrade or uninstall, never touching `library`, `library_state_dir`, `workspace`, or `%USERPROFILE%\.aletheia-nexus`.
 4. **End-to-End Integrity Verification**: Embedded Python, Poppler, Tesseract binaries/DLLs/tessdata, and the wheelhouse are SHA-256 verified before and after staging.
