@@ -147,11 +147,11 @@ def test_resolve_browser_profile_selector_lists_real_options_and_updates_browser
     assert recipe["parameters"]["browser"]["profile_name"] == "institution-chrome"
 
 
-def test_resolve_browser_profile_selector_falls_back_cleanly_on_invalid_saved_value(
+def test_resolve_browser_profile_selector_refuses_silent_fallback_on_invalid_saved_value(
     tmp_path,
 ):
+    """Invalid saved profile values must warn explicitly and never fall back to 'default'."""
     import aletheia_nexus.workbench.web.pages.acquire as acquire_page
-    from aletheia_nexus.workbench import defaults
     from aletheia_nexus.workbench.web.pages.acquire import (
         resolve_browser_profile_selector,
     )
@@ -168,17 +168,34 @@ def test_resolve_browser_profile_selector_falls_back_cleanly_on_invalid_saved_va
             "message": "选择已有会话可复用该目录中的登录状态。",
         }
 
-    orig = defaults.browser_profile_choices
+    orig = acquire_page.browser_profile_choices
     try:
         acquire_page.browser_profile_choices = fake_choices
         info = resolve_browser_profile_selector(
-            {"browser": {"profile_name": "../outside"}}
+            {
+                "public_only": False,
+                "browser_enabled": True,
+                "browser": {"profile_name": "../outside"},
+            }
         )
+        assert info["browser_allowed"] is True
         assert info["profiles"] == {"default": "default"}
-        assert info["selected"] == "default"
+        assert info["selected"] is None
+        assert info["valid"] is False
         assert info["warnings"] == [
             "已保存的会话名称无效，请检查后再获取；未替换原值。"
         ]
+
+        restricted_info = resolve_browser_profile_selector(
+            {
+                "public_only": True,
+                "browser_enabled": False,
+                "browser": {"profile_name": "default"},
+            }
+        )
+        assert restricted_info["browser_allowed"] is False
+        assert restricted_info["selected"] is None
+        assert restricted_info["profiles"] == {}
     finally:
         acquire_page.browser_profile_choices = orig
 
@@ -198,6 +215,8 @@ def test_render_acquire_page_renders_browser_profile_select_with_options(
 
     with workbench_app_context(tmp_path) as app_ctx:
         saved_acq = dict(app_ctx.lease.settings.get("acquisition") or {})
+        saved_acq["public_only"] = False
+        saved_acq["browser_enabled"] = True
         saved_acq["browser"] = {
             **dict(saved_acq.get("browser") or {}),
             "profile_root": str(profiles_dir),
@@ -220,6 +239,48 @@ def test_render_acquire_page_renders_browser_profile_select_with_options(
                 "human-handoff": "human-handoff",
             }
             assert sel.value == "default"
+
+
+@pytest.mark.parametrize(
+    "public_only,browser_enabled",
+    [(True, False), (True, True), (False, False)],
+)
+def test_render_acquire_page_disables_browser_profile_select_when_restricted(
+    tmp_path, public_only: bool, browser_enabled: bool
+):
+    pytest.importorskip("nicegui")
+    from nicegui import ui
+
+    from aletheia_nexus.workbench.web.pages.acquire import render_acquire_page
+
+    profiles_dir = tmp_path / "profiles"
+    profiles_dir.mkdir()
+    for name in ("default", "human-handoff"):
+        (profiles_dir / name).mkdir()
+
+    with workbench_app_context(tmp_path) as app_ctx:
+        saved_acq = dict(app_ctx.lease.settings.get("acquisition") or {})
+        saved_acq["public_only"] = public_only
+        saved_acq["browser_enabled"] = browser_enabled
+        saved_acq["browser"] = {
+            **dict(saved_acq.get("browser") or {}),
+            "profile_root": str(profiles_dir),
+            "profile_name": "default",
+        }
+        app_ctx.lease.settings.set("acquisition", saved_acq)
+
+        with ui.column() as root:
+            render_acquire_page(app_ctx)
+
+        selects = [el for el in root.descendants() if isinstance(el, ui.select)]
+        browser_selects = [
+            s for s in selects if "浏览器会话" in str(s._props.get("label") or "")
+        ]
+        assert len(browser_selects) == 2
+        for sel in browser_selects:
+            assert sel.value is None
+            assert sel.options == {}
+            assert sel.enabled is False
 
 
 def test_shell_brand_subtitle_displays_v09():

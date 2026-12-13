@@ -1192,6 +1192,13 @@ def entrypoint(argv: list[str] | None = None) -> int:
             metavar="OUTPUT.zip",
             help="Write a redacted diagnostic bundle ZIP to OUTPUT.zip.",
         )
+        parser.add_argument(
+            "--workspace",
+            type=Path,
+            default=None,
+            metavar="DIR",
+            help="Optional workspace directory to inspect when exporting diagnostics.",
+        )
         if any(flag in {"-h", "--help"} for flag in args[1:]):
             parser.print_help()
             return 0
@@ -1205,11 +1212,18 @@ def entrypoint(argv: list[str] | None = None) -> int:
         bundle_path: Path | None = None
         if parsed.export_diagnostics is not None:
             resolved_paths = None
-            bundle_workspace: Path | None = None
+            bundle_workspace: Path | None = parsed.workspace
+            bundle_library: Path | None = None
             bundle_library_state_dir: Path | None = None
             try:
-                resolved_paths = PathPreferences().resolve()
-                bundle_workspace = resolved_paths.workspace
+                resolved_paths = (
+                    PathPreferences().resolve(workspace=parsed.workspace)
+                    if parsed.workspace is not None
+                    else PathPreferences().resolve()
+                )
+                if bundle_workspace is None:
+                    bundle_workspace = resolved_paths.workspace
+                bundle_library = resolved_paths.library
                 bundle_library_state_dir = resolved_paths.library_state_dir
             except (OSError, ValueError):
                 resolved_paths = None
@@ -1217,6 +1231,7 @@ def entrypoint(argv: list[str] | None = None) -> int:
                 bundle_path = export_diagnostic_bundle(
                     parsed.export_diagnostics,
                     workspace=bundle_workspace,
+                    library=bundle_library,
                     library_state_dir=bundle_library_state_dir,
                     paths=resolved_paths,
                     find_spec=util.find_spec,

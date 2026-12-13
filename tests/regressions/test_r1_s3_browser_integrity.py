@@ -64,9 +64,7 @@ def test_r1_08_official_download_without_sha_and_unsigned_windows_exe_fails_clos
     fake_home.mkdir()
     archive_url = "https://storage.googleapis.com/chrome-for-testing-public/155.0.0.0/win64/chrome-win64.zip"
     archive_bytes = _zip_bytes({"chrome-win64/chrome.exe": b"unsigned-dummy-binary"})
-    manifest_bytes = _official_manifest(
-        platform="win64", url=archive_url, sha256=None
-    )
+    manifest_bytes = _official_manifest(platform="win64", url=archive_url, sha256=None)
 
     def fake_urlopen(url: str, timeout: int = 30):
         if "last-known-good-versions-with-downloads.json" in url:
@@ -135,7 +133,9 @@ def test_r1_08_linux_official_without_digest_fails_closed_before_executing_unver
     fake_home = tmp_path / "home"
     fake_home.mkdir()
     archive_url = "https://storage.googleapis.com/chrome-for-testing-public/155.0.0.0/linux64/chrome-linux64.zip"
-    archive_bytes = _zip_bytes({"chrome-linux64/chrome": b"#!/bin/sh\necho 155.0.0.0\n"})
+    archive_bytes = _zip_bytes(
+        {"chrome-linux64/chrome": b"#!/bin/sh\necho 155.0.0.0\n"}
+    )
     manifest_bytes = _official_manifest(
         platform="linux64", url=archive_url, sha256=None
     )

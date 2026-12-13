@@ -6,7 +6,14 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from aletheia_nexus.workbench.defaults import browser_profile_choices
+from aletheia_nexus.core.consent import revoke_consent_grant
+from aletheia_nexus.workbench.defaults import (
+    browser_access_allowed,
+    browser_profile_choices,
+)
+from aletheia_nexus.workbench.defaults import (
+    resolve_browser_profile_selector as _defaults_resolve_browser_profile_selector,
+)
 from aletheia_nexus.workbench.file_delivery import split_tags
 from aletheia_nexus.workbench.standalone_supplements import StandaloneSupplementService
 from aletheia_nexus.workbench.task_view import task_rows
@@ -46,43 +53,19 @@ MAX_LIST_UPLOAD_BYTES = 5 * 1024 * 1024
 MAX_PDF_UPLOAD_BYTES = 200 * 1024 * 1024
 
 
-def resolve_browser_profile_selector(params: dict[str, Any]) -> dict[str, Any]:
-    """Build browser profile dropdown options, safe initial selection, and notices."""
-    browser_cfg = (
-        params.get("browser") if isinstance(params.get("browser"), dict) else None
+_DEFAULT_BROWSER_PROFILE_CHOICES = browser_profile_choices
+
+
+def resolve_browser_profile_selector(
+    params: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Build browser profile options, explicit policy status, and notices without silent fallback."""
+    custom_picker = (
+        None
+        if browser_profile_choices is _DEFAULT_BROWSER_PROFILE_CHOICES
+        else browser_profile_choices
     )
-    if browser_cfg:
-        try:
-            choices = browser_profile_choices(browser_cfg)
-        except TypeError:
-            choices = browser_profile_choices()
-    else:
-        choices = browser_profile_choices()
-    choices_dict = choices if isinstance(choices, dict) else {}
-    raw_options = choices_dict.get("options") or []
-    profiles = {
-        str(name): str(name) for name in raw_options if isinstance(name, str) and name
-    }
-    first_prof = next(iter(profiles), None)
-    saved_profile = (
-        (browser_cfg.get("profile_name") if browser_cfg else None)
-        or params.get("browser_profile")
-        or choices_dict.get("current")
-    )
-    selected = (
-        str(saved_profile)
-        if isinstance(saved_profile, str) and saved_profile in profiles
-        else first_prof
-    )
-    warnings = [str(w) for w in (choices_dict.get("warnings") or []) if w]
-    message = str(choices_dict.get("message") or "")
-    return {
-        "profiles": profiles,
-        "selected": selected,
-        "warnings": warnings,
-        "message": message,
-        "current": choices_dict.get("current"),
-    }
+    return _defaults_resolve_browser_profile_selector(params, choices_fn=custom_picker)
 
 
 def _set_browser_profile(params: dict[str, Any], value: str | None) -> None:
@@ -135,7 +118,129 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
         "refresh": False,
         "uploaded_pdfs": [],
         "jobs": list(app_ctx.hub.latest_snapshot().get("jobs") or ctx.jobs.list()),
+        "trans_consent_grant": None,
+        "submitting": False,
+        "_applying_preset": False,
+        "_syncing_browser_ui": False,
     }
+    trans_cfg = state["workflow"].setdefault("title_translation", {})
+    trans_cfg["consent"] = False
+    trans_cfg.pop("consent_grant", None)
+    trans_opts = trans_cfg.setdefault("options", {})
+    trans_consent_cb = None
+    profile_select = None
+    si_profile_select = None
+    profile_notice_col = None
+    si_profile_notice_col = None
+
+    def _reset_translation_consent() -> None:
+        old_grant = state.pop("trans_consent_grant", None)
+        if old_grant:
+            revoke_consent_grant(old_grant)
+        trans_cfg["consent"] = False
+        trans_cfg.pop("consent_grant", None)
+        if trans_consent_cb is not None and trans_consent_cb.value:
+            trans_consent_cb.set_value(False)
+
+    def _render_browser_policy_notices(
+        container, info: dict[str, Any], *, public_only: bool, scope_label: str
+    ) -> None:
+        if container is None:
+            return
+        container.clear()
+        browser_allowed = bool(info.get("browser_allowed"))
+        valid = bool(info.get("valid", True))
+        saved_profile = info.get("saved_profile")
+        warnings = [str(w) for w in (info.get("warnings") or []) if w]
+        with container:
+            if not browser_allowed:
+                if public_only:
+                    policy_notice = (
+                        f"当前策略为「仅使用公开来源」：受控浏览器已禁用，"
+                        f"本次{scope_label}仅使用公开 OA 与公开渠道，不会启动任何浏览器会话。"
+                    )
+                else:
+                    policy_notice = (
+                        f"当前策略未开启「允许使用 AN 受控浏览器」："
+                        f"本次{scope_label}仅使用公开 OA 与公开渠道，不会启动任何浏览器会话。"
+                    )
+                ui.label(policy_notice).classes("an-info-banner w-full text-xs")
+                if isinstance(saved_profile, str) and saved_profile.strip():
+                    ui.label(
+                        f"已保存的默认会话名称「{saved_profile.strip()}」仅作配置保留，当前策略下不会启用。"
+                    ).classes("an-field-hint w-full")
+            else:
+                if valid:
+                    ui.label(
+                        str(
+                            info.get("message")
+                            or "复用该会话中保存的机构登录状态，减少重复登录操作。"
+                        )
+                    ).classes("an-field-hint w-full")
+                else:
+                    ui.label(
+                        "当前策略允许受控浏览器回退，但已配置的浏览器会话无效或不可用，不会静默回退到其他会话；请重新选择有效会话或修正配置。"
+                    ).classes("an-warn-banner w-full text-xs")
+            for warn in warnings:
+                ui.label(warn).classes("an-warn-banner w-full text-xs mt-1")
+
+    def _sync_browser_profile_controls() -> dict[str, Any]:
+        info = resolve_browser_profile_selector(state["params"])
+        public_only = bool(state["params"].get("public_only", False))
+        browser_allowed = bool(info.get("browser_allowed"))
+        valid = bool(info.get("valid", True))
+        profiles = dict(info.get("profiles") or {})
+        selected = info.get("selected")
+        state["_syncing_browser_ui"] = True
+        try:
+            _render_browser_policy_notices(
+                profile_notice_col,
+                info,
+                public_only=public_only,
+                scope_label="论文获取",
+            )
+            _render_browser_policy_notices(
+                si_profile_notice_col,
+                info,
+                public_only=public_only,
+                scope_label="独立 SI 获取",
+            )
+            for sel in (profile_select, si_profile_select):
+                if sel is None:
+                    continue
+                if not browser_allowed:
+                    sel.options = {}
+                    sel.set_value(None)
+                    sel.props('label="浏览器会话（当前策略已禁用）"')
+                    sel.disable()
+                    sel.update()
+                elif profiles:
+                    sel_label = (
+                        "浏览器会话"
+                        if valid
+                        else "浏览器会话（原会话无效，请重新选择有效会话）"
+                    )
+                    sel.options = profiles
+                    sel.set_value(selected)
+                    sel.props(f'label="{sel_label}"')
+                    sel.enable()
+                    sel.update()
+                else:
+                    sel.options = {}
+                    sel.set_value(None)
+                    sel.props('label="浏览器会话（暂无可用有效会话）"')
+                    sel.disable()
+                    sel.update()
+        finally:
+            state["_syncing_browser_ui"] = False
+        return info
+
+    def _on_profile_select_change(value: str | None) -> None:
+        if state.get("_syncing_browser_ui") or state.get("_applying_preset"):
+            return
+        if value:
+            _set_browser_profile(state["params"], value)
+            _sync_browser_profile_controls()
 
     with ui.column().classes("w-full gap-4"):
         # Canvas-native header + Clerestory glass segmented mode pills
@@ -229,9 +334,10 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                                             app_ctx,
                                             text_box.value or "",
                                             lambda adopted: (
+                                                _reset_translation_consent(),
                                                 text_box.set_value(adopted),
                                                 state.update(text=adopted, dirty=False),
-                                                run_preview(),
+                                                run_preview(reset_consent=True),
                                             ),
                                         )
                                     ),
@@ -249,6 +355,7 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                         def on_text_edit(e):
                             state["text"] = e.value or ""
                             state["dirty"] = True
+                            _reset_translation_consent()
                             app_ctx.drafts.save(
                                 "acquire_input",
                                 {
@@ -356,17 +463,42 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                                     ),
                                 ).props("dense")
 
-                            trans_cfg = state["workflow"].setdefault(
-                                "title_translation", {}
-                            )
-                            trans_opts = trans_cfg.setdefault("options", {})
-
                             def _toggle_translation(checked: bool) -> None:
                                 trans_cfg["enabled"] = checked
-                                if not checked:
-                                    trans_cfg["consent"] = False
-                                    trans_consent_cb.set_value(False)
+                                _reset_translation_consent()
                                 trans_consent_box.set_visibility(checked)
+
+                            def _on_trans_consent_change(e) -> None:
+                                checked = bool(e.value)
+                                if not checked:
+                                    old_grant = state.pop("trans_consent_grant", None)
+                                    if old_grant:
+                                        revoke_consent_grant(old_grant)
+                                    trans_cfg["consent"] = False
+                                    trans_cfg.pop("consent_grant", None)
+                                    return
+                                trans_cfg["consent"] = True
+                                old_grant = state.pop("trans_consent_grant", None)
+                                if old_grant:
+                                    revoke_consent_grant(old_grant)
+                                state["trans_consent_grant"] = (
+                                    presenter.issue_translation_consent_grant(
+                                        options=trans_opts,
+                                        text=state["text"],
+                                    )
+                                )
+
+                            def _on_trans_cost_change(e) -> None:
+                                if state.get("_applying_preset"):
+                                    return
+                                trans_opts["max_cost"] = float(e.value or 0.5)
+                                _reset_translation_consent()
+
+                            def _on_trans_lang_change(e) -> None:
+                                if state.get("_applying_preset"):
+                                    return
+                                trans_opts["target_language"] = str(e.value or "zh-CN")
+                                _reset_translation_consent()
 
                             with ui.element("div").classes(
                                 "an-option-row w-full flex-col gap-2"
@@ -394,10 +526,8 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                                 ) as trans_consent_box:
                                     trans_consent_cb = ui.checkbox(
                                         "明确授权自动翻译产生外部模型费用",
-                                        value=bool(trans_cfg.get("consent", False)),
-                                        on_change=lambda e: trans_cfg.__setitem__(
-                                            "consent", bool(e.value)
-                                        ),
+                                        value=False,
+                                        on_change=_on_trans_consent_change,
                                     ).props("dense")
                                     ui.label(
                                         "勾选后才会在入库时调用外部模型翻译标题，单次费用不会超过下方上限。"
@@ -414,26 +544,40 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                                             ui.label(
                                                 "达到该金额上限后自动停止剩余标题翻译，防止意外超支。"
                                             ).classes("an-field-hint")
-                                        trans_cost_num = (
-                                            ui.number(
-                                                "上限 (CNY)",
-                                                value=float(
-                                                    trans_opts.get("max_cost", 0.50)
-                                                    or 0.50
-                                                ),
-                                                min=0.01,
-                                                max=50.0,
-                                                step=0.1,
-                                                on_change=lambda e: (
-                                                    trans_opts.__setitem__(
-                                                        "max_cost",
-                                                        float(e.value or 0.5),
-                                                    )
-                                                ),
+                                        with ui.row().classes("items-center gap-2"):
+                                            trans_lang_sel = (
+                                                ui.select(
+                                                    {
+                                                        "zh-CN": "简体中文 (zh-CN)",
+                                                        "zh-TW": "繁体中文 (zh-TW)",
+                                                    },
+                                                    value=str(
+                                                        trans_opts.get(
+                                                            "target_language", "zh-CN"
+                                                        )
+                                                        or "zh-CN"
+                                                    ),
+                                                    label="目标译文语言",
+                                                    on_change=_on_trans_lang_change,
+                                                )
+                                                .props("outlined dense")
+                                                .classes("w-40")
                                             )
-                                            .props("outlined dense")
-                                            .classes("w-36")
-                                        )
+                                            trans_cost_num = (
+                                                ui.number(
+                                                    "上限 (CNY)",
+                                                    value=float(
+                                                        trans_opts.get("max_cost", 0.50)
+                                                        or 0.50
+                                                    ),
+                                                    min=0.01,
+                                                    max=50.0,
+                                                    step=0.1,
+                                                    on_change=_on_trans_cost_change,
+                                                )
+                                                .props("outlined dense")
+                                                .classes("w-36")
+                                            )
                                 trans_consent_box.set_visibility(
                                     bool(trans_cfg.get("enabled", False))
                                 )
@@ -452,14 +596,27 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                                         ui.label(
                                             "只通过开放获取数据库下载，不弹出本地浏览器窗口。"
                                         ).classes("an-field-hint")
+
+                                    def _on_public_only_change(e) -> None:
+                                        if state.get("_applying_preset"):
+                                            return
+                                        state["params"]["public_only"] = bool(e.value)
+                                        _sync_browser_profile_controls()
+
+                                    def _on_browser_enabled_change(e) -> None:
+                                        if state.get("_applying_preset"):
+                                            return
+                                        state["params"]["browser_enabled"] = bool(
+                                            e.value
+                                        )
+                                        _sync_browser_profile_controls()
+
                                     public_only_cb = ui.checkbox(
                                         "",
                                         value=bool(
                                             state["params"].get("public_only", False)
                                         ),
-                                        on_change=lambda e: state["params"].__setitem__(
-                                            "public_only", bool(e.value)
-                                        ),
+                                        on_change=_on_public_only_change,
                                     ).props("dense")
 
                                 with ui.element("div").classes("an-option-row w-full"):
@@ -475,48 +632,31 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                                         value=bool(
                                             state["params"].get("browser_enabled", True)
                                         ),
-                                        on_change=lambda e: state["params"].__setitem__(
-                                            "browser_enabled", bool(e.value)
-                                        ),
+                                        on_change=_on_browser_enabled_change,
                                     ).props("dense")
 
-                                profile_info = resolve_browser_profile_selector(
-                                    state["params"]
-                                )
-                                profiles = profile_info["profiles"]
-                                profile_select = None
-                                if profiles or profile_info["warnings"]:
-                                    with ui.element("div").classes(
-                                        "an-option-row w-full items-center"
-                                    ):
-                                        with ui.column().classes(
-                                            "gap-0.5 min-w-0 flex-1"
-                                        ):
-                                            ui.label("浏览器会话").classes(
-                                                "text-[13px] font-medium"
-                                            )
-                                            ui.label(
-                                                profile_info["message"]
-                                                or "复用该会话中保存的机构登录状态，减少重复登录操作。"
-                                            ).classes("an-field-hint")
-                                            for warn in profile_info["warnings"]:
-                                                ui.label(warn).classes(
-                                                    "an-warn-banner w-full text-xs mt-1"
-                                                )
-                                        if profiles:
-                                            profile_select = (
-                                                ui.select(
-                                                    profiles,
-                                                    value=profile_info["selected"],
-                                                    on_change=lambda e: (
-                                                        _set_browser_profile(
-                                                            state["params"], e.value
-                                                        )
-                                                    ),
-                                                )
-                                                .props("outlined dense")
-                                                .classes("w-56")
-                                            )
+                                with ui.element("div").classes(
+                                    "an-option-row w-full items-center"
+                                ):
+                                    with ui.column().classes("gap-0.5 min-w-0 flex-1"):
+                                        ui.label("浏览器会话").classes(
+                                            "text-[13px] font-medium"
+                                        )
+                                        profile_notice_col = ui.column().classes(
+                                            "w-full gap-1"
+                                        )
+                                    profile_select = (
+                                        ui.select(
+                                            {},
+                                            value=None,
+                                            label="浏览器会话",
+                                            on_change=lambda e: (
+                                                _on_profile_select_change(e.value)
+                                            ),
+                                        )
+                                        .props("outlined dense")
+                                        .classes("w-56")
+                                    )
 
                                 with ui.element("div").classes(
                                     "an-option-row w-full items-center"
@@ -678,13 +818,18 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                                     )
                                     if cur_tpl not in template_options:
                                         template_options[cur_tpl] = cur_tpl
+
+                                    def _on_template_change(e) -> None:
+                                        if state.get("_applying_preset"):
+                                            return
+                                        state["workflow"]["template"] = e.value
+                                        _reset_translation_consent()
+
                                     template_sel = (
                                         ui.select(
                                             template_options,
                                             value=cur_tpl,
-                                            on_change=lambda e: state[
-                                                "workflow"
-                                            ].__setitem__("template", e.value),
+                                            on_change=_on_template_change,
                                         )
                                         .props("outlined dense")
                                         .classes("w-64")
@@ -806,63 +951,67 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                                 si_auto_resume = ui.checkbox("", value=True).props(
                                     "dense"
                                 )
-                            si_profile_info = resolve_browser_profile_selector(
-                                state["params"]
+                            with ui.element("div").classes(
+                                "an-option-row w-full items-center"
+                            ):
+                                with ui.column().classes("gap-0.5 min-w-0 flex-1"):
+                                    ui.label("浏览器会话").classes(
+                                        "text-[13px] font-medium"
+                                    )
+                                    si_profile_notice_col = ui.column().classes(
+                                        "w-full gap-1"
+                                    )
+                                si_profile_select = (
+                                    ui.select(
+                                        {},
+                                        value=None,
+                                        label="浏览器会话",
+                                        on_change=lambda e: _on_profile_select_change(
+                                            e.value
+                                        ),
+                                    )
+                                    .props("outlined dense")
+                                    .classes("w-56")
+                                )
+
+                    def _submit_standalone_si_from_ui() -> None:
+                        si_policy = resolve_browser_profile_selector(state["params"])
+                        if not si_policy["browser_allowed"]:
+                            chosen_session = None
+                        else:
+                            chosen_session = (
+                                si_profile_select.value
+                                if si_profile_select is not None
+                                else si_policy["selected"]
                             )
-                            si_profiles = si_profile_info["profiles"]
-                            si_profile_select = None
-                            if si_profiles or si_profile_info["warnings"]:
-                                with ui.element("div").classes(
-                                    "an-option-row w-full items-center"
-                                ):
-                                    with ui.column().classes("gap-0.5 min-w-0 flex-1"):
-                                        ui.label("浏览器会话").classes(
-                                            "text-[13px] font-medium"
-                                        )
-                                        ui.label(
-                                            si_profile_info["message"]
-                                            or "复用该会话中保存的机构登录状态，减少重复登录操作。"
-                                        ).classes("an-field-hint")
-                                        for warn in si_profile_info["warnings"]:
-                                            ui.label(warn).classes(
-                                                "an-warn-banner w-full text-xs mt-1"
-                                            )
-                                    if si_profiles:
-                                        si_profile_select = (
-                                            ui.select(
-                                                si_profiles,
-                                                value=si_profile_info["selected"],
-                                            )
-                                            .props("outlined dense")
-                                            .classes("w-56")
-                                        )
+                            if not chosen_session and not si_policy["valid"]:
+                                warnings = si_policy.get("warnings") or []
+                                raise ValueError(
+                                    warnings[0]
+                                    if warnings
+                                    else "当前配置的浏览器会话无效或不可用，不会静默回退到其他会话，请检查或重新选择。"
+                                )
+                        presenter.submit_standalone_si(
+                            si_doi_box.value or "",
+                            max_files=int(si_max_files.value or 20),
+                            max_size_mib=int(si_max_mib.value or 100),
+                            include_peer_review=bool(si_peer.value),
+                            browser_session=chosen_session,
+                            public_only=bool(state["params"].get("public_only", False)),
+                            browser_enabled=bool(
+                                state["params"].get("browser_enabled", True)
+                            ),
+                            interaction_timeout=int(si_timeout.value or 0),
+                            auto_resume_interaction=bool(si_auto_resume.value),
+                        )
+                        ui.notify("已启动独立 SI 获取任务", type="positive")
+                        refresh_si_pool()
+
                     with ui.row().classes("w-full justify-end"):
                         ui.button(
                             "启动独立 SI 获取",
                             icon="attachment",
-                            on_click=action_guard(
-                                lambda: (
-                                    presenter.submit_standalone_si(
-                                        si_doi_box.value or "",
-                                        max_files=int(si_max_files.value or 20),
-                                        max_size_mib=int(si_max_mib.value or 100),
-                                        include_peer_review=bool(si_peer.value),
-                                        browser_session=(
-                                            si_profile_select.value
-                                            if si_profile_select is not None
-                                            else si_profile_info["selected"]
-                                        ),
-                                        interaction_timeout=int(si_timeout.value or 0),
-                                        auto_resume_interaction=bool(
-                                            si_auto_resume.value
-                                        ),
-                                    ),
-                                    ui.notify(
-                                        "已启动独立 SI 获取任务", type="positive"
-                                    ),
-                                    refresh_si_pool(),
-                                )
-                            ),
+                            on_click=action_guard(_submit_standalone_si_from_ui),
                         ).props("color=primary")
 
                 si_pool_col = ui.column().classes("w-full gap-2")
@@ -1006,67 +1155,76 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
 
     def _apply_preset(preset_name: str):
         recipe = presenter.load_preset_for_ui(preset_name)
-        state["params"].update(recipe["parameters"])
-        wf_recipe = recipe["workflow"]
-        for key, value in wf_recipe.items():
-            if key != "title_translation":
-                state["workflow"][key] = value
-        new_tc = wf_recipe.get("title_translation") or {}
-        trans_cfg.clear()
-        for key, value in new_tc.items():
-            if key not in {"options", "consent"}:
-                trans_cfg[key] = value
-        trans_cfg["consent"] = False
-        new_to = new_tc.get("options") or {}
-        trans_opts.clear()
-        trans_opts.update(new_to)
-        trans_cfg["options"] = trans_opts
+        state["_applying_preset"] = True
+        try:
+            state["params"].update(recipe["parameters"])
+            wf_recipe = recipe["workflow"]
+            for key, value in wf_recipe.items():
+                if key != "title_translation":
+                    state["workflow"][key] = value
+            new_tc = wf_recipe.get("title_translation") or {}
+            trans_cfg.clear()
+            for key, value in new_tc.items():
+                if key not in {"options", "consent", "consent_grant"}:
+                    trans_cfg[key] = value
+            trans_cfg["consent"] = False
+            new_to = new_tc.get("options") or {}
+            trans_opts.clear()
+            trans_opts.update(new_to)
+            trans_cfg["options"] = trans_opts
 
-        include_si_cb.set_value(bool(state["params"].get("include_si", True)))
-        auto_parse_cb.set_value(bool(state["workflow"].get("auto_parse", True)))
-        t_enabled = bool(trans_cfg.get("enabled", False))
-        trans_enable_cb.set_value(t_enabled)
-        trans_consent_cb.set_value(False)
-        trans_consent_box.set_visibility(t_enabled)
-        trans_cost_num.set_value(float(trans_opts.get("max_cost", 0.50) or 0.50))
-
-        public_only_cb.set_value(bool(state["params"].get("public_only", False)))
-        browser_enabled_cb.set_value(bool(state["params"].get("browser_enabled", True)))
-        if profile_select is not None:
-            refreshed_profile = resolve_browser_profile_selector(state["params"])
-            if (
-                refreshed_profile["selected"] is not None
-                and refreshed_profile["selected"] in profiles
-            ):
-                profile_select.set_value(refreshed_profile["selected"])
-        browser_exe_in.set_value(
-            str((state["params"].get("browser") or {}).get("executable_path") or "")
-        )
-        auto_resume_cb.set_value(
-            bool(state["params"].get("auto_resume_interaction", True))
-        )
-        interaction_timeout_num.set_value(
-            int(state["params"].get("interaction_timeout", 0) or 0)
-        )
-        max_si_files_num.set_value(int(state["params"].get("max_si_files", 20) or 20))
-        si_max_bytes_num.set_value(
-            max(
-                1,
-                round(
-                    int(state["params"].get("si_max_bytes", 100 * 1024 * 1024))
-                    / (1024 * 1024)
-                ),
+            include_si_cb.set_value(bool(state["params"].get("include_si", True)))
+            auto_parse_cb.set_value(bool(state["workflow"].get("auto_parse", True)))
+            t_enabled = bool(trans_cfg.get("enabled", False))
+            trans_enable_cb.set_value(t_enabled)
+            trans_consent_box.set_visibility(t_enabled)
+            trans_lang_sel.set_value(
+                str(trans_opts.get("target_language", "zh-CN") or "zh-CN")
             )
-        )
-        tpl = str(state["workflow"].get("template") or "{title_original}")
-        if isinstance(template_sel.options, dict) and tpl not in template_sel.options:
-            template_sel.options = {**template_sel.options, tpl: tpl}
-        template_sel.set_value(tpl)
+            trans_cost_num.set_value(float(trans_opts.get("max_cost", 0.50) or 0.50))
+
+            public_only_cb.set_value(bool(state["params"].get("public_only", False)))
+            browser_enabled_cb.set_value(
+                bool(state["params"].get("browser_enabled", True))
+            )
+            _sync_browser_profile_controls()
+            browser_exe_in.set_value(
+                str((state["params"].get("browser") or {}).get("executable_path") or "")
+            )
+            auto_resume_cb.set_value(
+                bool(state["params"].get("auto_resume_interaction", True))
+            )
+            interaction_timeout_num.set_value(
+                int(state["params"].get("interaction_timeout", 0) or 0)
+            )
+            max_si_files_num.set_value(
+                int(state["params"].get("max_si_files", 20) or 20)
+            )
+            si_max_bytes_num.set_value(
+                max(
+                    1,
+                    round(
+                        int(state["params"].get("si_max_bytes", 100 * 1024 * 1024))
+                        / (1024 * 1024)
+                    ),
+                )
+            )
+            tpl = str(state["workflow"].get("template") or "{title_original}")
+            if (
+                isinstance(template_sel.options, dict)
+                and tpl not in template_sel.options
+            ):
+                template_sel.options = {**template_sel.options, tpl: tpl}
+            template_sel.set_value(tpl)
+        finally:
+            state["_applying_preset"] = False
+            _reset_translation_consent()
 
     async def _on_list_upload(e):
         raw_bytes = e.content.read()
         content = raw_bytes.decode("utf-8-sig")
         fmt = Path(e.name).suffix.lower().lstrip(".") or None
+        _reset_translation_consent()
         text_box.set_value(content)
         state["text"] = content
         state["dirty"] = False
@@ -1078,7 +1236,7 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                 "default_tags": state["default_tags"],
             },
         )
-        run_preview(fmt=fmt)
+        run_preview(fmt=fmt, reset_consent=True)
 
     def refresh_decorated_rows():
         if not state["rows"]:
@@ -1093,7 +1251,9 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
         )
         render_preview_table()
 
-    def run_preview(fmt: str | None = None):
+    def run_preview(fmt: str | None = None, *, reset_consent: bool = False):
+        if reset_consent:
+            _reset_translation_consent()
         res = presenter.build_preview(
             text_box.value or "",
             fmt=fmt,
@@ -1122,6 +1282,7 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                         **state["request_map"][row_id],
                         **req,
                     }
+            _reset_translation_consent()
             render_preview_table()
             ui.notify(f"已确认唯一候选：{r_res['status']}", type="positive")
             return
@@ -1186,6 +1347,7 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                     "title": cur_row["title"],
                 }
                 dlg.close()
+                _reset_translation_consent()
                 render_preview_table()
                 ui.notify("已应用人工选定的文献身份", type="positive")
 
@@ -1233,6 +1395,7 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                                                 ),
                                             )
                                         ),
+                                        _reset_translation_consent(),
                                         render_preview_table(),
                                     ),
                                 )
@@ -1260,6 +1423,7 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                                 state["selected_ids"].add(row["id"])
                                 if e.value
                                 else state["selected_ids"].discard(row["id"]),
+                                _reset_translation_consent(),
                             ),
                         ).props("dense")
                         with ui.column().classes("gap-0 min-w-0 flex-1"):
@@ -1321,6 +1485,7 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                                                     ),
                                                 )
                                             ),
+                                            _reset_translation_consent(),
                                             render_preview_table(),
                                         ),
                                     )
@@ -1328,23 +1493,53 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                             ).props("flat round dense size=sm")
 
     def _confirm_and_submit():
-        if not state["rows"]:
-            run_preview()
-        job = presenter.submit_paper_acquisition(
-            state["rows"],
-            state["request_map"],
-            default_folder=state["default_folder"],
-            default_tags=state["default_tags"],
-            parameters=state["params"],
-            workflow=state["workflow"],
-            preview_dirty=state["dirty"],
-            refresh=bool(state["refresh"]),
-        )
-        state["refresh"] = False
-        refresh_cb.set_value(False)
-        ui.notify(f"已启动获取任务：{job.get('label', job.get('id'))}", type="positive")
-        state["jobs"] = ctx.jobs.list()
-        render_live_panel()
+        if state["submitting"]:
+            return
+        state["submitting"] = True
+        try:
+            if not state["rows"]:
+                run_preview(reset_consent=False)
+            if browser_access_allowed(state["params"]):
+                policy_check = resolve_browser_profile_selector(state["params"])
+                chosen_profile = (
+                    profile_select.value
+                    if profile_select is not None
+                    else policy_check.get("selected")
+                )
+                if not chosen_profile and not policy_check.get("valid", True):
+                    warnings = policy_check.get("warnings") or []
+                    raise ValueError(
+                        warnings[0]
+                        if warnings
+                        else "当前配置的浏览器会话无效或不可用，不会静默回退到其他会话，请检查或重新选择。"
+                    )
+            grant = (
+                state.get("trans_consent_grant")
+                if trans_cfg.get("enabled") and trans_cfg.get("consent")
+                else None
+            )
+            job = presenter.submit_paper_acquisition(
+                state["rows"],
+                state["request_map"],
+                default_folder=state["default_folder"],
+                default_tags=state["default_tags"],
+                parameters=state["params"],
+                workflow=state["workflow"],
+                preview_dirty=state["dirty"],
+                refresh=bool(state["refresh"]),
+                consent_grant=grant,
+                consent_text=state["text"],
+            )
+            _reset_translation_consent()
+            state["refresh"] = False
+            refresh_cb.set_value(False)
+            ui.notify(
+                f"已启动获取任务：{job.get('label', job.get('id'))}", type="positive"
+            )
+            state["jobs"] = ctx.jobs.list()
+            render_live_panel()
+        finally:
+            state["submitting"] = False
 
     def refresh_si_pool():
         if getattr(si_pool_col, "is_deleted", False):
@@ -1535,6 +1730,7 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
         ),
     )
 
+    _sync_browser_profile_controls()
     if state["text"].strip():
         run_preview()
     refresh_si_pool()

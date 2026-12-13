@@ -9,6 +9,9 @@ from aletheia_nexus.workbench.web.components.action_guard import action_guard, j
 from aletheia_nexus.workbench.web.components.revision_dialog import open_revision_dialog
 from aletheia_nexus.workbench.web.components.source_reader import render_source_reader
 from aletheia_nexus.workbench.web.components.status_chip import status_chip
+from aletheia_nexus.workbench.web.presenters.research_presenter import (
+    ResearchPresenter,
+)
 from aletheia_nexus.workbench.web.presenters.results_presenter import (
     ResultsPresenter,
     format_citations_summary,
@@ -464,35 +467,30 @@ def render_results_page(
         new_task = envelope["task"]
         paper_ids = presenter.material_paper_ids(state["selected_path"])
         app_ctx.basket.set_ids(paper_ids, mode="replace")
-        app_ctx.drafts.save(
-            "research_task_draft",
-            {
-                "task": new_task,
-                "goal": new_task.get("objective") or "",
-                "mode": new_task.get("mode") or "hybrid",
-                "include_si": True,
-                "document_ids": paper_ids,
-            },
+        research_presenter = ResearchPresenter(ctx, app_ctx.drafts)
+        draft = research_presenter.prepare_cloned_draft(
+            new_task,
+            basket_ids=paper_ids,
+            include_si=True,
+            source_envelope=envelope,
         )
+        research_presenter.save_draft(draft)
         ui.notify("已生成未授权补充研究计划，正在跳转研究任务页", type="positive")
         ui.navigate.to("/research")
 
     def _clone_scope_to_research():
-        task = state["bundle"]["raw"].get("task")
+        raw_result = state["bundle"]["raw"]
+        task = raw_result.get("task")
         paper_ids = presenter.material_paper_ids(state["selected_path"])
         app_ctx.basket.set_ids(paper_ids, mode="replace")
         if isinstance(task, dict):
-            raw_mode = str(task.get("mode") or "local")
-            mapped_mode = "parsed" if raw_mode == "deepseek" else raw_mode
-            app_ctx.drafts.save(
-                "research_task_draft",
-                {
-                    "task": task,
-                    "goal": task.get("objective") or "",
-                    "mode": mapped_mode,
-                    "document_ids": paper_ids,
-                },
+            research_presenter = ResearchPresenter(ctx, app_ctx.drafts)
+            draft = research_presenter.prepare_cloned_draft(
+                task,
+                basket_ids=paper_ids,
+                source_envelope=raw_result,
             )
+            research_presenter.save_draft(draft)
         ui.navigate.to("/research")
 
     def _export_current():

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import inspect
 import math
 import stat
+import threading
 from copy import deepcopy
 from dataclasses import fields
 from pathlib import Path
@@ -117,7 +119,20 @@ def translate_missing_english(ctx, ids, configuration, context):
     from .title_rules import needs_chinese_title
 
     if not configuration.get("enabled"):
+        if isinstance(configuration, dict):
+            configuration.pop("consent", None)
+            configuration.pop("consent_grant", None)
         return {"status": "NOT_REQUESTED", "calls": []}
+    consent_granted = bool(
+        configuration.pop("consent", False)
+        if isinstance(configuration, dict)
+        else False
+    )
+    consent_grant = (
+        configuration.pop("consent_grant", None)
+        if isinstance(configuration, dict)
+        else None
+    )
     wanted = set(ids)
     pending = [
         r["id"]
@@ -133,11 +148,19 @@ def translate_missing_english(ctx, ids, configuration, context):
     from .jobs import TaskCancelled
 
     try:
+        translate_kwargs = {}
+        if (
+            consent_grant is not None
+            and "consent_grant"
+            in inspect.signature(ctx.translation.translate).parameters
+        ):
+            translate_kwargs["consent_grant"] = consent_grant
         report = ctx.translation.translate(
             pending,
             configuration.get("options"),
-            consent=bool(configuration.get("consent")),
+            consent=consent_granted,
             context=context,
+            **translate_kwargs,
         )
     except TaskCancelled:
         raise
@@ -227,17 +250,81 @@ def acquisition_worker(
     """One application path for initial acquisition and reviewed recovery."""
     if type(refresh) is not bool:
         raise ValueError("refresh must be boolean")
+    from .defaults import ui_acquisition_defaults, validate_browser_profile_policy
+
     requests, options, postprocess = (
         deepcopy(requests),
         deepcopy(options),
         deepcopy(postprocess),
     )
+    if not isinstance(options, dict):
+        raise ValueError("acquisition options must be an object")
+
+    raw_public_only = options.get("public_only", True)
+    raw_browser_enabled = options.get("browser_enabled", False)
+    if type(raw_public_only) is not bool:
+        raise ValueError("public_only must be boolean")
+    if type(raw_browser_enabled) is not bool:
+        raise ValueError("browser_enabled must be boolean")
+    browser_allowed = bool(raw_browser_enabled and not raw_public_only)
+    if browser_allowed:
+        raw_browser = (
+            options.get("browser") if isinstance(options.get("browser"), dict) else {}
+        )
+        if "profile_name" in raw_browser or "profile_root" in raw_browser:
+            target_profile = (
+                raw_browser.get("profile_name")
+                if "profile_name" in raw_browser
+                else ui_acquisition_defaults()["browser"]["profile_name"]
+            )
+            validate_browser_profile_policy(
+                target_profile, profile_root=raw_browser.get("profile_root")
+            )
+    else:
+        options["public_only"] = True
+        options["browser_enabled"] = False
+        if isinstance(options.get("browser"), dict):
+            sanitized_browser = dict(options["browser"])
+            sanitized_browser.pop("profile_name", None)
+            sanitized_browser.pop("profile_root", None)
+            sanitized_browser.pop("cdp_endpoint", None)
+            sanitized_browser.pop("executable_path", None)
+            options["browser"] = sanitized_browser
+
+    raw_trans_cfg = (
+        postprocess.get("title_translation") if isinstance(postprocess, dict) else None
+    )
+    initial_translation_consent = False
+    initial_consent_grant = None
+    if isinstance(raw_trans_cfg, dict):
+        initial_consent_grant = raw_trans_cfg.pop("consent_grant", None)
+        raw_trans_cfg.pop("consent_token", None)
+        raw_trans_cfg.pop("consent_nonce", None)
+        if "consent" in raw_trans_cfg:
+            raw_consent_val = raw_trans_cfg.pop("consent")
+            if type(raw_consent_val) is not bool:
+                raise ValueError("title_translation.consent must be boolean")
+            initial_translation_consent = bool(
+                raw_trans_cfg.get("enabled") and raw_consent_val
+            )
+    consent_lock = threading.Lock()
+    consent_consumed = False
 
     def worker(context):
         from .acquisition import normalize_request
         from .jobs import TaskCancelled
         from .messages import error_record
         from .title_rules import needs_chinese_title
+
+        nonlocal consent_consumed
+        with consent_lock:
+            if consent_consumed:
+                run_translation_consent = False
+                run_consent_grant = None
+            else:
+                consent_consumed = True
+                run_translation_consent = initial_translation_consent
+                run_consent_grant = initial_consent_grant
 
         if context is not None:
             context = _AcquisitionProgressContext(context, len(requests))
@@ -353,13 +440,22 @@ def acquisition_worker(
                 if not needs_chinese_title(paper):
                     return {"status": "COMPLETED", "items": [], "calls": []}
                 if budget is None:
+                    budget_kwargs = {}
+                    if (
+                        run_consent_grant is not None
+                        and "consent_grant"
+                        in inspect.signature(ctx.translation.create_budget).parameters
+                    ):
+                        budget_kwargs["consent_grant"] = run_consent_grant
                     budget, budget_path = ctx.translation.create_budget(
-                        configuration.get("options"), context=active_post_context
+                        configuration.get("options"),
+                        context=active_post_context,
+                        **budget_kwargs,
                     )
                 return ctx.translation.translate(
                     [paper_id],
                     configuration.get("options"),
-                    consent=bool(configuration.get("consent")),
+                    consent=run_translation_consent,
                     context=active_post_context,
                     budget=budget,
                 )
@@ -528,6 +624,20 @@ def acquisition_worker(
             report.setdefault("warnings", []).extend(warnings)
         if partial and report.get("status") == "COMPLETED":
             report["status"] = "PARTIAL"
+        report.setdefault("browser_allowed", browser_allowed)
+        if not browser_allowed:
+            report.setdefault("browser_profile", None)
+        else:
+            raw_browser_out = (
+                options.get("browser")
+                if isinstance(options.get("browser"), dict)
+                else {}
+            )
+            report.setdefault(
+                "browser_profile",
+                raw_browser_out.get("profile_name")
+                or ui_acquisition_defaults()["browser"]["profile_name"],
+            )
         return report
 
     return worker
@@ -785,6 +895,8 @@ def reacquire_supplements_for_papers(
     *,
     include_peer_review: bool = False,
     browser_profile: str | None = None,
+    public_only: bool | None = None,
+    browser_enabled: bool | None = None,
     max_files: int = 20,
     max_bytes: int = 100 * 1024 * 1024,
     interaction_timeout: float = 0,
@@ -797,6 +909,7 @@ def reacquire_supplements_for_papers(
 
     from aletheia_nexus.acquire.access.browser import (
         BrowserSession,
+        browser_profile_dir,
     )
     from aletheia_nexus.acquire.access.browser import (
         _validate_config as _validate_browser_config,
@@ -806,11 +919,15 @@ def reacquire_supplements_for_papers(
 
     from . import supplements
     from .acquisition import _call_checkpoint, _PumpBoundContext
-    from .defaults import ui_acquisition_defaults
+    from .defaults import ui_acquisition_defaults, validate_browser_profile_policy
     from .jobs import TaskCancelled
 
     if type(include_peer_review) is not bool:
         raise ValueError("include_peer_review must be boolean")
+    if public_only is not None and type(public_only) is not bool:
+        raise ValueError("public_only must be boolean")
+    if browser_enabled is not None and type(browser_enabled) is not bool:
+        raise ValueError("browser_enabled must be boolean")
     if type(auto_resume_interaction) is not bool:
         raise ValueError("auto_resume_interaction must be boolean")
     if allow_fake_ip is not None and type(allow_fake_ip) is not bool:
@@ -826,10 +943,10 @@ def reacquire_supplements_for_papers(
         or interaction_timeout < 0
     ):
         raise ValueError("SI interaction timeout must be non-negative or None")
-    if browser_profile is not None and (
-        not isinstance(browser_profile, str) or not browser_profile.strip()
-    ):
-        raise ValueError("浏览器会话名称必须为非空字符串或 None。")
+    if browser_profile is not None:
+        if not isinstance(browser_profile, str) or not browser_profile.strip():
+            raise ValueError("浏览器会话名称必须为非空字符串或 None。")
+        browser_profile_dir(BrowserAccessConfig(profile_name=browser_profile.strip()))
     if isinstance(paper_ids, (str, bytes)) or not isinstance(
         paper_ids, (list, tuple, set)
     ):
@@ -842,21 +959,34 @@ def reacquire_supplements_for_papers(
     prepared = list(dict.fromkeys(pid.strip() for pid in raw_ids))
 
     settings_store = getattr(ctx, "settings", None)
-    settings_acq = (
-        settings_store.get("acquisition")
-        if settings_store is not None and hasattr(settings_store, "get")
-        else None
-    )
+    has_settings = settings_store is not None and hasattr(settings_store, "get")
+    settings_acq = settings_store.get("acquisition") if has_settings else None
     if settings_acq is None:
         acq_obj = getattr(ctx, "acquisition", None)
         if isinstance(getattr(acq_obj, "defaults", None), dict):
             settings_acq = acq_obj.defaults
-    use_browser = browser_profile is not None or (
-        isinstance(settings_acq, dict)
-        and bool(settings_acq.get("browser_enabled"))
-        and not bool(settings_acq.get("public_only"))
-    )
 
+    eff_public_only = (
+        public_only
+        if public_only is not None
+        else (
+            bool(settings_acq.get("public_only", False))
+            if isinstance(settings_acq, dict)
+            else (True if has_settings else False)
+        )
+    )
+    eff_browser_enabled = (
+        browser_enabled
+        if browser_enabled is not None
+        else (
+            bool(settings_acq.get("browser_enabled", False))
+            if isinstance(settings_acq, dict)
+            else (browser_profile is not None and not has_settings)
+        )
+    )
+    use_browser = bool(eff_browser_enabled and not eff_public_only)
+
+    browser_config = None
     if use_browser:
         valid_fields = {f.name for f in fields(BrowserAccessConfig)}
         defaults_browser = ui_acquisition_defaults()["browser"]
@@ -878,6 +1008,7 @@ def reacquire_supplements_for_papers(
         )
         browser_config = BrowserAccessConfig(**browser_opts)
         _validate_browser_config(browser_config)
+        validate_browser_profile_policy(browser_config)
         session_cm = BrowserSession(browser_config)
     else:
         session_cm = nullcontext(None)
@@ -1071,6 +1202,10 @@ def reacquire_supplements_for_papers(
                 "title": paper_title,
                 "pdf_path": str(main.pdf_path),
                 "main_status_unchanged": True,
+                "browser_used": use_browser,
+                "browser_profile": browser_config.profile_name
+                if use_browser and browser_config is not None
+                else None,
             }
             if context is not None:
                 context.record(
@@ -1112,4 +1247,8 @@ def reacquire_supplements_for_papers(
         "items": items,
         "total": total,
         "main_status_unchanged": True,
+        "browser_used": use_browser,
+        "browser_profile": browser_config.profile_name
+        if use_browser and browser_config is not None
+        else None,
     }

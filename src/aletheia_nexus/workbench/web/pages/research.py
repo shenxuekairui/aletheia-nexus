@@ -33,25 +33,64 @@ def render_research_page(
     draft = presenter.load_draft(known_doc_ids=known_ids)
     loaded_task = draft.get("task")
     is_new_task = not isinstance(loaded_task, dict)
+    current_basket_ids = list(dict.fromkeys(str(x) for x in app_ctx.basket.ids() if x))
+    draft_doc_ids = list(
+        dict.fromkeys(
+            str(x)
+            for x in (draft.get("document_ids") or draft.get("basket_ids") or [])
+            if x
+        )
+    )
+    basket_mismatch = isinstance(loaded_task, dict) and (
+        draft_doc_ids != current_basket_ids
+    )
+    if basket_mismatch:
+        presenter.bump_scope_epoch(clear_notices=True)
+
+    initial_stale = bool(
+        isinstance(loaded_task, dict)
+        and (
+            draft.get("task_stale")
+            or draft.get("scope_unconfirmed")
+            or basket_mismatch
+            or presenter.confirmed_scope is None
+        )
+    )
+    initial_include_si = bool(draft.get("include_si", False))
+    initial_notices = (
+        list(presenter.last_table_notices)
+        if (initial_include_si and not initial_stale)
+        else []
+    )
 
     state: dict[str, Any] = {
         "goal": str(draft.get("goal") or ""),
-        "include_si": bool(draft.get("include_si", False)),
+        "include_si": initial_include_si,
         "mode": normalize_research_mode(draft.get("mode") or "local"),
-        "extraction_strategy": default_strategy_for_task(
-            loaded_task, is_new=is_new_task
+        "extraction_strategy": str(
+            draft.get("extraction_strategy")
+            or default_strategy_for_task(loaded_task, is_new=is_new_task)
         ),
-        "context_pages": int(draft.get("context_pages") or 1),
+        "context_pages": int(
+            draft.get("context_pages") if draft.get("context_pages") is not None else 1
+        ),
         "query": str(draft.get("query") or ""),
         "rules_text": str(draft.get("rules_text") or ""),
+        "basket_ids": current_basket_ids,
         "planning_consent": False,
         "content_consent": False,
         "extra_pages_consent": False,
         "task": loaded_task,
-        "table_notices": list(presenter.last_table_notices),
+        "task_stale": initial_stale,
+        "table_notices": initial_notices,
         "jobs": list(app_ctx.hub.latest_snapshot().get("jobs") or ctx.jobs.list()),
         "active_task_id": task_id or str(qp.get("task_id") or ""),
+        "pending_plan_job_id": None,
+        "pending_plan_scope_epoch": None,
+        "suppress_change": False,
     }
+    consent_cbs: dict[str, Any] = {"content": None, "extra": None}
+    stale_banner_slot: Any = None
 
     with ui.column().classes("w-full gap-4"):
         # Canvas-native Page Header
@@ -90,6 +129,9 @@ def render_research_page(
                                 "研究目标或问题",
                                 value=state["goal"],
                                 placeholder="例如：提取所有催化材料的前驱体比例、反应温度、过电位 η10 与稳定性测试结论，并严格关联原文页码",
+                                on_change=lambda e: _on_scope_change(
+                                    goal=str(e.value or "")
+                                ),
                             )
                             .props("outlined rows=3")
                             .classes("w-full")
@@ -155,16 +197,22 @@ def render_research_page(
                                         ui.label(
                                             "推荐“先定位原文证据再汇总”，能显著降低遗漏并确保每条结论精确落到原页。"
                                         ).classes("an-field-hint")
-                                    ui.select(
-                                        {
-                                            "source_first": "先定位原文证据再汇总（推荐）",
-                                            "direct": "直接按目标提取",
-                                        },
-                                        value=state["extraction_strategy"],
-                                        on_change=lambda e: state.__setitem__(
-                                            "extraction_strategy", e.value
-                                        ),
-                                    ).props("outlined dense").classes("w-64 shrink-0")
+                                    strategy_select = (
+                                        ui.select(
+                                            {
+                                                "source_first": "先定位原文证据再汇总（推荐）",
+                                                "direct": "直接按目标提取",
+                                            },
+                                            value=state["extraction_strategy"],
+                                            on_change=lambda e: _on_scope_change(
+                                                extraction_strategy=str(
+                                                    e.value or "source_first"
+                                                )
+                                            ),
+                                        )
+                                        .props("outlined dense")
+                                        .classes("w-64 shrink-0")
+                                    )
 
                                 with ui.element("div").classes(
                                     "an-option-row w-full items-center"
@@ -176,14 +224,22 @@ def render_research_page(
                                         ui.label(
                                             "命中关键段落时额外读取前后几页，避免遗漏实验条件说明（默认 1 页）。"
                                         ).classes("an-field-hint")
-                                    ui.number(
-                                        value=state["context_pages"],
-                                        min=0,
-                                        max=5,
-                                        on_change=lambda e: state.__setitem__(
-                                            "context_pages", int(e.value or 1)
-                                        ),
-                                    ).props("outlined dense").classes("w-28 shrink-0")
+                                    context_pages_num = (
+                                        ui.number(
+                                            value=state["context_pages"],
+                                            min=0,
+                                            max=5,
+                                            on_change=lambda e: _on_scope_change(
+                                                context_pages=int(
+                                                    e.value
+                                                    if e.value is not None
+                                                    else 1
+                                                )
+                                            ),
+                                        )
+                                        .props("outlined dense")
+                                        .classes("w-28 shrink-0")
+                                    )
 
                                 with ui.element("div").classes(
                                     "an-option-row w-full flex-col gap-1.5"
@@ -198,6 +254,9 @@ def render_research_page(
                                         ui.input(
                                             placeholder="例如：overpotential, Tafel slope, Bader charge",
                                             value=state["query"],
+                                            on_change=lambda e: _on_scope_change(
+                                                query=str(e.value or "")
+                                            ),
                                         )
                                         .props("outlined dense")
                                         .classes("w-full")
@@ -216,6 +275,9 @@ def render_research_page(
                                         ui.textarea(
                                             value=state["rules_text"],
                                             placeholder="每行一条限制规则（可选）",
+                                            on_change=lambda e: _on_scope_change(
+                                                rules_text=str(e.value or "")
+                                            ),
                                         )
                                         .props("outlined dense rows=2")
                                         .classes("w-full")
@@ -262,6 +324,8 @@ def render_research_page(
             )
 
         def render_scope_bar():
+            if getattr(scope_card, "is_deleted", False):
+                return
             scope_card.clear()
             summary = app_ctx.basket.summary()
             with scope_card:
@@ -317,53 +381,119 @@ def render_research_page(
         state["planning_consent"] = False
         state["content_consent"] = False
         state["extra_pages_consent"] = False
-        plan_consent_cb.set_value(False)
+        if not getattr(plan_consent_cb, "is_deleted", False):
+            plan_consent_cb.set_value(False)
+        for key in ("content", "extra"):
+            cb = consent_cbs.get(key)
+            if cb is not None and not getattr(cb, "is_deleted", False):
+                cb.set_value(False)
 
     def _save_draft():
-        presenter.save_draft(
-            {
-                "goal": goal_in.value or "",
-                "include_si": state["include_si"],
-                "mode": state["mode"],
-                "context_pages": state["context_pages"],
-                "query": kw_in.value or "",
-                "rules_text": rules_in.value or "",
-                "task": state["task"],
-                "document_ids": app_ctx.basket.ids(),
-            }
-        )
+        payload: dict[str, Any] = {
+            "goal": goal_in.value or "",
+            "include_si": bool(state["include_si"]),
+            "mode": normalize_research_mode(state["mode"]),
+            "extraction_strategy": state["extraction_strategy"],
+            "context_pages": int(state["context_pages"]),
+            "query": kw_in.value or "",
+            "rules_text": rules_in.value or "",
+            "task": state["task"],
+            "document_ids": list(
+                dict.fromkeys(str(x) for x in app_ctx.basket.ids() if x)
+            ),
+            "task_stale": bool(state.get("task_stale")),
+            "scope_unconfirmed": bool(state.get("task_stale")),
+            "scope_epoch": presenter.scope_epoch,
+        }
+        if not state.get("task_stale") and isinstance(presenter.confirmed_scope, dict):
+            payload["scope_digest"] = presenter.confirmed_scope.get("scope_digest")
+            payload["task_digest"] = presenter.confirmed_scope.get("task_digest")
+        presenter.save_draft(payload)
+
+    def _render_stale_banner():
+        if stale_banner_slot is None or getattr(stale_banner_slot, "is_deleted", False):
+            return
+        stale_banner_slot.clear()
+        if not state.get("task_stale"):
+            return
+        with stale_banner_slot:
+            with ui.element("div").classes(
+                "an-warn-banner w-full flex items-center justify-between gap-2 flex-wrap text-xs"
+            ):
+                ui.label(
+                    "研究范围、参数或计划 JSON 已变更（或源自未确认的克隆/历史草稿），原计划已失效。请先点击右侧按钮重建计划并重新核对，或点击“保存策略与规则修改”完成校验后再勾选授权。"
+                ).classes("font-medium flex-1 min-w-[220px]")
+                ui.button(
+                    "按当前范围重建计划",
+                    icon="refresh",
+                    on_click=action_guard(lambda: _generate_local_plan()),
+                ).props("outline dense color=primary")
 
     def _on_scope_change(**updates):
-        state.update(updates)
+        if state.get("suppress_change"):
+            return
+        if updates:
+            normalized = {}
+            for k, v in updates.items():
+                normalized[k] = normalize_research_mode(v) if k == "mode" else v
+            if not any(state.get(k) != v for k, v in normalized.items()):
+                return
+            state.update(normalized)
+        presenter.bump_scope_epoch(clear_notices=True)
+        state["table_notices"] = []
+        state["pending_plan_job_id"] = None
+        state["pending_plan_scope_epoch"] = None
+        if isinstance(state.get("task"), dict):
+            state["task_stale"] = True
         _reset_consents()
         _save_draft()
+        render_plan()
 
     def _generate_local_plan():
-        selected_rows = [ctx.library.get(pid) for pid in app_ctx.basket.ids()]
+        epoch_at_open = presenter.scope_epoch
+        basket_at_open = list(dict.fromkeys(str(x) for x in app_ctx.basket.ids() if x))
+        selected_rows = [ctx.library.get(pid) for pid in basket_at_open]
         selected_rows = [r for r in selected_rows if r]
         submit_catalog_sources(
             ctx,
             selected_rows,
-            lambda resolved_ids: _finish_local_plan(resolved_ids),
+            lambda resolved_ids: _finish_local_plan(
+                resolved_ids,
+                expected_epoch=epoch_at_open,
+                expected_basket=basket_at_open,
+            ),
             action_label="锁定来源并生成本地计划",
         )
 
-    def _finish_local_plan(resolved_ids: list[str]):
+    def _finish_local_plan(
+        resolved_ids: list[str],
+        *,
+        expected_epoch: int,
+        expected_basket: list[str],
+    ):
+        current_basket = list(dict.fromkeys(str(x) for x in app_ctx.basket.ids() if x))
+        if presenter.scope_epoch != expected_epoch or current_basket != expected_basket:
+            _reset_consents()
+            raise ValueError("研究范围在确认来源期间已变更，请重新生成研究计划。")
         rules = [
             line.strip() for line in (rules_in.value or "").splitlines() if line.strip()
         ]
         task = presenter.build_local_plan(
             goal_in.value or "",
             resolved_ids,
-            include_si=state["include_si"],
+            include_si=bool(state["include_si"]),
             mode=state["mode"],
             extraction_strategy=state["extraction_strategy"],
-            context_pages=state["context_pages"],
+            context_pages=int(state["context_pages"]),
             query=kw_in.value or "",
             rules=rules or None,
         )
         state["task"] = task
-        state["table_notices"] = list(presenter.last_table_notices)
+        state["task_stale"] = False
+        state["basket_ids"] = current_basket
+        state["table_notices"] = (
+            list(presenter.last_table_notices) if state["include_si"] else []
+        )
         _reset_consents()
         _save_draft()
         render_plan()
@@ -375,26 +505,65 @@ def render_research_page(
         )
 
     def _submit_remote_plan():
-        selected_rows = [ctx.library.get(pid) for pid in app_ctx.basket.ids()]
+        planning_ok = bool(state["planning_consent"])
+        if not planning_ok:
+            raise ValueError(
+                "远程自然语言规划需先勾选“明确授权发送元数据以生成研究方案”。"
+            )
+        epoch_at_open = presenter.scope_epoch
+        basket_at_open = list(dict.fromkeys(str(x) for x in app_ctx.basket.ids() if x))
+        goal_at_open = goal_in.value or ""
+        include_si_at_open = bool(state["include_si"])
+        selected_rows = [ctx.library.get(pid) for pid in basket_at_open]
         selected_rows = [r for r in selected_rows if r]
+        # Immediately consume UI consent checkbox before opening dialog/submitting
+        _reset_consents()
+
+        def _finish_remote(resolved_ids: list[str]):
+            current_basket = list(
+                dict.fromkeys(str(x) for x in app_ctx.basket.ids() if x)
+            )
+            if (
+                presenter.scope_epoch != epoch_at_open
+                or current_basket != basket_at_open
+            ):
+                _reset_consents()
+                raise ValueError(
+                    "研究范围在确认来源期间已变更，请重新勾选授权后再提交。"
+                )
+            grant = presenter.issue_plan_consent_grant(
+                goal_at_open,
+                resolved_ids,
+                include_si=include_si_at_open,
+            )
+            job = presenter.submit_remote_plan(
+                goal_at_open,
+                resolved_ids,
+                include_si=include_si_at_open,
+                planning_consent=planning_ok,
+                consent_grant=grant,
+                expected_scope_epoch=epoch_at_open,
+            )
+            state["pending_plan_job_id"] = job.get("id")
+            state["pending_plan_scope_epoch"] = epoch_at_open
+            state["jobs"] = ctx.jobs.list()
+            ui.notify("已提交远程研究规划任务，请在下方查看", type="positive")
+            render_live()
+
         submit_catalog_sources(
             ctx,
             selected_rows,
-            lambda resolved_ids: (
-                presenter.submit_remote_plan(
-                    goal_in.value or "",
-                    resolved_ids,
-                    include_si=state["include_si"],
-                    planning_consent=state["planning_consent"],
-                ),
-                _reset_consents(),
-                ui.notify("已提交远程研究规划任务，请在下方查看", type="positive"),
-                render_live(),
-            ),
+            _finish_remote,
             action_label="锁定来源并提交远程规划",
         )
 
     def render_plan():
+        nonlocal stale_banner_slot
+        if getattr(plan_col, "is_deleted", False):
+            return
+        consent_cbs["content"] = None
+        consent_cbs["extra"] = None
+        stale_banner_slot = None
         plan_col.clear()
         with plan_col:
             task = state["task"]
@@ -402,7 +571,7 @@ def render_research_page(
                 return
             needs_extra = task_requires_extra_pages_consent(task)
             docs_list = task.get("documents") or []
-            task_mode = str(task.get("mode") or "local")
+            task_mode = normalize_research_mode(task.get("mode") or "local")
             strat_code = default_strategy_for_task(task, is_new=False)
             strat_label = (
                 "先定位原文证据再汇总"
@@ -424,9 +593,23 @@ def render_research_page(
                     with ui.row().classes("items-center gap-2"):
                         ui.label("02").classes("an-step-badge")
                         ui.label("核对研究计划并执行").classes("an-section-title")
-                    status_chip("science", "source_located")
+                    if state.get("task_stale"):
+                        status_chip(
+                            "science",
+                            "unconfirmed",
+                            custom_label="范围已变更 · 待重建",
+                        )
+                    else:
+                        status_chip("science", "source_located")
 
-                if state.get("table_notices"):
+                stale_banner_slot = ui.column().classes("w-full gap-2")
+                _render_stale_banner()
+
+                if (
+                    state.get("table_notices")
+                    and state["include_si"]
+                    and not state.get("task_stale")
+                ):
                     with ui.element("div").classes(
                         "an-warn-banner w-full flex flex-col gap-1 text-xs"
                     ):
@@ -457,9 +640,11 @@ def render_research_page(
                     with ui.row().classes(
                         "w-full items-center justify-between gap-2 flex-wrap"
                     ):
-                        ui.label("已就绪 · 中文计划摘要").classes(
-                            "text-xs font-semibold text-[var(--an-primary)]"
-                        )
+                        ui.label(
+                            "待重建确认 · 当前计划已过期"
+                            if state.get("task_stale")
+                            else "已就绪 · 中文计划摘要"
+                        ).classes("text-xs font-semibold text-[var(--an-primary)]")
                         ui.label(
                             f"策略：{strat_label} · 上下文 ±{state['context_pages']} 页"
                         ).classes("an-meta-pill")
@@ -477,7 +662,7 @@ def render_research_page(
                 if task_mode != "local" or needs_extra:
                     with ui.element("div").classes("an-consent-inset w-full"):
                         if task_mode != "local":
-                            ui.checkbox(
+                            consent_cbs["content"] = ui.checkbox(
                                 "我明确授权将已选定材料的相关内容发送至外部模型执行本研究任务",
                                 value=state["content_consent"],
                                 on_change=lambda e: state.__setitem__(
@@ -489,7 +674,7 @@ def render_research_page(
                             ).classes("an-field-hint pl-6")
 
                         if needs_extra:
-                            ui.checkbox(
+                            consent_cbs["extra"] = ui.checkbox(
                                 "允许在初步证据不足时，按预算自动补充阅读额外页码",
                                 value=state["extra_pages_consent"],
                                 on_change=lambda e: state.__setitem__(
@@ -507,28 +692,116 @@ def render_research_page(
                         for line in (rules_in.value or "").splitlines()
                         if line.strip()
                     ]
-                    state["task"] = presenter.apply_plan_edits(
+                    current_basket = list(
+                        dict.fromkeys(str(x) for x in app_ctx.basket.ids() if x)
+                    )
+                    updated_task = presenter.apply_plan_edits(
                         edited,
                         extraction_strategy=state["extraction_strategy"],
-                        context_pages=state["context_pages"],
+                        context_pages=int(state["context_pages"]),
                         query=kw_in.value or "",
                         rules=rules or None,
+                        basket_ids=current_basket,
+                        include_si=bool(state["include_si"]),
+                        mode=state["mode"],
                     )
-                    state["table_notices"] = list(presenter.last_table_notices)
+                    state["suppress_change"] = True
+                    try:
+                        state["task"] = updated_task
+                        state["task_stale"] = False
+                        state["basket_ids"] = current_basket
+                        state["goal"] = str(updated_task.get("objective") or "")
+                        state["query"] = str(updated_task.get("query") or "")
+                        state["rules_text"] = "\n".join(
+                            str(r) for r in (updated_task.get("rules") or [])
+                        )
+                        goal_in.set_value(state["goal"])
+                        kw_in.set_value(state["query"])
+                        rules_in.set_value(state["rules_text"])
+                    finally:
+                        state["suppress_change"] = False
+                    state["table_notices"] = (
+                        list(presenter.last_table_notices)
+                        if state["include_si"]
+                        else []
+                    )
+                    _reset_consents()
                     _save_draft()
                     render_plan()
                     ui.notify("已更新并校验研究计划", type="positive")
 
                 def execute_now():
-                    job = presenter.submit_execute(
-                        state["task"],
-                        content_consent=state["content_consent"],
-                        extra_pages_consent=state["extra_pages_consent"],
+                    task_to_run = state.get("task")
+                    if not isinstance(task_to_run, dict) or state.get("task_stale"):
+                        _reset_consents()
+                        raise ValueError(
+                            "研究范围或参数已变更，当前计划已过期，请先重建研究计划后再执行。"
+                        )
+                    confirmed = presenter.confirmed_scope
+                    if not isinstance(confirmed, dict) or confirmed.get(
+                        "scope_unconfirmed"
+                    ):
+                        _reset_consents()
+                        raise ValueError(
+                            "当前研究范围尚未确认，请先重建并核对研究计划后再执行。"
+                        )
+                    content_ok = bool(state["content_consent"])
+                    extra_ok = bool(state["extra_pages_consent"])
+                    run_mode = normalize_research_mode(task_to_run.get("mode"))
+                    needs_extra_consent = task_requires_extra_pages_consent(task_to_run)
+                    if run_mode != "local" and not content_ok:
+                        _reset_consents()
+                        raise ValueError(
+                            "执行外部模型研究任务前，请明确勾选发送已选材料内容的外发授权。"
+                        )
+                    if needs_extra_consent and not extra_ok:
+                        _reset_consents()
+                        raise ValueError(
+                            "当前预算允许额外补充页推理（max_supplement_rounds > 0），请勾选额外页授权。"
+                        )
+                    exec_grant = (
+                        presenter.issue_execute_consent_grant(
+                            task_to_run, scope_snapshot=confirmed
+                        )
+                        if run_mode != "local"
+                        else None
+                    )
+                    extra_grant = (
+                        presenter.issue_extra_pages_consent_grant(
+                            task_to_run, scope_snapshot=confirmed
+                        )
+                        if run_mode != "local" and needs_extra_consent
+                        else None
                     )
                     _reset_consents()
+                    job = presenter.submit_execute(
+                        task_to_run,
+                        content_consent=content_ok,
+                        extra_pages_consent=extra_ok,
+                        consent_grant=exec_grant,
+                        extra_pages_grant=extra_grant,
+                        scope_snapshot=confirmed,
+                        expected_scope_epoch=presenter.scope_epoch,
+                        expected_scope_digest=confirmed.get("scope_digest"),
+                        basket_ids=list(
+                            dict.fromkeys(str(x) for x in app_ctx.basket.ids() if x)
+                        ),
+                        include_si=bool(state["include_si"]),
+                        mode=state["mode"],
+                    )
                     state["jobs"] = ctx.jobs.list()
                     render_live()
                     ui.notify(f"已提交研究执行任务：{job.get('id')}", type="positive")
+
+                def _on_task_json_change(_e=None):
+                    if state.get("suppress_change"):
+                        return
+                    presenter.bump_scope_epoch(clear_notices=True)
+                    state["table_notices"] = []
+                    state["task_stale"] = True
+                    _reset_consents()
+                    _save_draft()
+                    _render_stale_banner()
 
                 with ui.expansion(
                     "查看或编辑原始计划 JSON（高级）",
@@ -540,6 +813,7 @@ def render_research_page(
                             ui.textarea(
                                 "原始计划 JSON（可逐项修改页码与策略字段）",
                                 value=json.dumps(task, ensure_ascii=False, indent=2),
+                                on_change=_on_task_json_change,
                             )
                             .props("outlined dense rows=8")
                             .classes("w-full font-mono text-xs")
@@ -557,6 +831,48 @@ def render_research_page(
                         icon="play_circle",
                         on_click=action_guard(execute_now),
                     ).props("color=primary")
+
+    def _apply_loaded_plan(
+        job_item: dict[str, Any], *, expected_epoch: int | None = None
+    ):
+        current_basket = list(dict.fromkeys(str(x) for x in app_ctx.basket.ids() if x))
+        loaded_task_item = presenter.load_planned_task(
+            job_item,
+            basket_ids=current_basket,
+            include_si=bool(state["include_si"]),
+            expected_scope_epoch=expected_epoch,
+        )
+        state["suppress_change"] = True
+        try:
+            state["task"] = loaded_task_item
+            state["task_stale"] = False
+            state["basket_ids"] = current_basket
+            state["table_notices"] = (
+                list(presenter.last_table_notices) if state["include_si"] else []
+            )
+            state["mode"] = normalize_research_mode(loaded_task_item.get("mode"))
+            state["extraction_strategy"] = default_strategy_for_task(
+                loaded_task_item, is_new=False
+            )
+            state["context_pages"] = int(loaded_task_item.get("context_pages", 1))
+            state["query"] = str(loaded_task_item.get("query") or "")
+            state["rules_text"] = "\n".join(
+                str(r) for r in (loaded_task_item.get("rules") or [])
+            )
+            state["goal"] = str(loaded_task_item.get("objective") or state["goal"])
+            goal_in.set_value(state["goal"])
+            mode_select.set_value(
+                state["mode"] if state["mode"] in RESEARCH_MODE_OPTIONS else "local"
+            )
+            strategy_select.set_value(state["extraction_strategy"])
+            context_pages_num.set_value(state["context_pages"])
+            kw_in.set_value(state["query"])
+            rules_in.set_value(state["rules_text"])
+        finally:
+            state["suppress_change"] = False
+        _reset_consents()
+        _save_draft()
+        render_plan()
 
     def render_live():
         if getattr(live_col, "is_deleted", False):
@@ -581,46 +897,52 @@ def render_research_page(
                                 f"{j.get('label') or j.get('kind')} · {j.get('stage') or ''}"
                             ).classes("font-semibold text-xs truncate grow")
                             status_chip("acquisition", j.get("status"))
-                            if j.get("status") in TERMINAL and isinstance(
-                                j.get("result"), dict
+                            if (
+                                j.get("kind") == "research_plan"
+                                and j.get("status") in TERMINAL
+                                and isinstance(j.get("result"), dict)
+                                and isinstance(j["result"].get("task"), dict)
                             ):
-                                res_task = j["result"].get("task")
-                                if isinstance(res_task, dict):
-                                    res_env = j["result"]
-                                    ui.button(
-                                        "载入此计划",
-                                        on_click=lambda t=res_task, env=res_env: (
-                                            state.update(
-                                                task=t,
-                                                table_notices=presenter.capture_table_notices_from_envelope(
-                                                    env
-                                                ),
-                                                mode=normalize_research_mode(
-                                                    t.get("mode")
-                                                ),
-                                                extraction_strategy=default_strategy_for_task(
-                                                    t, is_new=False
-                                                ),
-                                            ),
-                                            mode_select.set_value(
-                                                state["mode"]
-                                                if state["mode"]
-                                                in RESEARCH_MODE_OPTIONS
-                                                else "local"
-                                            ),
-                                            _reset_consents(),
-                                            render_plan(),
-                                        ),
-                                    ).props("flat dense size=sm color=primary")
+                                ui.button(
+                                    "载入此计划",
+                                    on_click=action_guard(
+                                        lambda job_item=j: _apply_loaded_plan(job_item)
+                                    ),
+                                ).props("flat dense size=sm color=primary")
                         json_view(j, label="研究任务状态明细（专家）")
 
-    app_ctx.basket.subscribe(render_scope_bar)
-    app_ctx.hub.subscribe_page(
-        "research",
-        lambda snap: (
-            state.update(jobs=list(snap.get("jobs") or [])),
-            render_live(),
-        ),
-    )
+    def _on_basket_change():
+        if getattr(scope_card, "is_deleted", False):
+            return
+        render_scope_bar()
+        new_ids = list(dict.fromkeys(str(x) for x in app_ctx.basket.ids() if x))
+        if new_ids != state["basket_ids"]:
+            state["basket_ids"] = new_ids
+            _on_scope_change()
+
+    def _on_hub_snapshot(snap: dict[str, Any]):
+        if getattr(live_col, "is_deleted", False):
+            return
+        jobs_list = list(snap.get("jobs") or [])
+        state["jobs"] = jobs_list
+        pending_id = state.get("pending_plan_job_id")
+        if pending_id:
+            match = next((j for j in jobs_list if j.get("id") == pending_id), None)
+            if match and match.get("status") in TERMINAL:
+                pending_epoch = state.get("pending_plan_scope_epoch")
+                state["pending_plan_job_id"] = None
+                state["pending_plan_scope_epoch"] = None
+                if match.get("status") == "COMPLETED" and isinstance(
+                    match.get("result"), dict
+                ):
+                    try:
+                        _apply_loaded_plan(match, expected_epoch=pending_epoch)
+                        ui.notify("远程规划已完成并载入当前研究计划", type="positive")
+                    except ValueError as exc:
+                        ui.notify(str(exc), type="warning")
+        render_live()
+
+    app_ctx.basket.subscribe(_on_basket_change)
+    app_ctx.hub.subscribe_page("research", _on_hub_snapshot)
     render_plan()
     render_live()

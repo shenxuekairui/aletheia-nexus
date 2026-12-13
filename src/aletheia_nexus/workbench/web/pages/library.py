@@ -8,6 +8,7 @@ import uuid
 from pathlib import Path
 from urllib.parse import quote
 
+from aletheia_nexus.workbench.defaults import resolve_browser_profile_selector
 from aletheia_nexus.workbench.file_delivery import is_reparse_point, split_tags
 from aletheia_nexus.workbench.web.components.action_guard import action_guard
 from aletheia_nexus.workbench.web.components.ag_table import (
@@ -28,7 +29,6 @@ from aletheia_nexus.workbench.web.components.translation_dialog import (
     open_translation_dialog,
 )
 from aletheia_nexus.workbench.web.copy import LIBRARY_COPY
-from aletheia_nexus.workbench.web.pages.acquire import resolve_browser_profile_selector
 from aletheia_nexus.workbench.web.presenters.library_presenter import (
     LibraryPresenter,
     marked_library_ids,
@@ -36,6 +36,78 @@ from aletheia_nexus.workbench.web.presenters.library_presenter import (
     resolve_selected_member_ids,
     resolve_selected_rows,
 )
+
+
+def resolve_library_reacquire_si_policy(acq_params: dict | None) -> dict:
+    """Resolve explicit browser permission, policy notice, and profile options for /library SI re-fetch."""
+    params = dict(acq_params) if isinstance(acq_params, dict) else {}
+    public_only = bool(params.get("public_only", False))
+    browser_enabled = bool(params.get("browser_enabled", False))
+    profile_info = resolve_browser_profile_selector(params)
+    browser_allowed = bool(profile_info.get("browser_allowed"))
+    valid = bool(profile_info.get("valid", True))
+    saved_profile = profile_info.get("saved_profile")
+    warnings = [str(w) for w in (profile_info.get("warnings") or []) if w]
+
+    if not browser_allowed:
+        if public_only:
+            policy_notice = (
+                "当前策略为「仅使用公开来源」：受控浏览器已禁用，"
+                "本次补抓仅使用公开 OA 与公开补充材料通道，不会启动任何浏览器会话。"
+            )
+        else:
+            policy_notice = (
+                "当前策略未开启「允许使用 AN 受控浏览器」："
+                "本次补抓仅使用公开 OA 与公开补充材料通道，不会启动任何浏览器会话。"
+            )
+        saved_profile_notice = (
+            f"已保存的默认会话名称「{saved_profile.strip()}」仅作配置保留，当前策略下不会启用。"
+            if isinstance(saved_profile, str) and saved_profile.strip()
+            else None
+        )
+        return {
+            "public_only": public_only,
+            "browser_enabled": browser_enabled,
+            "browser_allowed": False,
+            "valid": valid,
+            "profiles": {},
+            "available_profiles": dict(profile_info.get("available_profiles") or {}),
+            "selected": None,
+            "saved_profile": saved_profile,
+            "warnings": warnings,
+            "policy_notice": policy_notice,
+            "saved_profile_notice": saved_profile_notice,
+        }
+
+    profiles = dict(profile_info.get("profiles") or {})
+    selected = profile_info.get("selected")
+    if valid:
+        policy_notice = (
+            "当前策略允许受控浏览器回退：优先使用公开 OA/SI 通道，"
+            "仅在遇到机构登录或挑战验证时使用所选浏览器会话。"
+        )
+    else:
+        policy_notice = (
+            "当前策略允许受控浏览器回退，但已配置的浏览器会话无效或不可用，"
+            "不会静默回退到其他会话；请重新选择有效会话或修正配置。"
+        )
+        if not warnings:
+            warnings.append(
+                "当前配置的浏览器会话无效或不可用，不会静默回退到其他会话，请检查或重新选择。"
+            )
+    return {
+        "public_only": public_only,
+        "browser_enabled": browser_enabled,
+        "browser_allowed": True,
+        "valid": valid,
+        "profiles": profiles,
+        "available_profiles": dict(profile_info.get("available_profiles") or {}),
+        "selected": selected,
+        "saved_profile": saved_profile,
+        "warnings": warnings,
+        "policy_notice": policy_notice,
+        "saved_profile_notice": None,
+    }
 
 
 def render_library_page(app_ctx, query_params=None) -> None:
@@ -1388,9 +1460,8 @@ def render_library_page(app_ctx, query_params=None) -> None:
         )
         if not clean_ids:
             raise ValueError("请先选择至少一篇论文。")
-        acq_params = app_ctx.lease.settings.get("acquisition") or {}
-        profile_info = resolve_browser_profile_selector(
-            acq_params if isinstance(acq_params, dict) else {}
+        policy_state = resolve_library_reacquire_si_policy(
+            app_ctx.lease.settings.get("acquisition")
         )
         with (
             ui.dialog() as si_dlg,
@@ -1400,33 +1471,81 @@ def render_library_page(app_ctx, query_params=None) -> None:
             ui.label(
                 f"将为选定的 {len(clean_ids)} 篇论文联网核查并补抓配套 SI，仅存入同分类共享 SI/ 目录，不会覆盖已有正文 PDF。"
             ).classes("an-info-banner w-full text-xs")
-            for warn in profile_info["warnings"]:
+            policy_cls = (
+                "an-warn-banner w-full text-xs"
+                if policy_state["browser_allowed"] and not policy_state["valid"]
+                else "an-info-banner w-full text-xs"
+            )
+            ui.label(policy_state["policy_notice"]).classes(policy_cls)
+            if policy_state["saved_profile_notice"]:
+                ui.label(policy_state["saved_profile_notice"]).classes(
+                    "an-field-hint w-full"
+                )
+            for warn in policy_state["warnings"]:
                 ui.label(warn).classes("an-warn-banner w-full text-xs")
-            profile_sel = None
-            if profile_info["profiles"]:
+            if policy_state["browser_allowed"]:
+                if policy_state["profiles"]:
+                    sel_label = (
+                        "浏览器会话（仅在允许回退时使用）"
+                        if policy_state["valid"]
+                        else "浏览器会话（原会话无效，请重新选择有效会话）"
+                    )
+                    profile_sel = (
+                        ui.select(
+                            policy_state["profiles"],
+                            value=policy_state["selected"],
+                            label=sel_label,
+                        )
+                        .props("outlined dense")
+                        .classes("w-full")
+                    )
+                else:
+                    profile_sel = (
+                        ui.select(
+                            {},
+                            value=None,
+                            label="浏览器会话（暂无可用有效会话）",
+                        )
+                        .props("outlined dense")
+                        .classes("w-full")
+                    )
+                    profile_sel.disable()
+            else:
                 profile_sel = (
                     ui.select(
-                        profile_info["profiles"],
-                        value=profile_info["selected"],
-                        label="浏览器会话（可选）",
+                        {},
+                        value=None,
+                        label="浏览器会话（当前策略已禁用）",
                     )
                     .props("outlined dense")
                     .classes("w-full")
                 )
+                profile_sel.disable()
             peer_cb = ui.checkbox("同时获取审稿材料 (Peer Review)", value=False).props(
                 "dense"
             )
 
             def _submit():
-                chosen_profile = (
-                    profile_sel.value
-                    if profile_sel is not None
-                    else profile_info["selected"]
-                )
+                if not policy_state["browser_allowed"]:
+                    chosen_profile = None
+                else:
+                    chosen_profile = (
+                        profile_sel.value
+                        if profile_sel is not None
+                        else policy_state["selected"]
+                    )
+                    if not chosen_profile and not policy_state["valid"]:
+                        raise ValueError(
+                            policy_state["warnings"][0]
+                            if policy_state["warnings"]
+                            else policy_state["policy_notice"]
+                        )
                 presenter.submit_reacquire_si(
                     clean_ids,
                     include_peer_review=bool(peer_cb.value),
                     browser_profile=chosen_profile,
+                    public_only=policy_state["public_only"],
+                    browser_enabled=policy_state["browser_enabled"],
                 )
                 si_dlg.close()
                 ui.notify("已提交补抓 SI 任务，请在任务中心查看进度", type="positive")

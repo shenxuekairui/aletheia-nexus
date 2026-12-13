@@ -28,7 +28,9 @@ def _escape_pdf_text(value: str) -> str:
     return value.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
 
 
-def make_r1_pdf_bytes(title: str, doi: str, lines: list[str], *, pages: int = 1) -> bytes:
+def make_r1_pdf_bytes(
+    title: str, doi: str, lines: list[str], *, pages: int = 1
+) -> bytes:
     """Create minimal valid PDF bytes with searchable text lines."""
     writer = PdfWriter()
     font = DictionaryObject(
@@ -46,9 +48,7 @@ def make_r1_pdf_bytes(title: str, doi: str, lines: list[str], *, pages: int = 1)
         )
         y = 750.0
         heading = title if idx == 0 else f"{title} (Page {idx + 1})"
-        commands = [
-            f"BT /F1 12 Tf 40 {y:.1f} Td ({_escape_pdf_text(heading)}) Tj ET"
-        ]
+        commands = [f"BT /F1 12 Tf 40 {y:.1f} Td ({_escape_pdf_text(heading)}) Tj ET"]
         y -= 20.0
         if idx == 0 and doi:
             commands.append(
@@ -83,7 +83,9 @@ def _col_letter(col_idx_1based: int) -> str:
     return "".join(reversed(letters))
 
 
-def make_r1_xlsx_bytes(sheets: list[tuple[str, list[list[str | int | float]]]]) -> bytes:
+def make_r1_xlsx_bytes(
+    sheets: list[tuple[str, list[list[str | int | float]]]],
+) -> bytes:
     """Build a valid OOXML .xlsx workbook with explicit named worksheets and cell values."""
     parts: dict[str, str] = {}
     override_lines = [
@@ -125,14 +127,14 @@ def make_r1_xlsx_bytes(sheets: list[tuple[str, list[list[str | int | float]]]]) 
 
         parts[f"xl/worksheets/sheet{s_idx}.xml"] = (
             f'<worksheet xmlns="{_XLSX_MAIN_NS}"><dimension ref="{dim_ref}"/>'
-            f'<sheetData>{"".join(row_xml_parts)}</sheetData></worksheet>'
+            f"<sheetData>{''.join(row_xml_parts)}</sheetData></worksheet>"
         )
 
     parts["[Content_Types].xml"] = (
         '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
         '<Default Extension="rels" ContentType="application/vnd.openxmlformats-officedocument.relationships+xml"/>'
         '<Default Extension="xml" ContentType="application/xml"/>'
-        f'{"".join(override_lines)}</Types>'
+        f"{''.join(override_lines)}</Types>"
     )
     parts["_rels/.rels"] = (
         f'<Relationships xmlns="{_XLSX_PKG_NS}">'
@@ -141,7 +143,7 @@ def make_r1_xlsx_bytes(sheets: list[tuple[str, list[list[str | int | float]]]]) 
     )
     parts["xl/workbook.xml"] = (
         f'<workbook xmlns="{_XLSX_MAIN_NS}" xmlns:r="{_XLSX_REL_NS}">'
-        f'<sheets>{"".join(sheet_defs)}</sheets></workbook>'
+        f"<sheets>{''.join(sheet_defs)}</sheets></workbook>"
     )
     parts["xl/_rels/workbook.xml.rels"] = (
         f'<Relationships xmlns="{_XLSX_PKG_NS}">{"".join(wb_rels)}</Relationships>'
@@ -283,8 +285,7 @@ def build_r1_paper_pair(
         filename="paper_a_kinetics.tsv",
         role="SOURCE_DATA",
         content=(
-            f"sample\tcurrent_ma_cm2\tmarker\n"
-            f"Alpha_10mA\t10.0\tAN_TSV_A_{token}\n"
+            f"sample\tcurrent_ma_cm2\tmarker\nAlpha_10mA\t10.0\tAN_TSV_A_{token}\n"
         ).encode("utf-8"),
     )
     a_xlsx = _attach_bytes(
@@ -389,8 +390,7 @@ def build_r1_paper_pair(
         filename="paper_b_kinetics.tsv",
         role="SOURCE_DATA",
         content=(
-            f"wavelength_nm\th2_umol_h\tmarker\n"
-            f"420\t812.93\tAN_TSV_B_{token}\n"
+            f"wavelength_nm\th2_umol_h\tmarker\n420\t812.93\tAN_TSV_B_{token}\n"
         ).encode("utf-8"),
     )
     b_xlsx = _attach_bytes(

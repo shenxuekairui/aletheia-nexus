@@ -225,21 +225,23 @@ def main(argv: list[str] | None = None) -> int:
                 app, request, authorization=app.authorize("plan", request)
             )
             task_file = Path(checked["task_file"])
+        apply_cli_overrides = True
         while True:
             overrides = {}
-            if args.extraction_strategy is not None:
-                overrides["extraction_strategy"] = args.extraction_strategy
-            elif args.task is None and "extraction_strategy" not in checked["task"]:
-                overrides["extraction_strategy"] = DEFAULT_EXTRACTION_STRATEGY
-            if args.material_presentation is not None:
-                overrides["material_presentation"] = args.material_presentation
-            if args.source_assembly is not None:
-                overrides["source_assembly"] = args.source_assembly
-            if args.max_input_characters is not None:
-                overrides["budget"] = {
-                    **checked["task"]["budget"],
-                    "max_input_characters": args.max_input_characters,
-                }
+            if apply_cli_overrides:
+                if args.extraction_strategy is not None:
+                    overrides["extraction_strategy"] = args.extraction_strategy
+                elif args.task is None and "extraction_strategy" not in checked["task"]:
+                    overrides["extraction_strategy"] = DEFAULT_EXTRACTION_STRATEGY
+                if args.material_presentation is not None:
+                    overrides["material_presentation"] = args.material_presentation
+                if args.source_assembly is not None:
+                    overrides["source_assembly"] = args.source_assembly
+                if args.max_input_characters is not None:
+                    overrides["budget"] = {
+                        **checked["task"]["budget"],
+                        "max_input_characters": args.max_input_characters,
+                    }
             if overrides:
                 selected = {**checked["task"], **overrides}
                 checked = app.validate_research_task(selected)
@@ -281,12 +283,15 @@ def main(argv: list[str] | None = None) -> int:
                     "Edit the task file above in your editor, save it, then press Enter: "
                 )
                 checked = app.validate_research_task(read_json(task_file))
+                apply_cli_overrides = False
                 continue
             if action == "e":
                 break
         task = checked["task"]
         if app.binding("execute", task) != fingerprint:
             raise ProcessingError("reviewed_plan_sources_changed")
+        if task["mode"] == "local" and task.get("allow_remote"):
+            raise ProcessingError("remote_disabled")
         token = app.authorize("execute", task) if task["mode"] != "local" else None
         job = app.execute_research_task(task, authorization=token, background=False)
         print(f"{job['status']} · {job.get('run_directory', job['directory'])}")

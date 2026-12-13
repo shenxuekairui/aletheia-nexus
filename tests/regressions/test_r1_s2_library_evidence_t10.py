@@ -128,8 +128,12 @@ def test_r1_04_evidence_pack_sha256_covers_tabular_si_and_distinguishes_mixed_pa
         assert ws.parse([paper_a["id"]], include_si=False).get("status") == "COMPLETED"
         hits = ws.search("Alpha", [paper_a["id"]], include_si=True)["hits"]
         pdf_hits = [h for h in hits if not h.get("tabular_si")][:1]
-        row2_hits = ws.search(fx["paper_a"]["markers"]["csv"], [paper_a["id"]], include_si=True)["hits"]
-        row3_hits = ws.search(f"AN_CSV_A_ROW3_{fx['run_token']}", [paper_a["id"]], include_si=True)["hits"]
+        row2_hits = ws.search(
+            fx["paper_a"]["markers"]["csv"], [paper_a["id"]], include_si=True
+        )["hits"]
+        row3_hits = ws.search(
+            f"AN_CSV_A_ROW3_{fx['run_token']}", [paper_a["id"]], include_si=True
+        )["hits"]
         assert pdf_hits and row2_hits and row3_hits
 
         def export_pack(selected_hits: list[dict]) -> dict:
@@ -141,7 +145,11 @@ def test_r1_04_evidence_pack_sha256_covers_tabular_si_and_distinguishes_mixed_pa
         pack_mix_a = export_pack(pdf_hits + row2_hits)
         pack_mix_b = export_pack(pdf_hits + row3_hits)
 
-        ids = {pack_pdf["artifact_id"], pack_mix_a["artifact_id"], pack_mix_b["artifact_id"]}
+        ids = {
+            pack_pdf["artifact_id"],
+            pack_mix_a["artifact_id"],
+            pack_mix_b["artifact_id"],
+        }
         assert len(ids) == 3, (
             f"Expected 3 distinct artifact_id values for PDF, PDF+row2, PDF+row3; got {ids}"
         )
@@ -174,7 +182,10 @@ def test_r1_t10_same_sheet_same_cell_across_papers_binds_exact_attachment_sheet_
 
     ws = WorkbenchResearch(lib, tmp_path / "ws")
     try:
-        assert ws.parse([paper_a["id"], paper_b["id"]], include_si=False).get("status") == "COMPLETED"
+        assert (
+            ws.parse([paper_a["id"], paper_b["id"]], include_si=False).get("status")
+            == "COMPLETED"
+        )
         task = ws.local_plan(
             "Compare Measurements!B2 across Paper A and Paper B",
             [paper_a["id"], paper_b["id"]],
@@ -259,12 +270,16 @@ def test_r1_t10_same_sheet_same_cell_across_papers_binds_exact_attachment_sheet_
 
         receipt = ws.execute(task, consent=True, provider=DualWorkbookProvider())
         assert receipt["status"] == "COMPLETED", f"Execute failed: {receipt}"
-        result_paths = list((ws.workspace / "research" / "runs").glob("**/*.result.json"))
+        result_paths = list(
+            (ws.workspace / "research" / "runs").glob("**/*.result.json")
+        )
         assert len(result_paths) >= 1
         citations = [
             c
             for p in result_paths
-            for c in json.loads(p.read_text(encoding="utf-8"))["validation"]["citations"]
+            for c in json.loads(p.read_text(encoding="utf-8"))["validation"][
+                "citations"
+            ]
         ]
         assert len(citations) == 2
 
@@ -274,7 +289,9 @@ def test_r1_t10_same_sheet_same_cell_across_papers_binds_exact_attachment_sheet_
                 for c in citations
                 if expected_val in json.dumps(c, ensure_ascii=False)
             ]
-            assert len(matching) == 1, f"Missing citation for value {expected_val}: {citations}"
+            assert len(matching) == 1, (
+                f"Missing citation for value {expected_val}: {citations}"
+            )
             cit = matching[0]
             non_quote_payload = json.dumps(
                 {k: v for k, v in cit.items() if k != "quote"}, ensure_ascii=False

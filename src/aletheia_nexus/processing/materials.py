@@ -431,6 +431,46 @@ def _corpus(sources: list[Source]) -> Corpus:
     return Corpus(root, entries, [], [])
 
 
+def task_has_si(task: dict, sources: list[Source] | None = None) -> bool:
+    """Return True if the task documents or verified sources include SI materials."""
+    if sources is not None:
+        for source in sources:
+            if source.identity.get("document_role") == "SUPPLEMENT":
+                return True
+    for doc in task.get("documents", []):
+        if any(
+            isinstance(note, str) and note.startswith(TABULAR_EVIDENCE_PREFIX)
+            for note in doc.get("notes", [])
+        ):
+            return True
+    return False
+
+
+def verify_task_material_boundary(
+    task: dict,
+    sources: list[Source],
+    *,
+    include_si: bool | None = None,
+    expected_mode: str | None = None,
+) -> None:
+    """Fail closed if task/sources violate confirmed mode or SI boundary."""
+    if expected_mode is not None and task.get("mode") != expected_mode:
+        raise ProcessingError("scope_mode_mismatch")
+    doc_by_id = {d["id"]: d for d in task.get("documents", [])}
+    for source in sources:
+        sid = source.config.get("id")
+        if sid not in doc_by_id:
+            raise ProcessingError("source_outside_task_scope")
+        source.verify()
+    if include_si is False and task_has_si(task, sources):
+        raise ProcessingError("scope_si_excluded_mismatch")
+    if task.get("mode") in {"local", "parsed"}:
+        if task.get("verify_original") or any(
+            d.get("image_pages") for d in task.get("documents", [])
+        ):
+            raise ValueError("page image inputs require hybrid or direct mode")
+
+
 def build_package(
     task: dict,
     sources: list[Source],
@@ -440,6 +480,11 @@ def build_package(
     reason: str = "initial selection",
 ) -> tuple[dict, list[dict]]:
     additions = additions or {}
+    task_doc_ids = {d["id"] for d in task.get("documents", [])}
+    if any(s.config.get("id") not in task_doc_ids for s in sources):
+        raise ProcessingError("source_outside_task_scope")
+    if task.get("mode") == "local" and additions:
+        raise ValueError("local mode cannot request supplement pages")
     if set(additions) - {s.config["id"] for s in sources}:
         raise ProcessingError("supplement_outside_scope")
     selected = {}

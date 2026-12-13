@@ -31,9 +31,21 @@ from aletheia_nexus.content.parser import ParserConfig
 from aletheia_nexus.content.query import match_score, query_terms
 from aletheia_nexus.content.service import parse_document
 from aletheia_nexus.core.artifact_paths import acquisition_sidecar_path, find_json_path
+from aletheia_nexus.core.consent import (
+    ConsentError,
+    canonical_digest,
+    compute_scope_digest,
+    consume_consent_grant,
+    research_execute_fingerprint,
+    research_plan_fingerprint,
+)
 from aletheia_nexus.core.logging_utils import is_reparse_point
 from aletheia_nexus.processing.contracts import TASK_SCHEMA, digest, validate_task
 from aletheia_nexus.processing.engine import write_json
+from aletheia_nexus.processing.materials import (
+    TABULAR_EVIDENCE_PREFIX,
+    verify_task_material_boundary,
+)
 from aletheia_nexus.processing.native_table import (
     NativeTableLimitError,
     format_native_table_evidence,
@@ -274,6 +286,143 @@ class WorkbenchResearch:
         ):
             raise ProcessingError("supplement_parent_ambiguous_same_pdf_bytes")
         return checked
+
+    def _source_digests_for_checked(self, checked: dict) -> list[dict]:
+        task_docs = checked["task"].get("documents") or []
+        checked_docs = checked.get("documents") or []
+        digests_out = []
+        for task_doc, checked_doc in zip(task_docs, checked_docs):
+            tabular_notes = [
+                n
+                for n in (task_doc.get("notes") or [])
+                if isinstance(n, str) and n.startswith(TABULAR_EVIDENCE_PREFIX)
+            ]
+            digests_out.append(
+                {
+                    "id": checked_doc["id"],
+                    "document_role": checked_doc.get("document_role"),
+                    "pdf_sha256": checked_doc.get("pdf_sha256"),
+                    "acquisition_sidecar_sha256": checked_doc.get(
+                        "acquisition_sidecar_sha256"
+                    ),
+                    "parsed_artifact_id": checked_doc.get("parsed_artifact_id"),
+                    "pages": list(task_doc.get("pages") or []),
+                    "image_pages": list(task_doc.get("image_pages") or []),
+                    "tabular_notes_sha256": canonical_digest(tabular_notes),
+                }
+            )
+        return digests_out
+
+    def _verify_scope_binding(self, checked: dict, scope_binding: dict) -> None:
+        if not isinstance(scope_binding, dict):
+            raise ProcessingError("authorization_expired_or_changed")
+        if scope_binding.get("scope_unconfirmed"):
+            raise ProcessingError("authorization_expired_or_changed")
+        task = checked["task"]
+        if (
+            "task_digest" in scope_binding
+            and scope_binding["task_digest"] != checked["task_fingerprint"]
+        ):
+            raise ProcessingError("authorization_expired_or_changed")
+        if "mode" in scope_binding:
+            expected_mode = str(scope_binding["mode"] or "local")
+            if expected_mode == "deepseek":
+                expected_mode = "parsed"
+            if task["mode"] != expected_mode:
+                raise ProcessingError("authorization_expired_or_changed")
+        if "objective" in scope_binding and str(
+            scope_binding.get("objective") or ""
+        ) != str(task.get("objective") or ""):
+            raise ProcessingError("authorization_expired_or_changed")
+        if "query" in scope_binding and str(scope_binding.get("query") or "") != str(
+            task.get("query") or ""
+        ):
+            raise ProcessingError("authorization_expired_or_changed")
+        if "rules" in scope_binding and list(scope_binding.get("rules") or []) != list(
+            task.get("rules") or []
+        ):
+            raise ProcessingError("authorization_expired_or_changed")
+        if "context_pages" in scope_binding and int(
+            scope_binding["context_pages"]
+        ) != int(task.get("context_pages", 1)):
+            raise ProcessingError("authorization_expired_or_changed")
+        if "extraction_strategy" in scope_binding and scope_binding[
+            "extraction_strategy"
+        ] != (task.get("extraction_strategy") or "direct"):
+            raise ProcessingError("authorization_expired_or_changed")
+        if "model" in scope_binding and (scope_binding.get("model") or {}) != (
+            task.get("model") or {}
+        ):
+            raise ProcessingError("authorization_expired_or_changed")
+        if "budget" in scope_binding and (scope_binding.get("budget") or {}) != (
+            task.get("budget") or {}
+        ):
+            raise ProcessingError("authorization_expired_or_changed")
+        live_source_digests = self._source_digests_for_checked(checked)
+        if (
+            "source_digests" in scope_binding
+            and scope_binding["source_digests"] != live_source_digests
+        ):
+            raise ProcessingError("authorization_expired_or_changed")
+        if "include_si" in scope_binding:
+            sources = [
+                self.app.check_document(d, task["mode"]) for d in task["documents"]
+            ]
+            try:
+                verify_task_material_boundary(
+                    task,
+                    sources,
+                    include_si=bool(scope_binding["include_si"]),
+                    expected_mode=task["mode"],
+                )
+            except ProcessingError:
+                raise ProcessingError("authorization_expired_or_changed") from None
+        if "basket_ids" in scope_binding:
+            basket_ids = list(
+                dict.fromkeys(str(x) for x in (scope_binding["basket_ids"] or []))
+            )
+            if not basket_ids:
+                raise ProcessingError("authorization_expired_or_changed")
+            expected_pairs: set[tuple[str, str]] = set()
+            for pid in basket_ids:
+                paper = self.library.get(pid)
+                if not paper:
+                    raise ProcessingError("authorization_expired_or_changed")
+                pdf_sha = (
+                    paper.get("pdf_sha256")
+                    or sha256_file(self.app.path(paper["pdf_path"]))
+                ).casefold()
+                sidecar_sha = sha256_file(
+                    self.app.path(paper["sidecar_path"])
+                ).casefold()
+                expected_pairs.add((pdf_sha, sidecar_sha))
+            task_article_pairs = {
+                (
+                    d["pdf_sha256"].casefold(),
+                    d["acquisition_sidecar_sha256"].casefold(),
+                )
+                for d in checked["documents"]
+                if d.get("document_role") == "ARTICLE"
+            }
+            if task_article_pairs != expected_pairs:
+                raise ProcessingError("authorization_expired_or_changed")
+        if "scope_digest" in scope_binding:
+            live_meta = {
+                "basket_ids": scope_binding.get("basket_ids") or [],
+                "include_si": bool(scope_binding.get("include_si", False)),
+                "mode": task["mode"],
+                "objective": task.get("objective") or "",
+                "query": task.get("query") or "",
+                "rules": list(task.get("rules") or []),
+                "context_pages": int(task.get("context_pages", 1)),
+                "extraction_strategy": task.get("extraction_strategy") or "direct",
+                "model": task.get("model") or {},
+                "budget": task.get("budget") or {},
+                "source_digests": live_source_digests,
+                "task_digest": checked["task_fingerprint"],
+            }
+            if scope_binding["scope_digest"] != compute_scope_digest(live_meta):
+                raise ProcessingError("authorization_expired_or_changed")
 
     def configure_plan(self, task, parameters, *, previous=None):
         if not isinstance(parameters, dict) or set(parameters) - {
@@ -1804,9 +1953,29 @@ class WorkbenchResearch:
         parse_options=None,
         context=None,
         transport=None,
+        consent_grant=None,
     ) -> dict:
         if not consent:
             raise ProcessingError("explicit_planning_consent_required")
+        if consent_grant is not None:
+            plan_fp = research_plan_fingerprint(
+                goal,
+                ids,
+                include_si=bool(include_si),
+                planning_max_cost=float(planning_max_cost),
+                max_cost=float(max_cost),
+                max_calls=int(max_calls),
+                model=model or {},
+                budget=budget or {},
+            )
+            try:
+                consume_consent_grant(
+                    consent_grant,
+                    action_kind="research_plan",
+                    fingerprint=plan_fp,
+                )
+            except ConsentError as exc:
+                raise ProcessingError(exc.code) from None
         prepared = self.prepare(
             ids, include_si=include_si, parse_options=parse_options, context=context
         )
@@ -1907,9 +2076,16 @@ class WorkbenchResearch:
         allow_extra_pages=False,
         context=None,
         provider=None,
+        consent_grant=None,
+        extra_pages_grant=None,
+        scope_binding=None,
     ) -> dict:
         checked = self.validate_plan(task)
         task = checked["task"]
+        if scope_binding is not None:
+            self._verify_scope_binding(checked, scope_binding)
+        if task["mode"] == "local" and task.get("allow_remote"):
+            raise ProcessingError("authorization_expired_or_changed")
         owners = material_groups(checked["documents"])
         groups_total = len(set(owners.values()))
         material_count = len(checked["documents"])
@@ -1923,6 +2099,38 @@ class WorkbenchResearch:
             and not allow_extra_pages
         ):
             raise ProcessingError("explicit_supplement_page_consent_required")
+        if task["mode"] != "local":
+            exec_fp = research_execute_fingerprint(
+                checked["task_fingerprint"],
+                scope_digest=(
+                    scope_binding.get("scope_digest")
+                    if isinstance(scope_binding, dict)
+                    else None
+                ),
+                model=task.get("model"),
+                budget=task.get("budget"),
+            )
+            if consent_grant is not None:
+                try:
+                    consume_consent_grant(
+                        consent_grant,
+                        action_kind="research_execute",
+                        fingerprint=exec_fp,
+                    )
+                except ConsentError as exc:
+                    raise ProcessingError(exc.code) from None
+            if (
+                task["budget"]["max_supplement_rounds"] > 0
+                and extra_pages_grant is not None
+            ):
+                try:
+                    consume_consent_grant(
+                        extra_pages_grant,
+                        action_kind="extra_pages",
+                        fingerprint=exec_fp,
+                    )
+                except ConsentError as exc:
+                    raise ProcessingError(exc.code) from None
         if context:
             context.checkpoint()
             context.progress(

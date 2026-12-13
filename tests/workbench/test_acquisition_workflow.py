@@ -1237,7 +1237,7 @@ def test_acquisition_worker_on_item_uses_pump_bound_context_and_reacquire_pumps_
     processor = AcquisitionPostprocessor(ctx)
     report = processor.worker(
         [{"doi": "10.1000/pump-wf", "folder": "催化"}],
-        {"include_si": False},
+        {"public_only": False, "browser_enabled": True, "include_si": False},
         {"template": ""},
     )(FakeContext())
     assert report["status"] == "COMPLETED"

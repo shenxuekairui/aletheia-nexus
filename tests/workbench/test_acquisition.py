@@ -701,7 +701,12 @@ def test_run_passes_pump_events_to_all_checkpoints_bulk_interval_and_on_item(
 
     res = AcquisitionService(tmp_path).run(
         ["10.1000/one", "10.1000/two"],
-        {"include_si": False, "bulk_interval": 0.05},
+        {
+            "public_only": False,
+            "browser_enabled": True,
+            "include_si": False,
+            "bulk_interval": 0.05,
+        },
         PumpCheckingContext(),
         on_item=on_item,
     )
@@ -871,7 +876,7 @@ def test_earlier_session_failure_does_not_taint_later_public_main_success(
     monkeypatch.setattr(acquisition, "acquire_full_text_batch_maximized", batch)
     report = acquisition.AcquisitionService(tmp_path).run(
         ["10.1000/failed", "10.1000/public"],
-        {"include_si": False},
+        {"public_only": False, "browser_enabled": True, "include_si": False},
     )
     assert report["status"] == "PARTIAL"
     assert (

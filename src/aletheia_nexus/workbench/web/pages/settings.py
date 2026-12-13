@@ -321,7 +321,7 @@ def render_settings_page(app_ctx, query_params=None) -> None:
                         f"文件名：{exported['filename']}（{exported['size_bytes']} 字节）"
                     ).classes("font-semibold an-mono")
                     ui.label(
-                        f"清单格式：{manifest.get('schema', '—')} · 平台：{manifest.get('platform', '—')}"
+                        f"清单格式：{manifest.get('schema', '—')} · 平台：{manifest.get('platform', '—')} · 失败任务数：{manifest.get('failed_task_count', 0)}"
                     ).classes("an-muted")
                     ui.label(
                         f"包含条目：{', '.join(exported.get('entries') or [])}"

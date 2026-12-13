@@ -144,9 +144,18 @@ class SettingsPresenter:
             output_path = exports_dir / f"an-diagnostics-{ts}-{uuid4().hex[:6]}.zip"
 
         storage_paths = getattr(getattr(self.ctx, "storage", None), "paths", None)
+        lib_obj = getattr(self.ctx, "library", None)
+        lib_root = getattr(storage_paths, "library", None) or getattr(
+            lib_obj, "root", None
+        )
+        lib_state = getattr(storage_paths, "library_state_dir", None) or getattr(
+            lib_obj, "state_dir", None
+        )
         bundle_path = export_diagnostic_bundle(
             output_path,
             workspace=ws_root,
+            library=lib_root,
+            library_state_dir=lib_state,
             paths=storage_paths,
         )
         with zipfile.ZipFile(bundle_path, mode="r") as archive:
@@ -168,8 +177,9 @@ class SettingsPresenter:
             "redacted_items": [
                 "API 密钥、授权令牌（Bearer / Authorization）与环境变量密钥",
                 "浏览器 Cookies、会话认证文件与临时授权凭据",
-                "签名 URL 参数与敏感路径凭据片段",
-                "文献库 PDF 原文与附件字节（诊断包永不包含文献原件）",
+                "签名 URL 参数与本地绝对路径（用户目录/工作区/文献库路径均已脱敏）",
+                "研究目标、检索词、规则、笔记、文献标题、表格原值、引文与模型原始输出",
+                "文献库 PDF/SI 原文、附件文件名与附件字节（诊断包永不包含文献原件）",
             ],
         }
 

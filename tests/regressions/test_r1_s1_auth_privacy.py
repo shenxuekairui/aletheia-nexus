@@ -33,9 +33,7 @@ async def _click_nicegui_button(btn) -> None:
     with btn:
         for listener in list(btn._event_listeners.values()):
             if listener.type == "click":
-                listener.handler(
-                    ClickEventArguments(sender=btn, client=btn.client)
-                )
+                listener.handler(ClickEventArguments(sender=btn, client=btn.client))
     await asyncio.sleep(0.05)
 
 
@@ -135,8 +133,8 @@ def test_r1_01_research_si_toggle_and_reload_excludes_si_from_model_payload(
                         recorded_requests.append(request)
                         raise RuntimeError("STOP_OFFLINE_MODEL")
 
-                ctx.research.execute = lambda task, *, consent=False, **kw: real_execute(
-                    task, consent=consent, provider=OfflineModel(), **kw
+                ctx.research.execute = lambda task, *, consent=False, **kw: (
+                    real_execute(task, consent=consent, provider=OfflineModel(), **kw)
                 )
 
                 # Initial render -> uncheck SI
@@ -231,7 +229,9 @@ def test_r1_01_results_clone_syncs_include_si_or_rebuilds_task(tmp_path: Path) -
                 class SeedProvider:
                     identity = {"provider": "offline-seed"}
 
-                    def generate(self, request, schema, images, budget, max_output_tokens):
+                    def generate(
+                        self, request, schema, images, budget, max_output_tokens
+                    ):
                         budget.reserve(0.0).update(status="completed", estimated_cost=0)
                         doc = request["material"]["documents"][0]
                         return {
@@ -270,7 +270,9 @@ def test_r1_01_results_clone_syncs_include_si_or_rebuilds_task(tmp_path: Path) -
                 receipt = ctx.research.execute(
                     task, consent=True, provider=SeedProvider()
                 )
-                assert receipt["status"] == "COMPLETED", f"Seed execute failed: {receipt}"
+                assert receipt["status"] == "COMPLETED", (
+                    f"Seed execute failed: {receipt}"
+                )
 
                 with ui.column() as c1:
                     containers.append(c1)
@@ -358,18 +360,10 @@ def test_r1_02_normalization_dialog_consumes_consent_per_submission(
                         if el not in before
                     ]
                     created_roots.extend(added)
-                    elems = [
-                        d
-                        for root in added
-                        for d in root.descendants()
-                    ]
+                    elems = [d for root in added for d in root.descendants()]
 
-                consent_cb = next(
-                    el for el in elems if isinstance(el, ui.checkbox)
-                )
-                cost_input = next(
-                    el for el in elems if isinstance(el, ui.number)
-                )
+                consent_cb = next(el for el in elems if isinstance(el, ui.checkbox))
+                cost_input = next(el for el in elems if isinstance(el, ui.number))
                 submit_btn = next(
                     el
                     for el in elems
@@ -451,8 +445,7 @@ def test_r1_02_acquire_auto_translation_resets_consent_on_submit_and_cost_change
                 trans_cost = next(
                     el
                     for el in elems
-                    if isinstance(el, ui.number)
-                    and el.label == "上限 (CNY)"
+                    if isinstance(el, ui.number) and el.label == "上限 (CNY)"
                 )
                 submit_btn = next(
                     el
@@ -507,9 +500,7 @@ def test_r1_05_diagnostics_zip_redacts_si_cells_goals_paths_and_filenames(
         ctx.research.execute = lambda *args, **kwargs: (_ for _ in ()).throw(
             RuntimeError("offline deterministic stop")
         )
-        job = rp.submit_execute(
-            task, content_consent=True, extra_pages_consent=True
-        )
+        job = rp.submit_execute(task, content_consent=True, extra_pages_consent=True)
         result = wait_job(ctx.jobs, job["id"])
         assert result["status"] == "FAILED"
 
@@ -538,8 +529,8 @@ def test_r1_05_diagnostics_zip_redacts_si_cells_goals_paths_and_filenames(
                 for token in forbidden_tokens:
                     if token in raw:
                         leaks.append(f"{member}: leaked {token!r}")
-        assert leaks == [], "Diagnostics export leaked sensitive/local data:\n" + "\n".join(
-            leaks
+        assert leaks == [], (
+            "Diagnostics export leaked sensitive/local data:\n" + "\n".join(leaks)
         )
 
 

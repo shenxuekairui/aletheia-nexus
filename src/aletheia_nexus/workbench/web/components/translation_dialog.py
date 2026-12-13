@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from copy import deepcopy
+from threading import RLock
 from typing import Any
 
+from aletheia_nexus.core.consent import canonical_digest
 from aletheia_nexus.workbench.web.presenters.translation_presenter import (
     TranslationPresenter,
     _est_count,
@@ -46,7 +48,11 @@ def open_translation_dialog(
         "override_manual": False,
         "target_language": init_lang,
         "analysis": None,
+        "scope_fp": None,
+        "consented_scope_fp": None,
+        "submitting": False,
     }
+    submit_lock = RLock()
 
     with (
         ui.dialog() as dialog,
@@ -141,20 +147,44 @@ def open_translation_dialog(
             ).props("color=primary dense")
 
         def current_options() -> dict[str, Any]:
-            opts = deepcopy(base_opts)
+            opts = deepcopy(ctx.settings.get("translation") or base_opts)
             opts["target_language"] = str(dialog_state["target_language"] or "zh-CN")
             return opts
 
+        def _clear_consent() -> None:
+            dialog_state["consented_scope_fp"] = None
+            if bool(consent_cb.value):
+                consent_cb.set_value(False)
+
+        def _scope_fp(analysis: dict[str, Any]) -> str:
+            est = analysis.get("estimate") or {}
+            return canonical_digest(
+                {
+                    "ids": unique_ids,
+                    "force": bool(dialog_state["force"]),
+                    "override_manual": bool(dialog_state["override_manual"]),
+                    "options": analysis.get("options") or {},
+                    "eligible_ids": list(analysis.get("eligible_ids") or []),
+                    "pending": est.get("pending"),
+                    "snapshots": analysis.get("snapshots") or {},
+                }
+            )
+
         def recompute(*, reset_consent: bool) -> None:
             if reset_consent:
-                consent_cb.value = False
+                _clear_consent()
             analysis = presenter.estimate_batch(
                 unique_ids,
                 force=bool(dialog_state["force"]),
                 override_manual=bool(dialog_state["override_manual"]),
                 options=current_options(),
             )
+            new_fp = _scope_fp(analysis)
+            prev_fp = dialog_state.get("scope_fp")
+            if prev_fp is not None and new_fp != prev_fp:
+                _clear_consent()
             dialog_state["analysis"] = analysis
+            dialog_state["scope_fp"] = new_fp
             est = analysis["estimate"]
             eligible_cnt = len(analysis["eligible_ids"])
             pending_cnt = _est_count(est.get("pending"))
@@ -205,22 +235,70 @@ def open_translation_dialog(
             dialog_state["target_language"] = str(target_lang_sel.value or "zh-CN")
             recompute(reset_consent=True)
 
+        def on_consent_change(e) -> None:
+            if bool(e.value):
+                prev_fp = dialog_state.get("scope_fp")
+                recompute(reset_consent=False)
+                if prev_fp is not None and dialog_state.get("scope_fp") != prev_fp:
+                    _clear_consent()
+                    return
+                dialog_state["consented_scope_fp"] = dialog_state.get("scope_fp")
+            else:
+                dialog_state["consented_scope_fp"] = None
+
         force_cb.on_value_change(action_guard(on_policy_change))
         override_manual_cb.on_value_change(action_guard(on_policy_change))
         target_lang_sel.on_value_change(action_guard(on_policy_change))
+        consent_cb.on_value_change(on_consent_change)
 
         def do_submit() -> None:
-            presenter.submit_batch(
-                unique_ids,
-                consent=bool(consent_cb.value),
-                force=bool(dialog_state["force"]),
-                override_manual=bool(dialog_state["override_manual"]),
-                options=current_options(),
-            )
-            ui.notify("已提交批量标题翻译任务", type="positive")
-            dialog.close()
-            if on_done:
-                on_done()
+            with submit_lock:
+                if dialog_state["submitting"]:
+                    raise ValueError("批量标题翻译任务正在提交中，请勿重复点击。")
+                dialog_state["submitting"] = True
+                try:
+                    consent_checked = bool(consent_cb.value)
+                    consented_fp = dialog_state.get("consented_scope_fp")
+                    recompute(reset_consent=False)
+                    if consented_fp is not None and consented_fp != dialog_state.get(
+                        "scope_fp"
+                    ):
+                        _clear_consent()
+                        raise ValueError(
+                            "翻译选项、模型配置或文献范围已变更，已重置授权，请重新核对后勾选授权。"
+                        )
+                    analysis = dialog_state.get("analysis") or {}
+                    est = analysis.get("estimate") or {}
+                    pending_cnt = _est_count(est.get("pending"))
+                    opts_now = current_options()
+                    grant: str | None = None
+                    if pending_cnt > 0:
+                        if not consent_checked:
+                            raise ValueError(
+                                "存在未缓存英文标题待调用模型翻译，请先明确勾选授权并确认费用上限。"
+                            )
+                        grant = presenter.issue_batch_consent_grant(
+                            unique_ids,
+                            force=bool(dialog_state["force"]),
+                            override_manual=bool(dialog_state["override_manual"]),
+                            options=opts_now,
+                        )
+                    # Immediately clear checkbox BEFORE submitting batch job
+                    _clear_consent()
+                    presenter.submit_batch(
+                        unique_ids,
+                        consent=consent_checked,
+                        force=bool(dialog_state["force"]),
+                        override_manual=bool(dialog_state["override_manual"]),
+                        options=opts_now,
+                        consent_grant=grant,
+                    )
+                    ui.notify("已提交批量标题翻译任务", type="positive")
+                    dialog.close()
+                    if on_done:
+                        on_done()
+                finally:
+                    dialog_state["submitting"] = False
 
         submit_btn.on_click(action_guard(do_submit))
         recompute(reset_consent=False)

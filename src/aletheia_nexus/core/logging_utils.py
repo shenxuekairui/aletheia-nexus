@@ -8,6 +8,7 @@ import json
 import os
 import re
 import stat
+import tempfile
 from collections.abc import Mapping
 from datetime import datetime, timezone
 from http.cookiejar import CookieJar
@@ -88,6 +89,87 @@ _JWT_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-
 _PREFIXED_TOKEN_RE = re.compile(
     r"^(?:sk|pk|rk|ak|ghp|gho|ghu|ghs|ghr|glpat|xox[baprs]|pat|tok|eyJ)[A-Za-z0-9._~+/=-]{5,}$"
 )
+_DIAGNOSTIC_SENSITIVE_EXACT_KEYS = frozenset(
+    {
+        "objective",
+        "query",
+        "rules",
+        "notes",
+        "note",
+        "raw_value",
+        "text",
+        "quote",
+        "raw_input",
+        "filename",
+        "pdf_path",
+        "path",
+        "file_path",
+        "source_path",
+        "sidecar_path",
+        "claims",
+        "issues",
+        "records",
+        "requests",
+        "items",
+        "documents",
+        "label",
+        "canonical",
+        "folder",
+        "library_root",
+        "executable_path",
+        "detected_executable",
+        "expected_title",
+        "requested_title",
+        "validation_title",
+    }
+)
+_DIAGNOSTIC_SENSITIVE_PREFIXES = ("title", "unvalidated_candidate")
+_DIAGNOSTIC_INLINE_PARAM_RE = re.compile(
+    r"(?i)(?<![A-Za-z0-9_-])("
+    r"objective|query|rules|notes|raw_value|raw_input|filename|pdf_path|file_path|source_path|"
+    r"title[A-Za-z0-9_-]*|unvalidated_candidate[A-Za-z0-9_-]*"
+    r")\s*=\s*[^\s&;,\]\)\"']+"
+)
+_DIAGNOSTIC_FILENAME_RE = re.compile(
+    r"(?<![A-Za-z0-9_./-])[^\s\"'<>\\/]+\.(?:pdf|xlsx|xls|csv|tsv)(?![A-Za-z0-9_])",
+    re.I,
+)
+_FILE_URL_RE = re.compile(r"file://[^\s\"'<>\]\)]+", re.I)
+_WIN_USERS_PATH_RE = re.compile(
+    r"(?<![A-Za-z0-9_])[A-Za-z]:(?:\\\\|\\|/)Users(?:\\\\|\\|/)[^\\/\s\"'`<>|]+(?:(?:\\\\|\\|/)[^\s\"'`<>|;\]\)}]*)?",
+    re.I,
+)
+_POSIX_HOME_PATH_RE = re.compile(
+    r"(?<![A-Za-z0-9_.:/-])/(?:Users|home)/[^/\s\"'`<>|]+(?:/[^\s\"'`<>|;\]\)}]*)?"
+)
+_POSIX_TEMP_PATH_RE = re.compile(
+    r"(?<![A-Za-z0-9_.:/-])/(?:private/)?(?:tmp|var/folders)(?:/[^\s\"'`<>|;\]\)}]*)?"
+)
+_QUOTED_WIN_PATH_RE = re.compile(r"([\"'])([A-Za-z]:(?:\\\\|\\|/)[^\"'\r\n]+?)\1")
+_UNQUOTED_WIN_PATH_RE = re.compile(
+    r"(?<![A-Za-z0-9_])[A-Za-z]:(?:\\\\|\\|/)[^\s\"'`<>|;\]\)}]*"
+)
+_UNC_PATH_RE = re.compile(r"(?<![A-Za-z0-9_.:/])(?:\\\\\\\\|\\\\)[^\s\"'`<>|;\]\)}]+")
+_POSIX_LOCAL_ROOT_RE = re.compile(
+    r"(?<![A-Za-z0-9_.:/-])/(?:var|opt|mnt|Volumes|srv|data)/[^\s\"'`<>|;\]\)}]+"
+)
+
+
+def is_diagnostic_sensitive_key(key: str) -> bool:
+    """Return True for keys that may carry research content, filenames, or paths."""
+    if is_sensitive_key(key):
+        return True
+    normalized = key.strip().lower()
+    if normalized in _DIAGNOSTIC_SENSITIVE_EXACT_KEYS:
+        return True
+    return any(
+        normalized == prefix or normalized.startswith(f"{prefix}_")
+        for prefix in _DIAGNOSTIC_SENSITIVE_PREFIXES
+    )
+
+
+def _is_key_for_mode(key: str, *, diagnostic: bool) -> bool:
+    return is_diagnostic_sensitive_key(key) if diagnostic else is_sensitive_key(key)
 
 
 def is_sensitive_key(key: str) -> bool:
@@ -186,14 +268,144 @@ def _redact_bearer_match(match: re.Match[str]) -> str:
     return match.group(0)
 
 
-def _redact_quoted_kv_factory(quote: str):
+def _redact_quoted_kv_factory(quote: str, *, diagnostic: bool = False):
     def _replace(match: re.Match[str]) -> str:
         key = match.group("key")
-        if not is_sensitive_key(key):
+        if not _is_key_for_mode(key, diagnostic=diagnostic):
             return match.group(0)
         return f"{quote}{key}{quote}: {quote}[REDACTED]{quote}"
 
     return _replace
+
+
+def _path_variants(raw_path: str | Path | None) -> list[str]:
+    if raw_path is None:
+        return []
+    text = str(raw_path).strip()
+    if not text:
+        return []
+    candidates: list[str] = []
+    try:
+        p = Path(text).expanduser()
+        candidates.append(str(p))
+        candidates.append(os.path.abspath(str(p)))
+        if not is_reparse_point(p):
+            try:
+                candidates.append(str(p.resolve()))
+            except OSError:
+                pass
+    except OSError:
+        candidates.append(text)
+
+    variants: set[str] = set()
+    for cand in candidates:
+        cleaned = cand.rstrip("\\/")
+        if len(cleaned) < 2:
+            continue
+        posix = cleaned.replace("\\", "/")
+        win = cleaned.replace("/", "\\")
+        escaped_win = win.replace("\\", "\\\\")
+        variants.add(cleaned)
+        variants.add(posix)
+        variants.add(win)
+        variants.add(escaped_win)
+        if re.match(r"^[A-Za-z]:/", posix):
+            variants.add(f"file:///{posix}")
+            variants.add(f"file://{posix}")
+        elif posix.startswith("/"):
+            variants.add(f"file://{posix}")
+    return sorted(variants, key=len, reverse=True)
+
+
+def normalize_local_paths(
+    text: str,
+    *,
+    workspace: str | Path | None = None,
+    library: str | Path | None = None,
+    library_state_dir: str | Path | None = None,
+    home: str | Path | None = None,
+    temp: str | Path | None = None,
+) -> str:
+    """Normalize local filesystem prefixes and strip usernames, drives, and tails."""
+    if not text:
+        return text
+    scrubbed = text
+
+    root_specs: list[tuple[str | Path | None, str]] = [
+        (workspace, "<WORKSPACE>"),
+        (library_state_dir, "<LIBRARY_STATE>"),
+        (library, "<LIBRARY>"),
+        (temp, "<TEMP>"),
+        (os.environ.get("TEMP"), "<TEMP>"),
+        (os.environ.get("TMP"), "<TEMP>"),
+        (tempfile.gettempdir(), "<TEMP>"),
+        (home, "<HOME>"),
+        (os.environ.get("HOME"), "<HOME>"),
+        (os.environ.get("USERPROFILE"), "<HOME>"),
+        (os.environ.get("APPDATA"), "<HOME>"),
+        (os.environ.get("LOCALAPPDATA"), "<HOME>"),
+    ]
+    try:
+        root_specs.append((Path.home(), "<HOME>"))
+    except RuntimeError:
+        pass
+
+    variant_pairs: list[tuple[str, str]] = []
+    seen_variants: set[str] = set()
+    for root_val, placeholder in root_specs:
+        for variant in _path_variants(root_val):
+            key = variant.lower()
+            if key not in seen_variants:
+                seen_variants.add(key)
+                variant_pairs.append((variant, placeholder))
+    variant_pairs.sort(key=lambda item: len(item[0]), reverse=True)
+
+    for variant, placeholder in variant_pairs:
+        escaped_pat = re.escape(variant)
+        is_windows_like = bool(
+            re.match(r"^(?:file:///)?[A-Za-z]:", variant, re.I) or "\\" in variant
+        )
+        flags = re.I if is_windows_like else 0
+        pattern = re.compile(
+            rf"(?<![A-Za-z0-9_]){escaped_pat}(?P<tail>(?:\\\\|\\|/)[^\s\"'`<>|;\]\)\}}]+)?(?=$|[\s\"'`<>|,;\]\)\}}])",
+            flags,
+        )
+
+        def _replace_root(m: re.Match[str], ph: str = placeholder) -> str:
+            tail = m.group("tail") or ""
+            return f"{ph}/<redacted>" if tail else ph
+
+        scrubbed = pattern.sub(_replace_root, scrubbed)
+
+    scrubbed = _FILE_URL_RE.sub("<LOCAL_PATH>", scrubbed)
+    scrubbed = _WIN_USERS_PATH_RE.sub(
+        lambda m: (
+            "<HOME>/<redacted>"
+            if m.group(0).count("/") + m.group(0).count("\\") >= 3
+            else "<HOME>"
+        ),
+        scrubbed,
+    )
+    scrubbed = _POSIX_HOME_PATH_RE.sub(
+        lambda m: "<HOME>/<redacted>" if m.group(0).count("/") >= 3 else "<HOME>",
+        scrubbed,
+    )
+    scrubbed = _POSIX_TEMP_PATH_RE.sub(
+        lambda m: "<TEMP>/<redacted>" if m.group(0).count("/") >= 2 else "<TEMP>",
+        scrubbed,
+    )
+
+    def _replace_quoted_win(match: re.Match[str]) -> str:
+        quote, inner = match.group(1), match.group(2)
+        if '": ' in inner or "': " in inner:
+            return match.group(0)
+        return f"{quote}<LOCAL_PATH>{quote}"
+
+    scrubbed = _QUOTED_WIN_PATH_RE.sub(_replace_quoted_win, scrubbed)
+    scrubbed = _UNQUOTED_WIN_PATH_RE.sub("<LOCAL_PATH>", scrubbed)
+    scrubbed = _UNC_PATH_RE.sub("<LOCAL_PATH>", scrubbed)
+    scrubbed = _POSIX_LOCAL_ROOT_RE.sub("<LOCAL_PATH>", scrubbed)
+    return scrubbed
 
 
 def _find_balanced_end(text: str, start: int, max_span: int = 65536) -> int | None:
@@ -224,8 +436,30 @@ def _find_balanced_end(text: str, start: int, max_span: int = 65536) -> int | No
     return None
 
 
-def _redact_embedded_structures(text: str, *, _depth: int = 0) -> str:
-    if _depth >= 6 or ("{" not in text and "[" not in text):
+def _try_decode_escaped_json_fragment(snippet: str) -> Any | None:
+    if '\\"' not in snippet:
+        return None
+    try:
+        unescaped = json.loads(f'"{snippet}"')
+    except ValueError:
+        return None
+    if not isinstance(unescaped, str) or not unescaped or unescaped == snippet:
+        return None
+    try:
+        parsed = json.loads(unescaped)
+    except ValueError:
+        return None
+    return parsed if isinstance(parsed, (dict, list)) else None
+
+
+def _redact_embedded_structures(
+    text: str,
+    *,
+    _depth: int = 0,
+    _diagnostic: bool = False,
+    _path_roots: Mapping[str, str | Path | None] | None = None,
+) -> str:
+    if _depth >= 6 or ("{" not in text and "[" not in text and '\\"' not in text):
         return text
     decoder = json.JSONDecoder()
     out: list[str] = []
@@ -235,7 +469,8 @@ def _redact_embedded_structures(text: str, *, _depth: int = 0) -> str:
     while pos < length and attempts < 64:
         next_obj = text.find("{", pos)
         next_arr = text.find("[", pos)
-        candidates = [idx for idx in (next_obj, next_arr) if idx != -1]
+        next_str = text.find('"', pos)
+        candidates = [idx for idx in (next_obj, next_arr, next_str) if idx != -1]
         if not candidates:
             out.append(text[pos:])
             return "".join(out)
@@ -243,8 +478,42 @@ def _redact_embedded_structures(text: str, *, _depth: int = 0) -> str:
         if start > pos:
             out.append(text[pos:start])
         attempts += 1
+        if text[start] == '"':
+            try:
+                decoded_str, str_end = decoder.raw_decode(text, start)
+            except ValueError:
+                out.append(text[start])
+                pos = start + 1
+                continue
+            if isinstance(decoded_str, str) and (
+                "{" in decoded_str
+                or "[" in decoded_str
+                or "://" in decoded_str
+                or ":\\" in decoded_str
+                or ":/" in decoded_str
+                or "=" in decoded_str
+                or ":" in decoded_str
+                or "\\" in decoded_str
+            ):
+                redacted_inner = _redact_string(
+                    decoded_str,
+                    max_str_len=None,
+                    _depth=_depth + 1,
+                    _diagnostic=_diagnostic,
+                    _path_roots=_path_roots,
+                )
+                if redacted_inner != decoded_str:
+                    out.append(json.dumps(redacted_inner, ensure_ascii=False))
+                else:
+                    out.append(text[start:str_end])
+            else:
+                out.append(text[start:str_end])
+            pos = str_end
+            continue
+
         parsed: Any = None
         end: int | None = None
+        was_escaped_json = False
         try:
             parsed, end = decoder.raw_decode(text, start)
         except ValueError:
@@ -255,12 +524,28 @@ def _redact_embedded_structures(text: str, *, _depth: int = 0) -> str:
                     parsed = ast.literal_eval(snippet)
                     end = span_end
                 except (SyntaxError, ValueError, MemoryError):
-                    parsed = None
-                    end = None
+                    escaped_parsed = _try_decode_escaped_json_fragment(snippet)
+                    if escaped_parsed is not None:
+                        parsed = escaped_parsed
+                        end = span_end
+                        was_escaped_json = True
+                    else:
+                        parsed = None
+                        end = None
         if isinstance(parsed, (dict, list)) and end is not None:
-            redacted_obj = _redact_value(parsed, max_str_len=None, _depth=_depth + 1)
+            redacted_obj = _redact_value(
+                parsed,
+                max_str_len=None,
+                _depth=_depth + 1,
+                _diagnostic=_diagnostic,
+                _path_roots=_path_roots,
+            )
             if redacted_obj != parsed:
-                out.append(json.dumps(redacted_obj, ensure_ascii=False))
+                dumped = json.dumps(redacted_obj, ensure_ascii=False)
+                if was_escaped_json:
+                    out.append(json.dumps(dumped, ensure_ascii=False)[1:-1])
+                else:
+                    out.append(dumped)
             else:
                 out.append(text[start:end])
             pos = end
@@ -273,18 +558,38 @@ def _redact_embedded_structures(text: str, *, _depth: int = 0) -> str:
 
 
 def _redact_string(
-    text: str, *, max_str_len: int | None = 4096, _depth: int = 0
+    text: str,
+    *,
+    max_str_len: int | None = 4096,
+    _depth: int = 0,
+    _diagnostic: bool = False,
+    _path_roots: Mapping[str, str | Path | None] | None = None,
 ) -> str:
     scrubbed = _PDF_FRAGMENT_RE.sub("<pdf-bytes-redacted>", text)
     scrubbed = _PEM_PRIVATE_KEY_RE.sub("[REDACTED_PRIVATE_KEY]", scrubbed)
-    scrubbed = _redact_embedded_structures(scrubbed, _depth=_depth)
+    scrubbed = _redact_embedded_structures(
+        scrubbed,
+        _depth=_depth,
+        _diagnostic=_diagnostic,
+        _path_roots=_path_roots,
+    )
     scrubbed = _TRUNCATED_COOKIES_FALLBACK_RE.sub(r'\1"[REDACTED]"', scrubbed)
     scrubbed = _URL_RE.sub(_redact_url_match, scrubbed)
-    scrubbed = _DOUBLE_QUOTED_KV_RE.sub(_redact_quoted_kv_factory('"'), scrubbed)
-    scrubbed = _SINGLE_QUOTED_KV_RE.sub(_redact_quoted_kv_factory("'"), scrubbed)
-    scrubbed = _ESCAPED_QUOTED_KV_RE.sub(_redact_quoted_kv_factory('\\"'), scrubbed)
+    scrubbed = _DOUBLE_QUOTED_KV_RE.sub(
+        _redact_quoted_kv_factory('"', diagnostic=_diagnostic), scrubbed
+    )
+    scrubbed = _SINGLE_QUOTED_KV_RE.sub(
+        _redact_quoted_kv_factory("'", diagnostic=_diagnostic), scrubbed
+    )
+    scrubbed = _ESCAPED_QUOTED_KV_RE.sub(
+        _redact_quoted_kv_factory('\\"', diagnostic=_diagnostic), scrubbed
+    )
     scrubbed = _HEADER_RE.sub(lambda m: f"{m.group(1)}: [REDACTED]", scrubbed)
     scrubbed = _INLINE_PARAM_RE.sub(lambda m: f"{m.group(1)}=[REDACTED]", scrubbed)
+    if _diagnostic:
+        scrubbed = _DIAGNOSTIC_INLINE_PARAM_RE.sub(
+            lambda m: f"{m.group(1)}=[REDACTED]", scrubbed
+        )
     scrubbed = _STANDALONE_BASIC_RE.sub(_redact_basic_match, scrubbed)
     scrubbed = _STANDALONE_BEARER_RE.sub(_redact_bearer_match, scrubbed)
     env_secrets = sorted(
@@ -299,6 +604,17 @@ def _redact_string(
     for secret in env_secrets:
         if secret in scrubbed:
             scrubbed = scrubbed.replace(secret, "[REDACTED]")
+    if _path_roots is not None:
+        scrubbed = normalize_local_paths(
+            scrubbed,
+            workspace=_path_roots.get("workspace"),
+            library=_path_roots.get("library"),
+            library_state_dir=_path_roots.get("library_state_dir"),
+            home=_path_roots.get("home"),
+            temp=_path_roots.get("temp"),
+        )
+    if _diagnostic:
+        scrubbed = _DIAGNOSTIC_FILENAME_RE.sub("<REDACTED_FILE>", scrubbed)
     if max_str_len is not None and len(scrubbed) > max_str_len:
         return scrubbed[:max_str_len]
     return scrubbed
@@ -419,20 +735,41 @@ def summarize_exception(exc: BaseException) -> dict[str, Any]:
 
 
 def _redact_value(
-    value: Any, *, max_str_len: int | None = 4096, _depth: int = 0
+    value: Any,
+    *,
+    max_str_len: int | None = 4096,
+    _depth: int = 0,
+    _diagnostic: bool = False,
+    _path_roots: Mapping[str, str | Path | None] | None = None,
 ) -> Any:
     if value is None or isinstance(value, (bool, int, float)):
         return value
     if isinstance(value, (bytes, bytearray, memoryview)):
         return f"<bytes len={len(value)}>"
     if isinstance(value, Path):
-        return _redact_string(str(value), max_str_len=max_str_len, _depth=_depth)
+        return _redact_string(
+            str(value),
+            max_str_len=max_str_len,
+            _depth=_depth,
+            _diagnostic=_diagnostic,
+            _path_roots=_path_roots,
+        )
     if isinstance(value, BaseException):
         return _redact_value(
-            summarize_exception(value), max_str_len=max_str_len, _depth=_depth + 1
+            summarize_exception(value),
+            max_str_len=max_str_len,
+            _depth=_depth + 1,
+            _diagnostic=_diagnostic,
+            _path_roots=_path_roots,
         )
     if isinstance(value, str):
-        return _redact_string(value, max_str_len=max_str_len, _depth=_depth)
+        return _redact_string(
+            value,
+            max_str_len=max_str_len,
+            _depth=_depth,
+            _diagnostic=_diagnostic,
+            _path_roots=_path_roots,
+        )
     if isinstance(value, (CookieJar, httpx.Cookies)) or (
         "cookie" in type(value).__name__.lower()
     ):
@@ -442,40 +779,95 @@ def _redact_value(
             result: dict[str, Any] = {}
             for raw_key, item in value.items():
                 key_str = str(raw_key)
-                if key_str.strip().lower() == "value" or is_sensitive_key(key_str):
+                if key_str.strip().lower() == "value" or _is_key_for_mode(
+                    key_str, diagnostic=_diagnostic
+                ):
                     result[key_str] = "[REDACTED]"
                 else:
                     result[key_str] = _redact_value(
-                        item, max_str_len=max_str_len, _depth=_depth
+                        item,
+                        max_str_len=max_str_len,
+                        _depth=_depth,
+                        _diagnostic=_diagnostic,
+                        _path_roots=_path_roots,
                     )
             return result
         result = {}
         for raw_key, item in value.items():
             key_str = str(raw_key)
-            if is_sensitive_key(key_str):
+            if _is_key_for_mode(key_str, diagnostic=_diagnostic):
                 result[key_str] = "[REDACTED]"
             else:
                 result[key_str] = _redact_value(
-                    item, max_str_len=max_str_len, _depth=_depth
+                    item,
+                    max_str_len=max_str_len,
+                    _depth=_depth,
+                    _diagnostic=_diagnostic,
+                    _path_roots=_path_roots,
                 )
         return result
     if isinstance(value, (list, tuple)):
         return [
-            _redact_value(item, max_str_len=max_str_len, _depth=_depth)
+            _redact_value(
+                item,
+                max_str_len=max_str_len,
+                _depth=_depth,
+                _diagnostic=_diagnostic,
+                _path_roots=_path_roots,
+            )
             for item in value
         ]
     if isinstance(value, (set, frozenset)):
         items = [
-            _redact_value(item, max_str_len=max_str_len, _depth=_depth)
+            _redact_value(
+                item,
+                max_str_len=max_str_len,
+                _depth=_depth,
+                _diagnostic=_diagnostic,
+                _path_roots=_path_roots,
+            )
             for item in value
         ]
         return sorted(items, key=str)
-    return _redact_string(str(value), max_str_len=max_str_len, _depth=_depth)
+    return _redact_string(
+        str(value),
+        max_str_len=max_str_len,
+        _depth=_depth,
+        _diagnostic=_diagnostic,
+        _path_roots=_path_roots,
+    )
 
 
 def redact_sensitive(value: Any, *, max_str_len: int | None = 4096) -> Any:
     """Recursively redact secrets, headers, tokens, URLs, and raw PDF/binary bytes."""
     return _redact_value(value, max_str_len=max_str_len, _depth=0)
+
+
+def sanitize_diagnostic_value(
+    value: Any,
+    *,
+    max_str_len: int | None = 4096,
+    workspace: str | Path | None = None,
+    library: str | Path | None = None,
+    library_state_dir: str | Path | None = None,
+    home: str | Path | None = None,
+    temp: str | Path | None = None,
+) -> Any:
+    """Recursively sanitize secrets, research content, filenames, and local paths for diagnostics."""
+    path_roots: dict[str, str | Path | None] = {
+        "workspace": workspace,
+        "library": library,
+        "library_state_dir": library_state_dir,
+        "home": home,
+        "temp": temp,
+    }
+    return _redact_value(
+        value,
+        max_str_len=max_str_len,
+        _depth=0,
+        _diagnostic=True,
+        _path_roots=path_roots,
+    )
 
 
 class WorkspaceEventLogger:

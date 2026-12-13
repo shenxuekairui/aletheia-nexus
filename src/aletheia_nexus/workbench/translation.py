@@ -10,6 +10,12 @@ from pathlib import Path
 from threading import RLock
 from uuid import uuid4
 
+from aletheia_nexus.core.consent import (
+    ConsentError,
+    consume_consent_grant,
+    issue_consent_grant,
+    translation_fingerprint,
+)
 from aletheia_nexus.processing.contracts import (
     MODEL,
     TEXT,
@@ -355,9 +361,53 @@ class TranslationService:
         )
         return ("CACHED" if cached else "TRANSLATED"), value["title"]
 
-    def create_budget(self, options=None, context=None):
+    def issue_consent_grant(
+        self,
+        ids,
+        options=None,
+        *,
+        mode: str = "missing",
+        force: bool = False,
+        override_manual: bool = False,
+    ) -> str:
+        """Mint a single-use consent grant bound to exact title IDs, policy, and cost."""
+        if type(force) is not bool:
+            raise ValueError("force must be a boolean")
+        if type(override_manual) is not bool:
+            raise ValueError("override_manual must be a boolean")
+        checked = translation_options(options)
+        unique_ids = list(dict.fromkeys(str(item) for item in ids))
+        return issue_consent_grant(
+            "title_translation",
+            translation_fingerprint(
+                unique_ids,
+                mode=mode,
+                force=force,
+                override_manual=override_manual,
+                options=checked,
+            ),
+        )
+
+    def create_budget(
+        self,
+        options=None,
+        context=None,
+        *,
+        consent_grant: str | None = None,
+        action_kind: str = "acquire_title_translation",
+        fingerprint: str | None = None,
+    ):
         """One durable native budget for sequential per-paper title requests."""
         options = translation_options(options)
+        if consent_grant is not None:
+            try:
+                consume_consent_grant(
+                    consent_grant,
+                    action_kind=action_kind,
+                    fingerprint=fingerprint or self._budget_configuration(options),
+                )
+            except ConsentError as exc:
+                raise ProcessingError(exc.code) from None
         path = self.directory / ("budget-" + uuid4().hex + ".json")
         budget = CallBudget(options["max_calls"], max_cost=options["max_cost"])
         budget._title_translation_configuration = self._budget_configuration(options)
@@ -413,6 +463,8 @@ class TranslationService:
         override_manual: bool = False,
         expected_snapshots: dict[str, tuple[str | None, str | None]] | None = None,
         budget=None,
+        consent_grant: str | None = None,
+        grant_mode: str = "missing",
     ) -> dict:
         """Translate normally, or reuse a sequential budget with the same options."""
         if type(consent) is not bool:
@@ -442,7 +494,25 @@ class TranslationService:
             raise ValueError(
                 "共享标题翻译预算必须有效，且不能超过本次授权的调用和费用上限。"
             )
+        unique_ids = list(dict.fromkeys(ids))
         with self._lock:
+            if consent_grant is not None:
+                if not consent:
+                    raise ProcessingError("title_translation_remote_consent_required")
+                try:
+                    consume_consent_grant(
+                        consent_grant,
+                        action_kind="title_translation",
+                        fingerprint=translation_fingerprint(
+                            unique_ids,
+                            mode=grant_mode,
+                            force=force,
+                            override_manual=override_manual,
+                            options=options,
+                        ),
+                    )
+                except ConsentError as exc:
+                    raise ProcessingError(exc.code) from None
             if budget is not None:
                 configuration = self._budget_configuration(options)
                 prior = getattr(
@@ -456,7 +526,7 @@ class TranslationService:
             previous_checkpoint = budget.checkpoint if budget is not None else None
             try:
                 return self._translate(
-                    list(dict.fromkeys(ids)),
+                    unique_ids,
                     options,
                     consent=consent,
                     context=context,

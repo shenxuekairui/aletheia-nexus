@@ -2,9 +2,18 @@
 
 from __future__ import annotations
 
+import inspect
 from copy import deepcopy
+from threading import RLock
 from typing import Any
 
+from aletheia_nexus.core.consent import (
+    ConsentError,
+    consume_consent_grant,
+    issue_consent_grant,
+    translation_fingerprint,
+)
+from aletheia_nexus.workbench.jobs import TERMINAL
 from aletheia_nexus.workbench.title_rules import (
     classify_title_translation_state,
     is_manual_translation,
@@ -106,6 +115,36 @@ class TranslationPresenter:
 
     def __init__(self, ctx):
         self.ctx = ctx
+        self._submit_lock = RLock()
+
+    def issue_batch_consent_grant(
+        self,
+        ids: list[str],
+        *,
+        mode: str = "missing",
+        force: bool = False,
+        override_manual: bool = False,
+        options: dict[str, Any] | None = None,
+    ) -> str:
+        """Mint a single-use batch translation grant bound to target IDs and options."""
+        analysis = self.estimate_batch(
+            ids,
+            mode=mode,
+            force=force,
+            override_manual=override_manual,
+            options=options,
+        )
+        target_ids = list(analysis["eligible_ids"])
+        if not target_ids:
+            raise ValueError("当前策略下无可翻译的文献；无需签发翻译授权。")
+        fp = translation_fingerprint(
+            target_ids,
+            mode=mode,
+            force=force,
+            override_manual=override_manual,
+            options=analysis["options"],
+        )
+        return issue_consent_grant("title_translation", fp)
 
     def save_single_manual(
         self, paper_id: str, title_zh: str, *, confirmed: bool = True
@@ -195,6 +234,7 @@ class TranslationPresenter:
         force: bool = False,
         override_manual: bool = False,
         options: dict[str, Any] | None = None,
+        consent_grant: str | None = None,
     ) -> dict[str, Any]:
         if type(consent) is not bool:
             raise ValueError("consent must be a boolean")
@@ -202,58 +242,99 @@ class TranslationPresenter:
             raise ValueError("force must be a boolean")
         if type(override_manual) is not bool:
             raise ValueError("override_manual must be a boolean")
-        analysis = self.estimate_batch(
-            ids,
-            mode=mode,
-            force=force,
-            override_manual=override_manual,
-            options=options,
-        )
-        target_ids = list(analysis["eligible_ids"])
-        if not target_ids:
-            raise ValueError(
-                "当前策略下无可翻译的文献；如需重译已有机器译名或覆盖人工译名，请手动勾选相应开关后重新估算。"
-            )
-        opts = analysis["options"]
-        est = analysis["estimate"]
-        needs_remote = _est_count(est.get("pending")) > 0
-        if needs_remote and not consent:
-            raise ValueError(
-                "存在未缓存英文标题待调用模型翻译，请先明确勾选授权并确认费用上限。"
-            )
-
-        frozen_target_ids = list(target_ids)
-        frozen_snapshots = {
-            pid: analysis["snapshots"][pid]
-            for pid in frozen_target_ids
-            if pid in analysis["snapshots"]
-        }
-
-        def worker(_job_ctx):
-            # Preserve the full submission-time target list so every queued paper
-            # emits an explicit per-item audit row (e.g. CONCURRENT_MANUAL_EDIT,
-            # PRESERVED_MANUAL, SKIPPED, or selected_paper_unavailable) while
-            # strictly never expanding scope beyond frozen_target_ids.
-            return self.ctx.translation.translate(
-                frozen_target_ids,
-                opts,
-                consent=bool(consent),
-                context=_job_ctx,
+        with self._submit_lock:
+            analysis = self.estimate_batch(
+                ids,
+                mode=mode,
                 force=force,
                 override_manual=override_manual,
-                expected_snapshots=frozen_snapshots,
+                options=options,
+            )
+            target_ids = list(analysis["eligible_ids"])
+            if not target_ids:
+                raise ValueError(
+                    "当前策略下无可翻译的文献；如需重译已有机器译名或覆盖人工译名，请手动勾选相应开关后重新估算。"
+                )
+            opts = analysis["options"]
+            est = analysis["estimate"]
+            needs_remote = _est_count(est.get("pending")) > 0
+            if needs_remote and not consent:
+                raise ValueError(
+                    "存在未缓存英文标题待调用模型翻译，请先明确勾选授权并确认费用上限。"
+                )
+
+            frozen_target_ids = list(target_ids)
+            frozen_snapshots = {
+                pid: analysis["snapshots"][pid]
+                for pid in frozen_target_ids
+                if pid in analysis["snapshots"]
+            }
+            fp = translation_fingerprint(
+                frozen_target_ids,
+                mode=mode,
+                force=force,
+                override_manual=override_manual,
+                options=opts,
+            )
+            active = [
+                j
+                for j in self.ctx.jobs.list()
+                if j.get("kind") == "translation"
+                and j.get("status") not in TERMINAL
+                and (j.get("parameters") or {}).get("translation_fingerprint") == fp
+            ]
+            if active:
+                raise ValueError("相同范围的标题翻译任务正在执行中，已拦截重复提交。")
+            if consent_grant is not None:
+                try:
+                    consume_consent_grant(
+                        consent_grant,
+                        action_kind="title_translation",
+                        fingerprint=fp,
+                    )
+                except ConsentError:
+                    raise ValueError(
+                        "本次翻译授权已使用、过期或范围已变更，请重新核对估算并勾选授权。"
+                    ) from None
+            worker_grant = (
+                issue_consent_grant("title_translation", fp) if needs_remote else None
             )
 
-        return self.ctx.jobs.submit(
-            "translation",
-            f"批量补全中文标题（{len(frozen_target_ids)} 篇）",
-            [{"id": pid} for pid in frozen_target_ids],
-            worker,
-            parameters={
-                "ids": frozen_target_ids,
-                "mode": mode,
-                "force": force,
-                "override_manual": override_manual,
-                "options": opts,
-            },
-        )
+            def worker(_job_ctx):
+                # Preserve the full submission-time target list so every queued paper
+                # emits an explicit per-item audit row (e.g. CONCURRENT_MANUAL_EDIT,
+                # PRESERVED_MANUAL, SKIPPED, or selected_paper_unavailable) while
+                # strictly never expanding scope beyond frozen_target_ids.
+                kwargs: dict[str, Any] = {
+                    "consent": bool(consent),
+                    "context": _job_ctx,
+                    "force": force,
+                    "override_manual": override_manual,
+                    "expected_snapshots": frozen_snapshots,
+                }
+                if worker_grant is not None:
+                    sig = inspect.signature(self.ctx.translation.translate).parameters
+                    if "consent_grant" in sig:
+                        kwargs["consent_grant"] = worker_grant
+                    if "grant_mode" in sig:
+                        kwargs["grant_mode"] = mode
+                return self.ctx.translation.translate(
+                    frozen_target_ids,
+                    opts,
+                    **kwargs,
+                )
+
+            return self.ctx.jobs.submit(
+                "translation",
+                f"批量补全中文标题（{len(frozen_target_ids)} 篇）",
+                [{"id": pid} for pid in frozen_target_ids],
+                worker,
+                parameters={
+                    "ids": frozen_target_ids,
+                    "mode": mode,
+                    "force": force,
+                    "override_manual": override_manual,
+                    "options": opts,
+                    "translation_fingerprint": fp,
+                },
+            )

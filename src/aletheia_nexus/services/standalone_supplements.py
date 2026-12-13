@@ -10,7 +10,7 @@ import math
 import re
 import unicodedata
 import zipfile
-from dataclasses import asdict
+from dataclasses import asdict, fields
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
@@ -659,6 +659,20 @@ class StandaloneSupplementService:
                 )
                 if len(str(target)) > 240:
                     raise ValueError("standalone SI path exceeds 240 characters")
+                browser_profile = (
+                    getattr(
+                        getattr(getattr(browser, "session", None), "config", None),
+                        "profile_name",
+                        None,
+                    )
+                    if browser is not None
+                    else None
+                )
+                browser_label = (
+                    _browser_session_label(browser.session)
+                    if browser is not None
+                    else None
+                )
                 payload = {
                     "schema": SCHEMA,
                     "id": identifier,
@@ -685,6 +699,8 @@ class StandaloneSupplementService:
                     "validation": {**validation, "parser_ready": False},
                     "transport": transport,
                     "transport_diagnostics": file_diagnostics,
+                    "browser_profile": browser_profile,
+                    "browser_session": browser_label,
                     "limits": {"max_bytes": max_bytes},
                 }
                 staged_receipt = directory / ("." + uuid4().hex + ".receipt.part")
@@ -794,68 +810,146 @@ class StandaloneSupplementService:
         *,
         context=None,
         browser_config=None,
+        browser_profile=None,
+        public_only=None,
+        browser_enabled=None,
         allow_fake_ip=False,
         **options,
     ):
+        from contextlib import nullcontext
+
         from .acquisition_input import normalize_request
 
         if type(allow_fake_ip) is not bool:
             raise ValueError("allow_fake_ip must be boolean")
+        if public_only is not None and type(public_only) is not bool:
+            raise ValueError("public_only must be boolean")
+        if browser_enabled is not None and type(browser_enabled) is not bool:
+            raise ValueError("browser_enabled must be boolean")
+
+        if isinstance(options.get("browser_session"), str):
+            raw_session_name = options.pop("browser_session")
+            if not raw_session_name.strip():
+                raise ValueError("浏览器会话名称必须为非空字符串或 None。")
+            if browser_profile is not None and browser_profile != raw_session_name:
+                raise ValueError("select either browser_profile or browser_session")
+            browser_profile = raw_session_name
+
+        if browser_profile is not None:
+            if not isinstance(browser_profile, str) or not browser_profile.strip():
+                raise ValueError("浏览器会话名称必须为非空字符串或 None。")
+            browser_profile = browser_profile.strip()
+            from aletheia_nexus.acquire.access.browser import browser_profile_dir
+            from aletheia_nexus.acquire.access.models import BrowserAccessConfig
+
+            browser_profile_dir(BrowserAccessConfig(profile_name=browser_profile))
+
         prepared = list(dict.fromkeys(normalize_request(value) for value in requests))
         if not prepared or any(not request.doi for request in prepared):
             raise ValueError("独立获取 SI 需要每篇论文的 DOI；请先核对输入。")
-        if browser_config is not None:
+
+        explicit_session = options.pop("browser_session", None)
+        if public_only is True or browser_enabled is False:
+            use_browser = False
+            explicit_session = None
+            browser_config = None
+        elif public_only is False and browser_enabled is True:
+            use_browser = True
+        else:
+            use_browser = bool(
+                (browser_enabled is True and public_only is not True)
+                or browser_config is not None
+                or explicit_session is not None
+            )
+
+        active_profile = None
+        if use_browser:
             from aletheia_nexus.acquire.access.browser import BrowserSession
+            from aletheia_nexus.acquire.access.models import BrowserAccessConfig
+            from aletheia_nexus.workbench.defaults import (
+                ui_acquisition_defaults,
+                validate_browser_profile_policy,
+            )
 
-            if options.get("browser_session") is not None:
-                raise ValueError("select either browser_config or browser_session")
-            # BrowserSession starts lazily, only if public acquisition needs it.
-            with BrowserSession(browser_config) as session:
-                return self.acquire_many(
-                    prepared,
-                    context=context,
-                    browser_session=session,
-                    allow_fake_ip=allow_fake_ip,
-                    **options,
-                )
+            if explicit_session is not None:
+                if browser_config is not None:
+                    raise ValueError("select either browser_config or browser_session")
+                session_cfg = getattr(explicit_session, "config", None)
+                if isinstance(session_cfg, BrowserAccessConfig):
+                    validate_browser_profile_policy(session_cfg)
+                    active_profile = session_cfg.profile_name
+                session_cm = nullcontext(explicit_session)
+            else:
+                if browser_config is not None:
+                    if browser_profile is not None:
+                        raise ValueError(
+                            "select either browser_config or browser_profile"
+                        )
+                    cfg = browser_config
+                else:
+                    valid_fields = {f.name for f in fields(BrowserAccessConfig)}
+                    defaults_browser = ui_acquisition_defaults()["browser"]
+                    browser_opts = {
+                        k: v for k, v in defaults_browser.items() if k in valid_fields
+                    }
+                    if browser_profile is not None:
+                        browser_opts["profile_name"] = browser_profile
+                    cfg = BrowserAccessConfig(**browser_opts)
+                validate_browser_profile_policy(cfg)
+                active_profile = cfg.profile_name
+                # BrowserSession starts lazily, only if public acquisition needs it.
+                session_cm = BrowserSession(cfg)
+        else:
+            session_cm = nullcontext(None)
+
         items = []
-        session = options.get("browser_session")
-        session_pump = (
-            getattr(session, "pump_events", None) if session is not None else None
-        )
-        for index, request in enumerate(prepared, 1):
-            if context is not None:
-                _call_checkpoint(context, session_pump)
-                context.progress(
-                    index - 1,
-                    len(prepared),
-                    stage="单独获取 SI",
-                    current={"doi": request.doi},
-                )
-            try:
-                result = self.acquire(
-                    request.doi,
-                    title=request.title,
-                    context=context,
-                    **({"allow_fake_ip": True} if allow_fake_ip else {}),
-                    **options,
-                )
-            except Exception as exc:
-                from aletheia_nexus.workbench.jobs import TaskCancelled
+        with session_cm as session:
+            session_pump = (
+                getattr(session, "pump_events", None) if session is not None else None
+            )
+            acquire_options = dict(options)
+            if session is not None:
+                acquire_options["browser_session"] = session
+            for index, request in enumerate(prepared, 1):
+                if context is not None:
+                    _call_checkpoint(context, session_pump)
+                    context.progress(
+                        index - 1,
+                        len(prepared),
+                        stage="单独获取 SI",
+                        current={"doi": request.doi},
+                    )
+                try:
+                    result = self.acquire(
+                        request.doi,
+                        title=request.title,
+                        context=context,
+                        **({"allow_fake_ip": True} if allow_fake_ip else {}),
+                        **acquire_options,
+                    )
+                except Exception as exc:
+                    from aletheia_nexus.workbench.jobs import TaskCancelled
 
-                if isinstance(exc, TaskCancelled):
-                    raise
-                result = {
-                    "status": "FAILED",
-                    "doi": request.doi,
-                    "items": [],
-                    "error": type(exc).__name__,
-                }
-            result.update(main_status="NOT_REQUESTED", association_status="DOI_ONLY")
-            items.append(result)
-            if context is not None:
-                context.record(request.doi, result["status"], result=result)
-                context.progress(index, len(prepared), stage="单独获取 SI", item=result)
+                    if isinstance(exc, TaskCancelled):
+                        raise
+                    result = {
+                        "status": "FAILED",
+                        "doi": request.doi,
+                        "items": [],
+                        "error": type(exc).__name__,
+                    }
+                result.update(
+                    main_status="NOT_REQUESTED",
+                    association_status="DOI_ONLY",
+                    browser_used=use_browser,
+                    browser_profile=active_profile,
+                )
+                items.append(result)
+                if context is not None:
+                    context.record(request.doi, result["status"], result=result)
+                    context.progress(
+                        index, len(prepared), stage="单独获取 SI", item=result
+                    )
         complete = sum(
             item["status"] in {"COMPLETED", "SI_NOT_FOUND"} for item in items
         )
@@ -882,6 +976,8 @@ class StandaloneSupplementService:
             "main_status": "NOT_REQUESTED",
             "network_access": True,
             "model_calls": 0,
+            "browser_used": use_browser,
+            "browser_profile": active_profile,
         }
 
     def bind(self, main_pdf, identifiers=None):

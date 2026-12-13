@@ -2,11 +2,20 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 from collections.abc import Callable
 from pathlib import Path
+from threading import RLock
 from typing import Any
 
+from aletheia_nexus.core.consent import (
+    ConsentError,
+    consume_consent_grant,
+    issue_consent_grant,
+    normalization_fingerprint,
+    revoke_consent_grant,
+)
 from aletheia_nexus.workbench.jobs import TERMINAL
 from aletheia_nexus.workbench.web.presenters.acquire_presenter import (
     is_large_normalization_input,
@@ -145,21 +154,91 @@ def open_normalization_dialog(
             ).props("dense")
 
         status_area = ui.column().classes("w-full gap-2")
+        submit_lock = RLock()
+
+        def _safe_cost() -> float | None:
+            val = max_cost.value
+            if val is None or val == "":
+                return None
+            try:
+                return float(val)
+            except (TypeError, ValueError):
+                return None
+
+        def _current_model_key() -> str:
+            cfg = (ctx.settings.get("input_normalization") or {}).get("model") or {}
+            return json.dumps(cfg, sort_keys=True, ensure_ascii=False)
+
         state: dict[str, Any] = {
             "job_id": None,
             "result_text": "",
             "fingerprint": initial_fp,
+            "cost_value": _safe_cost(),
+            "model_key": _current_model_key(),
             "submitted_fingerprint": None,
             "submitting": False,
+            "consent_armed": False,
+            "consented_tuple": None,
+            "ui_consent_grant": None,
         }
+
+        def _ui_grant_fp(fp: str, cost: float | None, model_key: str) -> str:
+            return json.dumps(
+                {"text_fp": fp, "cost": cost, "model": model_key},
+                sort_keys=True,
+                ensure_ascii=False,
+            )
+
+        def _clear_consent() -> None:
+            tok = state.get("ui_consent_grant")
+            if tok is not None:
+                revoke_consent_grant(tok)
+            state["ui_consent_grant"] = None
+            state["consent_armed"] = False
+            state["consented_tuple"] = None
+            if bool(consent_cb.value):
+                consent_cb.set_value(False)
 
         def check_drift():
             cur_fp = text_fingerprint(text_area.value or "")
-            if cur_fp != state["fingerprint"]:
+            cur_cost = _safe_cost()
+            cur_model = _current_model_key()
+            if (
+                cur_fp != state["fingerprint"]
+                or cur_cost != state["cost_value"]
+                or cur_model != state["model_key"]
+            ):
                 state["fingerprint"] = cur_fp
-                consent_cb.set_value(False)
+                state["cost_value"] = cur_cost
+                state["model_key"] = cur_model
+                _clear_consent()
+
+        def _on_consent_change(e) -> None:
+            if bool(e.value):
+                check_drift()
+                cur_fp = state["fingerprint"]
+                cur_cost = state["cost_value"]
+                cur_model = state["model_key"]
+                prev_tok = state.get("ui_consent_grant")
+                if prev_tok is not None:
+                    revoke_consent_grant(prev_tok)
+                state["ui_consent_grant"] = issue_consent_grant(
+                    "ui_input_normalization",
+                    _ui_grant_fp(cur_fp, cur_cost, cur_model),
+                )
+                state["consent_armed"] = True
+                state["consented_tuple"] = (cur_fp, cur_cost, cur_model)
+            else:
+                tok = state.get("ui_consent_grant")
+                if tok is not None:
+                    revoke_consent_grant(tok)
+                state["ui_consent_grant"] = None
+                state["consent_armed"] = False
+                state["consented_tuple"] = None
 
         text_area.on_value_change(lambda _: check_drift())
+        max_cost.on_value_change(lambda _: check_drift())
+        consent_cb.on_value_change(_on_consent_change)
 
         def render_status(job: dict[str, Any] | None = None):
             status_area.clear()
@@ -200,42 +279,109 @@ def open_normalization_dialog(
                 )
 
         def start_normalize():
-            if state["submitting"]:
-                return
-            check_drift()
-            if not consent_cb.value:
-                raise ValueError("请先明确勾选授权并确认 CNY 费用上限。")
-            cost_val = float(max_cost.value or 0)
-            if cost_val < 0.01:
-                raise ValueError("人民币费用上限至少为 0.01 CNY。")
-            raw_input = text_area.value or ""
-            submitted_fp = state["fingerprint"]
-            options = ctx.input_normalization.options(
-                {"max_cost": cost_val, "model": {"currency": "CNY"}}
-            )
-            state["submitting"] = True
-            try:
-                state["submitted_fingerprint"] = submitted_fp
-                job = ctx.jobs.submit(
-                    "input_normalization",
-                    "AI 智能整理文献清单",
-                    [submitted_fp],
-                    lambda job_ctx: ctx.input_normalization.normalize(
-                        raw_input,
-                        options=options,
-                        consent=True,
-                        context=job_ctx,
-                    ),
-                    parameters={
-                        "fingerprint": submitted_fp,
-                        "max_cost": cost_val,
-                    },
+            with submit_lock:
+                if state["submitting"]:
+                    raise ValueError("输入整理任务正在提交中，请勿重复点击。")
+                check_drift()
+                if not bool(consent_cb.value):
+                    raise ValueError("请先明确勾选授权并确认 CNY 费用上限。")
+                cur_tuple = (
+                    text_fingerprint(text_area.value or ""),
+                    _safe_cost(),
+                    _current_model_key(),
                 )
-                state["job_id"] = job.get("id")
-                render_status(job)
-                ui.notify("已提交输入整理任务", type="positive")
-            finally:
-                state["submitting"] = False
+                if (
+                    state["consented_tuple"] is not None
+                    and state["consented_tuple"] != cur_tuple
+                ):
+                    _clear_consent()
+                    raise ValueError(
+                        "待整理文本、费用上限或模型配置已变更，请重新核对并勾选授权。"
+                    )
+                ui_grant = state.get("ui_consent_grant")
+                if ui_grant is not None:
+                    try:
+                        consume_consent_grant(
+                            ui_grant,
+                            action_kind="ui_input_normalization",
+                            fingerprint=_ui_grant_fp(*cur_tuple),
+                        )
+                    except ConsentError:
+                        state["ui_consent_grant"] = None
+                        _clear_consent()
+                        raise ValueError(
+                            "本次输入整理授权已使用、过期或内容已变更，请重新勾选授权。"
+                        ) from None
+                    state["ui_consent_grant"] = None
+
+                # Atomically consume UI consent state before queuing or validating further
+                _clear_consent()
+
+                cost_val = float(max_cost.value or 0)
+                if cost_val < 0.01:
+                    raise ValueError("人民币费用上限至少为 0.01 CNY。")
+                raw_input = text_area.value or ""
+                submitted_fp = state["fingerprint"]
+                options = ctx.input_normalization.options(
+                    {"max_cost": cost_val, "model": {"currency": "CNY"}}
+                )
+                active = [
+                    j
+                    for j in ctx.jobs.list()
+                    if j.get("kind") == "input_normalization"
+                    and j.get("status") not in TERMINAL
+                    and (j.get("parameters") or {}).get("fingerprint") == submitted_fp
+                ]
+                if active:
+                    raise ValueError(
+                        "相同内容的输入整理任务正在执行中，已拦截重复提交。"
+                    )
+                norm_fn = ctx.input_normalization.normalize
+                sig = inspect.signature(norm_fn).parameters
+                has_var_kw = any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.values()
+                )
+                worker_grant: str | None = None
+                if "consent_grant" in sig or has_var_kw:
+                    issue_fn = getattr(
+                        ctx.input_normalization, "issue_consent_grant", None
+                    )
+                    if callable(issue_fn):
+                        worker_grant = issue_fn(raw_input, options)
+                    else:
+                        worker_grant = issue_consent_grant(
+                            "input_normalization",
+                            normalization_fingerprint(raw_input, options),
+                        )
+                state["submitting"] = True
+                try:
+                    state["submitted_fingerprint"] = submitted_fp
+
+                    def _worker(job_ctx):
+                        kwargs: dict[str, Any] = {
+                            "options": options,
+                            "consent": True,
+                            "context": job_ctx,
+                        }
+                        if worker_grant is not None:
+                            kwargs["consent_grant"] = worker_grant
+                        return ctx.input_normalization.normalize(raw_input, **kwargs)
+
+                    job = ctx.jobs.submit(
+                        "input_normalization",
+                        "AI 智能整理文献清单",
+                        [submitted_fp],
+                        _worker,
+                        parameters={
+                            "fingerprint": submitted_fp,
+                            "max_cost": cost_val,
+                        },
+                    )
+                    state["job_id"] = job.get("id")
+                    render_status(job)
+                    ui.notify("已提交输入整理任务", type="positive")
+                finally:
+                    state["submitting"] = False
 
         def show_last_cached():
             record = load_last_normalization_record(ctx)
@@ -302,6 +448,11 @@ def open_normalization_dialog(
                 else None
             ),
         )
-        dialog.on("hide", lambda: unsub())
+
+        def _on_dialog_hide():
+            _clear_consent()
+            unsub()
+
+        dialog.on("hide", _on_dialog_hide)
 
     dialog.open()

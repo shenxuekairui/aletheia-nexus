@@ -15,6 +15,7 @@ from aletheia_nexus.workbench.acquisition_workflow import (
     reacquire_supplements_for_papers,
 )
 from aletheia_nexus.workbench.catalog_groups import catalog_groups
+from aletheia_nexus.workbench.defaults import validate_browser_profile_policy
 from aletheia_nexus.workbench.jobs import TERMINAL
 from aletheia_nexus.workbench.labels import value_label
 from aletheia_nexus.workbench.scientific_text import (
@@ -1231,12 +1232,18 @@ class LibraryPresenter:
         *,
         include_peer_review: bool = False,
         browser_profile: str | None = None,
+        public_only: bool | None = None,
+        browser_enabled: bool | None = None,
     ) -> dict[str, Any]:
         """Submit a background job to re-acquire SI for existing library papers."""
         if isinstance(paper_ids, (str, bytes)) or not isinstance(
             paper_ids, (list, tuple, set)
         ):
             raise ValueError("论文编号列表必须为非空字符串序列。")
+        if public_only is not None and type(public_only) is not bool:
+            raise ValueError("public_only 必须为布尔值或 None。")
+        if browser_enabled is not None and type(browser_enabled) is not bool:
+            raise ValueError("browser_enabled 必须为布尔值或 None。")
         clean_ids = list(
             dict.fromkeys(
                 str(pid).strip() for pid in paper_ids if str(pid or "").strip()
@@ -1247,16 +1254,46 @@ class LibraryPresenter:
 
         clean_profile: str | None = None
         if browser_profile is not None:
-            if not isinstance(browser_profile, str):
-                raise ValueError("浏览器会话名称必须为字符串或 None。")
+            if not isinstance(browser_profile, str) or not browser_profile.strip():
+                raise ValueError("浏览器会话名称必须为非空字符串或 None。")
             stripped = browser_profile.strip()
-            if stripped:
-                browser_profile_dir(BrowserAccessConfig(profile_name=stripped))
-                clean_profile = stripped
+            browser_profile_dir(BrowserAccessConfig(profile_name=stripped))
+            clean_profile = stripped
 
         acq_settings = self.ctx.settings.get("acquisition") or {}
         if not isinstance(acq_settings, dict):
             acq_settings = {}
+        eff_public_only = (
+            public_only
+            if public_only is not None
+            else bool(acq_settings.get("public_only", False))
+        )
+        eff_browser_enabled = (
+            browser_enabled
+            if browser_enabled is not None
+            else bool(acq_settings.get("browser_enabled", False))
+        )
+        browser_allowed = bool(eff_browser_enabled and not eff_public_only)
+        if browser_allowed:
+            raw_browser = (
+                acq_settings.get("browser")
+                if isinstance(acq_settings.get("browser"), dict)
+                else {}
+            )
+            profile_root = raw_browser.get("profile_root")
+            target_profile = (
+                clean_profile
+                if clean_profile is not None
+                else raw_browser.get("profile_name")
+            )
+            if target_profile is not None or "profile_name" in raw_browser:
+                validate_browser_profile_policy(
+                    target_profile, profile_root=profile_root
+                )
+            effective_profile = clean_profile
+        else:
+            effective_profile = None
+
         allow_fake_ip = bool(acq_settings.get("allow_fake_ip", False))
         raw_max_files = int(acq_settings.get("max_si_files", 20) or 20)
         max_files = min(100, max(1, raw_max_files))
@@ -1271,6 +1308,15 @@ class LibraryPresenter:
             acq_settings.get("auto_resume_interaction", True)
         )
 
+        policy_kwargs = (
+            {
+                "public_only": eff_public_only,
+                "browser_enabled": eff_browser_enabled,
+            }
+            if public_only is not None or browser_enabled is not None
+            else {}
+        )
+
         return self.ctx.jobs.submit(
             "si_acquisition",
             f"文献库补抓 SI（{len(clean_ids)} 篇）",
@@ -1279,18 +1325,22 @@ class LibraryPresenter:
                 self.ctx,
                 clean_ids,
                 include_peer_review=bool(include_peer_review),
-                browser_profile=clean_profile,
+                browser_profile=effective_profile,
                 max_files=max_files,
                 max_bytes=max_bytes,
                 interaction_timeout=interaction_timeout,
                 auto_resume_interaction=auto_resume_interaction,
                 allow_fake_ip=allow_fake_ip,
                 context=_job_ctx,
+                **policy_kwargs,
             ),
             parameters={
                 "paper_ids": clean_ids,
                 "include_peer_review": bool(include_peer_review),
-                "browser_profile": clean_profile,
+                "browser_profile": effective_profile,
+                "browser_allowed": browser_allowed,
+                "public_only": eff_public_only,
+                "browser_enabled": eff_browser_enabled,
                 "allow_fake_ip": allow_fake_ip,
             },
         )

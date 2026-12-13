@@ -45,6 +45,69 @@ def ui_acquisition_defaults():
     return values
 
 
+def browser_access_allowed(parameters=None) -> bool:
+    """Return True only when browser access is explicitly permitted by policy."""
+    if not isinstance(parameters, dict):
+        return False
+    return bool(parameters.get("browser_enabled")) and not bool(
+        parameters.get("public_only")
+    )
+
+
+def validate_browser_profile_policy(
+    browser_config_or_name: BrowserAccessConfig | str | None,
+    *,
+    profile_root: str | Path | None = None,
+) -> Path:
+    """Validate selected browser profile name/root/path without silent fallback."""
+    if isinstance(browser_config_or_name, BrowserAccessConfig):
+        config = browser_config_or_name
+        raw_root = config.profile_root
+    else:
+        if (
+            not isinstance(browser_config_or_name, str)
+            or not browser_config_or_name.strip()
+        ):
+            raise ValueError(
+                "浏览器会话名称（profile_name）必须为非空字符串；不会静默回退到其他会话。"
+            )
+        raw_root = profile_root
+        if raw_root is not None and isinstance(raw_root, str) and not raw_root.strip():
+            raise ValueError("浏览器会话根目录（profile_root）不能为空白。")
+        config = BrowserAccessConfig(
+            profile_name=browser_config_or_name.strip(),
+            profile_root=raw_root,
+        )
+    if (
+        config.profile_root is not None
+        and isinstance(config.profile_root, str)
+        and not config.profile_root.strip()
+    ):
+        raise ValueError("浏览器会话根目录（profile_root）不能为空白。")
+    profile_dir = browser_profile_dir(config)
+    root_dir = profile_dir.parent
+    for part in (profile_dir, *profile_dir.parents):
+        try:
+            linked = is_reparse_point(part)
+        except OSError as exc:
+            raise ValueError(
+                f"无法检查浏览器会话路径安全性（{part}：{type(exc).__name__}）；不会静默回退到其他会话。"
+            ) from exc
+        if linked:
+            raise ValueError(
+                f"浏览器会话路径包含符号链接或目录联接（{part}），已拒绝使用且不会静默回退到其他会话。"
+            )
+    if root_dir.exists() and not root_dir.is_dir():
+        raise ValueError(
+            f"浏览器会话根目录不是有效目录（{root_dir}），请检查配置；不会静默回退到其他会话。"
+        )
+    if profile_dir.exists() and not profile_dir.is_dir():
+        raise ValueError(
+            f"浏览器会话路径不是目录（{profile_dir}），请检查或重新选择；不会静默回退到其他会话。"
+        )
+    return profile_dir
+
+
 def browser_profile_choices(browserconfig=None):
     """List safe first-level profile names without opening authentication data.
 
@@ -74,9 +137,12 @@ def browser_profile_choices(browserconfig=None):
     }
 
     def linked(path):
-        return path.is_symlink() or (
-            hasattr(path, "is_junction") and path.is_junction()
-        )
+        if path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction()):
+            return True
+        try:
+            return is_reparse_point(path)
+        except OSError:
+            return False
 
     def valid_name(name):
         try:
@@ -95,10 +161,18 @@ def browser_profile_choices(browserconfig=None):
                 "会话根目录包含符号链接或目录联接，未读取其中的会话列表。"
             )
             return result
-        if valid_name(current) and linked(root / current):
+        if root.exists() and not root.is_dir():
+            result["warnings"].append(
+                "会话根目录不是有效目录，请检查配置；未替换已保存值。"
+            )
+            return result
+        if valid_name(current) and (
+            linked(root / current)
+            or ((root / current).exists() and not (root / current).is_dir())
+        ):
             result["options"].remove(current)
             result["warnings"].append(
-                "当前会话目录是符号链接或目录联接，请检查路径；未替换已保存值。"
+                "当前会话目录无效或为符号链接/目录联接，请检查路径；未替换已保存值。"
             )
         for entry in root.iterdir():
             if valid_name(entry.name) and not linked(entry) and entry.is_dir():
@@ -113,6 +187,100 @@ def browser_profile_choices(browserconfig=None):
         set(result["options"]), key=lambda name: (name.casefold(), name)
     )
     return result
+
+
+def resolve_browser_profile_selector(acq_params=None, *, choices_fn=None) -> dict:
+    """Resolve browser profile UI options & policy without leaking saved sessions into restricted modes."""
+    params = acq_params if isinstance(acq_params, dict) else {}
+    browser_allowed = browser_access_allowed(params)
+    browser_cfg = (
+        params.get("browser") if isinstance(params.get("browser"), dict) else None
+    )
+    top_profile = params.get("browser_profile")
+    if browser_cfg is not None:
+        lookup_cfg = browser_cfg
+    elif top_profile is not None:
+        lookup_cfg = {"profile_name": top_profile}
+    else:
+        lookup_cfg = None
+
+    picker = choices_fn or browser_profile_choices
+    if lookup_cfg is not None:
+        try:
+            choices = picker(lookup_cfg)
+        except TypeError:
+            choices = picker()
+    else:
+        choices = picker()
+    choices_dict = choices if isinstance(choices, dict) else {}
+    raw_options = choices_dict.get("options") or []
+    available_profiles = {
+        str(name): str(name) for name in raw_options if isinstance(name, str) and name
+    }
+    if browser_cfg is not None and "profile_name" in browser_cfg:
+        saved_profile = browser_cfg.get("profile_name")
+    elif "browser_profile" in params:
+        saved_profile = params.get("browser_profile")
+    else:
+        saved_profile = choices_dict.get("current")
+
+    warnings = [str(w) for w in (choices_dict.get("warnings") or []) if w]
+    if not browser_allowed:
+        return {
+            "browser_allowed": False,
+            "profiles": {},
+            "available_profiles": available_profiles,
+            "selected": None,
+            "saved_profile": saved_profile,
+            "valid": not warnings,
+            "warnings": warnings,
+            "message": "当前仅使用公开来源或已关闭受控浏览器，本次不会使用任何浏览器会话。",
+            "current": choices_dict.get("current"),
+        }
+
+    profile_valid = (
+        isinstance(saved_profile, str)
+        and saved_profile in available_profiles
+        and not warnings
+    )
+    if profile_valid and choices_fn is None:
+        try:
+            validate_browser_profile_policy(
+                saved_profile,
+                profile_root=browser_cfg.get("profile_root") if browser_cfg else None,
+            )
+        except ValueError as exc:
+            profile_valid = False
+            warnings.append(str(exc))
+
+    if not profile_valid:
+        if not warnings:
+            warnings.append(
+                "当前配置的浏览器会话无效或不可用，不会静默回退到其他会话，请检查或重新选择。"
+            )
+        return {
+            "browser_allowed": True,
+            "profiles": available_profiles,
+            "available_profiles": available_profiles,
+            "selected": None,
+            "saved_profile": saved_profile,
+            "valid": False,
+            "warnings": warnings,
+            "message": str(choices_dict.get("message") or ""),
+            "current": choices_dict.get("current"),
+        }
+
+    return {
+        "browser_allowed": True,
+        "profiles": available_profiles,
+        "available_profiles": available_profiles,
+        "selected": saved_profile,
+        "saved_profile": saved_profile,
+        "valid": True,
+        "warnings": warnings,
+        "message": str(choices_dict.get("message") or ""),
+        "current": choices_dict.get("current"),
+    }
 
 
 def ui_workflow_defaults():

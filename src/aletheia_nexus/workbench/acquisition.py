@@ -14,6 +14,7 @@ import json
 import math
 import re
 import time
+from contextlib import nullcontext
 from dataclasses import asdict, fields, replace
 from difflib import SequenceMatcher
 from pathlib import Path
@@ -894,14 +895,18 @@ class AcquisitionService:
             interaction_route = _diagnostic_url(url)
             try:
                 if automatic_wait:
-                    _call_checkpoint(context, session.pump_events)
+                    _call_checkpoint(context, session_pump)
                     context.begin_interaction(
                         {
                             "paper": asdict(current),
                             "source": interaction_route,
                             "challenge": challenge.kind.value,
                             "stage": "browser_interaction",
-                            "browser_session": _browser_session_label(session),
+                            "browser_session": (
+                                _browser_session_label(session)
+                                if session is not None
+                                else None
+                            ),
                             "auto_monitoring": True,
                         }
                     )
@@ -913,13 +918,17 @@ class AcquisitionService:
                         "source": interaction_route,
                         "challenge": challenge.kind.value,
                         "stage": "browser_interaction",
-                        "browser_session": _browser_session_label(session),
+                        "browser_session": (
+                            _browser_session_label(session)
+                            if session is not None
+                            else None
+                        ),
                     },
                     timeout=options["interaction_timeout"] or None,
-                    pump=session.pump_events,
+                    pump=session_pump,
                 )
                 # Cancellation wins even if it arrived with a skip/continue.
-                _call_checkpoint(context, session.pump_events)
+                _call_checkpoint(context, session_pump)
             except TaskCancelled as exc:
                 raise _CancelAcquisition(exc) from exc
             except Exception as exc:
@@ -949,7 +958,7 @@ class AcquisitionService:
                     interaction_active = False
                     return
                 if event == "poll":
-                    decision = context.poll_interaction(pump=session.pump_events)
+                    decision = context.poll_interaction(pump=session_pump)
                     if decision == "skip":
                         interaction_skipped = True
                         raise _SkipInteraction("user_skipped_interaction")
@@ -967,12 +976,26 @@ class AcquisitionService:
             wait_for_interaction=automatic_wait and options["interaction_timeout"] == 0,
             interaction_timeout=options["interaction_timeout"] or 180.0,
         )
-        browser = BrowserAccessConfig(**browser_values)
+        use_browser = bool(options["browser_enabled"] and not options["public_only"])
+        browser = BrowserAccessConfig(**browser_values) if use_browser else None
         engine_options = {name: options[name] for name in _ACCESS_DEFAULTS}
         deferred_gates: list[tuple[int, PaperRequest, set[str]]] = []
         verified_domains: set[str] = set()
         revisited_keys: set[str] = set()
-        with BrowserSession(browser) as session:
+        session_cm = (
+            BrowserSession(browser)
+            if use_browser and browser is not None
+            else nullcontext(None)
+        )
+        with session_cm as session:
+            session_pump = (
+                getattr(session, "pump_events", None) if session is not None else None
+            )
+            pumped_context = (
+                _PumpBoundContext(context, session_pump)
+                if context is not None and callable(session_pump)
+                else context
+            )
 
             def execute_paper(paper_index: int, paper: PaperRequest):
                 nonlocal \
@@ -1162,16 +1185,11 @@ class AcquisitionService:
                             si = acquire_supplements(
                                 source.pdf_path,
                                 library=self.library,
-                                browser_session=session
-                                if options["browser_enabled"]
-                                and not options["public_only"]
-                                else None,
+                                browser_session=session if use_browser else None,
                                 max_files=options["max_si_files"],
                                 max_bytes=options["si_max_bytes"],
                                 timeout=options["timeout"],
-                                context=_PumpBoundContext(context, session.pump_events)
-                                if context is not None
-                                else None,
+                                context=pumped_context,
                                 auto_resume_interaction=automatic_wait,
                                 interaction_timeout=options["interaction_timeout"],
                                 **(
@@ -1195,7 +1213,9 @@ class AcquisitionService:
                             if row["si_status"] == "SI_NOT_FOUND"
                             else "正文已验证，附件需核对"
                         )
-                connection = session.connection_diagnostic
+                connection = (
+                    session.connection_diagnostic if session is not None else None
+                )
                 si_connection_failed = any(
                     diagnostic.get("status") == "BROWSER_CONNECTION_UNAVAILABLE"
                     for diagnostic in (row.get("supplements") or {}).get(
@@ -1219,7 +1239,7 @@ class AcquisitionService:
                     if context is not None and _accepts_kwarg(on_item, "context"):
                         updated = on_item(
                             row,
-                            context=_PumpBoundContext(context, session.pump_events),
+                            context=pumped_context,
                         )
                     else:
                         updated = on_item(row)
@@ -1229,7 +1249,7 @@ class AcquisitionService:
 
             for index, current in enumerate(prepared, 1):
                 if context:
-                    _call_checkpoint(context, session.pump_events)
+                    _call_checkpoint(context, session_pump)
                     if context.should_skip(current.key):
                         row = {
                             "id": current.key,
@@ -1267,7 +1287,7 @@ class AcquisitionService:
                     )
                 if index > 1 and options["bulk_interval"]:
                     deadline = time.monotonic() + options["bulk_interval"]
-                    pump = getattr(session, "pump_events", None)
+                    pump = session_pump
                     while True:
                         remaining = deadline - time.monotonic()
                         if remaining <= 0:
@@ -1302,7 +1322,7 @@ class AcquisitionService:
                     context.progress(
                         index, len(prepared), item=row, stage="acquisition"
                     )
-                    _call_checkpoint(context, session.pump_events)
+                    _call_checkpoint(context, session_pump)
                 if (
                     row["status"]
                     in {
@@ -1319,14 +1339,14 @@ class AcquisitionService:
                             "status": row["status"],
                             "resume_instruction": "当前论文未获取，继续只调度后续；可使用相同检查点重试当前项。",
                         }
-                        if options["browser_enabled"] and not options["public_only"]:
+                        if use_browser and session is not None:
                             boundary_details["browser_session"] = (
                                 _browser_session_label(session)
                             )
                         context.wait_interaction(
                             boundary_details,
                             timeout=options["interaction_timeout"] or None,
-                            pump=session.pump_events,
+                            pump=session_pump,
                         )
                     else:
                         return {
@@ -1339,7 +1359,11 @@ class AcquisitionService:
 
             # End-of-batch single revisit for earlier gated items on domains where
             # a later item in the same batch succeeded (or session auth cleared).
-            ready_check = getattr(session, "interaction_ready", None)
+            ready_check = (
+                getattr(session, "interaction_ready", None)
+                if session is not None
+                else None
+            )
             for slot_index, deferred_request, gate_domains in deferred_gates:
                 if deferred_request.key in revisited_keys:
                     continue
@@ -1357,7 +1381,7 @@ class AcquisitionService:
                     continue
                 revisited_keys.add(deferred_request.key)
                 if context:
-                    _call_checkpoint(context, session.pump_events)
+                    _call_checkpoint(context, session_pump)
                     context.progress(
                         slot_index,
                         len(prepared),
@@ -1385,7 +1409,7 @@ class AcquisitionService:
                         item=fresh_row,
                         stage="acquisition",
                     )
-                    _call_checkpoint(context, session.pump_events)
+                    _call_checkpoint(context, session_pump)
         successes = sum(i["status"] == "VERIFIED" for i in items)
         incomplete_si = [
             row["id"]
