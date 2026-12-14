@@ -244,6 +244,10 @@ def acquisition_worker(
     if type(refresh) is not bool:
         raise ValueError("refresh must be boolean")
     recovery_scope = validate_recovery_scope(recovery_scope)
+    if recovery_scope == "inventory_repair":
+        raise ValueError(
+            "仅重建本地 SI 清单（inventory_repair）仅适用于独立 SI 任务，不能用于绑定正文获取任务。"
+        )
     if main_bindings is not None and not isinstance(main_bindings, dict):
         raise ValueError("正文绑定信息（main_bindings）必须是映射字典。")
     if recovery_scope == "si_only":
@@ -1219,6 +1223,10 @@ def reacquire_supplements_for_papers(
         "items": items,
         "total": total,
         "persistence_incomplete": bool(persistence_incomplete_items),
+        "needs_review": any(
+            item.get("status") == "NEEDS_REVIEW" or bool(item.get("needs_review"))
+            for item in items
+        ),
         "warnings": warnings,
         "main_status_unchanged": True,
     }

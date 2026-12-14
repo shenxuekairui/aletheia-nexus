@@ -1,11 +1,13 @@
-"""Shared delivery evidence verification for bound supplements (R6)."""
+"""Shared 4-layer SI delivery evidence verification (R2 / R5 / R6)."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
 import zipfile
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -13,11 +15,37 @@ from aletheia_nexus.content.gate import ParserInput, sha256_file
 from aletheia_nexus.core.identifiers.doi import normalize_doi
 
 _ATTACHMENT_SCHEMA = "aletheia-nexus/attachment-source/v1"
+_LOCAL_ATTACHMENT_SCHEMA = "aletheia-nexus/local-attachment/v1"
+_STANDALONE_SCHEMA = "aletheia-nexus/standalone-attachment-source/v1"
 _INVENTORY_SCHEMA = "aletheia-nexus/supplement-inventory/v1"
 _COMMIT_SCHEMA = "aletheia-nexus/attachment-commit/v1"
-_ROLE_RECEIPT_SUFFIX_RE = re.compile(
-    r"^(?:SI|SourceData|PeerReview|ReportingSummary)-\d+\.[A-Za-z0-9]+\.attachment\.json$"
+
+_BOUND_ROLES = frozenset(
+    {"SUPPLEMENT", "SOURCE_DATA", "REPORTING_SUMMARY", "PEER_REVIEW", "OTHER"}
 )
+_STANDALONE_ROLES = frozenset(
+    {"SUPPLEMENT", "SOURCE_DATA", "REPORTING_SUMMARY", "PEER_REVIEW"}
+)
+_ROLE_RECEIPT_SUFFIX_RE = re.compile(
+    r"^(?:SI|SourceData|PeerReview|ReportingSummary|Other)-\d+(?:\.[A-Za-z0-9]+)+\.attachment\.json$"
+)
+_ROLE_FILE_SUFFIX_RE = re.compile(
+    r"^(?:SI|SourceData|PeerReview|ReportingSummary|Other)-\d+(?:\.[A-Za-z0-9]+)+$"
+)
+_DELIVERED_STATUSES = frozenset({"SAVED", "REUSED"})
+_NON_MATERIAL_STATUSES = frozenset({"REFERENCE_ONLY", "EXCLUDED"})
+
+
+def _reject_json_constant(token: str) -> Any:
+    raise ValueError(f"non_finite_json_constant:{token}")
+
+
+def _is_int(value: Any) -> bool:
+    return type(value) is int
+
+
+def _is_nonempty_str(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip())
 
 
 def _normalize_resolved(path: Path) -> Path:
@@ -105,6 +133,547 @@ def _safe_contained_dir(raw_dir: Path, *, roots: tuple[Path, ...]) -> bool:
     return resolved.is_dir()
 
 
+def _read_strict_json(path: Path) -> tuple[Any, str | None]:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return None, "UNREADABLE"
+    if not text.strip():
+        return None, "INVALID_JSON"
+    try:
+        return json.loads(text, parse_constant=_reject_json_constant), None
+    except (json.JSONDecodeError, ValueError):
+        return None, "INVALID_JSON"
+
+
+def validate_inventory_payload(
+    payload: Any,
+    *,
+    expected_doi: str | None = None,
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+    """Validate structure, nested types, and count semantics of ``.si-inventory.json``.
+
+    Returns ``(payload, [])`` on success, or ``(None, errors)`` without raising
+    on any malformed input.
+    """
+    errors: list[dict[str, Any]] = []
+
+    def _err(code: str, field: str, message: str) -> None:
+        errors.append({"code": code, "field": field, "message": message})
+
+    if not isinstance(payload, dict):
+        _err("INVALID_TYPE", "root", "inventory payload must be an object")
+        return None, errors
+
+    if payload.get("schema") != _INVENTORY_SCHEMA:
+        _err("SCHEMA_MISMATCH", "schema", "unsupported inventory schema")
+
+    if "doi" in payload and payload["doi"] is not None:
+        if not isinstance(payload["doi"], str):
+            _err("INVALID_TYPE", "doi", "doi must be a string or null")
+        elif (
+            expected_doi
+            and payload["doi"].strip()
+            and _doi_key(payload["doi"]) != _doi_key(expected_doi)
+        ):
+            _err("DOI_MISMATCH", "doi", "inventory DOI does not match expected DOI")
+
+    discovery = payload.get("discovery")
+    if not isinstance(discovery, dict):
+        _err("INVALID_TYPE", "discovery", "discovery must be an object")
+    else:
+        if not _is_nonempty_str(discovery.get("status")):
+            _err("INVALID_TYPE", "discovery.status", "discovery.status must be a non-empty string")
+        if "issues" in discovery:
+            issues = discovery["issues"]
+            if not isinstance(issues, list) or not all(isinstance(i, dict) for i in issues):
+                _err("INVALID_TYPE", "discovery.issues", "discovery.issues must be a list of objects")
+
+    delivery = payload.get("delivery")
+    delivery_ok = False
+    if not isinstance(delivery, dict):
+        _err("INVALID_TYPE", "delivery", "delivery must be an object")
+    else:
+        delivery_ok = True
+        if not _is_nonempty_str(delivery.get("status")):
+            _err("INVALID_TYPE", "delivery.status", "delivery.status must be a non-empty string")
+            delivery_ok = False
+        for bkey in ("all_selected_candidates_delivered", "persisted", "cancelled"):
+            if bkey in delivery and type(delivery[bkey]) is not bool:
+                _err("INVALID_TYPE", f"delivery.{bkey}", f"delivery.{bkey} must be a boolean")
+        if "stop_reason" in delivery and delivery["stop_reason"] is not None:
+            if not isinstance(delivery["stop_reason"], str):
+                _err("INVALID_TYPE", "delivery.stop_reason", "delivery.stop_reason must be a string or null")
+        if "persistence_error" in delivery and delivery["persistence_error"] is not None:
+            if not isinstance(delivery["persistence_error"], dict):
+                _err("INVALID_TYPE", "delivery.persistence_error", "delivery.persistence_error must be an object")
+
+    counts = payload.get("counts")
+    counts_ok = False
+    if not isinstance(counts, dict):
+        _err("INVALID_TYPE", "counts", "counts must be an object")
+    else:
+        counts_ok = True
+        for ikey in (
+            "unique_delivered_files",
+            "discovered_candidates",
+            "selected_candidates",
+            "non_material_candidates",
+            "delivered_candidates",
+        ):
+            if ikey in counts:
+                val = counts[ikey]
+                if not _is_int(val) or val < 0:
+                    _err("INVALID_TYPE", f"counts.{ikey}", f"counts.{ikey} must be a non-negative integer")
+                    counts_ok = False
+        if "by_status" in counts:
+            by_status = counts["by_status"]
+            if not isinstance(by_status, dict) or not all(
+                isinstance(k, str) and _is_int(v) and v >= 0
+                for k, v in by_status.items()
+            ):
+                _err("INVALID_TYPE", "counts.by_status", "counts.by_status must map strings to non-negative integers")
+                counts_ok = False
+
+    if "sources" in payload:
+        sources = payload["sources"]
+        if not isinstance(sources, list):
+            _err("INVALID_TYPE", "sources", "sources must be a list")
+        else:
+            for idx, src in enumerate(sources):
+                if not isinstance(src, dict) or not _is_nonempty_str(src.get("id")):
+                    _err("INVALID_TYPE", f"sources[{idx}]", "source entry must be an object with id")
+                    continue
+                if "attempts" in src:
+                    attempts = src["attempts"]
+                    if not isinstance(attempts, list) or not all(isinstance(a, dict) for a in attempts):
+                        _err("INVALID_TYPE", f"sources[{idx}].attempts", "attempts must be a list of objects")
+
+    if "manifests" in payload:
+        manifests = payload["manifests"]
+        if not isinstance(manifests, list):
+            _err("INVALID_TYPE", "manifests", "manifests must be a list")
+        else:
+            for idx, man in enumerate(manifests):
+                if not isinstance(man, dict):
+                    _err("INVALID_TYPE", f"manifests[{idx}]", "manifest entry must be an object")
+                    continue
+                if "status" in man and not _is_nonempty_str(man["status"]):
+                    _err("INVALID_TYPE", f"manifests[{idx}].status", "manifest status must be a non-empty string")
+                for ikey in ("discovered_count", "delivered_count", "excluded_count"):
+                    if ikey in man and (not _is_int(man[ikey]) or man[ikey] < 0):
+                        _err("INVALID_TYPE", f"manifests[{idx}].{ikey}", f"manifest {ikey} must be a non-negative integer")
+
+    entries = payload.get("entries")
+    entries_ok = False
+    if not isinstance(entries, list):
+        _err("INVALID_TYPE", "entries", "entries must be a list")
+    else:
+        entries_ok = True
+        for idx, entry in enumerate(entries):
+            if not isinstance(entry, dict):
+                _err("INVALID_TYPE", f"entries[{idx}]", "entry must be an object")
+                entries_ok = False
+                continue
+            if not _is_nonempty_str(entry.get("id")):
+                _err("INVALID_TYPE", f"entries[{idx}].id", "entry.id must be a non-empty string")
+                entries_ok = False
+            if not _is_nonempty_str(entry.get("role")):
+                _err("INVALID_TYPE", f"entries[{idx}].role", "entry.role must be a non-empty string")
+                entries_ok = False
+            edeliv = entry.get("delivery")
+            if not isinstance(edeliv, dict) or not _is_nonempty_str(edeliv.get("status")):
+                _err("INVALID_TYPE", f"entries[{idx}].delivery", "entry.delivery must be an object with status")
+                entries_ok = False
+                continue
+            for skey in ("sha256", "path", "source_record", "reason", "error"):
+                if skey in edeliv and edeliv[skey] is not None and not isinstance(edeliv[skey], str):
+                    _err("INVALID_TYPE", f"entries[{idx}].delivery.{skey}", f"delivery.{skey} must be a string or null")
+                    entries_ok = False
+
+    if entries_ok and counts_ok and isinstance(entries, list) and isinstance(counts, dict):
+        if (
+            len(entries) > 0
+            or (isinstance(delivery, dict) and delivery.get("status") == "COMPLETED")
+        ) and "unique_delivered_files" not in counts:
+            _err(
+                "MISSING_FIELD",
+                "counts.unique_delivered_files",
+                "counts.unique_delivered_files is required when entries is non-empty or delivery is COMPLETED",
+            )
+        delivered_entries = [
+            e for e in entries if e["delivery"]["status"] in _DELIVERED_STATUSES
+        ]
+        unique_files = {
+            (e["role"], e["delivery"].get("sha256") or e["id"])
+            for e in delivered_entries
+        }
+        material_entries = [
+            e for e in entries if e["delivery"]["status"] not in _NON_MATERIAL_STATUSES
+        ]
+        if (
+            "unique_delivered_files" in counts
+            and counts["unique_delivered_files"] != len(unique_files)
+        ):
+            _err(
+                "COUNT_MISMATCH",
+                "counts.unique_delivered_files",
+                "unique_delivered_files does not match delivered entries",
+            )
+        if (
+            "delivered_candidates" in counts
+            and counts["delivered_candidates"] != len(delivered_entries)
+        ):
+            _err(
+                "COUNT_MISMATCH",
+                "counts.delivered_candidates",
+                "delivered_candidates does not match delivered entries",
+            )
+        if (
+            "discovered_candidates" in counts
+            and counts["discovered_candidates"] != len(entries)
+        ):
+            _err(
+                "COUNT_MISMATCH",
+                "counts.discovered_candidates",
+                "discovered_candidates does not match entries length",
+            )
+        if (
+            "selected_candidates" in counts
+            and counts["selected_candidates"] != len(material_entries)
+        ):
+            _err(
+                "COUNT_MISMATCH",
+                "counts.selected_candidates",
+                "selected_candidates does not match material entries",
+            )
+        if (
+            "non_material_candidates" in counts
+            and counts["non_material_candidates"]
+            != sum(1 for e in entries if e["delivery"]["status"] == "REFERENCE_ONLY")
+        ):
+            _err(
+                "COUNT_MISMATCH",
+                "counts.non_material_candidates",
+                "non_material_candidates does not match REFERENCE_ONLY entries",
+            )
+        if "by_status" in counts:
+            actual_by_status = dict(
+                Counter(e["delivery"]["status"] for e in entries)
+            )
+            nonzero_declared = {
+                k: v for k, v in counts["by_status"].items() if v > 0
+            }
+            if nonzero_declared != actual_by_status:
+                _err(
+                    "COUNT_MISMATCH",
+                    "counts.by_status",
+                    "by_status does not match entry delivery statuses",
+                )
+
+    if entries_ok and delivery_ok and isinstance(entries, list) and isinstance(delivery, dict):
+        delivered_entries = [
+            e for e in entries if e["delivery"]["status"] in _DELIVERED_STATUSES
+        ]
+        material_entries = [
+            e for e in entries if e["delivery"]["status"] not in _NON_MATERIAL_STATUSES
+        ]
+        all_material_delivered = bool(material_entries) and all(
+            e["delivery"]["status"] in _DELIVERED_STATUSES for e in material_entries
+        )
+        if delivery.get("all_selected_candidates_delivered") is True:
+            if (
+                delivery.get("stop_reason") is not None
+                or delivery.get("status")
+                in {"PARTIAL", "CANCELLED", "ABORTED", "FAILED", "NOT_DELIVERED"}
+                or not all_material_delivered
+            ):
+                _err(
+                    "DELIVERY_STATUS_MISMATCH",
+                    "delivery.all_selected_candidates_delivered",
+                    "all_selected_candidates_delivered=True contradicts delivery status or entries",
+                )
+        if delivery.get("status") == "COMPLETED":
+            if (
+                delivery.get("all_selected_candidates_delivered") is False
+                or not delivered_entries
+                or not all_material_delivered
+            ):
+                _err(
+                    "DELIVERY_STATUS_MISMATCH",
+                    "delivery.status",
+                    "delivery.status=COMPLETED contradicts entries or coverage flag",
+                )
+
+    if errors:
+        return None, errors
+    return payload, []
+
+
+def verify_attachment_receipt_file(
+    receipt_path: Path,
+    *,
+    expected_parent: ParserInput | None = None,
+    expected_doi: str | None = None,
+    expected_role: str | None = None,
+    expected_sha256: str | None = None,
+    file_path: Path | None = None,
+    roots: tuple[Path, ...] = (),
+    standalone: bool = False,
+) -> dict[str, Any]:
+    """Verify a single ``.attachment.json`` or ``.standalone.json`` receipt (and optional file)."""
+    from aletheia_nexus.services.supplements import _SUFFIXES, _validate_attachment
+
+    def _fail(
+        issue: str,
+        reason: str,
+        *,
+        file_issue: str | None = None,
+        schema: str | None = None,
+        data: dict[str, Any] | None = None,
+        role: str | None = None,
+        sha256: str | None = None,
+        resolved_file: Path | None = None,
+        source_url_sha256: str | None = None,
+        doi: str | None = None,
+    ) -> dict[str, Any]:
+        return {
+            "valid": False,
+            "issue": issue,
+            "file_issue": file_issue,
+            "reason": reason,
+            "schema": schema,
+            "data": data,
+            "role": role,
+            "sha256": sha256,
+            "file_path": str(resolved_file) if resolved_file is not None else None,
+            "source_url_sha256": source_url_sha256,
+            "doi": doi,
+        }
+
+    rp = Path(receipt_path)
+    if not rp.exists() and not _is_symlink_or_junction(rp):
+        return _fail("MISSING_RECEIPT", "SI 单件来源回执缺失，无法证明附件来源，请人工核对。")
+
+    if roots:
+        safe_rp, rp_err = _safe_contained_file(rp, roots=roots)
+        if safe_rp is None:
+            if rp_err == "MISSING_FILE":
+                return _fail("MISSING_RECEIPT", "SI 单件来源回执缺失，无法证明附件来源，请人工核对。")
+            return _fail("INVALID_RECEIPT", "SI 单件来源回执路径不安全或为符号链接，请人工核对。")
+    else:
+        if any(_is_symlink_or_junction(p) for p in (rp, *rp.parents)):
+            return _fail("INVALID_RECEIPT", "SI 单件来源回执路径包含符号链接或目录联接，请人工核对。")
+        if not rp.is_file():
+            return _fail("MISSING_RECEIPT", "SI 单件来源回执缺失，无法证明附件来源，请人工核对。")
+        safe_rp = _normalize_resolved(rp.resolve())
+
+    raw_data, read_err = _read_strict_json(safe_rp)
+    if read_err is not None or not isinstance(raw_data, dict):
+        return _fail("INVALID_RECEIPT", "SI 单件来源回执格式无效或已损坏，请人工核对。")
+
+    schema = raw_data.get("schema")
+    if not isinstance(schema, str):
+        return _fail("INVALID_RECEIPT", "SI 单件来源回执缺少 schema 字段，请人工核对。", data=raw_data)
+
+    role = raw_data.get("role")
+    sha256 = raw_data.get("sha256")
+    url_sha = raw_data.get("source_url_sha256") if isinstance(raw_data.get("source_url_sha256"), str) else None
+    rec_doi: str | None = None
+
+    if standalone:
+        if schema != _STANDALONE_SCHEMA or raw_data.get("association_status") != "DOI_ONLY":
+            return _fail(
+                "INVALID_RECEIPT",
+                "独立 SI 来源回执 schema 或 association_status 无效，请人工核对。",
+                schema=schema,
+                data=raw_data,
+            )
+        if not isinstance(role, str) or role not in _STANDALONE_ROLES or not _is_nonempty_str(sha256):
+            return _fail(
+                "INVALID_RECEIPT",
+                "独立 SI 来源回执缺少有效的 role 或 sha256，请人工核对。",
+                schema=schema,
+                data=raw_data,
+            )
+        raw_doi = raw_data.get("doi")
+        if not _is_nonempty_str(raw_doi):
+            return _fail("INVALID_RECEIPT", "独立 SI 来源回执缺少有效的 DOI，请人工核对。", schema=schema, data=raw_data)
+        try:
+            rec_doi = normalize_doi(raw_doi)
+        except (TypeError, ValueError):
+            return _fail("INVALID_RECEIPT", "独立 SI 来源回执包含非法 DOI 格式，请人工核对。", schema=schema, data=raw_data)
+
+        file_name = raw_data.get("file_name")
+        if (
+            not isinstance(file_name, str)
+            or not file_name.strip()
+            or Path(file_name).name != file_name
+            or "\\" in file_name
+            or "/" in file_name
+            or file_name in {".", ".."}
+        ):
+            return _fail("INVALID_RECEIPT", "独立 SI 来源回执文件名字段非法，请人工核对。", schema=schema, data=raw_data, doi=rec_doi)
+
+        if not _is_nonempty_str(url_sha) or not _is_nonempty_str(raw_data.get("id")):
+            return _fail("INVALID_RECEIPT", "独立 SI 来源回执缺少有效的 id 或 source_url_sha256，请人工核对。", schema=schema, data=raw_data, doi=rec_doi)
+
+        for opt_str in ("title", "candidate_id", "acquired_at", "source_url", "source_page"):
+            if opt_str in raw_data and raw_data[opt_str] is not None and not isinstance(raw_data[opt_str], str):
+                return _fail("INVALID_RECEIPT", f"独立 SI 回执字段 {opt_str} 类型无效。", schema=schema, data=raw_data, doi=rec_doi)
+        if "main_pdf" in raw_data and raw_data["main_pdf"] is not None:
+            return _fail("INVALID_RECEIPT", "独立 SI 回执不允许绑定 main_pdf。", schema=schema, data=raw_data, doi=rec_doi)
+
+        expected_dir_hash = hashlib.sha256(rec_doi.encode()).hexdigest()[:16]
+        if safe_rp.parent.name != expected_dir_hash:
+            return _fail("PARENT_MISMATCH", "独立 SI 回执所在目录与 DOI 哈希不一致，请人工核对。", schema=schema, data=raw_data, role=role, sha256=sha256, source_url_sha256=url_sha, doi=rec_doi)
+        if expected_doi is not None and _doi_key(expected_doi) != rec_doi:
+            return _fail("PARENT_MISMATCH", "独立 SI 回执 DOI 与目标论文不一致，请人工核对。", schema=schema, data=raw_data, role=role, sha256=sha256, source_url_sha256=url_sha, doi=rec_doi)
+
+        assert isinstance(url_sha, str) and isinstance(sha256, str)
+        expected_id = (
+            "si_"
+            + hashlib.sha256(f"{rec_doi}:{role}:{url_sha}:{sha256}".encode()).hexdigest()[:24]
+        )
+        if raw_data["id"] != expected_id or safe_rp.name != f"{expected_id}.standalone.json":
+            return _fail("RECEIPT_MISMATCH", "独立 SI 回执 ID 或文件名与内容哈希不一致，请人工核对。", schema=schema, data=raw_data, role=role, sha256=sha256, source_url_sha256=url_sha, doi=rec_doi)
+    else:
+        if schema not in {_ATTACHMENT_SCHEMA, _LOCAL_ATTACHMENT_SCHEMA}:
+            return _fail("INVALID_RECEIPT", "SI 单件来源回执 schema 无效，请人工核对。", schema=schema, data=raw_data)
+        if not isinstance(role, str) or role not in _BOUND_ROLES or not _is_nonempty_str(sha256):
+            return _fail("INVALID_RECEIPT", "SI 单件来源回执缺少有效的 role 或 sha256，请人工核对。", schema=schema, data=raw_data)
+        for opt_str in ("status", "source_url_sha256", "source_url", "candidate_id", "acquired_at", "created_at"):
+            if opt_str in raw_data and raw_data[opt_str] is not None and not isinstance(raw_data[opt_str], str):
+                return _fail("INVALID_RECEIPT", f"SI 单件来源回执字段 {opt_str} 类型无效，请人工核对。", schema=schema, data=raw_data)
+        for opt_dict in ("validation", "retrieval"):
+            if opt_dict in raw_data and raw_data[opt_dict] is not None and not isinstance(raw_data[opt_dict], dict):
+                return _fail("INVALID_RECEIPT", f"SI 单件来源回执字段 {opt_dict} 类型无效，请人工核对。", schema=schema, data=raw_data)
+
+        rparent = raw_data.get("parent")
+        if not isinstance(rparent, dict):
+            return _fail("PARENT_MISMATCH", "SI 来源回执缺少父论文绑定信息，请人工核对。", schema=schema, data=raw_data, role=role, sha256=sha256, source_url_sha256=url_sha)
+        for pkey in ("article_id", "pdf_sha256", "sidecar_sha256"):
+            if not _is_nonempty_str(rparent.get(pkey)):
+                return _fail("INVALID_RECEIPT", f"SI 来源回执缺少有效的 parent.{pkey}，请人工核对。", schema=schema, data=raw_data, role=role, sha256=sha256, source_url_sha256=url_sha)
+        if "doi" in rparent and rparent["doi"] is not None and not isinstance(rparent["doi"], str):
+            return _fail("INVALID_RECEIPT", "SI 来源回执 parent.doi 字段类型无效，请人工核对。", schema=schema, data=raw_data, role=role, sha256=sha256, source_url_sha256=url_sha)
+        if "doi" in rparent and isinstance(rparent["doi"], str) and not rparent["doi"].strip():
+            return _fail("INVALID_RECEIPT", "SI 来源回执 parent.doi 字段为空，请人工核对。", schema=schema, data=raw_data, role=role, sha256=sha256, source_url_sha256=url_sha)
+        rec_doi = _doi_key(rparent.get("doi"))
+
+        exp_doi_key = _doi_key(
+            expected_doi
+            if expected_doi is not None
+            else getattr(expected_parent, "doi", None)
+        )
+        if expected_parent is not None:
+            if (
+                rparent["pdf_sha256"] != expected_parent.pdf_sha256
+                or rparent["article_id"] != expected_parent.article_id
+                or rparent["sidecar_sha256"] != expected_parent.sidecar_sha256
+            ):
+                return _fail("PARENT_MISMATCH", "SI 来源回执的父论文身份与当前正文冲突，请人工核对。", schema=schema, data=raw_data, role=role, sha256=sha256, source_url_sha256=url_sha, doi=rec_doi)
+        if schema == _ATTACHMENT_SCHEMA:
+            # Backward-compatible: legacy attachment-source/v1 receipts omitted parent["doi"]
+            # when binding solely by (article_id, pdf_sha256, sidecar_sha256). When "doi" is
+            # explicitly present (or when expected_parent is absent), validate it strictly.
+            if "doi" in rparent:
+                if (exp_doi_key or rec_doi) and rec_doi != exp_doi_key:
+                    return _fail("PARENT_MISMATCH", "SI 来源回执的 DOI 与当前正文冲突，请人工核对。", schema=schema, data=raw_data, role=role, sha256=sha256, source_url_sha256=url_sha, doi=rec_doi)
+            elif expected_parent is None and exp_doi_key is not None:
+                return _fail("PARENT_MISMATCH", "SI 来源回执缺少 parent.doi，请人工核对。", schema=schema, data=raw_data, role=role, sha256=sha256, source_url_sha256=url_sha, doi=rec_doi)
+        else:
+            # local-attachment/v1: parent.doi is optional, validate only if explicitly present & non-empty
+            if rec_doi is not None and exp_doi_key is not None and rec_doi != exp_doi_key:
+                return _fail("PARENT_MISMATCH", "SI 本地附件回执的 DOI 与当前正文冲突，请人工核对。", schema=schema, data=raw_data, role=role, sha256=sha256, source_url_sha256=url_sha, doi=rec_doi)
+
+    if expected_role is not None and role != expected_role:
+        return _fail("RECEIPT_MISMATCH", "SI 来源回执附件角色与预期不一致，请人工核对。", schema=schema, data=raw_data, role=role, sha256=sha256, source_url_sha256=url_sha, doi=rec_doi)
+    if expected_sha256 is not None and sha256 != expected_sha256:
+        return _fail("RECEIPT_MISMATCH", "SI 来源回执文件哈希与交付记录不一致，请人工核对。", schema=schema, data=raw_data, role=role, sha256=sha256, source_url_sha256=url_sha, doi=rec_doi)
+
+    resolved_file: Path | None = None
+    file_issue: str | None = None
+    validation_meta: dict[str, Any] | None = None
+    if file_path is not None:
+        fp = Path(file_path)
+        if not fp.exists() and not _is_symlink_or_junction(fp):
+            file_issue = "MISSING_FILE"
+        elif roots:
+            safe_fp, fp_err = _safe_contained_file(fp, roots=roots)
+            if safe_fp is None:
+                file_issue = "MISSING_FILE" if fp_err == "MISSING_FILE" else "CORRUPT_FILE"
+            else:
+                resolved_file = safe_fp
+        else:
+            if any(_is_symlink_or_junction(p) for p in (fp, *fp.parents)) or not fp.is_file():
+                file_issue = "CORRUPT_FILE"
+            else:
+                resolved_file = _normalize_resolved(fp.resolve())
+
+        if resolved_file is not None:
+            try:
+                actual_file_sha = sha256_file(resolved_file)
+            except OSError:
+                file_issue = "CORRUPT_FILE"
+                resolved_file = None
+            else:
+                if actual_file_sha != sha256:
+                    file_issue = "CORRUPT_FILE"
+                    resolved_file = None
+                else:
+                    suffix = resolved_file.suffix.lower()
+                    if suffix not in _SUFFIXES:
+                        file_issue = "CORRUPT_FILE"
+                        resolved_file = None
+                    else:
+                        try:
+                            validation_meta = _validate_attachment(resolved_file, suffix)
+                        except (OSError, ValueError, KeyError, zipfile.BadZipFile):
+                            file_issue = "CORRUPT_FILE"
+                            resolved_file = None
+
+    if file_issue is not None:
+        return _fail(
+            file_issue,
+            "SI 附件文件缺失或校验失败。",
+            file_issue=file_issue,
+            schema=schema,
+            data=raw_data,
+            role=role,
+            sha256=sha256,
+            resolved_file=resolved_file,
+            source_url_sha256=url_sha,
+            doi=rec_doi,
+        )
+
+    return {
+        "valid": True,
+        "issue": None,
+        "file_issue": None,
+        "reason": None,
+        "schema": schema,
+        "data": raw_data,
+        "role": role,
+        "sha256": sha256,
+        "file_path": str(resolved_file) if resolved_file is not None else None,
+        "source_url_sha256": url_sha,
+        "doi": rec_doi,
+        "validation": validation_meta,
+    }
+
+
+def _resolve_library_path(library: Any, raw: Any) -> Path | None:
+    if not isinstance(raw, str) or not raw:
+        return None
+    p = Path(raw)
+    if p.is_absolute():
+        return p
+    if library is not None and getattr(library, "root", None) is not None:
+        return Path(library.root) / p
+    return p
+
+
 def verify_bound_supplements(
     main: ParserInput,
     supplements_data: dict | None,
@@ -116,16 +685,8 @@ def verify_bound_supplements(
 ) -> dict[str, Any]:
     """Verify 4-layer SI delivery evidence for ``main`` without mutating disk.
 
-    Checks:
-      1. Physical file existence, containment, non-symlink, SHA-256, format validation.
-      2. Immutable single-item receipt (``.attachment.json``) schema, role, sha256,
-         and parent binding (``pdf_sha256``, ``article_id``, ``sidecar_sha256``, ``doi``).
-      3. Library attachment binding (if ``library`` is supplied), supporting legal
-         ``library.rename`` / ``organize_paper`` path relocations.
-      4. Batch ``.si-inventory.json`` presence and completeness (and commit conflict check).
-
-    Scans under shared ``SI/json/`` are strictly scoped to ``main`` so sibling
-    papers sharing the same directory never cause cross-contamination.
+    Never raises on malformed disk files or library failures; per-paper errors
+    are isolated into structured return values.
     """
     from aletheia_nexus.services.supplements import _SUFFIXES, _validate_attachment
 
@@ -143,6 +704,9 @@ def verify_bound_supplements(
             "resolved_items": [],
             "evidence_issue": None,
             "evidence_status": "NOT_REQUESTED",
+            "needs_network": False,
+            "library_binding_missing": False,
+            "inventory_reconstructible": False,
         }
 
     root_resolved = _normalize_resolved(Path(root).resolve())
@@ -160,80 +724,129 @@ def verify_bound_supplements(
     main_dir = main.pdf_path.parent
     si_dir = main_dir / "SI"
     si_json_dir = si_dir / "json"
+    si_dir_exists = _safe_contained_dir(si_dir, roots=containment_roots)
     si_json_exists = _safe_contained_dir(si_json_dir, roots=containment_roots)
 
-    # 1. Library association lookup (supports legal rename/relocation)
+    # 1. Layer 3 Library association lookup & raw bindings snapshot
     matched_paper: dict[str, Any] | None = None
     other_attachment_paths: set[str] = set()
-    if library is not None and hasattr(library, "scan"):
-        try:
-            lib_items = (library.scan() or {}).get("items") or []
-        except Exception:
-            lib_items = []
-        main_sidecar_resolved = main.sidecar_path.resolve()
-        main_pdf_resolved = main.pdf_path.resolve()
-        for row in lib_items:
-            if not isinstance(row, dict):
-                continue
-            row_pdf = row.get("pdf_path")
-            row_sidecar = row.get("sidecar_path")
-            is_match = (
-                row.get("pdf_sha256") == main.pdf_sha256
-                and row.get("article_id") == main.article_id
-                and (
-                    (isinstance(row_sidecar, str) and Path(row_sidecar).resolve() == main_sidecar_resolved)
-                    or (isinstance(row_pdf, str) and Path(row_pdf).resolve() == main_pdf_resolved)
+    raw_bindings: dict[str, dict[str, Any]] | None = None
+    library_unavailable = False
+
+    if library is not None:
+        lib_items: list[Any] = []
+        if hasattr(library, "scan"):
+            try:
+                scan_res = library.scan()
+                if not isinstance(scan_res, dict) or not isinstance(scan_res.get("items"), list):
+                    library_unavailable = True
+                else:
+                    lib_items = scan_res["items"]
+            except Exception:
+                library_unavailable = True
+        if hasattr(library, "attachment_bindings_snapshot"):
+            try:
+                snap = library.attachment_bindings_snapshot()
+                if not isinstance(snap, dict):
+                    library_unavailable = True
+                else:
+                    raw_bindings = snap
+            except Exception:
+                library_unavailable = True
+
+        if not library_unavailable:
+            main_sidecar_resolved = main.sidecar_path.resolve()
+            main_pdf_resolved = main.pdf_path.resolve()
+            for row in lib_items:
+                if not isinstance(row, dict):
+                    continue
+                row_pdf = row.get("pdf_path")
+                row_sidecar = row.get("sidecar_path")
+                is_match = (
+                    row.get("pdf_sha256") == main.pdf_sha256
+                    and row.get("article_id") == main.article_id
+                    and (
+                        (isinstance(row_sidecar, str) and Path(row_sidecar).resolve() == main_sidecar_resolved)
+                        or (isinstance(row_pdf, str) and Path(row_pdf).resolve() == main_pdf_resolved)
+                    )
                 )
-            )
-            if is_match and matched_paper is None:
-                matched_paper = row
-            else:
-                for att in row.get("attachments") or ():
-                    if isinstance(att, dict) and isinstance(att.get("path"), str):
-                        other_attachment_paths.add(_path_key(Path(att["path"])))
+                if is_match and matched_paper is None:
+                    matched_paper = row
+                else:
+                    row_atts = row.get("attachments")
+                    if isinstance(row_atts, (list, tuple)):
+                        for att in row_atts:
+                            if isinstance(att, dict) and isinstance(att.get("path"), str):
+                                other_attachment_paths.add(_path_key(Path(att["path"])))
+
+    if library_unavailable:
+        return {
+            "category": "NEEDS_REVIEW",
+            "si_status": "NEEDS_REVIEW",
+            "can_retry": False,
+            "selected": False,
+            "reason_code": "si_library_unavailable",
+            "reason": "文库索引不可读或扫描失败，无法核验 SI 归属证据，请先修复文库索引后再核对。",
+            "resolved_inventory_path": None,
+            "resolved_items": [],
+            "evidence_issue": "LIBRARY_UNAVAILABLE",
+            "evidence_status": "UNKNOWN",
+            "needs_network": False,
+            "library_binding_missing": False,
+            "inventory_reconstructible": False,
+        }
+
+    main_in_library_root = bool(
+        library_root is not None
+        and _normalize_resolved(main.pdf_path.resolve()).is_relative_to(library_root)
+    )
+    require_library_binding = library is not None and (
+        matched_paper is not None or main_in_library_root
+    )
 
     lib_by_sha_role: dict[tuple[str, str], dict[str, Any]] = {}
     lib_by_source: dict[str, dict[str, Any]] = {}
+    lib_by_path: dict[str, dict[str, Any]] = {}
     if matched_paper is not None:
-        for att in matched_paper.get("attachments") or ():
-            if not isinstance(att, dict):
-                continue
-            sha = att.get("sha256")
-            role = att.get("role")
-            if isinstance(sha, str) and isinstance(role, str):
-                lib_by_sha_role[(sha, role)] = att
-            src = att.get("source")
-            if isinstance(src, str) and src:
-                lib_by_source[_path_key(Path(src))] = att
+        matched_atts = matched_paper.get("attachments")
+        if isinstance(matched_atts, (list, tuple)):
+            for att in matched_atts:
+                if not isinstance(att, dict):
+                    continue
+                sha = att.get("sha256")
+                role = att.get("role")
+                if isinstance(sha, str) and isinstance(role, str):
+                    lib_by_sha_role[(sha, role)] = att
+                src = att.get("source")
+                if isinstance(src, str) and src:
+                    lib_by_source[_path_key(Path(src))] = att
+                apath = att.get("path")
+                if isinstance(apath, str) and apath:
+                    lib_by_path[_path_key(Path(apath))] = att
 
-    # 2. Check .si-inventory.json at main's current path
+    # 2. Layer 4 Check .si-inventory.json at main's current path using validate_inventory_payload
     expected_inv_path = si_json_dir / f"{main.pdf_path.stem}.si-inventory.json"
     inv_payload: dict[str, Any] | None = None
+    inv_validation_errors: list[dict[str, Any]] = []
     resolved_inventory_path: str | None = None
     inventory_corrupt = False
     if expected_inv_path.exists() or _is_symlink_or_junction(expected_inv_path):
-        safe_inv, inv_err = _safe_contained_file(
-            expected_inv_path, roots=containment_roots
-        )
+        safe_inv, _ = _safe_contained_file(expected_inv_path, roots=containment_roots)
         if safe_inv is None:
             inventory_corrupt = True
         else:
-            try:
-                parsed_inv = json.loads(safe_inv.read_text(encoding="utf-8"))
-                if (
-                    not isinstance(parsed_inv, dict)
-                    or parsed_inv.get("schema") != _INVENTORY_SCHEMA
-                ):
-                    inventory_corrupt = True
-                elif main.doi and parsed_inv.get("doi") and _doi_key(
-                    parsed_inv.get("doi")
-                ) != _doi_key(main.doi):
+            parsed_inv, inv_read_err = _read_strict_json(safe_inv)
+            if inv_read_err is not None:
+                inventory_corrupt = True
+            else:
+                validated_inv, inv_validation_errors = validate_inventory_payload(
+                    parsed_inv, expected_doi=main.doi
+                )
+                if validated_inv is None:
                     inventory_corrupt = True
                 else:
-                    inv_payload = parsed_inv
+                    inv_payload = validated_inv
                     resolved_inventory_path = str(safe_inv)
-            except (OSError, UnicodeError, json.JSONDecodeError, ValueError):
-                inventory_corrupt = True
 
     # 3. Check .commits/*.commit.json strictly scoped to main
     from aletheia_nexus.services.supplements import (
@@ -248,15 +861,19 @@ def verify_bound_supplements(
         if _safe_contained_dir(commits_dir, roots=containment_roots):
             for commit_file in sorted(commits_dir.glob("*.commit.json")):
                 if _is_symlink_or_junction(commit_file):
+                    has_unproven_commit = True
                     continue
                 try:
                     cdata = _read_journal_json(commit_file)
-                except (OSError, UnicodeError, json.JSONDecodeError):
+                except (OSError, UnicodeError, json.JSONDecodeError, ValueError):
+                    has_unproven_commit = True
                     continue
                 if not isinstance(cdata, dict) or cdata.get("schema") != _COMMIT_SCHEMA:
+                    has_unproven_commit = True
                     continue
                 cparent = cdata.get("parent")
                 if not isinstance(cparent, dict):
+                    has_unproven_commit = True
                     continue
                 if (
                     cparent.get("pdf_sha256") != main.pdf_sha256
@@ -281,23 +898,27 @@ def verify_bound_supplements(
             "resolved_items": [],
             "evidence_issue": "UNPROVEN_COMMIT_ARTIFACT",
             "evidence_status": "NEEDS_REVIEW",
+            "needs_network": False,
+            "library_binding_missing": False,
+            "inventory_reconstructible": False,
         }
 
     # 4. Collect expected attachments & receipts strictly scoped to main
+    raw_supp_items = supp.get("items")
     supp_items = [
         it
-        for it in (supp.get("items") or ())
-        if isinstance(it, dict) and it.get("status") in {"SAVED", "REUSED"}
+        for it in (raw_supp_items if isinstance(raw_supp_items, (list, tuple)) else ())
+        if isinstance(it, dict) and it.get("status") in _DELIVERED_STATUSES
     ]
+    inv_entries_raw = (inv_payload or {}).get("entries")
     inv_delivered_entries = [
         e
-        for e in ((inv_payload or {}).get("entries") or ())
+        for e in (inv_entries_raw if isinstance(inv_entries_raw, list) else ())
         if isinstance(e, dict)
         and isinstance(e.get("delivery"), dict)
-        and e["delivery"].get("status") in {"SAVED", "REUSED"}
+        and e["delivery"].get("status") in _DELIVERED_STATUSES
     ]
 
-    # Collect referenced source_records for scoping SI/json/*.attachment.json
     referenced_receipt_keys: set[str] = set()
     for it in supp_items:
         sr = it.get("source_record")
@@ -329,14 +950,10 @@ def verify_bound_supplements(
             safe_rp, rp_err = _safe_contained_file(rp, roots=containment_roots)
             parsed_rp: dict[str, Any] | None = None
             if safe_rp is not None:
-                try:
-                    raw_rp = json.loads(safe_rp.read_text(encoding="utf-8"))
-                    if isinstance(raw_rp, dict):
-                        parsed_rp = raw_rp
-                except (OSError, UnicodeError, json.JSONDecodeError):
-                    parsed_rp = None
+                raw_rp, _ = _read_strict_json(safe_rp)
+                if isinstance(raw_rp, dict):
+                    parsed_rp = raw_rp
             if not is_explicitly_mine:
-                # Only include if valid parent metadata explicitly claims this main
                 if not isinstance(parsed_rp, dict):
                     continue
                 rparent = parsed_rp.get("parent")
@@ -352,13 +969,13 @@ def verify_bound_supplements(
             if isinstance(parsed_rp, dict):
                 disk_receipts_by_key[rp_key] = parsed_rp
 
-    # Build unified list of expected attachments to verify
     unified: list[dict[str, Any]] = []
     seen_unified_keys: set[tuple[str | None, str | None, str | None]] = set()
 
     def _add_expected(
         *,
         path_candidates: list[str],
+        historical_path: str | None,
         sha256: str | None,
         role: str | None,
         source_record: str | None,
@@ -370,6 +987,11 @@ def verify_bound_supplements(
         )
         if lib_att is None and isinstance(source_record, str) and source_record:
             lib_att = lib_by_source.get(_path_key(Path(source_record)))
+        if lib_att is None:
+            for cand in path_candidates:
+                lib_att = lib_by_path.get(_path_key(Path(cand)))
+                if lib_att is not None:
+                    break
         all_paths = list(path_candidates)
         if lib_att is not None and isinstance(lib_att.get("path"), str):
             if lib_att["path"] not in all_paths:
@@ -390,6 +1012,7 @@ def verify_bound_supplements(
         unified.append(
             {
                 "path_candidates": all_paths,
+                "historical_path": historical_path,
                 "sha256": sha256,
                 "role": role,
                 "source_record": effective_source,
@@ -398,34 +1021,60 @@ def verify_bound_supplements(
         )
 
     for it in supp_items:
-        cands = [it["path"]] if isinstance(it.get("path"), str) else []
+        it_path = it.get("path") if isinstance(it.get("path"), str) else None
+        cands = [it_path] if it_path else []
         _add_expected(
             path_candidates=cands,
-            sha256=it.get("sha256"),
-            role=it.get("role"),
-            source_record=it.get("source_record"),
+            historical_path=it_path,
+            sha256=it.get("sha256") if isinstance(it.get("sha256"), str) else None,
+            role=it.get("role") if isinstance(it.get("role"), str) else None,
+            source_record=it.get("source_record") if isinstance(it.get("source_record"), str) else None,
         )
 
-    if not unified and inv_delivered_entries:
-        for e in inv_delivered_entries:
-            d = e["delivery"]
-            cands = [d["path"]] if isinstance(d.get("path"), str) else []
+    # Always inspect inv_delivered_entries even when supp_items is non-empty!
+    for e in inv_delivered_entries:
+        d = e["delivery"]
+        d_path = d.get("path") if isinstance(d.get("path"), str) else None
+        d_sha = d.get("sha256") if isinstance(d.get("sha256"), str) else None
+        e_role = e.get("role") if isinstance(e.get("role"), str) else None
+        d_sr = d.get("source_record") if isinstance(d.get("source_record"), str) else None
+        # Only add if not already represented in unified by source_record or (sha, role)
+        already_in_unified = any(
+            (
+                isinstance(d_sr, str)
+                and d_sr
+                and isinstance(u.get("source_record"), str)
+                and _path_key(Path(u["source_record"])) == _path_key(Path(d_sr))
+            )
+            or (
+                d_sha is not None
+                and e_role is not None
+                and u.get("sha256") == d_sha
+                and u.get("role") == e_role
+            )
+            for u in unified
+        )
+        if not already_in_unified:
             _add_expected(
-                path_candidates=cands,
-                sha256=d.get("sha256"),
-                role=e.get("role"),
-                source_record=d.get("source_record"),
+                path_candidates=[d_path] if d_path else [],
+                historical_path=d_path,
+                sha256=d_sha,
+                role=e_role,
+                source_record=d_sr,
             )
 
     if not unified and matched_paper is not None:
-        for att in matched_paper.get("attachments") or ():
-            if isinstance(att, dict) and isinstance(att.get("path"), str):
-                _add_expected(
-                    path_candidates=[att["path"]],
-                    sha256=att.get("sha256"),
-                    role=att.get("role"),
-                    source_record=att.get("source"),
-                )
+        matched_atts = matched_paper.get("attachments")
+        if isinstance(matched_atts, (list, tuple)):
+            for att in matched_atts:
+                if isinstance(att, dict) and isinstance(att.get("path"), str):
+                    _add_expected(
+                        path_candidates=[att["path"]],
+                        historical_path=att["path"],
+                        sha256=att.get("sha256") if isinstance(att.get("sha256"), str) else None,
+                        role=att.get("role") if isinstance(att.get("role"), str) else None,
+                        source_record=att.get("source") if isinstance(att.get("source"), str) else None,
+                    )
 
     active_manifest_receipt_keys: set[str] = set()
     active_url_replacements: dict[tuple[str, str], set[str]] = {}
@@ -463,9 +1112,8 @@ def verify_bound_supplements(
             for u in unified
         )
         if not already:
-            sha = parsed_rp.get("sha256") if isinstance(parsed_rp, dict) else None
-            role = parsed_rp.get("role") if isinstance(parsed_rp, dict) else None
-            # Skip historical receipts superseded by a newer valid delivery for the same URL
+            sha = parsed_rp.get("sha256") if isinstance(parsed_rp, dict) and isinstance(parsed_rp.get("sha256"), str) else None
+            role = parsed_rp.get("role") if isinstance(parsed_rp, dict) and isinstance(parsed_rp.get("role"), str) else None
             if (
                 rp_key not in active_manifest_receipt_keys
                 and isinstance(parsed_rp, dict)
@@ -475,8 +1123,15 @@ def verify_bound_supplements(
                 and parsed_rp["parent"].get("article_id") == main.article_id
                 and parsed_rp["parent"].get("sidecar_sha256") == main.sidecar_sha256
                 and (
-                    not (main.doi or parsed_rp["parent"].get("doi"))
-                    or _doi_key(parsed_rp["parent"].get("doi")) == _doi_key(main.doi)
+                    "doi" not in parsed_rp["parent"]
+                    or (
+                        not (getattr(main, "doi", None) or parsed_rp["parent"].get("doi"))
+                        or (
+                            isinstance(parsed_rp["parent"].get("doi"), (str, type(None)))
+                            and _doi_key(parsed_rp["parent"].get("doi"))
+                            == _doi_key(getattr(main, "doi", None))
+                        )
+                    )
                 )
             ):
                 rp_url_sha = parsed_rp.get("source_url_sha256")
@@ -484,7 +1139,6 @@ def verify_bound_supplements(
                     replacers = active_url_replacements.get((role, rp_url_sha))
                     if replacers and rp_key not in replacers:
                         continue
-            # Also check if already covered by (sha, role) in unified (e.g. after rename)
             if (
                 isinstance(sha, str)
                 and isinstance(role, str)
@@ -494,11 +1148,53 @@ def verify_bound_supplements(
             sibling_file = si_dir / rp.name.removesuffix(".attachment.json")
             _add_expected(
                 path_candidates=[str(sibling_file)],
+                historical_path=str(sibling_file),
                 sha256=sha,
                 role=role,
                 source_record=str(rp),
             )
 
+    # Also detect orphan AN-named SI files belonging to main that lack any receipt/inventory/library entry
+    if si_dir_exists:
+        covered_paths = {
+            _path_key(Path(cand))
+            for u in unified
+            for cand in u["path_candidates"]
+        }
+        for fp in sorted(si_dir.iterdir()):
+            if not fp.is_file() and not _is_symlink_or_junction(fp):
+                continue
+            if not fp.name.startswith(main_stem_prefix):
+                continue
+            rem = fp.name[len(main_stem_prefix) :]
+            if not _ROLE_FILE_SUFFIX_RE.fullmatch(rem):
+                continue
+            if _path_key(fp) in covered_paths:
+                continue
+            expected_rp = si_json_dir / (fp.name + ".attachment.json")
+            if expected_rp.exists() or _is_symlink_or_junction(expected_rp):
+                # Receipt exists on disk (already evaluated or superseded in disk_receipts_for_main)
+                continue
+            _add_expected(
+                path_candidates=[str(fp)],
+                historical_path=str(fp),
+                sha256=None,
+                role=None,
+                source_record=None,
+            )
+
+    has_an_named_files = any(
+        any(
+            Path(cand).name.startswith(main_stem_prefix)
+            and bool(
+                _ROLE_FILE_SUFFIX_RE.fullmatch(
+                    Path(cand).name[len(main_stem_prefix) :]
+                )
+            )
+            for cand in u["path_candidates"]
+        )
+        for u in unified
+    )
     receipt_required_globally = bool(
         si_json_exists
         or inv_payload is not None
@@ -506,17 +1202,41 @@ def verify_bound_supplements(
         or "inventory" in supp
         or any(u.get("source_record") for u in unified)
         or (matched_paper is not None and bool(matched_paper.get("attachments")))
+        or has_an_named_files
     )
 
-    # 5. Verify every unified attachment
+    # Index raw_bindings for Layer 3 orphan/conflict detection
+    matched_paper_id = matched_paper.get("id") if matched_paper is not None else None
+    raw_bindings_by_path: dict[str, list[dict[str, Any]]] = {}
+    raw_bindings_by_source: dict[str, list[dict[str, Any]]] = {}
+    if isinstance(raw_bindings, dict):
+        for b in raw_bindings.values():
+            if not isinstance(b, dict):
+                continue
+            bp = _resolve_library_path(library, b.get("path"))
+            if bp is not None:
+                raw_bindings_by_path.setdefault(_path_key(bp), []).append(b)
+            bs = _resolve_library_path(library, b.get("source"))
+            if bs is not None:
+                raw_bindings_by_source.setdefault(_path_key(bs), []).append(b)
+
+    # 5. Verify every unified attachment (Layer 1, Layer 2, Layer 3)
     needs_review_issue: str | None = None
     needs_review_reason: str | None = None
     incomplete_file_issue: str | None = None
+    library_binding_missing = False
     resolved_items: list[dict[str, Any]] = []
     valid_item_count = 0
 
+    def _flag_review(issue: str, reason: str) -> None:
+        nonlocal needs_review_issue, needs_review_reason
+        if needs_review_issue is None:
+            needs_review_issue = issue
+            needs_review_reason = reason
+
     for u in unified:
         resolved_file: Path | None = None
+        actual_sha: str | None = None
         file_issue: str | None = None
         for raw_cand in u["path_candidates"]:
             cand_path = Path(raw_cand)
@@ -526,7 +1246,12 @@ def verify_bound_supplements(
             if safe_f is None:
                 file_issue = "CORRUPT_FILE"
                 continue
-            if u["sha256"] and sha256_file(safe_f) != u["sha256"]:
+            try:
+                cand_sha = sha256_file(safe_f)
+            except OSError:
+                file_issue = "CORRUPT_FILE"
+                continue
+            if u["sha256"] and cand_sha != u["sha256"]:
                 file_issue = "CORRUPT_FILE"
                 continue
             suffix = safe_f.suffix.lower()
@@ -539,97 +1264,132 @@ def verify_bound_supplements(
                 file_issue = "CORRUPT_FILE"
                 continue
             resolved_file = safe_f
+            actual_sha = cand_sha
             file_issue = None
             break
 
         if resolved_file is None and file_issue is None:
             file_issue = "MISSING_FILE"
 
-        if resolved_file is not None and _path_key(resolved_file) in other_attachment_paths:
-            if needs_review_issue is None:
-                needs_review_issue = "LIBRARY_CONFLICT"
-                needs_review_reason = (
-                    "SI 附件文件在文库中被登记到其他父论文名下，存在归属冲突，请人工核对。"
-                )
-
-        # Verify single receipt
+        # Layer 2: Verify single receipt using shared verify_attachment_receipt_file
         receipt_issue: str | None = None
         src_rec = u.get("source_record")
+        verified_receipt: dict[str, Any] | None = None
         if receipt_required_globally:
             if not isinstance(src_rec, str) or not src_rec:
-                if needs_review_issue is None:
-                    needs_review_issue = "MISSING_RECEIPT"
-                    needs_review_reason = (
-                        "SI 单件来源回执（.attachment.json）缺失，无法证明附件来源，请人工核对。"
-                    )
                 receipt_issue = "MISSING_RECEIPT"
+                _flag_review(
+                    "MISSING_RECEIPT",
+                    "SI 单件来源回执（.attachment.json）缺失，无法证明附件来源，请人工核对。",
+                )
             else:
-                rp = Path(src_rec)
-                if not rp.exists() and not _is_symlink_or_junction(rp):
-                    receipt_issue = "MISSING_RECEIPT"
-                    if needs_review_issue is None:
-                        needs_review_issue = "MISSING_RECEIPT"
-                        needs_review_reason = (
-                            "SI 单件来源回执（.attachment.json）缺失，无法证明附件来源，请人工核对。"
-                        )
+                rp_res = verify_attachment_receipt_file(
+                    Path(src_rec),
+                    expected_parent=main,
+                    expected_role=u.get("role"),
+                    expected_sha256=u.get("sha256"),
+                    file_path=None,
+                    roots=containment_roots,
+                    standalone=False,
+                )
+                if not rp_res["valid"]:
+                    receipt_issue = str(rp_res["issue"] or "INVALID_RECEIPT")
+                    _flag_review(
+                        receipt_issue,
+                        str(rp_res["reason"] or "SI 单件来源回执校验失败，请人工核对。"),
+                    )
                 else:
-                    safe_rp, rp_err = _safe_contained_file(rp, roots=containment_roots)
-                    if safe_rp is None:
-                        receipt_issue = "INVALID_RECEIPT"
-                        if needs_review_issue is None:
-                            needs_review_issue = "INVALID_RECEIPT"
-                            needs_review_reason = (
-                                "SI 单件来源回执路径不安全或为符号链接，请人工核对。"
-                            )
-                    else:
-                        try:
-                            rdata = json.loads(safe_rp.read_text(encoding="utf-8"))
-                        except (OSError, UnicodeError, json.JSONDecodeError):
-                            rdata = None
-                        if (
-                            not isinstance(rdata, dict)
-                            or rdata.get("schema") != _ATTACHMENT_SCHEMA
-                        ):
-                            receipt_issue = "INVALID_RECEIPT"
-                            if needs_review_issue is None:
-                                needs_review_issue = "INVALID_RECEIPT"
-                                needs_review_reason = (
-                                    "SI 单件来源回执格式无效或已损坏，请人工核对。"
-                                )
-                        else:
-                            rparent = rdata.get("parent")
-                            if not isinstance(rparent, dict):
-                                receipt_issue = "PARENT_MISMATCH"
-                                if needs_review_issue is None:
-                                    needs_review_issue = "PARENT_MISMATCH"
-                                    needs_review_reason = (
-                                        "SI 来源回执缺少父论文绑定信息，请人工核对。"
-                                    )
-                            elif (
-                                rparent.get("pdf_sha256") != main.pdf_sha256
-                                or rparent.get("article_id") != main.article_id
-                                or rparent.get("sidecar_sha256") != main.sidecar_sha256
-                                or (
-                                    (main.doi or rparent.get("doi"))
-                                    and _doi_key(rparent.get("doi")) != _doi_key(main.doi)
-                                )
-                            ):
-                                receipt_issue = "PARENT_MISMATCH"
-                                if needs_review_issue is None:
-                                    needs_review_issue = "PARENT_MISMATCH"
-                                    needs_review_reason = (
-                                        "SI 来源回执的父论文身份或 DOI 与当前正文冲突，请人工核对。"
-                                    )
-                            elif (
-                                (u.get("role") and rdata.get("role") != u.get("role"))
-                                or (u.get("sha256") and rdata.get("sha256") != u.get("sha256"))
-                            ):
-                                receipt_issue = "RECEIPT_MISMATCH"
-                                if needs_review_issue is None:
-                                    needs_review_issue = "RECEIPT_MISMATCH"
-                                    needs_review_reason = (
-                                        "SI 来源回执的哈希或附件角色与交付记录不一致，请人工核对。"
-                                    )
+                    verified_receipt = rp_res["data"]
+                    if actual_sha is not None and rp_res["sha256"] != actual_sha:
+                        file_issue = "CORRUPT_FILE"
+                        resolved_file = None
+
+        effective_sha = u["sha256"] or (
+            verified_receipt.get("sha256") if isinstance(verified_receipt, dict) else None
+        ) or actual_sha
+        effective_role = u["role"] or (
+            verified_receipt.get("role") if isinstance(verified_receipt, dict) else None
+        )
+
+        # Layer 3: Library index consistency & conflict detection
+        if library is not None:
+            cand_raw_bindings: list[dict[str, Any]] = []
+            if resolved_file is not None:
+                if _path_key(resolved_file) in other_attachment_paths:
+                    _flag_review(
+                        "LIBRARY_CONFLICT",
+                        "SI 附件文件在文库中被登记到其他父论文名下，存在归属冲突，请人工核对。",
+                    )
+                cand_raw_bindings.extend(raw_bindings_by_path.get(_path_key(resolved_file), ()))
+            if isinstance(src_rec, str) and src_rec:
+                for b in raw_bindings_by_source.get(_path_key(Path(src_rec)), ()):
+                    if b not in cand_raw_bindings:
+                        cand_raw_bindings.append(b)
+            for raw_cand in u["path_candidates"]:
+                for b in raw_bindings_by_path.get(_path_key(Path(raw_cand)), ()):
+                    if b not in cand_raw_bindings:
+                        cand_raw_bindings.append(b)
+
+            valid_raw_binding_found = False
+            for b in cand_raw_bindings:
+                b_parent = b.get("parent_id")
+                b_sha = b.get("sha256")
+                b_role = b.get("role")
+                b_src = _resolve_library_path(library, b.get("source"))
+                if matched_paper_id is None or b_parent != matched_paper_id:
+                    _flag_review(
+                        "LIBRARY_CONFLICT",
+                        "文库附件绑定指向缺失或错误的父论文（parent_not_found / other_parent），请人工核对。",
+                    )
+                    break
+                if effective_sha is not None and b_sha != effective_sha:
+                    _flag_review(
+                        "LIBRARY_CONFLICT",
+                        "文库索引中的 SI 附件哈希与实际文件或来源回执不一致，请人工核对。",
+                    )
+                    break
+                if effective_role is not None and b_role != effective_role:
+                    _flag_review(
+                        "LIBRARY_CONFLICT",
+                        "文库索引中的 SI 附件角色与来源回执不一致，请人工核对。",
+                    )
+                    break
+                if (
+                    b_src is not None
+                    and isinstance(src_rec, str)
+                    and src_rec
+                    and _path_key(b_src) != _path_key(Path(src_rec))
+                ):
+                    _flag_review(
+                        "LIBRARY_CONFLICT",
+                        "文库索引中的 SI 来源回执路径与当前记录不一致，请人工核对。",
+                    )
+                    break
+                valid_raw_binding_found = True
+
+            # Also check matched_paper["attachments"] (supports mock libraries without attachment_bindings_snapshot)
+            lib_att = u.get("lib_att")
+            if lib_att is None and matched_paper is not None:
+                if isinstance(effective_sha, str) and isinstance(effective_role, str):
+                    lib_att = lib_by_sha_role.get((effective_sha, effective_role))
+                if lib_att is None and isinstance(src_rec, str) and src_rec:
+                    lib_att = lib_by_source.get(_path_key(Path(src_rec)))
+                if lib_att is None and resolved_file is not None:
+                    lib_att = lib_by_path.get(_path_key(resolved_file))
+            if isinstance(lib_att, dict):
+                if effective_sha is not None and lib_att.get("sha256") != effective_sha:
+                    _flag_review(
+                        "LIBRARY_CONFLICT",
+                        "文库索引中的 SI 附件哈希与实际文件或来源回执不一致，请人工核对。",
+                    )
+                elif effective_role is not None and lib_att.get("role") != effective_role:
+                    _flag_review(
+                        "LIBRARY_CONFLICT",
+                        "文库索引中的 SI 附件角色与来源回执不一致，请人工核对。",
+                    )
+            elif require_library_binding and receipt_required_globally and not valid_raw_binding_found:
+                if resolved_file is not None and receipt_issue is None:
+                    library_binding_missing = True
 
         item_ok = resolved_file is not None and file_issue is None and receipt_issue is None
         if item_ok:
@@ -637,13 +1397,16 @@ def verify_bound_supplements(
         elif file_issue is not None and incomplete_file_issue is None:
             incomplete_file_issue = file_issue
 
+        hist_path = u.get("historical_path") or (
+            u["path_candidates"][0] if u["path_candidates"] else None
+        )
         resolved_items.append(
             {
-                "path": str(resolved_file)
-                if resolved_file is not None
-                else (u["path_candidates"][0] if u["path_candidates"] else None),
-                "sha256": u["sha256"],
-                "role": u["role"],
+                "path": str(resolved_file) if resolved_file is not None else hist_path,
+                "resolved_path": str(resolved_file) if resolved_file is not None else None,
+                "historical_path": hist_path,
+                "sha256": effective_sha,
+                "role": effective_role,
                 "source_record": src_rec,
                 "valid": item_ok,
                 "file_issue": file_issue,
@@ -651,7 +1414,56 @@ def verify_bound_supplements(
             }
         )
 
-    # 6. If any receipt/parent/library tampering detected -> NEEDS_REVIEW
+    # 5b. Layer 4 independent cross-check of inv_delivered_entries against unified/receipts
+    if inv_payload is not None and inv_delivered_entries:
+        for e in inv_delivered_entries:
+            d = e["delivery"]
+            e_role = e.get("role")
+            e_sha = d.get("sha256")
+            e_sr = d.get("source_record")
+            e_path = d.get("path")
+            # Match against resolved_items or disk receipts
+            matched_item = None
+            if isinstance(e_sr, str) and e_sr:
+                e_sr_key = _path_key(Path(e_sr))
+                matched_item = next(
+                    (
+                        ri
+                        for ri in resolved_items
+                        if isinstance(ri.get("source_record"), str)
+                        and _path_key(Path(ri["source_record"])) == e_sr_key
+                    ),
+                    None,
+                )
+            if matched_item is None and isinstance(e_path, str) and e_path:
+                e_path_key = _path_key(Path(e_path))
+                matched_item = next(
+                    (
+                        ri
+                        for ri in resolved_items
+                        if (
+                            isinstance(ri.get("historical_path"), str)
+                            and _path_key(Path(ri["historical_path"])) == e_path_key
+                        )
+                        or (
+                            isinstance(ri.get("resolved_path"), str)
+                            and _path_key(Path(ri["resolved_path"])) == e_path_key
+                        )
+                    ),
+                    None,
+                )
+            if matched_item is not None:
+                if (
+                    (isinstance(e_sha, str) and isinstance(matched_item.get("sha256"), str) and e_sha != matched_item["sha256"])
+                    or (isinstance(e_role, str) and isinstance(matched_item.get("role"), str) and e_role != matched_item["role"])
+                ):
+                    _flag_review(
+                        "INVENTORY_MISMATCH",
+                        "批次清单（.si-inventory.json）中的附件哈希或角色与单件来源回执矛盾，请人工核对。",
+                    )
+                    break
+
+    # 6. If any receipt/parent/library/inventory-contradiction tampering detected -> NEEDS_REVIEW
     if needs_review_issue is not None:
         return {
             "category": "NEEDS_REVIEW",
@@ -664,6 +1476,9 @@ def verify_bound_supplements(
             "resolved_items": resolved_items,
             "evidence_issue": needs_review_issue,
             "evidence_status": "NEEDS_REVIEW",
+            "needs_network": False,
+            "library_binding_missing": False,
+            "inventory_reconstructible": False,
         }
 
     # 7. Check inventory completeness / persistence
@@ -673,19 +1488,28 @@ def verify_bound_supplements(
         or supp.get("inventory_persisted") is False
         or raw_si_status == "PERSISTENCE_INCOMPLETE"
     )
-    inv_delivery = (inv_payload or {}).get("delivery") or {}
-    inv_disc = (inv_payload or {}).get("discovery") or {}
-    inv_counts = (inv_payload or {}).get("counts") or {}
+    inv_delivery = inv_payload.get("delivery", {}) if isinstance(inv_payload, dict) else {}
+    inv_disc = inv_payload.get("discovery", {}) if isinstance(inv_payload, dict) else {}
+    inv_counts = inv_payload.get("counts", {}) if isinstance(inv_payload, dict) else {}
     truncated = bool(supp.get("truncated"))
 
     inventory_issue: str | None = None
-    if raw_si_status == "PERSISTENCE_INCOMPLETE" or supp.get("inventory_persisted") is False or inv_delivery.get("persisted") is False:
+    if (
+        raw_si_status == "PERSISTENCE_INCOMPLETE"
+        or supp.get("inventory_persisted") is False
+        or inv_delivery.get("persisted") is False
+    ):
         inventory_issue = "PERSISTENCE_INCOMPLETE"
     elif inventory_corrupt:
         inventory_issue = "INVALID_INVENTORY"
     elif inv_payload is None and inv_required_evidence:
         inventory_issue = "MISSING_INVENTORY"
     elif inv_payload is not None:
+        inv_entries = inv_payload.get("entries") or []
+        material_undelivered = any(
+            e["delivery"]["status"] not in (_DELIVERED_STATUSES | _NON_MATERIAL_STATUSES)
+            for e in inv_entries
+        )
         if inv_delivery.get("stop_reason") is not None or inv_delivery.get("status") in {
             "PARTIAL",
             "CANCELLED",
@@ -693,8 +1517,42 @@ def verify_bound_supplements(
             "FAILED",
         }:
             inventory_issue = "INCOMPLETE_INVENTORY"
+        elif (bool(inv_entries) or raw_si_status == "COMPLETED") and (
+            inv_delivery.get("status") != "COMPLETED"
+            or inv_delivery.get("all_selected_candidates_delivered") is False
+            or material_undelivered
+        ):
+            inventory_issue = "INCOMPLETE_INVENTORY"
+        elif inv_delivery.get("all_selected_candidates_delivered") is False and unified:
+            inventory_issue = "INCOMPLETE_INVENTORY"
         elif raw_si_status == "COMPLETED" and inv_counts.get("unique_delivered_files", 0) == 0:
             inventory_issue = "INCOMPLETE_INVENTORY"
+        elif unified:
+            # Verify every valid resolved item is represented in inv_delivered_entries
+            # (matching by source_record or (role, sha256) to support legal library rename/relocation)
+            delivered_sr_keys = {
+                _path_key(Path(e["delivery"]["source_record"]))
+                for e in inv_delivered_entries
+                if isinstance(e["delivery"].get("source_record"), str)
+                and e["delivery"]["source_record"]
+            }
+            delivered_content_keys = {
+                (e.get("role"), e["delivery"].get("sha256"))
+                for e in inv_delivered_entries
+                if isinstance(e.get("role"), str) and isinstance(e["delivery"].get("sha256"), str)
+            }
+            for ri in resolved_items:
+                if not ri["valid"]:
+                    continue
+                sr_ok = (
+                    isinstance(ri.get("source_record"), str)
+                    and ri["source_record"]
+                    and _path_key(Path(ri["source_record"])) in delivered_sr_keys
+                )
+                content_ok = (ri.get("role"), ri.get("sha256")) in delivered_content_keys
+                if not (sr_ok or content_ok):
+                    inventory_issue = "INCOMPLETE_INVENTORY"
+                    break
 
     # 8. Check file missing / corrupt / pending commit
     if incomplete_file_issue is not None:
@@ -719,6 +1577,9 @@ def verify_bound_supplements(
             "resolved_items": resolved_items,
             "evidence_issue": incomplete_file_issue,
             "evidence_status": "MISSING" if incomplete_file_issue == "MISSING_FILE" else "CORRUPT",
+            "needs_network": True,
+            "library_binding_missing": library_binding_missing,
+            "inventory_reconstructible": False,
         }
 
     if has_pending_commit:
@@ -733,17 +1594,41 @@ def verify_bound_supplements(
             "resolved_items": resolved_items,
             "evidence_issue": "PENDING_COMMIT",
             "evidence_status": "REBUILDABLE_INVENTORY",
+            "needs_network": False,
+            "library_binding_missing": library_binding_missing,
+            "inventory_reconstructible": bool(unified and valid_item_count == len(unified)),
         }
 
     # 9. Checked zero SI (SI_NOT_FOUND)
     if raw_si_status == "SI_NOT_FOUND" and not unified:
+        raw_supp_inv = supp.get("inventory")
+        supp_disc = (
+            raw_supp_inv.get("discovery")
+            if isinstance(raw_supp_inv, dict)
+            else None
+        )
         disc_status = (
             inv_disc.get("status")
             if inv_payload is not None
-            else ((supp.get("inventory") or {}).get("discovery") or {}).get("status")
+            else (supp_disc.get("status") if isinstance(supp_disc, dict) else None)
+        )
+        disc_issues = (
+            inv_disc.get("issues")
+            if inv_payload is not None
+            else (supp_disc.get("issues") if isinstance(supp_disc, dict) else None)
+        )
+        has_material_inv_entry = (
+            any(
+                e["delivery"]["status"] not in _NON_MATERIAL_STATUSES
+                for e in (inv_payload.get("entries") or [])
+            )
+            if inv_payload is not None
+            else False
         )
         checked_zero_valid = (
             disc_status == "CHECKED"
+            and not disc_issues
+            and not has_material_inv_entry
             and not truncated
             and inventory_issue is None
             and (inv_payload is not None or not inv_required_evidence)
@@ -764,6 +1649,9 @@ def verify_bound_supplements(
                 "resolved_items": resolved_items,
                 "evidence_issue": None,
                 "evidence_status": "VERIFIED",
+                "needs_network": force_recheck_si,
+                "library_binding_missing": False,
+                "inventory_reconstructible": False,
             }
         return {
             "category": "SI_INCOMPLETE",
@@ -776,10 +1664,41 @@ def verify_bound_supplements(
             "resolved_items": resolved_items,
             "evidence_issue": inventory_issue or "INCOMPLETE_DISCOVERY",
             "evidence_status": "MISSING",
+            "needs_network": True,
+            "library_binding_missing": False,
+            "inventory_reconstructible": False,
         }
 
-    # 10. Files & receipts valid, only inventory missing / persistence incomplete
-    if inventory_issue in {"PERSISTENCE_INCOMPLETE", "MISSING_INVENTORY", "INVALID_INVENTORY"}:
+    # 9b. Valid files & receipts, missing only library binding
+    if library_binding_missing and unified and valid_item_count == len(unified):
+        return {
+            "category": "SI_INCOMPLETE",
+            "si_status": "PARTIAL" if raw_si_status == "COMPLETED" else (
+                raw_si_status if isinstance(raw_si_status, str) and raw_si_status else "PARTIAL"
+            ),
+            "can_retry": True,
+            "selected": True,
+            "reason_code": "si_missing_library_binding",
+            "reason": (
+                f"已有 {valid_item_count} 份 SI 附件文件与来源回执完整有效，仅缺少文库索引登记；"
+                "重试将安全补齐文库登记，无需重新下载。"
+            ),
+            "resolved_inventory_path": resolved_inventory_path,
+            "resolved_items": resolved_items,
+            "evidence_issue": "MISSING_LIBRARY_BINDING",
+            "evidence_status": "REBUILDABLE_LIBRARY_BINDING",
+            "needs_network": inventory_issue is not None,
+            "library_binding_missing": True,
+            "inventory_reconstructible": inventory_issue is not None,
+        }
+
+    # 10. Files & receipts valid, only inventory missing / invalid / incomplete
+    if inventory_issue in {
+        "PERSISTENCE_INCOMPLETE",
+        "MISSING_INVENTORY",
+        "INVALID_INVENTORY",
+        "INCOMPLETE_INVENTORY",
+    }:
         effective_si = (
             "PERSISTENCE_INCOMPLETE"
             if inventory_issue == "PERSISTENCE_INCOMPLETE"
@@ -789,10 +1708,11 @@ def verify_bound_supplements(
                 else "PARTIAL"
             )
         )
-        if unified and valid_item_count == len(unified):
+        reconstructible = bool(unified and valid_item_count == len(unified))
+        if reconstructible:
             reason = (
-                f"已有 {valid_item_count} 份附件与来源回执完整，但批次 SI 清单未完成持久化（{inventory_issue}）；"
-                "恢复写权限后重试将基于可信证据重建清单，无需重复下载。"
+                f"已有 {valid_item_count} 份附件与来源回执完整，但批次 SI 清单未完整持久化（{inventory_issue}）；"
+                "重试将基于可信证据重建清单，无需重复下载。"
             )
             ev_status = "REBUILDABLE_INVENTORY"
         else:
@@ -809,13 +1729,19 @@ def verify_bound_supplements(
             "resolved_items": resolved_items,
             "evidence_issue": inventory_issue,
             "evidence_status": ev_status,
+            "needs_network": True,
+            "library_binding_missing": library_binding_missing,
+            "inventory_reconstructible": reconstructible,
         }
 
     # 11. Complete check
+    inv_checked_ok = inv_payload is None or _discovery_ok_for_completed(inv_disc)
     complete_si = (
         raw_si_status == "COMPLETED"
         and not truncated
         and inventory_issue is None
+        and inv_checked_ok
+        and not library_binding_missing
         and bool(unified)
         and valid_item_count == len(unified)
     )
@@ -831,9 +1757,12 @@ def verify_bound_supplements(
             "resolved_items": resolved_items,
             "evidence_issue": None,
             "evidence_status": "VERIFIED",
+            "needs_network": False,
+            "library_binding_missing": False,
+            "inventory_reconstructible": False,
         }
 
-    # Fallback: SI incomplete (PARTIAL, FAILED, CANCELLED, NOT_ATTEMPTED, truncated, etc.)
+    # Fallback: SI incomplete
     effective_si = (
         raw_si_status
         if isinstance(raw_si_status, str) and raw_si_status
@@ -850,7 +1779,751 @@ def verify_bound_supplements(
         "resolved_items": resolved_items,
         "evidence_issue": inventory_issue,
         "evidence_status": "PARTIAL" if valid_item_count > 0 else "MISSING",
+        "needs_network": True,
+        "library_binding_missing": library_binding_missing,
+        "inventory_reconstructible": False,
     }
 
 
-__all__ = ["verify_bound_supplements"]
+def _discovery_ok_for_completed(inv_disc: dict[str, Any]) -> bool:
+    status = inv_disc.get("status")
+    issues = inv_disc.get("issues") or []
+    if status == "CHECKED":
+        return not issues
+    if status == "INCOMPLETE" and isinstance(issues, list) and issues:
+        # Explicit page_urls scope marks skipped repository/manifest routes as NOT_CHECKED
+        return all(
+            isinstance(iss, dict) and iss.get("reason") == "NOT_CHECKED"
+            for iss in issues
+        )
+    return False
+
+
+def _inventory_covers_all_selected(
+    inv_payload: dict[str, Any],
+    valid_items: list[dict[str, Any]],
+    *,
+    include_peer_review: bool = False,
+) -> bool:
+    """Return True if a prior CHECKED inventory proves all selected candidates are delivered locally."""
+    disc = inv_payload.get("discovery")
+    if not isinstance(disc, dict) or disc.get("status") != "CHECKED":
+        return False
+    entries = inv_payload.get("entries")
+    if not isinstance(entries, list):
+        return False
+    if include_peer_review:
+        for e in entries:
+            if (
+                isinstance(e, dict)
+                and e.get("role") == "PEER_REVIEW"
+                and isinstance(e.get("delivery"), dict)
+                and e["delivery"].get("status") == "EXCLUDED"
+            ):
+                return False
+    material = [
+        e
+        for e in entries
+        if isinstance(e, dict)
+        and isinstance(e.get("delivery"), dict)
+        and e["delivery"].get("status") not in _NON_MATERIAL_STATUSES
+    ]
+    if not material:
+        return False
+    valid_by_sr = {
+        _path_key(Path(it["source_record"]))
+        for it in valid_items
+        if isinstance(it.get("source_record"), str) and it["source_record"]
+    }
+    valid_by_content = {
+        (it.get("role"), it.get("sha256"))
+        for it in valid_items
+        if isinstance(it.get("role"), str) and isinstance(it.get("sha256"), str)
+    }
+    for e in material:
+        d = e["delivery"]
+        if d.get("status") not in _DELIVERED_STATUSES:
+            return False
+        sr = d.get("source_record")
+        sha = d.get("sha256")
+        role = e.get("role")
+        if not (
+            (isinstance(sr, str) and sr and _path_key(Path(sr)) in valid_by_sr)
+            or (isinstance(role, str) and isinstance(sha, str) and (role, sha) in valid_by_content)
+        ):
+            return False
+    return True
+
+
+def verify_standalone_supplements(
+    doi: str,
+    *,
+    library,
+    supplements_data: dict | None = None,
+    prior_inventory: dict | None = None,
+    include_peer_review: bool = False,
+    force_recheck_si: bool = False,
+) -> dict[str, Any]:
+    """Verify 4-layer evidence for standalone ``DOI_ONLY`` supplements without mutating disk."""
+    try:
+        norm_doi = normalize_doi(doi)
+    except (TypeError, ValueError):
+        return {
+            "category": "NEEDS_REVIEW",
+            "si_status": "NEEDS_REVIEW",
+            "can_retry": False,
+            "selected": False,
+            "reason_code": "si_invalid_doi",
+            "reason": "独立 SI 记录的 DOI 格式无效，请人工核对。",
+            "resolved_inventory_path": None,
+            "resolved_items": [],
+            "evidence_issue": "INVALID_DOI",
+            "evidence_status": "NEEDS_REVIEW",
+            "verified_local_count": 0,
+            "saved_count": 0,
+            "reused_count": 0,
+            "inventory_exists": False,
+            "inventory_reconstructible": False,
+            "local_repair_only": False,
+            "needs_network": False,
+            "needs_manual_review": True,
+        }
+
+    supp = supplements_data if isinstance(supplements_data, dict) else {}
+    raw_si_status = supp.get("status") if isinstance(supp.get("status"), str) else None
+    library_root = (
+        _normalize_resolved(Path(library.root).resolve())
+        if library is not None and getattr(library, "root", None) is not None
+        else None
+    )
+    if library_root is None:
+        return {
+            "category": "NEEDS_REVIEW",
+            "si_status": "NEEDS_REVIEW",
+            "can_retry": False,
+            "selected": False,
+            "reason_code": "si_library_unavailable",
+            "reason": "缺少有效的独立 SI 文库路径，请人工核对。",
+            "resolved_inventory_path": None,
+            "resolved_items": [],
+            "evidence_issue": "LIBRARY_UNAVAILABLE",
+            "evidence_status": "UNKNOWN",
+            "verified_local_count": 0,
+            "saved_count": 0,
+            "reused_count": 0,
+            "inventory_exists": False,
+            "inventory_reconstructible": False,
+            "local_repair_only": False,
+            "needs_network": False,
+            "needs_manual_review": True,
+        }
+
+    doi_hash = hashlib.sha256(norm_doi.encode()).hexdigest()[:16]
+    si_dir = library_root / "SI" / "independent" / doi_hash
+    si_json_dir = si_dir / "json"
+    containment_roots = (library_root,)
+
+    if (si_dir.exists() or _is_symlink_or_junction(si_dir)) and not _safe_contained_dir(
+        si_dir, roots=containment_roots
+    ):
+        return {
+            "category": "NEEDS_REVIEW",
+            "si_status": "NEEDS_REVIEW",
+            "can_retry": False,
+            "selected": False,
+            "reason_code": "si_unsafe_path",
+            "reason": "独立 SI 目录包含不安全的符号链接或目录联接，请人工核对。",
+            "resolved_inventory_path": None,
+            "resolved_items": [],
+            "evidence_issue": "INVALID_RECEIPT",
+            "evidence_status": "NEEDS_REVIEW",
+            "verified_local_count": 0,
+            "saved_count": 0,
+            "reused_count": 0,
+            "inventory_exists": False,
+            "inventory_reconstructible": False,
+            "local_repair_only": False,
+            "needs_network": False,
+            "needs_manual_review": True,
+        }
+
+    si_dir_exists = _safe_contained_dir(si_dir, roots=containment_roots)
+    si_json_exists = _safe_contained_dir(si_json_dir, roots=containment_roots)
+
+    # 1. Check .commits/*.commit.json
+    from aletheia_nexus.services.supplements import (
+        _TEMP_REGISTRY_LOCK,
+        _read_journal_json,
+    )
+
+    commits_dir = si_json_dir / ".commits"
+    has_unproven_commit = False
+    has_pending_commit = False
+    with _TEMP_REGISTRY_LOCK:
+        if _safe_contained_dir(commits_dir, roots=containment_roots):
+            for commit_file in sorted(commits_dir.glob("*.commit.json")):
+                if _is_symlink_or_junction(commit_file):
+                    has_unproven_commit = True
+                    continue
+                try:
+                    cdata = _read_journal_json(commit_file)
+                except (OSError, UnicodeError, json.JSONDecodeError, ValueError):
+                    has_unproven_commit = True
+                    continue
+                if not isinstance(cdata, dict) or cdata.get("schema") != _COMMIT_SCHEMA:
+                    has_unproven_commit = True
+                    continue
+                if (
+                    not _is_nonempty_str(cdata.get("doi"))
+                    or not _is_nonempty_str(cdata.get("stage"))
+                    or not _is_nonempty_str(cdata.get("target_path"))
+                    or not _is_nonempty_str(cdata.get("receipt_path"))
+                ):
+                    has_unproven_commit = True
+                    continue
+                if _doi_key(cdata["doi"]) != norm_doi:
+                    continue
+                if cdata.get("stage") in {"CONFLICT_PRESERVED", "UNPROVEN_COMMIT_ARTIFACT"}:
+                    has_unproven_commit = True
+                else:
+                    has_pending_commit = True
+
+    if has_unproven_commit:
+        return {
+            "category": "NEEDS_REVIEW",
+            "si_status": "NEEDS_REVIEW",
+            "can_retry": False,
+            "selected": False,
+            "reason_code": "si_unproven_commit_artifact",
+            "reason": "检测到无法证明归属的独立 SI 提交冲突文件，原件已保留，请人工核对。",
+            "resolved_inventory_path": None,
+            "resolved_items": [],
+            "evidence_issue": "UNPROVEN_COMMIT_ARTIFACT",
+            "evidence_status": "NEEDS_REVIEW",
+            "verified_local_count": 0,
+            "saved_count": 0,
+            "reused_count": 0,
+            "inventory_exists": False,
+            "inventory_reconstructible": False,
+            "local_repair_only": False,
+            "needs_network": False,
+            "needs_manual_review": True,
+        }
+
+    # 2. Check disk .si-inventory.json
+    expected_inv_path = si_json_dir / f"{doi_hash}.si-inventory.json"
+    inv_payload: dict[str, Any] | None = None
+    resolved_inventory_path: str | None = None
+    inventory_corrupt = False
+    inventory_exists = expected_inv_path.exists() or _is_symlink_or_junction(expected_inv_path)
+    if inventory_exists:
+        safe_inv, _ = _safe_contained_file(expected_inv_path, roots=containment_roots)
+        if safe_inv is None:
+            inventory_corrupt = True
+        else:
+            parsed_inv, inv_read_err = _read_strict_json(safe_inv)
+            if inv_read_err is not None:
+                inventory_corrupt = True
+            else:
+                validated_inv, _ = validate_inventory_payload(
+                    parsed_inv, expected_doi=norm_doi
+                )
+                if validated_inv is None:
+                    inventory_corrupt = True
+                else:
+                    inv_payload = validated_inv
+                    resolved_inventory_path = str(safe_inv)
+
+    # Validate optional prior_inventory snapshot
+    valid_prior_inv: dict[str, Any] | None = None
+    if prior_inventory is not None:
+        valid_prior_inv, _ = validate_inventory_payload(
+            prior_inventory, expected_doi=norm_doi
+        )
+    if valid_prior_inv is None and isinstance(supp.get("inventory"), dict):
+        valid_prior_inv, _ = validate_inventory_payload(
+            supp.get("inventory"), expected_doi=norm_doi
+        )
+
+    # 3. Collect all receipts & delivered items
+    raw_supp_items = supp.get("items")
+    supp_items = [
+        it
+        for it in (raw_supp_items if isinstance(raw_supp_items, (list, tuple)) else ())
+        if isinstance(it, dict) and it.get("status") in _DELIVERED_STATUSES
+    ]
+    inv_delivered_entries = [
+        e
+        for e in ((inv_payload or {}).get("entries") or ())
+        if isinstance(e, dict)
+        and isinstance(e.get("delivery"), dict)
+        and e["delivery"].get("status") in _DELIVERED_STATUSES
+    ]
+    prior_delivered_entries = [
+        e
+        for e in ((valid_prior_inv or {}).get("entries") or ())
+        if isinstance(e, dict)
+        and isinstance(e.get("delivery"), dict)
+        and e["delivery"].get("status") in _DELIVERED_STATUSES
+    ]
+
+    disk_receipts: list[Path] = (
+        sorted(si_dir.glob("*.standalone.json")) if si_dir_exists else []
+    )
+    expected_records: dict[str, dict[str, Any]] = {}
+
+    def _add_expected_rec(
+        *,
+        source_record: str | None,
+        file_path: str | None,
+        role: str | None,
+        sha256: str | None,
+    ) -> None:
+        key = _path_key(Path(source_record)) if source_record else f"missing:{file_path}:{role}:{sha256}"
+        if key not in expected_records:
+            expected_records[key] = {
+                "source_record": source_record,
+                "file_path": file_path,
+                "role": role,
+                "sha256": sha256,
+            }
+
+    for rp in disk_receipts:
+        _add_expected_rec(source_record=str(rp), file_path=None, role=None, sha256=None)
+    for it in supp_items:
+        _add_expected_rec(
+            source_record=it.get("source_record") if isinstance(it.get("source_record"), str) else None,
+            file_path=it.get("path") if isinstance(it.get("path"), str) else None,
+            role=it.get("role") if isinstance(it.get("role"), str) else None,
+            sha256=it.get("sha256") if isinstance(it.get("sha256"), str) else None,
+        )
+    for e in inv_delivered_entries:
+        d = e["delivery"]
+        _add_expected_rec(
+            source_record=d.get("source_record") if isinstance(d.get("source_record"), str) else None,
+            file_path=d.get("path") if isinstance(d.get("path"), str) else None,
+            role=e.get("role") if isinstance(e.get("role"), str) else None,
+            sha256=d.get("sha256") if isinstance(d.get("sha256"), str) else None,
+        )
+    for e in prior_delivered_entries:
+        d = e["delivery"]
+        _add_expected_rec(
+            source_record=d.get("source_record") if isinstance(d.get("source_record"), str) else None,
+            file_path=d.get("path") if isinstance(d.get("path"), str) else None,
+            role=e.get("role") if isinstance(e.get("role"), str) else None,
+            sha256=d.get("sha256") if isinstance(d.get("sha256"), str) else None,
+        )
+
+    needs_review_issue: str | None = None
+    needs_review_reason: str | None = None
+    incomplete_file_issue: str | None = None
+    resolved_items: list[dict[str, Any]] = []
+    valid_items: list[dict[str, Any]] = []
+
+    for rec_info in expected_records.values():
+        sr = rec_info["source_record"]
+        if not isinstance(sr, str) or not sr:
+            if needs_review_issue is None:
+                needs_review_issue = "MISSING_RECEIPT"
+                needs_review_reason = "独立 SI 单件来源回执（.standalone.json）缺失，请人工核对。"
+            resolved_items.append(
+                {
+                    "path": rec_info["file_path"],
+                    "resolved_path": None,
+                    "historical_path": rec_info["file_path"],
+                    "sha256": rec_info["sha256"],
+                    "role": rec_info["role"],
+                    "source_record": None,
+                    "valid": False,
+                    "file_issue": None,
+                    "receipt_issue": "MISSING_RECEIPT",
+                }
+            )
+            continue
+
+        rp = Path(sr)
+        rc_check = verify_attachment_receipt_file(
+            rp,
+            expected_doi=norm_doi,
+            expected_role=rec_info["role"],
+            expected_sha256=rec_info["sha256"],
+            file_path=None,
+            roots=containment_roots,
+            standalone=True,
+        )
+        if not rc_check["valid"]:
+            issue = str(rc_check["issue"] or "INVALID_RECEIPT")
+            if needs_review_issue is None:
+                needs_review_issue = issue
+                needs_review_reason = str(rc_check["reason"] or "独立 SI 回执校验失败，请人工核对。")
+            resolved_items.append(
+                {
+                    "path": rec_info["file_path"],
+                    "resolved_path": None,
+                    "historical_path": rec_info["file_path"],
+                    "sha256": rec_info["sha256"],
+                    "role": rec_info["role"],
+                    "source_record": sr,
+                    "valid": False,
+                    "file_issue": None,
+                    "receipt_issue": issue,
+                }
+            )
+            continue
+
+        rdata = rc_check["data"]
+        assert isinstance(rdata, dict)
+        target_file = si_dir / rdata["file_name"]
+        file_check = verify_attachment_receipt_file(
+            rp,
+            expected_doi=norm_doi,
+            file_path=target_file,
+            roots=containment_roots,
+            standalone=True,
+        )
+        f_issue = file_check["file_issue"]
+        if f_issue is not None and incomplete_file_issue is None:
+            incomplete_file_issue = f_issue
+        item_valid = bool(file_check["valid"])
+        resolved_path = file_check["file_path"]
+        hist_path = rec_info["file_path"] or str(target_file)
+        row_obj = {
+            "path": resolved_path or hist_path,
+            "resolved_path": resolved_path,
+            "historical_path": hist_path,
+            "sha256": rdata["sha256"],
+            "role": rdata["role"],
+            "source_record": sr,
+            "valid": item_valid,
+            "file_issue": f_issue,
+            "receipt_issue": None,
+        }
+        resolved_items.append(row_obj)
+        if item_valid:
+            valid_items.append(row_obj)
+
+    # Cross-check inv_delivered_entries against valid_items
+    if inv_payload is not None and inv_delivered_entries:
+        by_sr = {
+            _path_key(Path(it["source_record"])): it
+            for it in resolved_items
+            if isinstance(it.get("source_record"), str) and it["source_record"]
+        }
+        for e in inv_delivered_entries:
+            d = e["delivery"]
+            sr = d.get("source_record")
+            if isinstance(sr, str) and sr:
+                matched = by_sr.get(_path_key(Path(sr)))
+                if matched is not None:
+                    if (
+                        (isinstance(d.get("sha256"), str) and matched.get("sha256") and d["sha256"] != matched["sha256"])
+                        or (isinstance(e.get("role"), str) and matched.get("role") and e["role"] != matched["role"])
+                    ):
+                        if needs_review_issue is None:
+                            needs_review_issue = "INVENTORY_MISMATCH"
+                            needs_review_reason = "独立 SI 批次清单中的条目与单件回执矛盾，请人工核对。"
+                        break
+
+    verified_count = len(valid_items)
+    if needs_review_issue is not None:
+        return {
+            "category": "NEEDS_REVIEW",
+            "si_status": "NEEDS_REVIEW",
+            "can_retry": False,
+            "selected": False,
+            "reason_code": f"si_{needs_review_issue.lower()}",
+            "reason": needs_review_reason or "独立 SI 证据校验失败，请人工核对。",
+            "resolved_inventory_path": resolved_inventory_path,
+            "resolved_items": resolved_items,
+            "evidence_issue": needs_review_issue,
+            "evidence_status": "NEEDS_REVIEW",
+            "verified_local_count": verified_count,
+            "saved_count": 0,
+            "reused_count": verified_count,
+            "inventory_exists": inventory_exists,
+            "inventory_reconstructible": False,
+            "local_repair_only": False,
+            "needs_network": False,
+            "needs_manual_review": True,
+        }
+
+    inv_delivery = inv_payload.get("delivery", {}) if isinstance(inv_payload, dict) else {}
+    inv_disc = inv_payload.get("discovery", {}) if isinstance(inv_payload, dict) else {}
+    inv_counts = inv_payload.get("counts", {}) if isinstance(inv_payload, dict) else {}
+    truncated = bool(supp.get("truncated"))
+    inv_required = bool(
+        "inventory_path" in supp
+        or si_json_exists
+        or supp.get("inventory_persisted") is False
+        or raw_si_status == "PERSISTENCE_INCOMPLETE"
+        or bool(valid_items)
+    )
+
+    inventory_issue: str | None = None
+    if (
+        raw_si_status == "PERSISTENCE_INCOMPLETE"
+        or supp.get("inventory_persisted") is False
+        or inv_delivery.get("persisted") is False
+    ):
+        inventory_issue = "PERSISTENCE_INCOMPLETE"
+    elif inventory_corrupt:
+        inventory_issue = "INVALID_INVENTORY"
+    elif inv_payload is None and inv_required:
+        inventory_issue = "MISSING_INVENTORY"
+    elif inv_payload is not None:
+        inv_entries = inv_payload.get("entries") or []
+        material_undelivered = any(
+            e["delivery"]["status"] not in (_DELIVERED_STATUSES | _NON_MATERIAL_STATUSES)
+            for e in inv_entries
+        )
+        if inv_delivery.get("stop_reason") is not None or inv_delivery.get("status") in {
+            "PARTIAL",
+            "CANCELLED",
+            "ABORTED",
+            "FAILED",
+        }:
+            inventory_issue = "INCOMPLETE_INVENTORY"
+        elif (bool(inv_entries) or raw_si_status == "COMPLETED") and (
+            inv_delivery.get("status") != "COMPLETED"
+            or inv_delivery.get("all_selected_candidates_delivered") is False
+            or material_undelivered
+        ):
+            inventory_issue = "INCOMPLETE_INVENTORY"
+        elif inv_delivery.get("all_selected_candidates_delivered") is False and valid_items:
+            inventory_issue = "INCOMPLETE_INVENTORY"
+        elif raw_si_status == "COMPLETED" and inv_counts.get("unique_delivered_files", 0) == 0:
+            inventory_issue = "INCOMPLETE_INVENTORY"
+        elif valid_items:
+            delivered_sr_keys = {
+                _path_key(Path(e["delivery"]["source_record"]))
+                for e in inv_delivered_entries
+                if isinstance(e["delivery"].get("source_record"), str)
+                and e["delivery"]["source_record"]
+            }
+            delivered_content_keys = {
+                (e.get("role"), e["delivery"].get("sha256"))
+                for e in inv_delivered_entries
+                if isinstance(e.get("role"), str) and isinstance(e["delivery"].get("sha256"), str)
+            }
+            for vi in valid_items:
+                sr_ok = (
+                    isinstance(vi.get("source_record"), str)
+                    and vi["source_record"]
+                    and _path_key(Path(vi["source_record"])) in delivered_sr_keys
+                )
+                content_ok = (vi.get("role"), vi.get("sha256")) in delivered_content_keys
+                if not (sr_ok or content_ok):
+                    inventory_issue = "INCOMPLETE_INVENTORY"
+                    break
+
+    if incomplete_file_issue is not None:
+        return {
+            "category": "SI_INCOMPLETE",
+            "si_status": "PARTIAL" if verified_count > 0 else (raw_si_status or "FAILED"),
+            "can_retry": True,
+            "selected": True,
+            "reason_code": f"si_{incomplete_file_issue.lower()}",
+            "reason": "独立 SI 附件文件缺失或校验失败，将复用有效文件并仅补取缺失项。",
+            "resolved_inventory_path": resolved_inventory_path,
+            "resolved_items": resolved_items,
+            "evidence_issue": incomplete_file_issue,
+            "evidence_status": "MISSING" if incomplete_file_issue == "MISSING_FILE" else "CORRUPT",
+            "verified_local_count": verified_count,
+            "saved_count": 0,
+            "reused_count": verified_count,
+            "inventory_exists": inventory_exists,
+            "inventory_reconstructible": False,
+            "local_repair_only": False,
+            "needs_network": True,
+            "needs_manual_review": False,
+        }
+
+    if has_pending_commit:
+        return {
+            "category": "SI_INCOMPLETE",
+            "si_status": "PARTIAL" if verified_count > 0 else "FAILED",
+            "can_retry": True,
+            "selected": True,
+            "reason_code": "si_pending_commit",
+            "reason": "检测到未完成的独立 SI 提交记录；恢复将安全清理并补齐清单。",
+            "resolved_inventory_path": resolved_inventory_path,
+            "resolved_items": resolved_items,
+            "evidence_issue": "PENDING_COMMIT",
+            "evidence_status": "REBUILDABLE_INVENTORY",
+            "verified_local_count": verified_count,
+            "saved_count": 0,
+            "reused_count": verified_count,
+            "inventory_exists": inventory_exists,
+            "inventory_reconstructible": bool(valid_items),
+            "local_repair_only": bool(
+                valid_items
+                and valid_prior_inv is not None
+                and _inventory_covers_all_selected(
+                    valid_prior_inv, valid_items, include_peer_review=include_peer_review
+                )
+            ),
+            "needs_network": not bool(
+                valid_items
+                and valid_prior_inv is not None
+                and _inventory_covers_all_selected(
+                    valid_prior_inv, valid_items, include_peer_review=include_peer_review
+                )
+            ),
+            "needs_manual_review": False,
+        }
+
+    if raw_si_status == "SI_NOT_FOUND" and not resolved_items:
+        prior_disc = valid_prior_inv.get("discovery") if isinstance(valid_prior_inv, dict) else None
+        disc_status = (
+            inv_disc.get("status")
+            if inv_payload is not None
+            else (prior_disc.get("status") if isinstance(prior_disc, dict) else None)
+        )
+        disc_issues = (
+            inv_disc.get("issues")
+            if inv_payload is not None
+            else (prior_disc.get("issues") if isinstance(prior_disc, dict) else None)
+        )
+        has_material_inv_entry = (
+            any(
+                e["delivery"]["status"] not in _NON_MATERIAL_STATUSES
+                for e in (inv_payload.get("entries") or [])
+            )
+            if inv_payload is not None
+            else False
+        )
+        checked_zero_valid = (
+            disc_status == "CHECKED"
+            and not disc_issues
+            and not has_material_inv_entry
+            and not truncated
+            and inventory_issue is None
+            and (inv_payload is not None or not inv_required)
+        )
+        if checked_zero_valid:
+            return {
+                "category": "COMPLETE",
+                "si_status": "SI_NOT_FOUND",
+                "can_retry": force_recheck_si,
+                "selected": False,
+                "reason_code": "si_checked_zero_recheck" if force_recheck_si else "si_checked_zero",
+                "reason": (
+                    "已完成独立 SI 路线检查（未发现 SI）；已启用手动强制重查。"
+                    if force_recheck_si
+                    else "已完成独立 SI 路线检查（未发现 SI），默认不重复调度。"
+                ),
+                "resolved_inventory_path": resolved_inventory_path,
+                "resolved_items": resolved_items,
+                "evidence_issue": None,
+                "evidence_status": "VERIFIED",
+                "verified_local_count": 0,
+                "saved_count": 0,
+                "reused_count": 0,
+                "inventory_exists": inventory_exists,
+                "inventory_reconstructible": False,
+                "local_repair_only": False,
+                "needs_network": force_recheck_si,
+                "needs_manual_review": False,
+            }
+
+    if inventory_issue is not None or (valid_items and inv_payload is None):
+        eff_issue = inventory_issue or "MISSING_INVENTORY"
+        covers_all = bool(
+            valid_items
+            and valid_prior_inv is not None
+            and _inventory_covers_all_selected(
+                valid_prior_inv, valid_items, include_peer_review=include_peer_review
+            )
+        )
+        reconstructible = bool(valid_items and len(valid_items) == len(resolved_items))
+        return {
+            "category": "SI_INCOMPLETE",
+            "si_status": (
+                "PERSISTENCE_INCOMPLETE"
+                if eff_issue == "PERSISTENCE_INCOMPLETE"
+                else (raw_si_status or ("PARTIAL" if verified_count > 0 else "FAILED"))
+            ),
+            "can_retry": True,
+            "selected": True,
+            "reason_code": f"si_{eff_issue.lower()}",
+            "reason": (
+                f"已有 {verified_count} 份独立 SI 附件与回执完整有效，可仅在本地重建清单（无需联网）。"
+                if covers_all and reconstructible
+                else f"已有 {verified_count} 份独立 SI 附件与回执完整有效，恢复后将复用存量并继续核对/重建清单。"
+                if verified_count > 0
+                else "独立 SI 清单缺失或尚未完成，需要继续获取与核对。"
+            ),
+            "resolved_inventory_path": resolved_inventory_path,
+            "resolved_items": resolved_items,
+            "evidence_issue": eff_issue,
+            "evidence_status": "REBUILDABLE_INVENTORY" if reconstructible else "MISSING",
+            "verified_local_count": verified_count,
+            "saved_count": 0,
+            "reused_count": verified_count,
+            "inventory_exists": inventory_exists,
+            "inventory_reconstructible": reconstructible,
+            "local_repair_only": covers_all and reconstructible,
+            "needs_network": not (covers_all and reconstructible),
+            "needs_manual_review": False,
+        }
+
+    complete_si = (
+        inv_payload is not None
+        and inv_delivery.get("status") == "COMPLETED"
+        and _discovery_ok_for_completed(inv_disc)
+        and not truncated
+        and (raw_si_status in {None, "COMPLETED"})
+        and bool(valid_items)
+        and len(valid_items) == len(resolved_items)
+    )
+    if complete_si:
+        return {
+            "category": "COMPLETE",
+            "si_status": "COMPLETED",
+            "can_retry": False,
+            "selected": False,
+            "reason_code": "si_complete",
+            "reason": "独立 SI 文件、来源回执与批次清单全部完整有效。",
+            "resolved_inventory_path": resolved_inventory_path,
+            "resolved_items": resolved_items,
+            "evidence_issue": None,
+            "evidence_status": "VERIFIED",
+            "verified_local_count": verified_count,
+            "saved_count": 0,
+            "reused_count": verified_count,
+            "inventory_exists": inventory_exists,
+            "inventory_reconstructible": False,
+            "local_repair_only": False,
+            "needs_network": False,
+            "needs_manual_review": False,
+        }
+
+    eff_si = raw_si_status or ("PARTIAL" if verified_count > 0 else "NOT_ATTEMPTED")
+    return {
+        "category": "SI_INCOMPLETE",
+        "si_status": eff_si,
+        "can_retry": True,
+        "selected": True,
+        "reason_code": f"si_{eff_si.lower()}",
+        "reason": "独立 SI 尚未完整完成，将复用已核验存量并继续获取。",
+        "resolved_inventory_path": resolved_inventory_path,
+        "resolved_items": resolved_items,
+        "evidence_issue": inventory_issue,
+        "evidence_status": "PARTIAL" if verified_count > 0 else "MISSING",
+        "verified_local_count": verified_count,
+        "saved_count": 0,
+        "reused_count": verified_count,
+        "inventory_exists": inventory_exists,
+        "inventory_reconstructible": bool(valid_items),
+        "local_repair_only": False,
+        "needs_network": True,
+        "needs_manual_review": False,
+    }
+
+
+__all__ = [
+    "validate_inventory_payload",
+    "verify_attachment_receipt_file",
+    "verify_bound_supplements",
+    "verify_standalone_supplements",
+]

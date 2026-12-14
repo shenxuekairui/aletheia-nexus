@@ -341,3 +341,101 @@ def test_excluded_peer_review_reconciles_matched_and_matched_all_excluded():
     )
     assert reconciled_excluded["manifests"][0]["status"] == "MATCHED_ALL_EXCLUDED"
     assert reconciled_excluded["manifests"][0]["excluded_count"] == 1
+
+
+def test_validate_inventory_payload_and_defensive_reconcile_rejects_malformed_types():
+    from aletheia_nexus.services.supplement_evidence import validate_inventory_payload
+    from aletheia_nexus.services.supplement_inventory import incomplete_discovery_errors
+
+    si = file()
+    inv = reconcile_inventory(DOI, source([si], expected=1), [si])
+    deliveries = []
+    record_delivery(deliveries, si, {"status": "SAVED", "sha256": "a" * 64})
+    valid_payload = reconcile_delivery(inv, deliveries)
+
+    ok_payload, errs = validate_inventory_payload(valid_payload, expected_doi=DOI)
+    assert ok_payload is not None and errs == []
+
+    # Backward-compatible minimal payload omitting optional fields
+    minimal = {
+        "schema": "aletheia-nexus/supplement-inventory/v1",
+        "doi": DOI,
+        "discovery": {"status": "CHECKED"},
+        "delivery": {"status": "COMPLETED", "all_selected_candidates_delivered": True},
+        "counts": {"unique_delivered_files": 1},
+        "entries": [
+            {
+                "id": "sic_1",
+                "role": "SUPPLEMENT",
+                "delivery": {"status": "SAVED", "sha256": "a" * 64},
+            }
+        ],
+    }
+    ok_min, min_errs = validate_inventory_payload(minimal, expected_doi=DOI)
+    assert ok_min is not None and min_errs == []
+
+    # Malformed nested structures, bool-as-int, count mismatch, coverage mismatch
+    mutations = [
+        [],
+        {**valid_payload, "schema": "wrong/v0"},
+        {**valid_payload, "doi": "10.1000/other"},
+        {**valid_payload, "discovery": ["CHECKED"]},
+        {**valid_payload, "discovery": {"status": "CHECKED", "issues": ["bad"]}},
+        {**valid_payload, "delivery": ["COMPLETED"]},
+        {**valid_payload, "counts": ["bad"]},
+        {**valid_payload, "counts": {**valid_payload["counts"], "unique_delivered_files": True}},
+        {**valid_payload, "counts": {**valid_payload["counts"], "unique_delivered_files": 9}},
+        {**valid_payload, "counts": {**valid_payload["counts"], "by_status": {"SAVED": False}}},
+        {**valid_payload, "entries": 2},
+        {**valid_payload, "entries": [{"id": "x", "role": "SUPPLEMENT", "delivery": "SAVED"}]},
+        {**valid_payload, "delivery": {"status": "COMPLETED", "all_selected_candidates_delivered": False}},
+        {**valid_payload, "delivery": {"status": "PARTIAL", "all_selected_candidates_delivered": True}},
+    ]
+    for bad in mutations:
+        res, bad_errs = validate_inventory_payload(bad, expected_doi=DOI)
+        assert res is None and bad_errs, f"Expected rejection for {bad!r}"
+
+    # Defensive incomplete_discovery_errors & reconcile_delivery
+    assert incomplete_discovery_errors({"sources": "bad"})[0]["status"] == "DISCOVERY_INCOMPLETE"
+    assert incomplete_discovery_errors({"sources": [{"id": "s1", "attempts": "bad"}]})[0]["status"] == "DISCOVERY_INCOMPLETE"
+    with pytest.raises(ValueError):
+        reconcile_delivery(["not-a-dict"])
+    with pytest.raises(ValueError):
+        reconcile_delivery({**valid_payload, "entries": 2})
+
+    # Missing counts.unique_delivered_files rejected when entries non-empty or COMPLETED
+    no_udf_with_entries = {**minimal, "counts": {"discovered_candidates": 1}}
+    res_ne, errs_ne = validate_inventory_payload(no_udf_with_entries, expected_doi=DOI)
+    assert res_ne is None and any(e["field"] == "counts.unique_delivered_files" for e in errs_ne)
+
+    no_udf_completed = {
+        **minimal,
+        "counts": {"discovered_candidates": 0},
+        "entries": [],
+    }
+    res_comp, errs_comp = validate_inventory_payload(no_udf_completed, expected_doi=DOI)
+    assert res_comp is None and any(e["field"] == "counts.unique_delivered_files" for e in errs_comp)
+
+    # Non-dict delivery in inventory entries does not raise AttributeError when matching history without url_sha
+    reconciled_nondict = reconcile_delivery(
+        {
+            "doi": DOI,
+            "sources": [],
+            "manifests": [],
+            "discovery": {"issues": []},
+            "entries": [
+                {"id": "e1", "role": "SUPPLEMENT", "delivery": "CORRUPT_STR"},
+            ],
+        },
+        (),
+        verified_historical_deliveries=[
+            {
+                "candidate_id": "other",
+                "role": "SUPPLEMENT",
+                "sha256": "b" * 64,
+                "path": "/tmp/si.csv",
+                "source_record": "/tmp/si.csv.attachment.json",
+            }
+        ],
+    )
+    assert isinstance(reconciled_nondict, dict)

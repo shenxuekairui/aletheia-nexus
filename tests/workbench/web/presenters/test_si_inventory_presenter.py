@@ -131,3 +131,47 @@ def test_si_inventory_presenter_projects_persistence_incomplete_and_file_limit_b
     assert summary["file_limit_candidates"][0]["label"] == "SI Data 3"
     assert summary["file_limit_notice"] is not None
     assert "FILE_LIMIT" in summary["file_limit_notice"]
+    assert summary["inventory_valid"] is True
+    assert summary["validation_notice"] is None
+
+
+def test_si_inventory_presenter_survives_malformed_nested_types_without_crashing():
+    malformed_cases = [
+        {
+            "doi": "10.1000/mal-1",
+            "counts": ["bad"],
+            "delivery": ["FAILED"],
+            "entries": 2,
+            "sources": "invalid-sources",
+            "manifests": 99,
+            "resolved_path": "/tmp/current/inv.si-inventory.json",
+            "historical_path": "/tmp/old/inv.si-inventory.json",
+        },
+        {
+            "schema": "aletheia-nexus/supplement-inventory/v1",
+            "doi": "10.1000/mal-2",
+            "discovery": ["bad"],
+            "delivery": {"status": "COMPLETED", "all_selected_candidates_delivered": True},
+            "counts": {"unique_delivered_files": "nan", "by_status": ["bad"]},
+            "entries": [123, {"id": "e1", "role": "SUPPLEMENT", "delivery": ["FAILED"]}],
+            "sources": [{"id": "s1", "attempts": "bad"}],
+            "manifests": ["bad-manifest"],
+        },
+    ]
+    for bad_inv in malformed_cases:
+        summary = summarize_si_inventory(bad_inv)  # type: ignore[arg-type]
+        assert summary is not None
+        assert summary["inventory_valid"] is False
+        assert summary["validation_errors"]
+        assert summary["validation_notice"] is not None
+        assert "校验未通过" in summary["validation_notice"]
+        assert summary["incomplete_errors"] == []
+
+    first_summary = summarize_si_inventory(malformed_cases[0])  # type: ignore[arg-type]
+    assert first_summary is not None
+    assert first_summary["resolved_path"] == "/tmp/current/inv.si-inventory.json"
+    assert first_summary["historical_path"] == "/tmp/old/inv.si-inventory.json"
+
+    assert summarize_si_inventory(None) is None
+    assert summarize_si_inventory({}) is None
+    assert summarize_si_inventory(["not-a-dict"]) is None  # type: ignore[arg-type]

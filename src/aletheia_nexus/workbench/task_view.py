@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import os
 import re
 from collections import Counter
 from copy import deepcopy
@@ -10,6 +11,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from aletheia_nexus.content.schema import classify_parse_warning
+from aletheia_nexus.core.paper_request import normalize_doi
 
 from .labels import status_label, value_label
 from .messages import error_record, user_message
@@ -818,6 +820,7 @@ def _connection_items(job):
         return [item for item in items if isinstance(item, dict)]
     # No final result yet: retain only each paper's latest native acquisition
     # event. Parse/translation records must not create more affected papers.
+    independent_si = job.get("kind") == "si_acquisition"
     latest = {}
     records = job.get("records")
     for event in [
@@ -827,15 +830,21 @@ def _connection_items(job):
         if not isinstance(event, dict):
             continue
         native = event.get("native")
-        item = {**event, **(native if isinstance(native, dict) else {})}
+        nested_res = event.get("result")
+        item = {
+            **(nested_res if isinstance(nested_res, dict) else {}),
+            **event,
+            **(native if isinstance(native, dict) else {}),
+        }
         request = item.get("request")
-        if not isinstance(request, dict):
+        if not isinstance(request, dict) and not independent_si:
             continue
         key = (
             item.get("id")
             or item.get("item_id")
-            or request.get("doi")
-            or request.get("title")
+            or (request.get("doi") if isinstance(request, dict) else None)
+            or (request.get("title") if isinstance(request, dict) else None)
+            or (item.get("doi") if independent_si else None)
         )
         if isinstance(key, (str, int)):
             latest[str(key)] = item
@@ -849,8 +858,10 @@ def browser_connection_summaries(job: dict) -> list[dict]:
     wording from a closed set of codes and typed facts rather than displaying
     the stored SDK error, endpoint, target inventory, or suggested action text.
     """
-    if job.get("kind") not in {"acquisition", "acquire"}:
+    kind = job.get("kind")
+    if kind not in {"acquisition", "acquire", "si_acquisition"}:
         return []
+    independent_si = kind == "si_acquisition"
 
     def number(value):
         try:
@@ -870,17 +881,25 @@ def browser_connection_summaries(job: dict) -> list[dict]:
 
     groups: dict[tuple, dict] = {}
     for index, item in enumerate(_connection_items(job)):
-        state = item.get("main_status") or item.get("status")
-        si_only = (
-            state == "VERIFIED"
-            and isinstance(item.get("si_status"), str)
-            and item["si_status"] in _SI_INCOMPLETE
-        )
-        if state != "BROWSER_UNAVAILABLE" and not si_only:
-            continue
+        if independent_si:
+            state = item.get("status")
+            si_only = state in (_SI_INCOMPLETE | {"BROWSER_UNAVAILABLE"})
+            if not si_only:
+                continue
+        else:
+            state = item.get("main_status") or item.get("status")
+            si_only = (
+                state == "VERIFIED"
+                and isinstance(item.get("si_status"), str)
+                and item["si_status"] in _SI_INCOMPLETE
+            )
+            if state != "BROWSER_UNAVAILABLE" and not si_only:
+                continue
         # Use stage-scoped diagnostics so a main historical timeout never
         # fabricates an SI connection failure when SI failed for another reason.
-        main_diags, si_diags = _connection_diagnostics_by_stage(item)
+        main_diags, si_diags = _connection_diagnostics_by_stage(
+            item, independent_si=independent_si
+        )
         active_diags = si_diags if si_only else main_diags
         for diagnostic in active_diags:
             code = diagnostic["code"]
@@ -908,6 +927,7 @@ def browser_connection_summaries(job: dict) -> list[dict]:
         "FAILED",
         "CANCELLED",
         "INTERRUPTED",
+        "PERSISTENCE_INCOMPLETE",
     }
     for group in groups.values():
         main, si = len(group.pop("main")), len(group.pop("si"))
@@ -938,7 +958,9 @@ def browser_connection_summaries(job: dict) -> list[dict]:
             )
             if si:
                 instructions.append(
-                    "正文已验证的论文可仅补取 SI；恢复前仍会核对正文与来源文件，不重新下载有效正文。"
+                    "独立 SI 任务不会触发正文下载；恢复前仍会核对本地已有附件与来源回执。"
+                    if independent_si
+                    else "正文已验证的论文可仅补取 SI；恢复前仍会核对正文与来源文件，不重新下载有效正文。"
                 )
         else:
             instructions.append(
@@ -946,6 +968,11 @@ def browser_connection_summaries(job: dict) -> list[dict]:
                 if job.get("status") not in {"COMPLETED"}
                 else "这是已完成任务的历史诊断，本页不会重新执行。"
             )
+        summary_text = (
+            f"同一连接问题影响 {si} 篇独立 SI 任务；正文未请求。"
+            if independent_si
+            else f"同一连接问题影响 {main + si} 篇：{main} 篇正文尚未验证成功，{si} 篇正文已验证、仅 SI 待处理。"
+        )
         summaries.append(
             {
                 **group,
@@ -953,7 +980,7 @@ def browser_connection_summaries(job: dict) -> list[dict]:
                 "affected_count": main + si,
                 "main_unavailable_count": main,
                 "si_only_count": si,
-                "summary": f"同一连接问题影响 {main + si} 篇：{main} 篇正文尚未验证成功，{si} 篇正文已验证、仅 SI 待处理。",
+                "summary": summary_text,
                 "observations": " · ".join(fact_lines),
                 "instructions": instructions,
                 "retry_available": retry_available,
@@ -992,9 +1019,11 @@ def _reason(value) -> str:
 
 
 def task_rows(job: dict) -> list[dict]:
-    if "planning_max_cost" in (job.get("parameters") or {}):
+    raw_params = job.get("parameters")
+    if isinstance(raw_params, dict) and "planning_max_cost" in raw_params:
         return []
-    result = job.get("result") or {}
+    raw_result = job.get("result")
+    result = raw_result if isinstance(raw_result, dict) else {}
     items = result.get("items")
     if not isinstance(items, list) and result.get("native_runs"):
         items = [item for run in result["native_runs"] for item in run.get("items", [])]
@@ -1041,20 +1070,30 @@ def task_rows(job: dict) -> list[dict]:
         # Progress is an append-only event stream. Show each item's latest state,
         # retaining the complete event history in the expert receipt.
         latest: dict[object, dict] = {}
-        for event in job.get("records", []):
-            native = event.get("native") or {}
+        raw_records = job.get("records")
+        for event in raw_records if isinstance(raw_records, list) else ():
+            if not isinstance(event, dict):
+                continue
+            raw_native = event.get("native")
+            native = raw_native if isinstance(raw_native, dict) else {}
             latest[event.get("item_id", len(latest))] = {**event, **native}
         items = list(latest.values())
     rows = []
     for index, item in enumerate(items, 1):
+        if not isinstance(item, dict):
+            continue
         independent_si = job.get("kind") == "si_acquisition"
         if independent_si:
             # In-flight records wrap the same per-paper result saved at finish.
-            item = {**item, **(item.get("result") or {})}
-        request = item.get("request") or {}
-        source = item.get("source") or {}
+            raw_nested_res = item.get("result")
+            nested_res = raw_nested_res if isinstance(raw_nested_res, dict) else {}
+            item = {**item, **nested_res}
+        raw_request = item.get("request")
+        request = raw_request if isinstance(raw_request, dict) else {}
+        source = item.get("source")
         identity = source if isinstance(source, dict) else {}
-        document = item.get("document") or {}
+        raw_doc = item.get("document")
+        document = raw_doc if isinstance(raw_doc, dict) else {}
         path = (
             item.get("new_path")
             or item.get("pdf")
@@ -1106,29 +1145,60 @@ def task_rows(job: dict) -> list[dict]:
             or _reason(item.get("error") or item.get("errors"))
         )
         if independent_si:
-            saved = sum(
-                entry.get("status") in {"SAVED", "REUSED"}
-                for entry in item.get("items", [])
+            raw_att_items = item.get("items")
+            att_list = [
+                entry
+                for entry in (raw_att_items if isinstance(raw_att_items, list) else ())
+                if isinstance(entry, dict)
+            ]
+            saved_only = (
+                int(item["saved_count"])
+                if type(item.get("saved_count")) is int
+                else sum(entry.get("status") == "SAVED" for entry in att_list)
             )
+            reused_only = (
+                int(item["reused_count"])
+                if type(item.get("reused_count")) is int
+                else sum(entry.get("status") == "REUSED" for entry in att_list)
+            )
+            saved = saved_only + reused_only
             oversized = sum(
                 entry.get("status") == "SKIPPED_TOO_LARGE"
-                for entry in item.get("items", [])
+                for entry in att_list
             )
             reference_only = sum(
                 entry.get("status") == "REFERENCE_ONLY"
-                for entry in item.get("items", [])
+                for entry in att_list
             )
-            if state == "PERSISTENCE_INCOMPLETE":
+            inv_rebuilt = bool(item.get("inventory_rebuilt"))
+            needs_network = bool(item.get("needs_network"))
+            if state == "NEEDS_REVIEW":
+                detail_msg = (
+                    reason
+                    or "独立 SI 回执、提交冲突或归属证据异常，请人工核对；未修改既有附件。"
+                )
+                reason = f"{detail_msg} 已核验复用 {reused_only} 份；正文未请求。"
+            elif state == "PERSISTENCE_INCOMPLETE":
                 reason = (
                     f"已保存或复用 {saved} 份附件与单件回执，但 .si-inventory.json 持久化未完成；恢复写入权限后可从恢复入口重建清单，无需重复下载。正文未请求。"
                     + (reason or "")
                 )
+            elif state == "SI_NOT_FOUND":
+                reason = "已核对可访问来源，未发现 SI；正文未请求。"
             else:
-                reason = f"已保存或复用 {saved} 份附件；正文未请求。" + (reason or "")
+                extras: list[str] = []
+                if reused_only:
+                    extras.append(f"已复用 {reused_only} 份")
+                if inv_rebuilt:
+                    extras.append("已重建本地 SI 清单")
+                if needs_network:
+                    extras.append("仍需联网核对")
+                extra_txt = ("（" + "、".join(extras) + "）") if extras else ""
+                reason = f"已保存或复用 {saved} 份附件{extra_txt}；正文未请求。" + (
+                    reason or ""
+                )
             if oversized:
                 reason += f" {oversized} 份文件过大，未下载；可调高单文件上限后重试。"
-            if state == "SI_NOT_FOUND":
-                reason = "已核对可访问来源，未发现 SI；正文未请求。"
             if reference_only:
                 reason += f" {reference_only} 项为仅外部链接说明（非实际文件）。"
             item = {
@@ -1137,6 +1207,9 @@ def task_rows(job: dict) -> list[dict]:
                 "folder": item.get("si_directory") or "",
                 "document_role": "SUPPLEMENT",
                 "si_status": state,
+                "inventory_rebuilt": inv_rebuilt,
+                "needs_network": needs_network,
+                "reused_count": reused_only,
             }
         kind = str(job.get("kind") or "")
         recovery_scope = task_lineage(job).get("recovery_scope")
@@ -1254,6 +1327,15 @@ def task_rows(job: dict) -> list[dict]:
                 "errors": errors_list,
                 "historical_notes": historical_notes,
                 "detail": safe_detail,
+                **(
+                    {
+                        "inventory_rebuilt": bool(item.get("inventory_rebuilt")),
+                        "needs_network": bool(item.get("needs_network")),
+                        "reused_count": int(item.get("reused_count") or 0),
+                    }
+                    if independent_si
+                    else {}
+                ),
                 "raw_item": (
                     deepcopy(item)
                     if kind in {"parse", "translation", "translate"}
@@ -1264,7 +1346,144 @@ def task_rows(job: dict) -> list[dict]:
     return rows
 
 
-def attachment_rows(job: dict) -> list[dict]:
+def _norm_path_key(raw: str) -> str:
+    try:
+        return os.path.normcase(str(Path(raw).resolve()))
+    except OSError:
+        return os.path.normcase(os.path.normpath(raw))
+
+
+def _safe_normalize_doi(raw: object) -> str | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    try:
+        return normalize_doi(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+def _is_regular_existing_file(p: Path) -> bool:
+    try:
+        return (
+            p.is_file()
+            and not p.is_symlink()
+            and not (hasattr(p, "is_junction") and p.is_junction())
+        )
+    except OSError:
+        return False
+
+
+def _resolve_existing_attachment_path(
+    item: dict,
+    paper: dict,
+    *,
+    library_scan_items: list[dict] | None = None,
+) -> tuple[str | None, str | None]:
+    raw_path = item.get("path")
+    raw_hist = (
+        item.get("historical_path")
+        or item.get("original_retrieval_path")
+        or raw_path
+    )
+    historical_path = str(raw_hist) if isinstance(raw_hist, str) and raw_hist else None
+    att_status = item.get("status")
+    if att_status not in {"SAVED", "REUSED"}:
+        return None, historical_path
+
+    candidates: list[str] = []
+    for cand in (
+        item.get("resolved_path"),
+        raw_path,
+        item.get("original_retrieval_path"),
+    ):
+        if isinstance(cand, str) and cand and cand not in candidates:
+            candidates.append(cand)
+    paper_pdf = paper.get("pdf") or paper.get("pdf_path")
+    if isinstance(paper_pdf, str) and paper_pdf and isinstance(raw_path, str) and raw_path:
+        relocated = str(Path(paper_pdf).parent / "SI" / Path(raw_path).name)
+        if relocated not in candidates:
+            candidates.append(relocated)
+
+    for cand in candidates:
+        p = Path(cand)
+        if _is_regular_existing_file(p):
+            return str(p), historical_path
+
+    if library_scan_items:
+        raw_pid = paper.get("paper_id")
+        target_pid = raw_pid.strip() if isinstance(raw_pid, str) and raw_pid.strip() else None
+        raw_req = paper.get("request")
+        req_doi = raw_req.get("doi") if isinstance(raw_req, dict) else None
+        target_doi = _safe_normalize_doi(req_doi or paper.get("doi"))
+
+        def _row_matches_paper(lib_row: dict) -> bool:
+            if target_pid is not None and isinstance(lib_row.get("id"), str):
+                if lib_row["id"] != target_pid:
+                    return False
+            if target_doi is not None:
+                row_doi = _safe_normalize_doi(lib_row.get("doi"))
+                if row_doi is not None and row_doi != target_doi:
+                    return False
+            return True
+
+        # 1. Priority: match normalized source_record
+        raw_sr = item.get("source_record")
+        if isinstance(raw_sr, str) and raw_sr.strip():
+            sr_key = _norm_path_key(raw_sr)
+            for lib_row in library_scan_items:
+                if not isinstance(lib_row, dict) or not _row_matches_paper(lib_row):
+                    continue
+                for att in lib_row.get("attachments") or ():
+                    if not isinstance(att, dict):
+                        continue
+                    att_sr = att.get("source") or att.get("source_record")
+                    if isinstance(att_sr, str) and att_sr and _norm_path_key(att_sr) == sr_key:
+                        att_path = att.get("path")
+                        if isinstance(att_path, str) and att_path:
+                            p = Path(att_path)
+                            if _is_regular_existing_file(p):
+                                return str(p), historical_path
+
+        # 2. Fallback: match (sha256, role) scoped to the same paper when known
+        item_sha = item.get("sha256")
+        item_role = item.get("role") or "SUPPLEMENT"
+        if isinstance(item_sha, str) and item_sha.strip():
+            for lib_row in library_scan_items:
+                if not isinstance(lib_row, dict) or not _row_matches_paper(lib_row):
+                    continue
+                for att in lib_row.get("attachments") or ():
+                    if not isinstance(att, dict):
+                        continue
+                    if (
+                        att.get("sha256") == item_sha
+                        and (att.get("role") or "SUPPLEMENT") == item_role
+                    ):
+                        att_path = att.get("path")
+                        if isinstance(att_path, str) and att_path:
+                            p = Path(att_path)
+                            if _is_regular_existing_file(p):
+                                return str(p), historical_path
+
+    return None, historical_path
+
+
+def attachment_rows(job: dict, *, library=None) -> list[dict]:
+    scan_cache: dict[str, list[dict] | None] = {"items": None}
+
+    def _get_library_scan_items() -> list[dict]:
+        if scan_cache["items"] is not None:
+            return scan_cache["items"]
+        loaded: list[dict] = []
+        if library is not None and hasattr(library, "scan"):
+            try:
+                res = library.scan()
+                raw_lib_items = res.get("items") if isinstance(res, dict) else None
+                if isinstance(raw_lib_items, list):
+                    loaded = [it for it in raw_lib_items if isinstance(it, dict)]
+            except Exception:
+                loaded = []
+        scan_cache["items"] = loaded
+        return loaded
     rows = []
     result = job.get("result")
     raw_items = result.get("items") if isinstance(result, dict) else None
@@ -1311,7 +1530,8 @@ def attachment_rows(job: dict) -> list[dict]:
             )
             if isinstance(inv, dict):
                 att_items = []
-                for entry in inv.get("entries") or ():
+                raw_inv_entries = inv.get("entries")
+                for entry in (raw_inv_entries if isinstance(raw_inv_entries, list) else ()):
                     if not isinstance(entry, dict):
                         continue
                     delivery = entry.get("delivery")
@@ -1327,6 +1547,8 @@ def attachment_rows(job: dict) -> list[dict]:
                             "label": entry.get("label"),
                             "url": entry.get("source_url", ""),
                             "path": delivery.get("path", ""),
+                            "sha256": delivery.get("sha256"),
+                            "source_record": delivery.get("source_record"),
                             "size_bytes": delivery.get("size_bytes"),
                             "limit_bytes": delivery.get("limit_bytes"),
                             "error": delivery.get("error") or delivery.get("reason"),
@@ -1334,15 +1556,19 @@ def attachment_rows(job: dict) -> list[dict]:
                     )
             else:
                 att_items = []
+        raw_req = paper.get("request")
+        req_dict = raw_req if isinstance(raw_req, dict) else {}
+        raw_sup_inv = supplements.get("inventory")
+        inv_doi = (
+            raw_sup_inv.get("doi")
+            if isinstance(raw_sup_inv, dict) and isinstance(raw_sup_inv.get("doi"), str)
+            else None
+        )
         title = (
-            (paper.get("request") or {}).get("title")
-            or (paper.get("request") or {}).get("doi")
+            req_dict.get("title")
+            or req_dict.get("doi")
             or (paper.get("title") or paper.get("doi") if independent_si else None)
-            or (
-                (supplements.get("inventory") or {}).get("doi")
-                if isinstance(supplements.get("inventory"), dict)
-                else None
-            )
+            or inv_doi
             or f"文献 {paper_index}"
         )
         seen_att_keys: set[tuple[str, str, str]] = set()
@@ -1377,6 +1603,14 @@ def attachment_rows(job: dict) -> list[dict]:
                     else ""
                 )
             )
+            resolved_path, historical_path = _resolve_existing_attachment_path(
+                item, paper
+            )
+            if resolved_path is None and library is not None:
+                resolved_path, historical_path = _resolve_existing_attachment_path(
+                    item, paper, library_scan_items=_get_library_scan_items()
+                )
+            display_path = resolved_path or historical_path or ""
             rows.append(
                 {
                     "id": f"{paper_index}:{index}",
@@ -1387,7 +1621,9 @@ def attachment_rows(job: dict) -> list[dict]:
                     "role": item.get("role", "SUPPLEMENT"),
                     "status": att_status,
                     "reason": reason,
-                    "path": item.get("path", ""),
+                    "path": display_path,
+                    "resolved_path": resolved_path,
+                    "historical_path": historical_path,
                 }
             )
         inv_obj = (
@@ -1404,32 +1640,34 @@ def attachment_rows(job: dict) -> list[dict]:
             for a in att_items
             if isinstance(a, dict) and a.get("status") in {"SAVED", "REUSED"}
         )
-        inv_counts = (inv_obj.get("counts") or {}) if isinstance(inv_obj, dict) else {}
+        raw_inv_counts = inv_obj.get("counts") if isinstance(inv_obj, dict) else None
+        inv_counts = raw_inv_counts if isinstance(raw_inv_counts, dict) else {}
         inv_delivered = inv_counts.get("unique_delivered_files")
         delivered_count = max(
             delivered_att_count,
-            int(inv_delivered) if isinstance(inv_delivered, int) else 0,
+            int(inv_delivered) if type(inv_delivered) is int else 0,
         )
         raw_si_status = str(
             (paper.get("status") if independent_si else paper.get("si_status"))
             or supplements.get("status")
             or ""
         ).strip()
-        inv_delivery = (
-            (inv_obj.get("delivery") or {}) if isinstance(inv_obj, dict) else {}
-        )
+        raw_inv_delivery = inv_obj.get("delivery") if isinstance(inv_obj, dict) else None
+        inv_delivery = raw_inv_delivery if isinstance(raw_inv_delivery, dict) else {}
         persisted_false = (
             supplements.get("inventory_persisted") is False
             or inv_delivery.get("persisted") is False
             or raw_si_status == "PERSISTENCE_INCOMPLETE"
         )
+        raw_inv_entries = inv_obj.get("entries") if isinstance(inv_obj, dict) else None
         file_limit_entries = (
             [
                 e
-                for e in (inv_obj.get("entries") or ())
+                for e in (raw_inv_entries if isinstance(raw_inv_entries, list) else ())
                 if isinstance(e, dict)
-                and (e.get("delivery") or {}).get("status") == "NOT_ATTEMPTED"
-                and (e.get("delivery") or {}).get("reason") == "FILE_LIMIT"
+                and isinstance(e.get("delivery"), dict)
+                and e["delivery"].get("status") == "NOT_ATTEMPTED"
+                and e["delivery"].get("reason") == "FILE_LIMIT"
             ]
             if isinstance(inv_obj, dict)
             else []
@@ -1439,12 +1677,24 @@ def attachment_rows(job: dict) -> list[dict]:
             or supplements.get("errors")
             or persisted_false
             or file_limit_entries
+            or (
+                independent_si
+                and (
+                    paper.get("needs_network")
+                    or (paper.get("inventory_rebuilt") and raw_si_status != "COMPLETED")
+                )
+            )
         ):
             if persisted_false:
                 cov_status = "PERSISTENCE_INCOMPLETE"
                 cov_reason = (
                     f"已保存 {delivered_count} 份附件与单件回执，但 .si-inventory.json 持久化未完成；"
                     "恢复写入权限后可从恢复入口重建清单，无需重复下载。"
+                )
+            elif independent_si and paper.get("inventory_rebuilt") and paper.get("needs_network"):
+                cov_status = "PARTIAL"
+                cov_reason = (
+                    f"已基于本地可信证据恢复 {delivered_count} 份存量附件并重建本地 SI 清单；仍需联网核对完整候选清单。"
                 )
             elif (
                 delivered_count == 0
@@ -1461,6 +1711,8 @@ def attachment_rows(job: dict) -> list[dict]:
                 cov_reason = _reason(supplements.get("errors")) or (
                     "任务已取消，本次未交付任何 SI 附件。"
                     if raw_si_status == "CANCELLED"
+                    else "SI 证据存在冲突或缺失，请人工核对。"
+                    if raw_si_status == "NEEDS_REVIEW"
                     else "SI 获取未成功，本次未交付任何附件。"
                 )
             elif (
@@ -1501,6 +1753,8 @@ def attachment_rows(job: dict) -> list[dict]:
                     "status": cov_status,
                     "reason": cov_reason,
                     "path": "",
+                    "resolved_path": None,
+                    "historical_path": None,
                 }
             )
     return rows
@@ -1711,6 +1965,7 @@ _RECOVERY_SCOPE_LABELS = {
     "main_failed": "仅重试失败正文",
     "selected_subset": "所选子集恢复",
     "all": "全部可重试项",
+    "inventory_repair": "仅重建本地 SI 清单",
 }
 
 

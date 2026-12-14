@@ -674,3 +674,107 @@ def Path_from_row(raw: str):
     from pathlib import Path
 
     return Path(raw)
+
+
+def test_corrupt_si_inventory_sidecar_never_crashes_home_or_library(tmp_path):
+    """Malformed .si-inventory.json (entries=99 / delivery=['FAILED'] / counts=['bad']) must not crash."""
+    import json
+
+    from aletheia_nexus.workbench.web.presenters.home_presenter import HomePresenter
+    from aletheia_nexus.workbench.web.presenters.library_presenter import (
+        reconcile_paper_si_status,
+    )
+
+    corrupt_payloads = [
+        {"entries": 99, "delivery": ["FAILED"], "counts": ["bad"]},
+        {
+            "schema": "aletheia-nexus/supplement-inventory/v1",
+            "doi": "10.1000/corrupt-with-si",
+            "entries": 99,
+            "delivery": ["FAILED"],
+            "counts": ["bad"],
+            "discovery": ["broken"],
+        },
+        {
+            "entries": ["not-a-dict", 42],
+            "delivery": "FAILED",
+            "counts": "oops",
+        },
+    ]
+
+    # Direct reconcile_paper_si_status guard checks via job receipt inventory (0 SI files vs existing SI files)
+    for idx, bad_inv in enumerate(corrupt_payloads):
+        bad_empty_doi = f"10.1000/bad-empty-{idx}"
+        res_empty = reconcile_paper_si_status(
+            {"id": f"paper-empty-{idx}", "doi": bad_empty_doi, "si_count": 0},
+            jobs=[
+                {
+                    "id": f"job-empty-{idx}",
+                    "kind": "si_acquisition",
+                    "status": "FAILED",
+                    "result": {"items": [{"doi": bad_empty_doi, "inventory": bad_inv}]},
+                }
+            ],
+        )
+        assert res_empty["code"] == "NEEDS_REVIEW"
+        assert res_empty["badge"]["text"] == "SI · 清单损坏需核对"
+
+        bad_part_doi = f"10.1000/bad-part-{idx}"
+        res_partial = reconcile_paper_si_status(
+            {"id": f"paper-part-{idx}", "doi": bad_part_doi, "si_count": 1},
+            jobs=[
+                {
+                    "id": f"job-part-{idx}",
+                    "kind": "si_acquisition",
+                    "status": "PARTIAL",
+                    "result": {"items": [{"doi": bad_part_doi, "inventory": bad_inv}]},
+                }
+            ],
+        )
+        assert res_partial["code"] == "PARTIAL"
+        assert "部分交付" in res_partial["badge"]["text"]
+
+    # End-to-end HomePresenter.snapshot() + LibraryPresenter.query() + paper_details()
+    with workbench_app_context(tmp_path) as app_ctx:
+        ctx = app_ctx.raw_context
+        p_corrupt_zero = tmp_path / "corrupt_zero.pdf"
+        p_corrupt_with_si = tmp_path / "corrupt_with_si.pdf"
+        write_pdf(p_corrupt_zero, width=210, height=297)
+        write_pdf(p_corrupt_with_si, width=215, height=297)
+
+        r_zero = ctx.library.import_pdf(p_corrupt_zero, title="Corrupt Zero SI", doi="10.1000/corrupt-zero")
+        r_with = ctx.library.import_pdf(p_corrupt_with_si, title="Corrupt With SI", doi="10.1000/corrupt-with-si")
+
+        si_file = tmp_path / "good_si.pdf"
+        write_pdf(si_file, width=105, height=105)
+        ctx.library.import_attachment(r_with["id"], si_file, role="SUPPLEMENT")
+
+        for row, payload in (
+            (r_zero, corrupt_payloads[0]),
+            (r_with, corrupt_payloads[1]),
+        ):
+            pdf = Path_from_row(row["pdf_path"])
+            inv_dir = pdf.parent / "SI" / "json"
+            inv_dir.mkdir(parents=True, exist_ok=True)
+            (inv_dir / f"{pdf.stem}.si-inventory.json").write_text(
+                json.dumps(payload, ensure_ascii=False), encoding="utf-8"
+            )
+
+        home_snap = HomePresenter(app_ctx.lease).snapshot()
+        assert len(home_snap["recent_papers"]) == 2
+
+        lib_presenter = LibraryPresenter(app_ctx.lease)
+        lib_res = lib_presenter.query({})
+        by_doi = {row["doi"]: row for row in lib_res["grid_rows"]}
+        assert by_doi["10.1000/corrupt-zero"]["si_badge"]["text"] == "SI · 清单损坏需核对"
+        assert "部分交付" in by_doi["10.1000/corrupt-with-si"]["si_badge"]["text"]
+
+        det_zero = lib_presenter.paper_details(r_zero["id"])
+        assert det_zero["si_spec"].code == "NEEDS_REVIEW"
+        assert det_zero["si_completeness_notice"]
+        assert det_zero["si_inventory_summary"]["validation_errors"]
+
+        det_with = lib_presenter.paper_details(r_with["id"])
+        assert det_with["si_spec"].code == "PARTIAL"
+        assert det_with["si_completeness_notice"]
+        assert det_with["si_inventory_summary"]["validation_errors"]

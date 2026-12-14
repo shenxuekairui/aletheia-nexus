@@ -21,6 +21,7 @@ from dataclasses import asdict, fields, replace
 from difflib import SequenceMatcher
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -46,6 +47,7 @@ from aletheia_nexus.core.urls import redact_url_for_record
 from aletheia_nexus.services.acquisition_input import (
     normalize_request as normalize_request,
 )
+from aletheia_nexus.services.supplement_evidence import verify_bound_supplements
 from aletheia_nexus.services.supplement_interaction import _browser_session_label
 
 
@@ -908,6 +910,10 @@ class AcquisitionService:
         if type(refresh) is not bool:
             raise ValueError("refresh must be boolean")
         recovery_scope = validate_recovery_scope(recovery_scope)
+        if recovery_scope == "inventory_repair":
+            raise ValueError(
+                "仅重建本地 SI 清单（inventory_repair）仅适用于独立 SI 任务，不能用于绑定正文获取任务。"
+            )
         if main_bindings is not None and not isinstance(main_bindings, dict):
             raise ValueError("正文绑定信息（main_bindings）必须是映射字典。")
         if recovery_scope == "si_only":
@@ -1161,6 +1167,35 @@ class AcquisitionService:
                     upfront_blocked[paper.batch_key] = cand_binding
                 continue
 
+            # Library paper_ids SI recovery binding: verified bi-directionally against library without requiring prior batch checkpoint
+            if (
+                isinstance(binding, dict)
+                and binding.get("binding_mode") == "library_paper_id"
+                and isinstance(binding.get("paper_id"), str)
+                and bool(binding.get("paper_id", "").strip())
+                and binding.get("checkpoint_path") is None
+                and checkpoint_source is None
+                and getattr(self, "library", None) is not None
+            ):
+                try:
+                    source = validate_bound_main_source(
+                        binding,
+                        self,
+                        request=paper,
+                        check_checkpoint=False,
+                    )
+                except (ValueError, OSError):
+                    upfront_blocked[paper.batch_key] = binding
+                    continue
+                records_to_reconstruct[paper.batch_key] = {
+                    "status": "VERIFIED",
+                    "doi": source.doi or paper.doi,
+                    "verified_path": str(source.pdf_path.resolve()),
+                    "sha256": source.pdf_sha256,
+                    "sidecar_sha256": source.sidecar_sha256,
+                }
+                continue
+
             # Execution checkpoint missing or lacks paper.batch_key: try safe parent reconstruction
             raw_parent = checkpoint_source or (
                 binding.get("checkpoint_path") if isinstance(binding, dict) else None
@@ -1371,7 +1406,8 @@ class AcquisitionService:
         )
         browser = BrowserAccessConfig(**browser_values)
         engine_options = {name: options[name] for name in _ACCESS_DEFAULTS}
-        deferred_gates: list[tuple[int, PaperRequest, set[str]]] = []
+        deferred_gates: list[tuple[int, PaperRequest, set[str], str]] = []
+        deferred_revisits: list[dict[str, Any]] = []
         verified_domains: set[str] = set()
         revisited_keys: set[str] = set()
         with BrowserSession(browser) as session:
@@ -1482,6 +1518,22 @@ class AcquisitionService:
                         ),
                     )
                     row.update(si_status=si["status"], supplements=si)
+                    if si.get("status") == "NEEDS_REVIEW" or si.get("needs_review"):
+                        row["status"] = "NEEDS_REVIEW"
+                        row["main_status"] = "VERIFIED"
+                        row["si_status"] = "NEEDS_REVIEW"
+                        row["needs_review"] = True
+                        row["reason_code"] = (
+                            si.get("reason_code") or "si_evidence_needs_review"
+                        )
+                        row["reason"] = (
+                            si.get("reason")
+                            or "SI 证据冲突或回执缺失，请人工核对；已保留已验证正文。"
+                        )
+                        if si.get("evidence_issue") is not None:
+                            row["evidence_issue"] = si.get("evidence_issue")
+                        row["phase"] = "SI 证据冲突，需要重新核对"
+                        return
                 except Exception as exc:
                     # SI is independent: never rewrite successful main state.
                     from .jobs import TaskCancelled
@@ -1574,11 +1626,20 @@ class AcquisitionService:
                             raise ValueError(
                                 "缺少正文绑定记录或已核验的检查点记录，无法继续仅补取 SI。"
                             )
+                        is_lib_paper_binding = (
+                            isinstance(binding, dict)
+                            and binding.get("binding_mode") == "library_paper_id"
+                            and isinstance(binding.get("paper_id"), str)
+                            and bool(binding.get("paper_id", "").strip())
+                            and binding.get("checkpoint_path") is None
+                            and checkpoint_source is None
+                            and getattr(self, "library", None) is not None
+                        )
                         source = validate_bound_main_source(
                             binding,
                             self,
                             request=current,
-                            check_checkpoint=True,
+                            check_checkpoint=not is_lib_paper_binding,
                             checkpoint_path=checkpoint,
                         )
                     except (ValueError, OSError):
@@ -1651,6 +1712,150 @@ class AcquisitionService:
                         == "aletheia-nexus/acquisition-record/v1"
                         else "原始获取来源（已复核）"
                     )
+                    if (
+                        si_snap := binding.get("si_evidence_snapshot")
+                        if isinstance(binding, dict)
+                        else None
+                    ) and isinstance(si_snap, dict):
+                        snap_dict: dict[str, Any] = {
+                            "status": si_snap.get("supplements_status")
+                            or si_snap.get("si_status"),
+                            "items": [
+                                {
+                                    "status": "SAVED",
+                                    "path": it.get("path"),
+                                    "sha256": it.get("sha256"),
+                                    "role": it.get("role"),
+                                    "source_record": it.get("source_record"),
+                                }
+                                for it in (si_snap.get("items") or ())
+                                if isinstance(it, dict)
+                                and it.get("valid") is not False
+                                and it.get("path")
+                            ],
+                        }
+                        if si_snap.get("resolved_inventory_path"):
+                            snap_dict["inventory_path"] = si_snap[
+                                "resolved_inventory_path"
+                            ]
+                        si_supp_data: dict[str, Any] | None = snap_dict
+                    else:
+                        si_supp_data = None
+                    ev_root = (
+                        lib_root_resolved
+                        if getattr(self, "library", None) is not None
+                        and source.pdf_path.resolve().is_relative_to(lib_root_resolved)
+                        else self.root
+                    )
+                    si_ev = verify_bound_supplements(
+                        source,
+                        si_supp_data,
+                        library=self.library,
+                        root=ev_root,
+                        include_si=bool(options["include_si"]),
+                    )
+                    # Detect post-preview tampering / corruption / hash mismatch on entries that were valid at preview time
+                    preview_tamper_issue: str | None = None
+                    if isinstance(si_snap, dict):
+                        preview_valid_entries = [
+                            it
+                            for it in (si_snap.get("items") or ())
+                            if isinstance(it, dict)
+                            and it.get("valid") is True
+                            and (it.get("resolved_path") or it.get("path"))
+                        ]
+                        if preview_valid_entries:
+                            cur_by_path: dict[str, dict[str, Any]] = {}
+                            for cur_it in si_ev.get("resolved_items") or ():
+                                if not isinstance(cur_it, dict):
+                                    continue
+                                for pfield in (
+                                    "resolved_path",
+                                    "historical_path",
+                                    "path",
+                                ):
+                                    pval = cur_it.get(pfield)
+                                    if isinstance(pval, str) and pval:
+                                        try:
+                                            pkey = os.path.normcase(
+                                                str(Path(pval).resolve())
+                                            )
+                                        except OSError:
+                                            pkey = os.path.normcase(pval)
+                                        cur_by_path.setdefault(pkey, cur_it)
+                            for pv_it in preview_valid_entries:
+                                raw_p = str(
+                                    pv_it.get("resolved_path") or pv_it.get("path")
+                                )
+                                try:
+                                    pkey = os.path.normcase(str(Path(raw_p).resolve()))
+                                except OSError:
+                                    pkey = os.path.normcase(raw_p)
+                                cur_match = cur_by_path.get(pkey)
+                                if cur_match is None or cur_match.get("valid") is not True:
+                                    preview_tamper_issue = (
+                                        (
+                                            cur_match.get("file_issue")
+                                            or cur_match.get("receipt_issue")
+                                        )
+                                        if isinstance(cur_match, dict)
+                                        else "MISSING_FILE"
+                                    ) or "CORRUPT_FILE"
+                                    break
+                                pv_sha = pv_it.get("sha256")
+                                if (
+                                    isinstance(pv_sha, str)
+                                    and pv_sha
+                                    and cur_match.get("sha256") != pv_sha
+                                ):
+                                    preview_tamper_issue = "CORRUPT_FILE"
+                                    break
+                    if si_ev["category"] == "NEEDS_REVIEW" or preview_tamper_issue is not None:
+                        eff_issue = preview_tamper_issue or si_ev.get("evidence_issue")
+                        eff_code = (
+                            "si_file_changed_after_preview"
+                            if preview_tamper_issue is not None
+                            and si_ev["category"] != "NEEDS_REVIEW"
+                            else (si_ev.get("reason_code") or "si_evidence_needs_review")
+                        )
+                        eff_reason = (
+                            "预览后 SI 附件物理文件或哈希已被篡改或缺失，已停止仅补取 SI；请人工核对原附件后重新预览。"
+                            if preview_tamper_issue is not None
+                            and si_ev["category"] != "NEEDS_REVIEW"
+                            else (
+                                si_ev.get("reason")
+                                or "SI 证据在排队或执行前发生变化或存在冲突，请人工核对。"
+                            )
+                        )
+                        row.update(
+                            status="NEEDS_REVIEW",
+                            main_status="VERIFIED",
+                            si_status="NEEDS_REVIEW",
+                            needs_review=True,
+                            phase="SI 证据冲突，需要重新核对",
+                            reason_code=eff_code,
+                            reason=eff_reason,
+                            evidence_issue=eff_issue,
+                            supplements={
+                                "status": "NEEDS_REVIEW",
+                                "needs_review": True,
+                                "reason_code": eff_code,
+                                "reason": eff_reason,
+                                "evidence_issue": eff_issue,
+                                "evidence_status": "NEEDS_REVIEW"
+                                if preview_tamper_issue is not None
+                                else si_ev.get("evidence_status"),
+                                "resolved_items": si_ev.get("resolved_items") or [],
+                                "inventory_path": si_ev.get("resolved_inventory_path"),
+                                "errors": [
+                                    {
+                                        "status": eff_issue or "NEEDS_REVIEW",
+                                        "reason": eff_reason,
+                                    }
+                                ],
+                            },
+                        )
+                        return row, None
                     if (self.root / "SI" / "independent").is_dir():
                         from .standalone_supplements import StandaloneSupplementService
 
@@ -1945,10 +2150,14 @@ class AcquisitionService:
                     row["status"] in {"INTERACTION_REQUIRED", "AUTH_REQUIRED"}
                     and not options["public_only"]
                     and options["browser_enabled"]
+                    and options["interaction_policy"] != "skip"
+                    and row.get("reason_code") != "user_skipped_interaction"
                 ):
                     gate_domains = _item_domains(row, item)
                     if gate_domains or current.doi:
-                        deferred_gates.append((slot_index, current, gate_domains))
+                        deferred_gates.append(
+                            (slot_index, current, gate_domains, row["status"])
+                        )
                 elif row["status"] == "VERIFIED":
                     verified_domains.update(_item_domains(row, item))
                 if context:
@@ -1998,7 +2207,12 @@ class AcquisitionService:
             # End-of-batch single revisit for earlier gated items on domains where
             # a later item in the same batch succeeded (or session auth cleared).
             ready_check = getattr(session, "interaction_ready", None)
-            for slot_index, deferred_request, gate_domains in deferred_gates:
+            for (
+                slot_index,
+                deferred_request,
+                gate_domains,
+                initial_gate_status,
+            ) in deferred_gates:
                 if deferred_request.key in revisited_keys:
                     continue
                 same_domain_cleared = any(
@@ -2024,6 +2238,23 @@ class AcquisitionService:
                         current=asdict(deferred_request),
                     )
                 fresh_row, fresh_item = execute_paper(slot_index + 1, deferred_request)
+                trigger = (
+                    "same_domain_cleared"
+                    if same_domain_cleared
+                    else "session_ready"
+                )
+                audit_entry = {
+                    "triggered": True,
+                    "trigger": trigger,
+                    "attempt_count": 1,
+                    "initial_status": initial_gate_status,
+                    "final_status": fresh_row.get("status"),
+                    "domains": sorted(gate_domains),
+                }
+                fresh_row["deferred_revisit"] = dict(audit_entry)
+                deferred_revisits.append(
+                    {"request_key": deferred_request.key, **audit_entry}
+                )
                 items[slot_index] = fresh_row
                 if fresh_row["status"] == "VERIFIED":
                     verified_domains.update(_item_domains(fresh_row, fresh_item))
@@ -2151,6 +2382,7 @@ class AcquisitionService:
             "network_access": True,
             "model_calls": 0,
             "relocations": relocations,
+            "deferred_revisits": deferred_revisits,
         }
 
 

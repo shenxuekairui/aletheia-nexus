@@ -149,6 +149,13 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                     if row.get("reason"):
                         ui.label(row["reason"]).classes("font-medium")
                     meta_bits = []
+                    if kind == "si_acquisition":
+                        if row.get("reused_count"):
+                            meta_bits.append(f"已复用 {row['reused_count']} 份")
+                        if row.get("inventory_rebuilt"):
+                            meta_bits.append("已重建本地 SI 清单")
+                        if row.get("needs_network"):
+                            meta_bits.append("仍需联网核对")
                     if row.get("source"):
                         meta_bits.append(f"来源：{row['source']}")
                     if row.get("attempts") is not None:
@@ -547,8 +554,40 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                                     )
                                     ui.label(
                                         details.get("needs_review_notice")
-                                        or "正文依据在排队或执行前发生变化，需要重新核对；请刷新文库或重新打开恢复预览。"
+                                        or (
+                                            "独立 SI 附件来源回执、提交冲突或归属证据需要人工核对；正文保持未请求。"
+                                            if job_obj.get("kind") == "si_acquisition"
+                                            else "正文依据在排队或执行前发生变化，需要重新核对；请刷新文库或重新打开恢复预览。"
+                                        )
                                     ).classes("font-medium")
+
+                            if job_obj.get("kind") == "si_acquisition" and (
+                                details.get("inventory_rebuilt")
+                                or details.get("needs_network")
+                                or details.get("reused_count")
+                            ):
+                                si_bits: list[str] = []
+                                if details.get("reused_count"):
+                                    si_bits.append(f"已复用 {details['reused_count']} 份")
+                                if details.get("saved_count"):
+                                    si_bits.append(f"新保存 {details['saved_count']} 份")
+                                if details.get("inventory_rebuilt"):
+                                    si_bits.append("已重建本地 SI 清单")
+                                if details.get("needs_network"):
+                                    si_bits.append(
+                                        "存量已恢复、仍需联网核对"
+                                        if (details.get("reused_count") or details.get("inventory_rebuilt"))
+                                        else "仍需联网核对"
+                                    )
+                                si_bits.append("正文未请求（NOT_REQUESTED）")
+                                ui.label(" · ".join(si_bits)).classes(
+                                    (
+                                        "an-warn-banner"
+                                        if details.get("needs_network")
+                                        else "an-info-banner"
+                                    )
+                                    + " w-full text-xs"
+                                )
 
                             if details.get("persistence_incomplete"):
                                 with ui.element("div").classes(
@@ -763,6 +802,22 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                                             ).classes("truncate")
                                             if att.get("reason"):
                                                 ui.label(att["reason"]).classes("an-muted text-[11px]")
+                                            if att.get("resolved_path"):
+                                                ui.label(
+                                                    f"当前路径：{att['resolved_path']}"
+                                                ).classes("an-muted text-[11px] break-all")
+                                            elif att.get("historical_path"):
+                                                ui.label(
+                                                    f"历史路径（当前位置未找到文件）：{att['historical_path']}"
+                                                ).classes("an-muted text-[11px] break-all")
+                                            if (
+                                                att.get("resolved_path")
+                                                and att.get("historical_path")
+                                                and att["historical_path"] != att["resolved_path"]
+                                            ):
+                                                ui.label(
+                                                    f"历史路径：{att['historical_path']}"
+                                                ).classes("an-muted text-[10px] break-all")
                                         status_chip("supplement", att["status"])
                                 if att_paged["total"] > att_paged["page_size"]:
                                     with ui.row().classes(

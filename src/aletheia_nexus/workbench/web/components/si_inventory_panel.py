@@ -11,13 +11,21 @@ from aletheia_nexus.workbench.web.presenters.si_inventory_presenter import (
 from .status_chip import status_chip
 
 
-def render_si_inventory_panel(inventory: dict[str, Any] | None) -> None:
+def render_si_inventory_panel(
+    inventory: dict[str, Any] | None,
+    *,
+    resolved_path: str | None = None,
+    historical_path: str | None = None,
+) -> None:
     """Render honest SI discovery, manifest matching, and delivery accounting."""
     from nicegui import ui
 
     summary = summarize_si_inventory(inventory)
     if summary is None:
         return
+
+    eff_resolved = resolved_path or summary.get("resolved_path")
+    eff_hist = historical_path or summary.get("historical_path")
 
     with ui.card().classes("an-card w-full p-4 gap-3"):
         with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap"):
@@ -30,6 +38,20 @@ def render_si_inventory_panel(inventory: dict[str, Any] | None) -> None:
                 if summary.get("cancelled") and summary["delivery_spec"].code != "CANCELLED":
                     status_chip("supplement", "CANCELLED")
                 status_chip("supplement", summary["completeness_spec"].code)
+
+        if summary.get("validation_notice"):
+            with ui.element("div").classes(
+                "an-warn-banner w-full flex items-center gap-2 text-xs"
+            ):
+                ui.icon("report_problem", size="18px").props("aria-hidden=true")
+                ui.label(str(summary["validation_notice"])).classes("font-medium")
+
+        if eff_resolved or eff_hist:
+            with ui.column().classes("w-full gap-0.5 text-[11px] an-muted break-all"):
+                if eff_resolved:
+                    ui.label(f"当前解析清单路径：{eff_resolved}")
+                if eff_hist and eff_hist != eff_resolved:
+                    ui.label(f"历史记录清单路径：{eff_hist}")
 
         if summary.get("persistence_incomplete"):
             with ui.element("div").classes(

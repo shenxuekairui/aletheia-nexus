@@ -418,3 +418,306 @@ ui.run(host="127.0.0.1", port={port}, reload=False, show=False, storage_secret="
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait(timeout=5)
+
+
+@pytest.mark.browser_live
+@pytest.mark.slow
+def test_real_browser_standalone_si_persistence_incomplete_recovery_zero_redownload(
+    tmp_path,
+):
+    pytest.importorskip("nicegui")
+    sync_playwright = pytest.importorskip("playwright.sync_api").sync_playwright
+
+    lib = tmp_path / "lib"
+    ws = tmp_path / "ws"
+    lib.mkdir()
+
+    port = _free_port()
+    state_json = tmp_path / "standalone_ui_seed.json"
+    runner = tmp_path / "standalone_recovery_ui_server.py"
+    runner.write_text(
+        f"""
+import hashlib
+import json
+import time
+from pathlib import Path
+
+from nicegui import ui
+
+from aletheia_nexus.acquire.access import batch
+from aletheia_nexus.content.gate import sha256_file
+from aletheia_nexus.services.standalone_supplements import StandaloneSupplementService
+from aletheia_nexus.services.supplement_inventory import (
+    reconcile_delivery,
+    reconcile_inventory,
+    record_delivery,
+    record_source,
+)
+from aletheia_nexus.ui_cli import create_context
+from aletheia_nexus.workbench.web import build_ui
+
+ctx = create_context(Path(r"{lib}"), Path(r"{ws}"))
+custom_profile_root = Path(r"{ws}") / "isolated_si_profiles"
+(custom_profile_root / "isolated-si-prof").mkdir(parents=True, exist_ok=True)
+# Intentionally configure Tab 1 acquisition with include_si=False to verify standalone dialog uses preview["options"]
+acq_settings = dict(ctx.settings.get("acquisition") or {{}})
+acq_browser = dict(acq_settings.get("browser") or {{}})
+acq_browser["profile_root"] = str(custom_profile_root)
+acq_settings.update(
+    include_si=False,
+    public_only=True,
+    browser_enabled=False,
+    browser=acq_browser,
+    auto_official_api=False,
+    bulk_interval=0,
+)
+ctx.settings.set("acquisition", acq_settings)
+ctx.settings.set("workflow", {{"auto_parse": False, "title_translation": {{"enabled": False}}}})
+
+doi_pi = "10.1000/ui-standalone-pi"
+doi_hash = hashlib.sha256(doi_pi.encode()).hexdigest()[:16]
+doi_dir = ctx.library.root / "SI" / "independent" / doi_hash
+doi_dir.mkdir(parents=True, exist_ok=True)
+si_file = doi_dir / "ui_si_1.csv"
+si_file.write_bytes(b"col1,col2\\n10,20\\n")
+fsha = sha256_file(si_file)
+url = "https://example.org/ui_si_1.csv"
+url_sha = hashlib.sha256(url.encode()).hexdigest()
+rec_id = "si_" + hashlib.sha256(f"{{doi_pi}}:SUPPLEMENT:{{url_sha}}:{{fsha}}".encode()).hexdigest()[:24]
+rec_path = doi_dir / f"{{rec_id}}.standalone.json"
+rec_path.write_text(
+    json.dumps({{
+        "schema": "aletheia-nexus/standalone-attachment-source/v1",
+        "id": rec_id,
+        "doi": doi_pi,
+        "title": None,
+        "association_status": "DOI_ONLY",
+        "main_pdf": None,
+        "role": "SUPPLEMENT",
+        "sha256": fsha,
+        "file_name": "ui_si_1.csv",
+        "source_url_sha256": url_sha,
+        "source_url": url,
+    }}),
+    encoding="utf-8",
+)
+
+cand = {{"role": "SUPPLEMENT", "url": url, "label": "ui_si_1.csv"}}
+sources = []
+record_source(sources, "article", "official_article", {{"status": "DISCOVERED"}}, items=[cand])
+inv = reconcile_inventory(doi_pi, sources, [cand])
+delivs = []
+record_delivery(delivs, cand, {{"status": "SAVED", "sha256": fsha, "path": str(si_file), "source_record": str(rec_path)}})
+prior_inv = reconcile_delivery(inv, delivs)
+prior_inv["delivery"]["persisted"] = False
+prior_inv["delivery"]["persistence_error"] = {{"status": "SI_INVENTORY_WRITE_FAILED", "error": "PermissionError"}}
+
+pi_job = ctx.jobs.submit(
+    "si_acquisition",
+    "独立 SI 获取（1 篇）",
+    [{{"doi": doi_pi, "title": None}}],
+    lambda _t: {{
+        "status": "PERSISTENCE_INCOMPLETE",
+        "persistence_incomplete": True,
+        "main_status": "NOT_REQUESTED",
+        "association_status": "DOI_ONLY",
+        "items": [{{
+            "status": "PERSISTENCE_INCOMPLETE",
+            "doi": doi_pi,
+            "items": [{{"status": "SAVED", "role": "SUPPLEMENT", "path": str(si_file), "sha256": fsha, "source_record": str(rec_path)}}],
+            "inventory": prior_inv,
+            "inventory_persisted": False,
+            "inventory_path": None,
+            "main_status": "NOT_REQUESTED",
+            "association_status": "DOI_ONLY",
+        }}],
+    }},
+    parameters={{
+        "library": str(ctx.library.root),
+        "requests": [{{"doi": doi_pi, "title": None}}],
+        "max_files": 15,
+        "max_bytes": 50 * 1024 * 1024,
+        "include_peer_review": False,
+    }},
+)
+while ctx.jobs.get(pi_job["id"])["status"] not in {{"COMPLETED", "PARTIAL", "FAILED", "CANCELLED"}}:
+    time.sleep(0.05)
+
+# Seed a NEEDS_REVIEW standalone SI job (corrupted receipt on separate DOI)
+doi_nr = "10.1000/ui-standalone-nr"
+nr_hash = hashlib.sha256(doi_nr.encode()).hexdigest()[:16]
+nr_dir = ctx.library.root / "SI" / "independent" / nr_hash
+nr_dir.mkdir(parents=True, exist_ok=True)
+(nr_dir / "si_000000000000000000000000.standalone.json").write_text("{{bad-json", encoding="utf-8")
+nr_job = ctx.jobs.submit(
+    "si_acquisition",
+    "独立 SI 核对测试",
+    [{{"doi": doi_nr, "title": None}}],
+    lambda _t: {{
+        "status": "NEEDS_REVIEW",
+        "needs_review": True,
+        "main_status": "NOT_REQUESTED",
+        "association_status": "DOI_ONLY",
+        "items": [{{
+            "status": "NEEDS_REVIEW",
+            "doi": doi_nr,
+            "items": [],
+            "reason": "独立 SI 单件来源回执损坏，请人工核对。",
+            "main_status": "NOT_REQUESTED",
+            "association_status": "DOI_ONLY",
+        }}],
+    }},
+    parameters={{"library": str(ctx.library.root), "requests": [{{"doi": doi_nr, "title": None}}]}},
+)
+while ctx.jobs.get(nr_job["id"])["status"] not in {{"COMPLETED", "PARTIAL", "FAILED", "CANCELLED"}}:
+    time.sleep(0.05)
+
+# Block both main acquisition AND standalone network fetch to prove zero duplicate downloads
+batch._acquire_item = lambda *a, **k: (_ for _ in ()).throw(AssertionError("standalone SI must not fetch main"))
+StandaloneSupplementService.acquire = lambda *a, **k: (_ for _ in ()).throw(AssertionError("local inventory repair must not download"))
+
+Path(r"{state_json}").write_text(
+    json.dumps({{
+        "pi_job_id": pi_job["id"],
+        "nr_job_id": nr_job["id"],
+        "doi_pi": doi_pi,
+        "doi_hash": doi_hash,
+        "lib_root": str(ctx.library.root),
+        "workspace": str(ctx.workspace),
+    }}),
+    encoding="utf-8",
+)
+
+build_ui(ctx)
+ui.run(host="127.0.0.1", port={port}, reload=False, show=False, storage_secret="standalone-ui-secret")
+""",
+        encoding="utf-8",
+    )
+
+    env = dict(os.environ)
+    env.pop("PYTEST_CURRENT_TEST", None)
+    log_path = tmp_path / "standalone_recovery_ui.log"
+    with log_path.open("w", encoding="utf-8") as log:
+        proc = subprocess.Popen(
+            [sys.executable, str(runner)],
+            cwd=tmp_path,
+            env=env,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+        )
+        try:
+            base = f"http://127.0.0.1:{port}"
+            _wait_server(proc, base, log_path)
+            import json
+
+            seed = json.loads(state_json.read_text(encoding="utf-8"))
+            pi_id = seed["pi_job_id"]
+            nr_id = seed["nr_job_id"]
+
+            with sync_playwright() as pw:
+                browser = _launch_browser(pw)
+                try:
+                    bctx = browser.new_context(viewport={"width": 1400, "height": 960})
+                    page = bctx.new_page()
+                    errors: list[str] = []
+                    page.on("pageerror", lambda exc: errors.append(f"pageerror: {exc}"))
+                    page.on(
+                        "console",
+                        lambda msg: (
+                            errors.append(f"console.{msg.type}: {msg.text}")
+                            if msg.type == "error"
+                            else None
+                        ),
+                    )
+
+                    # 1. /tasks shows PERSISTENCE_INCOMPLETE and navigates to /acquire?retry=
+                    page.goto(f"{base}/tasks?job={pi_id}", wait_until="networkidle")
+                    page.wait_for_selector("text=前往获取页恢复重试 / 补 SI", timeout=15000)
+                    pi_body = page.locator("body").inner_text()
+                    assert "持久化未完成" in pi_body
+                    assert "正文依据在排队或执行前发生变化" not in pi_body
+
+                    page.get_by_role("button", name="前往获取页恢复重试 / 补 SI").click()
+                    page.wait_for_url(f"**/acquire?retry={pi_id}", timeout=15000)
+
+                    dialog = page.get_by_role("dialog")
+                    dialog.wait_for(timeout=15000)
+                    dlg_txt = dialog.inner_text()
+                    assert "独立 SI 恢复与清单重建预览" in dlg_txt
+                    assert "DOI_ONLY" in dlg_txt
+                    assert "NOT_REQUESTED" in dlg_txt
+                    assert "磁盘已保存" in dlg_txt
+                    assert "清单重建：是" in dlg_txt
+                    assert "仅重建本地 SI 清单" in dlg_txt
+                    assert "强制重新获取正文" not in dlg_txt
+                    assert "仅选正文失败" not in dlg_txt
+
+                    dialog.get_by_role("button", name="提交所选恢复任务", exact=True).click()
+
+                    child_receipt = None
+                    tasks_dir = Path(seed["workspace"]) / "tasks"
+                    for _ in range(100):
+                        all_jobs = [json.loads(p.read_text("utf-8")) for p in tasks_dir.glob("*.json")]
+                        children = [j for j in all_jobs if j.get("resume_of") == pi_id]
+                        if children and children[0]["status"] in {"COMPLETED", "PARTIAL", "FAILED", "CANCELLED"}:
+                            child_receipt = children[0]
+                            break
+                        page.wait_for_timeout(100)
+                    assert child_receipt is not None
+                    assert child_receipt["kind"] == "si_acquisition"
+                    assert child_receipt["status"] == "COMPLETED"
+                    assert child_receipt["parameters"]["recovery_scope"] == "inventory_repair"
+                    assert child_receipt["result"]["main_status"] == "NOT_REQUESTED"
+                    assert child_receipt["result"]["association_status"] == "DOI_ONLY"
+                    assert child_receipt["result"]["inventory_rebuilt"] is True
+                    assert child_receipt["result"]["reused_count"] == 1
+                    assert child_receipt["result"]["saved_count"] == 0
+                    assert child_receipt["result"]["needs_network"] is False
+                    rebuilt_inv = (
+                        Path(seed["lib_root"])
+                        / "SI"
+                        / "independent"
+                        / seed["doi_hash"]
+                        / "json"
+                        / f"{seed['doi_hash']}.si-inventory.json"
+                    )
+                    assert rebuilt_inv.is_file()
+
+                    # 2. Verify /tasks on child shows rebuilt inventory and lineage
+                    page.goto(f"{base}/tasks?job={child_receipt['id']}", wait_until="networkidle")
+                    page.wait_for_selector("text=恢复范围：仅重建本地 SI 清单", timeout=15000)
+                    child_body = page.locator("body").inner_text()
+                    assert "已重建本地 SI 清单" in child_body
+                    assert "已复用 1 份" in child_body
+                    assert "SI 来源清单对账" in child_body
+
+                    # 3. Verify standalone NEEDS_REVIEW never shows main-paper wording or forced main refetch
+                    page.goto(f"{base}/tasks?job={nr_id}", wait_until="networkidle")
+                    page.wait_for_selector("text=独立 SI 附件来源回执", timeout=15000)
+                    nr_body = page.locator("body").inner_text()
+                    assert "正文依据在排队或执行前发生变化" not in nr_body
+
+                    page.goto(f"{base}/acquire?retry={nr_id}", wait_until="networkidle")
+                    nr_dialog = page.get_by_role("dialog")
+                    nr_dialog.wait_for(timeout=15000)
+                    nr_dlg_txt = nr_dialog.inner_text()
+                    assert "独立 SI 恢复与清单重建预览" in nr_dlg_txt
+                    assert "强制重新获取正文" not in nr_dlg_txt
+                    nr_dialog.get_by_text("独立 SI 恢复参数（沿用原任务配置）").click()
+                    nr_dialog.get_by_label("浏览器会话").click()
+                    page.wait_for_selector("text=isolated-si-prof", timeout=10000)
+                    page.keyboard.press("Escape")
+                    nr_dialog.get_by_role("button", name="取消", exact=True).click()
+
+                    assert not errors, f"Browser console/page errors: {errors}"
+                    bctx.close()
+                finally:
+                    browser.close()
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)

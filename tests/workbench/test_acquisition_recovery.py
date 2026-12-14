@@ -1262,3 +1262,406 @@ def test_r6_user_modified_si_file_recovers_as_si_02_and_preserves_modified_si_01
     assert post_retry["category"] == "COMPLETE", post_retry
     assert post_retry["evidence_issue"] is None
     assert post_retry["can_retry"] is False
+
+
+@pytest.mark.parametrize(
+    "corrupt_mode",
+    [
+        "counts_type",
+        "delivery_type",
+        "entries_type",
+        "corrupt_checkpoint_record",
+        "corrupt_supplements_type",
+    ],
+)
+def test_m2_bound_recovery_preview_isolates_per_paper_corruption_and_completed_reopen(
+    tmp_path, corrupt_mode
+):
+    from aletheia_nexus.content.gate import validate_parser_input
+    from aletheia_nexus.services.library import sha256_file
+    from aletheia_nexus.services.supplements import _receipt_path
+    from aletheia_nexus.workbench.acquisition_recovery import recovery_preview
+
+    lib = LibraryService(tmp_path / "library", reference_roots=[tmp_path / "workspace"])
+    svc = AcquisitionService(lib.root, tmp_path / "workspace", library=lib)
+    req_bad = PaperRequest(doi=f"10.1000/bad-{corrupt_mode}", folder="研究")
+    req_ok = PaperRequest(doi=f"10.1000/ok-{corrupt_mode}", folder="研究")
+
+    pdf_bad, rec_bad = verified(svc, req_bad)
+    pdf_ok, rec_ok = verified(svc, req_ok)
+    src_ok = validate_parser_input(pdf_ok)
+
+    si_ok_dir = pdf_ok.parent / "SI"
+    si_ok_dir.mkdir(parents=True, exist_ok=True)
+    si_ok = si_ok_dir / f"{pdf_ok.stem}__SI-01.csv"
+    si_ok.write_text("k,v\n1,2\n", encoding="utf-8")
+    lib.scan()
+    rc_ok = _receipt_path(si_ok)
+    rc_ok.parent.mkdir(parents=True, exist_ok=True)
+    rc_ok.write_text(
+        json.dumps(
+            {
+                "schema": "aletheia-nexus/attachment-source/v1",
+                "role": "SUPPLEMENT",
+                "label": "SI 1",
+                "sha256": sha256_file(si_ok),
+                "parent": {
+                    "doi": req_ok.doi,
+                    "pdf_sha256": src_ok.pdf_sha256,
+                    "article_id": src_ok.article_id,
+                    "sidecar_sha256": src_ok.sidecar_sha256,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    lib.register_attachment(pdf_ok, si_ok, role="SUPPLEMENT", source_record=rc_ok)
+    inv_ok = si_ok_dir / "json" / f"{pdf_ok.stem}.si-inventory.json"
+    inv_ok.parent.mkdir(parents=True, exist_ok=True)
+    inv_ok.write_text(
+        json.dumps(
+            {
+                "schema": "aletheia-nexus/supplement-inventory/v1",
+                "doi": req_ok.doi,
+                "parent_sha256": src_ok.pdf_sha256,
+                "discovery": {"status": "CHECKED", "sources": ["publisher_html"]},
+                "delivery": {"status": "COMPLETED", "persisted": True},
+                "counts": {
+                    "selected_candidates": 1,
+                    "delivered_candidates": 1,
+                    "unique_delivered_files": 1,
+                    "all_selected_candidates_delivered": True,
+                },
+                "entries": [
+                    {
+                        "id": "e1",
+                        "role": "SUPPLEMENT",
+                        "label": "SI 1",
+                        "delivery": {
+                            "status": "SAVED",
+                            "path": str(si_ok),
+                            "sha256": sha256_file(si_ok),
+                            "source_record": str(rc_ok),
+                        },
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    ckpt = svc.state_dir / "checkpoints" / f"{corrupt_mode}.checkpoint.json"
+    ckpt.parent.mkdir(parents=True, exist_ok=True)
+    records = {
+        req_bad.batch_key: "corrupt-record-string"
+        if corrupt_mode == "corrupt_checkpoint_record"
+        else rec_bad,
+        req_ok.batch_key: rec_ok,
+    }
+    ckpt.write_text(
+        json.dumps({"schema": "aletheia-nexus/access-batch-checkpoint/v1", "records": records}),
+        encoding="utf-8",
+    )
+
+    bad_supp = (
+        "corrupt-supplements-string"
+        if corrupt_mode == "corrupt_supplements_type"
+        else {
+            "status": "COMPLETED",
+            "inventory": {
+                "counts": "bad-counts"
+                if corrupt_mode == "counts_type"
+                else {"unique_delivered_files": 0},
+                "delivery": ["bad-delivery"]
+                if corrupt_mode == "delivery_type"
+                else {"status": "COMPLETED"},
+                "entries": "bad-entries" if corrupt_mode == "entries_type" else [],
+            },
+            "items": [],
+        }
+    )
+
+    job = {
+        "id": f"job-{corrupt_mode}",
+        "kind": "acquisition",
+        "status": "PARTIAL",
+        "parameters": {
+            "library": str(lib.root),
+            "requests": [
+                {"doi": req_bad.doi, "folder": req_bad.folder},
+                {"doi": req_ok.doi, "folder": req_ok.folder},
+            ],
+            "options": {"include_si": True, "public_only": True, "browser_enabled": False},
+            "checkpoint": str(ckpt),
+        },
+        "result": {
+            "items": [
+                {
+                    "id": req_bad.batch_key,
+                    "request": {"doi": req_bad.doi, "folder": req_bad.folder},
+                    "status": "VERIFIED",
+                    "main_status": "VERIFIED",
+                    "si_status": "COMPLETED",
+                    "path": str(pdf_bad),
+                    "supplements": bad_supp,
+                },
+                {
+                    "id": req_ok.batch_key,
+                    "request": {"doi": req_ok.doi, "folder": req_ok.folder},
+                    "status": "VERIFIED",
+                    "main_status": "VERIFIED",
+                    "si_status": "COMPLETED",
+                    "path": str(pdf_ok),
+                    "supplements": {
+                        "status": "COMPLETED",
+                        "inventory_path": str(inv_ok),
+                        "items": [
+                            {
+                                "status": "SAVED",
+                                "path": str(si_ok),
+                                "sha256": sha256_file(si_ok),
+                                "role": "SUPPLEMENT",
+                                "source_record": str(rc_ok),
+                            }
+                        ],
+                    },
+                },
+            ]
+        },
+    }
+
+    preview = recovery_preview(job, svc)
+    by_doi = {row["request"]["doi"]: row for row in preview["rows"]}
+    if corrupt_mode == "corrupt_checkpoint_record":
+        assert by_doi[req_bad.doi]["main_verified"] is False
+        assert by_doi[req_bad.doi]["category"] != "COMPLETE"
+    elif corrupt_mode == "corrupt_supplements_type":
+        assert by_doi[req_bad.doi]["category"] in {"SI_INCOMPLETE", "NEEDS_REVIEW"}
+        assert by_doi[req_bad.doi]["category"] != "COMPLETE"
+    else:
+        assert by_doi[req_bad.doi]["category"] in {"SI_INCOMPLETE", "NEEDS_REVIEW"}
+        assert by_doi[req_bad.doi]["category"] != "COMPLETE"
+    # Sibling completed healthy paper always reopens consistently as COMPLETE
+    assert by_doi[req_ok.doi]["category"] == "COMPLETE"
+    assert by_doi[req_ok.doi]["can_retry"] is False
+    assert by_doi[req_ok.doi]["selected"] is False
+
+
+def test_m2_standalone_si_recovery_preview_and_checkpoint_none(tmp_path):
+    import hashlib
+
+    from aletheia_nexus.services.library import sha256_file
+    from aletheia_nexus.services.standalone_supplements import (
+        ROOT,
+        SCHEMA,
+        _id,
+    )
+    from aletheia_nexus.workbench.acquisition_recovery import (
+        recovery_checkpoint,
+        recovery_preview,
+    )
+
+    lib = LibraryService(tmp_path / "library", reference_roots=[tmp_path / "workspace"])
+    svc = AcquisitionService(lib.root, tmp_path / "workspace", library=lib)
+    doi = "10.1000/standalone-preview"
+    doi_hash = hashlib.sha256(doi.encode("utf-8")).hexdigest()[:16]
+    si_dir = lib.path(ROOT) / doi_hash
+    si_dir.mkdir(parents=True, exist_ok=True)
+    si_file = si_dir / "SI-01.csv"
+    si_file.write_text("col\nval\n", encoding="utf-8")
+    fhash = sha256_file(si_file)
+    url_sha = hashlib.sha256(b"https://example.org/si-01.csv").hexdigest()
+    rec_id = _id(doi, "SUPPLEMENT", url_sha, fhash)
+    receipt_path = si_dir / f"{rec_id}.standalone.json"
+    receipt_path.write_text(
+        json.dumps(
+            {
+                "schema": SCHEMA,
+                "association_status": "DOI_ONLY",
+                "id": rec_id,
+                "doi": doi,
+                "title": None,
+                "file_name": si_file.name,
+                "label": "Supplementary Data 1",
+                "role": "SUPPLEMENT",
+                "sha256": fhash,
+                "source_url_sha256": url_sha,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    prior_inv = {
+        "schema": "aletheia-nexus/supplement-inventory/v1",
+        "doi": doi,
+        "discovery": {"status": "CHECKED", "sources": ["publisher_html"]},
+        "delivery": {"status": "COMPLETED", "persisted": False},
+        "counts": {
+            "selected_candidates": 1,
+            "delivered_candidates": 1,
+            "unique_delivered_files": 1,
+            "all_selected_candidates_delivered": True,
+        },
+        "entries": [
+            {
+                "id": "cand-1",
+                "role": "SUPPLEMENT",
+                "label": "Supplementary Data 1",
+                "delivery": {
+                    "status": "SAVED",
+                    "path": str(si_file),
+                    "sha256": fhash,
+                    "source_record": str(receipt_path),
+                },
+            }
+        ],
+    }
+
+    job = {
+        "id": "si-job-interrupted",
+        "kind": "si_acquisition",
+        "status": "INTERRUPTED",
+        "resume_of": "si-job-parent",
+        "parameters": {
+            "library": str(lib.root),
+            "lineage_root_id": "root-si-0",
+            "requests": [{"doi": doi, "title": doi}],
+            "options": {
+                "max_files": 999,
+                "max_bytes": -5,
+                "si_timeout_seconds": "bad",
+                "include_peer_review": False,
+            },
+        },
+        "records": [
+            {
+                "item_id": doi,
+                "status": "PERSISTENCE_INCOMPLETE",
+                "result": {
+                    "doi": doi,
+                    "status": "PERSISTENCE_INCOMPLETE",
+                    "inventory_persisted": False,
+                    "inventory": prior_inv,
+                },
+            }
+        ],
+        "result": None,
+    }
+
+    preview = recovery_preview(job, svc)
+    assert preview["recovery_mode"] == "standalone_si"
+    assert preview["association_status"] == "DOI_ONLY"
+    assert preview["main_status"] == "NOT_REQUESTED"
+    assert preview["source_job_id"] == "si-job-interrupted"
+    assert preview["lineage_root_id"] == "root-si-0"
+    assert preview["options"]["max_files"] == 20
+    assert preview["options"]["max_bytes"] == 100 * 1024 * 1024
+    assert preview["warnings"]
+    assert doi in preview["prior_inventories"]
+    assert len(preview["rows"]) == 1
+    row = preview["rows"][0]
+    assert row["local_repair_only"] is True
+    assert row["needs_network"] is False
+    assert row["inventory_rebuilt_needed"] is True
+    assert row["verified_local_count"] == 1
+    assert row["request"]["title"] is None
+    assert recovery_checkpoint(preview, svc) is None
+
+
+def test_m2_preview_max_bytes_upper_bound_malformed_records_and_paper_ids_snapshot(
+    tmp_path,
+):
+    from an_testkit.workbench import register_local_pdf, write_pdf
+
+    from aletheia_nexus.workbench.acquisition_recovery import recovery_preview
+    from aletheia_nexus.workbench.acquisition_workflow import acquisition_recipe
+
+    lib = LibraryService(tmp_path / "library", reference_roots=[tmp_path / "workspace"])
+    svc = AcquisitionService(lib.root, tmp_path / "workspace", library=lib)
+    req_v = PaperRequest(doi="10.1000/m2-upper-verified", folder="研究")
+    pdf_v, _ = verified(svc, req_v)
+    req_root = PaperRequest(doi="10.1000/m2-root-verified", folder=None)
+    pdf_root, _ = verified(svc, req_root)
+
+    staging = tmp_path / "local_decl.pdf"
+    write_pdf(staging, "Local declared content")
+    pdf_local = register_local_pdf(
+        staging,
+        output_dir=lib.root / "研究",
+        title="Local Declared",
+        doi="10.1000/m2-local-decl",
+    )
+    scan = lib.scan()
+    id_by_path = {Path(it["pdf_path"]).resolve(): it["id"] for it in scan["items"]}
+    pid_v = id_by_path[pdf_v.resolve()]
+    pid_root = id_by_path[pdf_root.resolve()]
+    pid_local = id_by_path[pdf_local.resolve()]
+
+    # 1. Standalone preview with max_bytes > 2048 MiB and malformed non-list job["records"]
+    preview_oversize = recovery_preview(
+        {
+            "id": "si-oversize",
+            "kind": "si_acquisition",
+            "status": "FAILED",
+            "parameters": {
+                "library": str(lib.root),
+                "requests": [{"doi": req_v.doi, "title": "Oversize"}],
+                "options": {"max_bytes": 3000 * 1024 * 1024},
+            },
+            "records": "corrupt-non-list-records",
+            "result": None,
+        },
+        svc,
+    )
+    assert preview_oversize["options"]["max_bytes"] == 100 * 1024 * 1024
+    assert any("单文件大小上限" in w for w in preview_oversize["warnings"])
+
+    # 2. paper_ids branch: root-folder paper (folder="") not flagged PAPER_EVIDENCE_CORRUPT,
+    # local-document/v1 stays NEEDS_REVIEW, and bound options validate via acquisition_recipe
+    preview_pids = recovery_preview(
+        {
+            "id": "si-pids-check",
+            "kind": "si_acquisition",
+            "status": "FAILED",
+            "parameters": {
+                "library": str(lib.root),
+                "paper_ids": [pid_v, pid_root, pid_local],
+                "options": {
+                    "max_bytes": 2048 * 1024 * 1024,
+                    "browser_profile": "probe-prof",
+                    "browser_enabled": True,
+                },
+            },
+            "records": "corrupt-records",
+            "result": None,
+        },
+        svc,
+    )
+    assert "recovery_mode" not in preview_pids
+    opts = preview_pids["options"]
+    assert opts["si_max_bytes"] == 2048 * 1024 * 1024
+    assert opts["browser"] == {"profile_name": "probe-prof"}
+    for forbidden_key in (
+        "max_bytes",
+        "max_files",
+        "include_peer_review",
+        "browser_profile",
+        "browser_session",
+    ):
+        assert forbidden_key not in opts
+    recipe = acquisition_recipe(opts)
+    assert recipe["parameters"]["si_max_bytes"] == 2048 * 1024 * 1024
+    assert recipe["parameters"]["browser"]["profile_name"] == "probe-prof"
+
+    by_id = {r["id"]: r for r in preview_pids["rows"]}
+    assert by_id[pid_v]["main_verified"] is True
+    assert isinstance(by_id[pid_v]["main_binding"]["si_evidence_snapshot"], dict)
+    assert isinstance(by_id[pid_v]["resolved_items"], list)
+    assert by_id[pid_root]["main_verified"] is True
+    assert by_id[pid_root]["folder"] == ""
+    assert by_id[pid_root]["request"]["folder"] is None
+    assert by_id[pid_root]["category"] != "NEEDS_REVIEW"
+    assert by_id[pid_root]["can_retry"] is True
+    assert by_id[pid_local]["main_verified"] is False
+    assert by_id[pid_local]["category"] == "NEEDS_REVIEW"
+    assert by_id[pid_local]["main_binding"] is None

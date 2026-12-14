@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import shutil
+import time
 from pathlib import Path
 from uuid import uuid4
 
@@ -16,13 +18,65 @@ from aletheia_nexus.core.artifact_paths import acquisition_sidecar_path
 from aletheia_nexus.core.identifiers.doi import normalize_doi
 
 LOCAL_DOCUMENT_SCHEMA = "aletheia-nexus/local-document/v1"
+_FSYNC_IGNORED_ERRNOS = {
+    err
+    for err in (
+        getattr(errno, "EINVAL", None),
+        getattr(errno, "ENOTSUP", None),
+        getattr(errno, "EOPNOTSUPP", None),
+        getattr(errno, "EROFS", None),
+    )
+    if err is not None
+}
+_REPLACE_RETRY_ERRNOS = {
+    err
+    for err in (
+        getattr(errno, "EACCES", None),
+        getattr(errno, "EBUSY", None),
+    )
+    if err is not None
+}
+
+
+def _is_reparse_point(path: Path) -> bool:
+    if path.is_symlink():
+        return True
+    is_junction = getattr(path, "is_junction", None)
+    return bool(callable(is_junction) and is_junction())
+
+
+def _reject_reparse_path(path: Path, label: str) -> None:
+    if _is_reparse_point(path):
+        raise ValueError(f"{label} must not be a symbolic link or junction: {path}")
+
+
+def _fsync_handle(handle) -> None:
+    handle.flush()
+    try:
+        os.fsync(handle.fileno())
+    except OSError as exc:
+        if exc.errno not in _FSYNC_IGNORED_ERRNOS:
+            raise
+
+
+def _replace_with_retry(src: Path, dst: Path) -> None:
+    for attempt in range(10):
+        try:
+            os.replace(src, dst)
+            return
+        except OSError as exc:
+            winerror = getattr(exc, "winerror", None)
+            retryable = winerror in {5, 32} or exc.errno in _REPLACE_RETRY_ERRNOS
+            if not retryable or attempt >= 9:
+                raise
+            time.sleep(0.02 * (attempt + 1))
 
 
 def reject_standalone_as_article(source):
     """A known DOI-linked SI must not gain ARTICLE identity through a bare import."""
     source = Path(source)
     for path in source.parent.glob("*.standalone.json"):
-        if path.is_symlink():
+        if _is_reparse_point(path):
             raise ValueError("standalone source receipt must not be a symbolic link")
         try:
             value = json.loads(path.read_text("utf-8"))
@@ -53,7 +107,10 @@ def register_local_pdf(
     No network access or inferred DOI. REGISTERED/DECLARED is deliberately
     distinct from an acquisition record's VERIFIED/MATCH assertion.
     """
-    source = Path(pdf_path).resolve()
+    raw_source = Path(pdf_path)
+    _reject_reparse_path(raw_source, "local PDF")
+    source = raw_source.resolve()
+    _reject_reparse_path(source, "local PDF")
     if role == "ARTICLE":
         reject_standalone_as_article(source)
     if not title.strip():
@@ -101,11 +158,17 @@ def register_local_pdf(
         "identity_validation": {"status": "DECLARED", "document_role": role},
         "parent": parent,
     }
-    destination = Path(output_dir).resolve()
+    raw_output_dir = Path(output_dir)
+    _reject_reparse_path(raw_output_dir, "output directory")
+    destination = raw_output_dir.resolve()
+    _reject_reparse_path(destination, "output directory")
     destination.mkdir(parents=True, exist_ok=True)
     pdf = destination / source.name
+    _reject_reparse_path(pdf, "target PDF")
     sidecar = acquisition_sidecar_path(pdf)
+    _reject_reparse_path(sidecar.parent, "sidecar directory")
     sidecar.parent.mkdir(parents=True, exist_ok=True)
+    _reject_reparse_path(sidecar, "target sidecar")
     if pdf.exists() and sha256_file(pdf) != digest:
         raise FileExistsError(f"a different PDF already exists: {pdf}")
     if sidecar.exists():
@@ -115,17 +178,24 @@ def register_local_pdf(
             )
         if pdf.is_file():
             return pdf
-    temporary = destination / f".{source.name}.{uuid4().hex}.part"
+    temp_pdf = destination / f".{source.name}.{uuid4().hex}.part"
+    temp_sidecar = sidecar.with_name(f"{sidecar.name}.{uuid4().hex}.part")
     try:
         if not pdf.exists():
-            shutil.copyfile(source, temporary)
-            if sha256_file(temporary) != digest:
+            with source.open("rb") as src_fh, temp_pdf.open("xb") as dst_fh:
+                shutil.copyfileobj(src_fh, dst_fh)
+                _fsync_handle(dst_fh)
+            if sha256_file(temp_pdf) != digest:
                 raise ValueError("PDF changed while copying")
-            os.replace(temporary, pdf)
-        temporary.write_text(
-            json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-        )
-        os.replace(temporary, sidecar)
+            _reject_reparse_path(pdf, "target PDF")
+            _replace_with_retry(temp_pdf, pdf)
+        with temp_sidecar.open("x", encoding="utf-8") as handle:
+            json.dump(payload, handle, ensure_ascii=False, indent=2, allow_nan=False)
+            handle.write("\n")
+            _fsync_handle(handle)
+        _reject_reparse_path(sidecar, "target sidecar")
+        _replace_with_retry(temp_sidecar, sidecar)
     finally:
-        temporary.unlink(missing_ok=True)
+        temp_pdf.unlink(missing_ok=True)
+        temp_sidecar.unlink(missing_ok=True)
     return pdf

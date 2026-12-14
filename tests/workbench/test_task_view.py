@@ -845,3 +845,332 @@ def test_jobs_run_never_coerces_persistence_incomplete_or_needs_review_to_comple
         )
         r3 = wait_job(jobs, j3["id"])
         assert r3["status"] == "PARTIAL"
+
+
+def test_m2_task_view_resolved_vs_historical_paths_scope_label_and_si_acquisition(
+    tmp_path,
+):
+    import json
+    from pathlib import Path
+
+    from aletheia_nexus.workbench.task_view import (
+        _RECOVERY_SCOPE_LABELS,
+        attachment_rows,
+        browser_connection_summaries,
+        task_rows,
+    )
+
+    assert _RECOVERY_SCOPE_LABELS["inventory_repair"] == "仅重建本地 SI 清单"
+
+    # 1. Relocated/resolved attachment path vs historical_path & missing resolved_path=None
+    hist_moved = tmp_path / "old_dir" / "Moved__SI-01.csv"
+    resolved_file = tmp_path / "new_dir" / "Moved__SI-01.csv"
+    resolved_file.parent.mkdir(parents=True, exist_ok=True)
+    resolved_file.write_text("k,v\nok,1\n", encoding="utf-8")
+    receipt_file = tmp_path / "Moved__SI-01.csv.attachment.json"
+    receipt_orig = {
+        "schema": "aletheia-nexus/attachment-record/v1",
+        "path": str(hist_moved),
+        "role": "SUPPLEMENT",
+    }
+    receipt_file.write_text(json.dumps(receipt_orig), encoding="utf-8")
+
+    missing_hist = tmp_path / "gone_dir" / "Missing__SI-02.csv"
+
+    job = {
+        "kind": "si_acquisition",
+        "status": "PARTIAL",
+        "result": {
+            "items": [
+                {
+                    "id": "10.1000/path-proj",
+                    "doi": "10.1000/path-proj",
+                    "status": "COMPLETED",
+                    "items": [
+                        {
+                            "status": "SAVED",
+                            "label": "Moved SI",
+                            "role": "SUPPLEMENT",
+                            "path": str(hist_moved),
+                            "resolved_path": str(resolved_file),
+                            "historical_path": str(hist_moved),
+                            "source_record": str(receipt_file),
+                        },
+                        {
+                            "status": "SAVED",
+                            "label": "Missing SI",
+                            "role": "SUPPLEMENT",
+                            "path": str(missing_hist),
+                        },
+                    ],
+                },
+                {
+                    "id": "10.1000/si-nr",
+                    "doi": "10.1000/si-nr",
+                    "status": "NEEDS_REVIEW",
+                    "inventory_rebuilt": True,
+                    "needs_network": False,
+                    "reused_count": 2,
+                },
+                {
+                    "id": "10.1000/si-conn",
+                    "doi": "10.1000/si-conn",
+                    "status": "BROWSER_UNAVAILABLE",
+                    "browser_connection": {
+                        "schema": "aletheia-nexus/browser-connection-diagnostic/v1",
+                        "code": "browser_cdp_attach_timeout",
+                        "timeout_seconds": 5,
+                    },
+                },
+            ]
+        },
+    }
+
+    atts = attachment_rows(job)
+    moved_row = next(a for a in atts if a["filename"] == "Moved SI")
+    assert moved_row["resolved_path"] == str(resolved_file)
+    assert moved_row["historical_path"] == str(hist_moved)
+    assert moved_row["path"] == str(resolved_file)
+    # Receipt file on disk must never be mutated by task_view projection
+    assert json.loads(Path(receipt_file).read_text(encoding="utf-8")) == receipt_orig
+
+    missing_row = next(a for a in atts if a["filename"] == "Missing SI")
+    assert missing_row["resolved_path"] is None
+    assert missing_row["historical_path"] == str(missing_hist)
+
+    # 2. si_acquisition NEEDS_REVIEW wording & recovery metrics in task_rows
+    rows = task_rows(job)
+    nr_row = next(r for r in rows if r["id"] == "10.1000/si-nr")
+    assert "正文依据发生变化" not in nr_row["reason"]
+    assert nr_row["inventory_rebuilt"] is True
+    assert nr_row["needs_network"] is False
+    assert nr_row["reused_count"] == 2
+
+    # 3. browser_connection_summaries includes si_acquisition jobs
+    summaries = browser_connection_summaries(job)
+    assert len(summaries) == 1
+    assert summaries[0]["code"] == "browser_cdp_attach_timeout"
+
+
+def test_m2_task_view_standalone_rebuilt_completed_and_malformed_task_rows(tmp_path):
+    from aletheia_nexus.workbench.task_view import attachment_rows, task_rows
+
+    # 1. Standalone SI locally rebuilt COMPLETED (needs_network=False) must NOT fabricate a PARTIAL coverage row
+    si_file = tmp_path / "rebuilt.csv"
+    si_file.write_text("a,b\n1,2\n", encoding="utf-8")
+    rebuilt_ok_job = {
+        "kind": "si_acquisition",
+        "status": "COMPLETED",
+        "result": {
+            "items": [
+                {
+                    "id": "10.1000/rebuilt-ok",
+                    "doi": "10.1000/rebuilt-ok",
+                    "status": "COMPLETED",
+                    "inventory_rebuilt": True,
+                    "needs_network": False,
+                    "reused_count": 1,
+                    "saved_count": 0,
+                    "items": [
+                        {
+                            "status": "REUSED",
+                            "label": "SI-01",
+                            "role": "SUPPLEMENT",
+                            "path": str(si_file),
+                            "resolved_path": str(si_file),
+                            "historical_path": str(si_file),
+                        }
+                    ],
+                }
+            ]
+        },
+    }
+    atts = attachment_rows(rebuilt_ok_job)
+    assert len(atts) == 1
+    assert atts[0]["status"] == "REUSED"
+
+    # 2. Malformed types across records / native / items / request / document never crash task_rows
+    malformed_jobs = [
+        {
+            "kind": "acquisition",
+            "status": "FAILED",
+            "parameters": "bad-params",
+            "records": "bad-records",
+            "result": "bad-result",
+        },
+        {
+            "kind": "acquisition",
+            "status": "PARTIAL",
+            "records": [{"item_id": "k1", "native": "bad-native"}, "bad-event"],
+            "result": None,
+        },
+        {
+            "kind": "si_acquisition",
+            "status": "PARTIAL",
+            "result": {
+                "items": [
+                    "bad-item",
+                    {
+                        "id": "10.1000/malformed-si",
+                        "doi": "10.1000/malformed-si",
+                        "status": "FAILED",
+                        "result": "bad-nested",
+                        "request": "bad-request",
+                        "document": "bad-document",
+                        "items": "bad-items-list",
+                    },
+                ]
+            },
+        },
+    ]
+    for bad_job in malformed_jobs:
+        rows = task_rows(bad_job)
+        assert isinstance(rows, list)
+
+
+def test_m2_attachment_rows_resolves_across_library_rename_and_safe_without_library(
+    tmp_path, monkeypatch
+):
+    import json
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from an_testkit.workbench import acquisition_sidecar_path, write_pdf
+
+    from aletheia_nexus.core.paper_request import PaperRequest
+    from aletheia_nexus.services import supplement_figshare, supplement_repositories
+    from aletheia_nexus.services.library import LibraryService, sha256_file
+    from aletheia_nexus.services.supplements import acquire_supplements
+    from aletheia_nexus.workbench.task_view import attachment_rows
+
+    monkeypatch.setattr(
+        supplement_repositories,
+        "discover_pmc_attachments",
+        lambda *_a, **_k: {"status": "NOT_SUPPORTED", "items": []},
+    )
+    monkeypatch.setattr(
+        supplement_figshare,
+        "discover_publisher_attachments",
+        lambda **_k: {"status": "NOT_FOUND", "items": [], "errors": [], "diagnostics": []},
+    )
+
+    lib = LibraryService(tmp_path / "library")
+    req = PaperRequest(doi="10.1000/flow9-rename", title="Flow Nine Title", folder="旧分类")
+    pdf_dir = lib.root / "旧分类"
+    pdf_dir.mkdir(parents=True, exist_ok=True)
+    main_pdf = pdf_dir / "flow9_main.pdf"
+    write_pdf(main_pdf, "Flow 9 main article content")
+    sc = acquisition_sidecar_path(main_pdf)
+    sc.parent.mkdir(parents=True, exist_ok=True)
+    sc.write_text(
+        json.dumps(
+            {
+                "schema": "aletheia-nexus/acquisition-record/v1",
+                "status": "VERIFIED",
+                "target": {
+                    "title": req.title,
+                    "doi": req.doi,
+                    "article_id": f"doi:{req.doi}",
+                    "year": "2024",
+                },
+                "retrieval": {
+                    "sha256": sha256_file(main_pdf),
+                    "final_url": "https://www.nature.com/articles/flow9",
+                },
+                "pdf_validation": {"valid_pdf": True, "page_count": 1},
+                "identity_validation": {"status": "MATCH", "document_role": "ARTICLE"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    lib.scan()
+
+    html = (
+        f'<meta name="citation_doi" content="{req.doi}">'
+        '<a href="/files/si_flow9.csv">Supplementary Data 1</a>'
+    )
+
+    def page_fetch(*_a, **_k):
+        return SimpleNamespace(
+            text=html,
+            final_url="https://www.nature.com/articles/flow9",
+            redirects=(),
+            body_truncated=False,
+        )
+
+    def file_fetch(url, output_dir, **_k):
+        part = Path(output_dir) / ".si_flow9.csv.part"
+        part.write_text("col,val\nflow9,1\n", encoding="utf-8")
+        return SimpleNamespace(
+            local_path=part,
+            sha256=sha256_file(part),
+            final_url=url,
+            content_type="text/csv",
+        )
+
+    si_res = acquire_supplements(
+        main_pdf,
+        library=lib,
+        page_urls=["https://www.nature.com/articles/flow9"],
+        page_fetch=page_fetch,
+        file_fetch=file_fetch,
+    )
+    assert si_res["status"] == "COMPLETED"
+    old_si_path = str(si_res["items"][0]["path"])
+    old_inv_snapshot = json.loads(Path(si_res["inventory_path"]).read_text(encoding="utf-8"))
+
+    # Historical job snapshot retaining pre-rename paths
+    job = {
+        "kind": "acquisition",
+        "status": "COMPLETED",
+        "result": {
+            "items": [
+                {
+                    "id": req.batch_key,
+                    "request": {"doi": req.doi, "title": req.title, "folder": "旧分类"},
+                    "status": "VERIFIED",
+                    "main_status": "VERIFIED",
+                    "si_status": "COMPLETED",
+                    "pdf": str(main_pdf),
+                    "supplements": {
+                        "status": "COMPLETED",
+                        "inventory": old_inv_snapshot,
+                        "items": [],
+                    },
+                }
+            ]
+        },
+    }
+
+    # Execute legitimate rename moving main PDF & SI attachments to 新分类
+    paper_id = lib.scan()["items"][0]["id"]
+    rename_preview = lib.preview_rename([paper_id], "{year}_{title_original}", folder="新分类")
+    lib.execute_rename(rename_preview)
+    assert not Path(old_si_path).exists()
+
+    # 1. Backward compatible without library: resolved_path is None, historical_path preserved
+    atts_no_lib = attachment_rows(job)
+    assert len(atts_no_lib) == 1
+    assert atts_no_lib[0]["resolved_path"] is None
+    assert atts_no_lib[0]["historical_path"] == old_si_path
+
+    # 2. With library: resolved_path & path point to relocated file while historical_path keeps old path
+    atts_with_lib = attachment_rows(job, library=lib)
+    assert len(atts_with_lib) == 1
+    row = atts_with_lib[0]
+    assert row["resolved_path"] is not None
+    assert row["resolved_path"] != old_si_path
+    assert Path(row["resolved_path"]).is_file()
+    assert row["path"] == row["resolved_path"]
+    assert row["historical_path"] == old_si_path
+    assert old_inv_snapshot["entries"][0]["delivery"]["path"] == old_si_path
+
+    # 3. Broken library.scan() never crashes attachment_rows
+    class BrokenLibrary:
+        def scan(self):
+            raise RuntimeError("corrupt index")
+
+    atts_broken = attachment_rows(job, library=BrokenLibrary())
+    assert len(atts_broken) == 1
+    assert atts_broken[0]["resolved_path"] is None
+    assert atts_broken[0]["historical_path"] == old_si_path

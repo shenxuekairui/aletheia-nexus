@@ -9,6 +9,7 @@ from typing import Any
 from urllib.parse import urlencode
 
 from aletheia_nexus.core.artifact_paths import find_json_path
+from aletheia_nexus.services.supplement_evidence import validate_inventory_payload
 from aletheia_nexus.workbench.catalog_groups import catalog_groups
 from aletheia_nexus.workbench.jobs import TERMINAL
 from aletheia_nexus.workbench.labels import value_label
@@ -298,10 +299,7 @@ def _load_si_inventory_for_variants(
             if not resolved_cand.is_relative_to(pdf_path.parent.resolve()):
                 continue
             payload = json.loads(resolved_cand.read_text(encoding="utf-8"))
-            if isinstance(payload, dict) and (
-                payload.get("schema") == "aletheia-nexus/supplement-inventory/v1"
-                or ("discovery" in payload and "delivery" in payload)
-            ):
+            if isinstance(payload, dict) and payload:
                 return payload
         except (OSError, ValueError, TypeError, json.JSONDecodeError):
             continue
@@ -395,7 +393,8 @@ def _match_job_for_paper(
 
         matched_item: dict[str, Any] | None = None
         result = job.get("result") if isinstance(job.get("result"), dict) else {}
-        for it in result.get("items") or []:
+        raw_res_items = result.get("items")
+        for it in raw_res_items if isinstance(raw_res_items, list) else []:
             if not isinstance(it, dict):
                 continue
             cand = {**it, **(it.get("result") or {})} if is_si_job and isinstance(it.get("result"), dict) else it
@@ -403,7 +402,8 @@ def _match_job_for_paper(
                 matched_item = cand
                 break
         if matched_item is None:
-            for rec in reversed(job.get("records") or []):
+            raw_recs = job.get("records")
+            for rec in reversed(raw_recs) if isinstance(raw_recs, list) else []:
                 if not isinstance(rec, dict):
                     continue
                 cand = {**rec, **(rec.get("result") or {})} if is_si_job and isinstance(rec.get("result"), dict) else rec
@@ -423,9 +423,10 @@ def _match_job_for_paper(
                 {**interaction, "request": inter_paper}
             ) or _matches_req(inter_paper)
 
+        raw_reqs = params.get("requests") or job.get("items")
         req_matched = any(
             _matches_req(r)
-            for r in (params.get("requests") or job.get("items") or [])
+            for r in (raw_reqs if isinstance(raw_reqs, list) else [])
         )
 
         if matched_item is None and not req_matched and not interaction_matched:
@@ -492,11 +493,22 @@ def reconcile_paper_si_status(
     jobs: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Reconcile per-paper SI state from (a) local files, (b) .si-inventory.json, and (c) job receipts."""
-    variants = row.get("matched_variants") or row.get("variants") or [row]
+    raw_variants = row.get("matched_variants") or row.get("variants") or [row]
+    variants = (
+        [v for v in raw_variants if isinstance(v, dict)]
+        if isinstance(raw_variants, list)
+        else [row]
+    ) or [row]
     if any("si_count" in v for v in variants):
-        si_total = sum(int(v.get("si_count") or 0) for v in variants)
+        si_total = sum(
+            v["si_count"]
+            if type(v.get("si_count")) is int and v["si_count"] >= 0
+            else 0
+            for v in variants
+        )
     else:
-        attachments = row.get("attachments") or []
+        raw_attachments = row.get("attachments")
+        attachments = raw_attachments if isinstance(raw_attachments, list) else []
         si_total = sum(
             1
             for a in attachments
@@ -508,12 +520,32 @@ def reconcile_paper_si_status(
     raw_inventory = disk_inventory or (
         job_info.get("item_inventory") if job_info else None
     )
-    inv_summary = summarize_si_inventory(raw_inventory) if raw_inventory else None
+    inv_valid = False
+    if isinstance(raw_inventory, dict) and raw_inventory:
+        validated_inv, _ = validate_inventory_payload(raw_inventory)
+        inv_valid = validated_inv is not None
+        inv_summary = summarize_si_inventory(raw_inventory)
+    else:
+        inv_summary = None
     completeness_notice = (
         inv_summary["completeness_notice"]
         if inv_summary and inv_summary["completeness_spec"].code != "CONFIRMED"
         else None
     )
+    if inv_summary and not inv_valid and inv_summary.get("validation_notice"):
+        completeness_notice = str(inv_summary["validation_notice"])
+
+    def _safe_entries(inv_obj: Any) -> list[dict[str, Any]]:
+        if not isinstance(inv_obj, dict):
+            return []
+        raw_entries = inv_obj.get("entries")
+        if not isinstance(raw_entries, list):
+            return []
+        return [e for e in raw_entries if isinstance(e, dict)]
+
+    def _entry_delivery_status(entry: dict[str, Any]) -> Any:
+        deliv = entry.get("delivery")
+        return deliv.get("status") if isinstance(deliv, dict) else None
 
     live_state = job_info.get("live_si_state") if job_info else None
     if live_state in {
@@ -535,9 +567,9 @@ def reconcile_paper_si_status(
     elif si_total > 0:
         has_unresolved = False
         if inv_summary is not None:
-            entries = (raw_inventory or {}).get("entries") or []
+            entries = _safe_entries(raw_inventory)
             has_entry_issue = any(
-                (e.get("delivery") or {}).get("status")
+                _entry_delivery_status(e)
                 in {
                     "FAILED",
                     "INTERACTION_REQUIRED",
@@ -546,10 +578,10 @@ def reconcile_paper_si_status(
                     "UNHANDLED_ATTACHMENT",
                 }
                 for e in entries
-                if isinstance(e, dict)
             )
             has_unresolved = (
-                inv_summary["delivery_spec"].code == "PARTIAL"
+                not inv_valid
+                or inv_summary["delivery_spec"].code == "PARTIAL"
                 or inv_summary["discovery_spec"].code
                 in {"INCOMPLETE", "DISCOVERY_INCOMPLETE"}
                 or bool(inv_summary["incomplete_errors"])
@@ -579,12 +611,11 @@ def reconcile_paper_si_status(
                 "已交付本地 SI 文件；仍不保证已穷尽整篇论文全部潜在补充材料。"
             )
     elif inv_summary is not None:
-        entries = (raw_inventory or {}).get("entries") or []
+        entries = _safe_entries(raw_inventory)
         has_failed_entry = any(
-            (e.get("delivery") or {}).get("status")
+            _entry_delivery_status(e)
             in {"FAILED", "INTERACTION_REQUIRED", "UNHANDLED_ATTACHMENT"}
             for e in entries
-            if isinstance(e, dict)
         )
         discovery_incomplete = (
             inv_summary["discovery_spec"].code
@@ -598,7 +629,10 @@ def reconcile_paper_si_status(
                 or job_info.get("item_si_status") == "PARTIAL"
             )
         )
-        if (
+        if not inv_valid:
+            code = "NEEDS_REVIEW"
+            custom_label = "清单损坏需核对"
+        elif (
             has_failed_entry
             or discovery_incomplete
             or job_failed

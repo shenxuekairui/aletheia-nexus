@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from string import Formatter
 from threading import RLock
+from typing import Any
 from uuid import uuid4
 
 from aletheia_nexus.acquire.fulltext.storage import is_verified_record
@@ -254,9 +255,18 @@ class LibraryService:
                 "reference_adapters": [],
             }
         state = _read(self.state_path)
-        if state.get("schema") != SCHEMA:
+        if not isinstance(state, dict) or state.get("schema") != SCHEMA:
             raise ValueError("unsupported library registry schema")
         return state
+
+    def attachment_bindings_snapshot(self) -> dict[str, dict[str, Any]]:
+        """Return a locked, read-only deep copy of raw attachment bindings."""
+        with self._locked():
+            state = self._load()
+            attachments = state.get("attachments")
+            if not isinstance(attachments, dict):
+                raise ValueError("corrupt library attachments registry")
+            return deepcopy(attachments)
 
     @contextmanager
     def _locked(self):
@@ -1466,6 +1476,23 @@ class LibraryService:
         resolved_source_record = None
         if isinstance(source_record, (str, Path)):
             resolved_source_record = self.path(source_record, existing=True)
+            if resolved_source_record.suffix.lower() == ".json":
+                try:
+                    raw_src = resolved_source_record.read_text(encoding="utf-8")
+                    parsed_src = json.loads(
+                        raw_src,
+                        parse_constant=lambda c: (_ for _ in ()).throw(
+                            ValueError(f"invalid json constant {c}")
+                        ),
+                    )
+                except (OSError, UnicodeError, json.JSONDecodeError, ValueError) as exc:
+                    raise ValueError(
+                        "attachment source record must be valid non-empty JSON"
+                    ) from exc
+                if not isinstance(parsed_src, dict) or not parsed_src:
+                    raise ValueError(
+                        "attachment source record must be a non-empty JSON object"
+                    )
             source_record = self._relative(resolved_source_record)
         identity = main["id"] + ":" + digest + ":" + role
         attachment_id = (

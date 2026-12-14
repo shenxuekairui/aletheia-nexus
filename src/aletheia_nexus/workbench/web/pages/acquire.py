@@ -516,6 +516,41 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                                 si_peer = ui.checkbox("", value=False).props("dense")
                             with ui.element("div").classes("an-option-row w-full"):
                                 with ui.column().classes("gap-0.5 min-w-0 flex-1"):
+                                    ui.label("遇到登录或人机验证时使用 AN 受控浏览器").classes("text-[13px] font-medium")
+                                    ui.label("默认仅走公开 HTTP；开启后在遇登录、机构认证或验证码时启动所选 AN 受控浏览器会话。").classes("an-field-hint")
+                                si_browser_enabled = ui.checkbox("", value=False).props("dense")
+                            si_profile_info = resolve_browser_profile_selector(state["params"])
+                            si_profiles = si_profile_info["profiles"]
+                            si_profile_state: dict[str, Any] = {"selected": si_profile_info["selected"]}
+                            if si_profiles or si_profile_info["warnings"]:
+                                with ui.element("div").classes("an-option-row w-full items-center"):
+                                    with ui.column().classes("gap-0.5 min-w-0 flex-1"):
+                                        ui.label("独立 SI 浏览器会话").classes("text-[13px] font-medium")
+                                        ui.label(
+                                            si_profile_info["message"]
+                                            or "开启上方受控浏览器开关后，使用该会话目录承接登录或验证。"
+                                        ).classes("an-field-hint")
+                                        for warn in si_profile_info["warnings"]:
+                                            ui.label(warn).classes("an-warn-banner w-full text-xs mt-1")
+                                    if si_profiles:
+                                        si_profile_btn = ui.button(
+                                            f"会话：{si_profile_state['selected'] or '未选择'}",
+                                            icon="account_circle",
+                                        ).props("outline dense")
+                                        with si_profile_btn:
+                                            with ui.menu() as si_prof_menu:
+                                                def _pick_si_profile(val: str) -> None:
+                                                    si_profile_state["selected"] = val
+                                                    si_profile_btn.set_text(f"会话：{val}")
+                                                    si_prof_menu.close()
+
+                                                for prof_key, prof_label in si_profiles.items():
+                                                    ui.menu_item(
+                                                        prof_label,
+                                                        on_click=lambda _e=None, pk=prof_key: _pick_si_profile(pk),
+                                                    )
+                            with ui.element("div").classes("an-option-row w-full"):
+                                with ui.column().classes("gap-0.5 min-w-0 flex-1"):
                                     ui.label("自动检测人工验证完成").classes("text-[13px] font-medium")
                                     ui.label("在受控浏览器完成验证后自动继续下载。").classes("an-field-hint")
                                 si_auto_resume = ui.checkbox("", value=True).props("dense")
@@ -527,13 +562,29 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                                 lambda: (
                                     presenter.submit_standalone_si(
                                         si_doi_box.value or "",
-                                        max_files=int(si_max_files.value or 20),
-                                        max_size_mib=int(si_max_mib.value or 100),
+                                        max_files=(
+                                            int(si_max_files.value)
+                                            if si_max_files.value is not None
+                                            else 20
+                                        ),
+                                        max_size_mib=(
+                                            int(si_max_mib.value)
+                                            if si_max_mib.value is not None
+                                            else 100
+                                        ),
                                         include_peer_review=bool(si_peer.value),
-                                        interaction_timeout=int(si_timeout.value or 0),
+                                        browser_enabled=bool(si_browser_enabled.value),
+                                        browser_profile=si_profile_state["selected"],
+                                        interaction_timeout=(
+                                            float(si_timeout.value)
+                                            if si_timeout.value is not None
+                                            else 0
+                                        ),
                                         auto_resume_interaction=bool(si_auto_resume.value),
                                     ),
                                     ui.notify("已启动独立 SI 获取任务", type="positive"),
+                                    state.update(jobs=ctx.jobs.list()),
+                                    render_live_panel(),
                                     refresh_si_pool(),
                                 )
                             ),
@@ -937,7 +988,11 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                             status_chip(
                                 "human"
                                 if job.get("status") == "INTERACTION_REQUIRED"
-                                else "acquisition",
+                                else (
+                                    "supplement"
+                                    if job.get("kind") == "si_acquisition"
+                                    else "acquisition"
+                                ),
                                 job.get("status"),
                             )
                             if controls["pause"]:
@@ -1010,8 +1065,14 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                                 ).props("outline dense size=sm")
 
                     live_rows = task_rows(job)
+                    is_standalone_job = job.get("kind") == "si_acquisition"
                     reused_cnt = sum(1 for r in live_rows if r.get("reused"))
-                    if reused_cnt:
+                    reused_si_files = sum(int(r.get("reused_count") or 0) for r in live_rows)
+                    if is_standalone_job and (reused_cnt or reused_si_files):
+                        ui.label(
+                            f"本次任务已复用 {reused_si_files or reused_cnt} 份本地已核验独立 SI 附件与来源回执（未重复下载）；正文保持未请求。"
+                        ).classes("an-info-banner w-full text-xs")
+                    elif reused_cnt:
                         ui.label(
                             f"本次任务有 {reused_cnt} 篇论文复用已验证正文（未重复下载）；如需忽略缓存重新从来源下载，可点击“重新获取”。"
                         ).classes("an-info-banner w-full text-xs")
@@ -1020,7 +1081,16 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                         and job["result"].get("needs_review")
                     ) or any(r.get("status") == "NEEDS_REVIEW" for r in live_rows):
                         ui.label(
-                            "正文依据在排队或执行前发生变化，需要重新核对；请刷新文库或重新打开恢复预览。"
+                            "独立 SI 附件来源回执、提交冲突或归属证据需要人工核对；未修改既有附件，正文保持未请求。请重新打开恢复预览核查。"
+                            if is_standalone_job
+                            else "正文依据在排队或执行前发生变化，需要重新核对；请刷新文库或重新打开恢复预览。"
+                        ).classes("an-warn-banner w-full text-xs")
+                    if job.get("status") == "PERSISTENCE_INCOMPLETE" or (
+                        isinstance(job.get("result"), dict)
+                        and job["result"].get("persistence_incomplete")
+                    ):
+                        ui.label(
+                            "已交付 SI 附件与单件回执，但批次清单（.si-inventory.json）持久化未完成；恢复目录写入权限后可点击“部分失败重试 / 补 SI”重建清单，无需重复下载。"
                         ).classes("an-warn-banner w-full text-xs")
 
                     render_stage_progress(job)

@@ -1611,3 +1611,673 @@ def test_r4_standalone_si_wait_stopped_cancel_with_write_failure_attaches_persis
             d.get("status") == "SI_INVENTORY_WRITE_FAILED"
             for d in (rec.get("diagnostics") or [])
         )
+
+
+def test_m2_standalone_recover_incomplete_commits_and_conflict_preserved(tmp_path):
+    import hashlib
+
+    from aletheia_nexus.services.library import LibraryService, sha256_file
+    from aletheia_nexus.services.standalone_supplements import (
+        _COMMIT_SCHEMA,
+        ROOT,
+        SCHEMA,
+        _id,
+    )
+
+    lib = LibraryService(tmp_path / "library")
+    svc = StandaloneSupplementService(lib)
+    doi_hash = hashlib.sha256(DOI.encode("utf-8")).hexdigest()[:16]
+    si_dir = lib.path(ROOT) / doi_hash
+    records_dir = si_dir / "json"
+    commits_dir = records_dir / ".commits"
+    commits_dir.mkdir(parents=True, exist_ok=True)
+
+    # 1. Incomplete commit with missing .standalone.json receipt -> atomically repaired & temps cleaned
+    f_ok = si_dir / "SI-01.csv"
+    f_ok.write_text("k,v\nrepaired,1\n", encoding="utf-8")
+    ok_sha = sha256_file(f_ok)
+    url_sha_ok = hashlib.sha256(b"https://example.org/si-01.csv").hexdigest()
+    id_ok = _id(DOI, "SUPPLEMENT", url_sha_ok, ok_sha)
+    ok_receipt = si_dir / f"{id_ok}.standalone.json"
+    ok_payload = {
+        "schema": SCHEMA,
+        "association_status": "DOI_ONLY",
+        "id": id_ok,
+        "doi": DOI,
+        "title": None,
+        "file_name": f_ok.name,
+        "label": "Supplementary Data 1",
+        "role": "SUPPLEMENT",
+        "sha256": ok_sha,
+        "source_url_sha256": url_sha_ok,
+    }
+    part_ok = records_dir / ".staging" / "run1" / ".SI-01.csv.part"
+    part_ok.parent.mkdir(parents=True, exist_ok=True)
+    part_ok.write_text("stale-part", encoding="utf-8")
+    temps_file = records_dir / ".si-temps.json"
+    temps_file.write_text(
+        json.dumps(
+            {
+                "schema": "aletheia-nexus/supplement-temps/v1",
+                "entries": {
+                    "run1": {
+                        "staging_dir": str(part_ok.parent),
+                        "temp_paths": [str(part_ok)],
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    commit_ok = commits_dir / "c1.commit.json"
+    commit_ok.write_text(
+        json.dumps(
+            {
+                "schema": _COMMIT_SCHEMA,
+                "commit_id": "c1",
+                "stage": "PREPARED",
+                "doi": DOI,
+                "id": id_ok,
+                "target_path": str(f_ok),
+                "receipt_path": str(ok_receipt),
+                "temp_path": str(part_ok),
+                "sha256": ok_sha,
+                "role": "SUPPLEMENT",
+                "source_url_sha256": url_sha_ok,
+                "receipt": ok_payload,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # 2. Existing valid .standalone.json receipt conflicting with .commit.json -> preserved with CONFLICT_PRESERVED
+    f_conf = si_dir / "SI-02.csv"
+    f_conf.write_text("k,v\nconflict,2\n", encoding="utf-8")
+    conf_sha = sha256_file(f_conf)
+    url_sha_conf = hashlib.sha256(b"https://example.org/si-02.csv").hexdigest()
+    id_conf = _id(DOI, "SUPPLEMENT", url_sha_conf, conf_sha)
+    conf_receipt = si_dir / f"{id_conf}.standalone.json"
+    orig_receipt_payload = {
+        "schema": SCHEMA,
+        "association_status": "DOI_ONLY",
+        "id": _id(DOI, "PEER_REVIEW", url_sha_conf, conf_sha),
+        "doi": DOI,
+        "title": None,
+        "file_name": f_conf.name,
+        "label": "Original Receipt",
+        "role": "PEER_REVIEW",
+        "sha256": conf_sha,
+        "source_url_sha256": url_sha_conf,
+    }
+    conf_receipt.write_text(json.dumps(orig_receipt_payload), encoding="utf-8")
+    commit_conf = commits_dir / "c2.commit.json"
+    commit_conf.write_text(
+        json.dumps(
+            {
+                "schema": _COMMIT_SCHEMA,
+                "commit_id": "c2",
+                "stage": "PREPARED",
+                "doi": DOI,
+                "id": id_conf,
+                "target_path": str(f_conf),
+                "receipt_path": str(conf_receipt),
+                "temp_path": str(part_ok),
+                "sha256": conf_sha,
+                "role": "SUPPLEMENT",
+                "source_url_sha256": url_sha_conf,
+                "receipt": {
+                    **orig_receipt_payload,
+                    "id": id_conf,
+                    "role": "SUPPLEMENT",
+                    "label": "Should Not Overwrite",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    diags: list[dict] = []
+    svc._recover_incomplete_commits(DOI, doi_hash, si_dir, records_dir, diags)
+    assert ok_receipt.is_file()
+    assert json.loads(ok_receipt.read_text(encoding="utf-8"))["sha256"] == ok_sha
+    assert not commit_ok.exists()
+    assert not part_ok.exists()
+
+    # Conflicting receipt must NOT be overwritten; commit marked CONFLICT_PRESERVED
+    assert json.loads(conf_receipt.read_text(encoding="utf-8")) == orig_receipt_payload
+    assert json.loads(commit_conf.read_text(encoding="utf-8"))["stage"] == "CONFLICT_PRESERVED"
+    assert any(
+        d.get("status") == "UNPROVEN_COMMIT_ARTIFACT"
+        and d.get("reason") in {"RECEIPT_MISMATCH", "conflicting_receipt_preserved"}
+        for d in diags
+    )
+
+
+def test_m2_standalone_acquire_title_equals_doi_and_preflight_needs_review_stop(tmp_path):
+    import hashlib
+
+    from aletheia_nexus.services.library import LibraryService
+    from aletheia_nexus.services.standalone_supplements import ROOT, SCHEMA
+
+    lib = LibraryService(tmp_path / "library")
+    svc = StandaloneSupplementService(lib)
+
+    # 1. title == DOI is normalized safely without title-conflict rejection
+    res = svc.acquire(
+        DOI,
+        title=DOI,
+        metadata_lookup=lambda _: metadata(),
+        pmc_lookup=lambda *_: None,
+        page_fetch=lambda *_a, **_k: SimpleNamespace(
+            text=f'<meta name="citation_doi" content="{DOI}"><div>No SI</div>',
+            final_url=PAGE,
+            body_truncated=False,
+            redirects=(),
+        ),
+        file_fetch=lambda *_a, **_k: pytest.fail("no files expected"),
+    )
+    assert res["status"] == "SI_NOT_FOUND"
+
+    # 2. Pre-flight NEEDS_REVIEW stops before any network lookup (tampered receipt DOI mismatch)
+    doi_nr = "10.1000/standalone-nr-preflight"
+    doi_hash = hashlib.sha256(doi_nr.encode("utf-8")).hexdigest()[:16]
+    si_dir = lib.path(ROOT) / doi_hash
+    si_dir.mkdir(parents=True, exist_ok=True)
+    f_nr = si_dir / "SI-01.csv"
+    f_nr.write_text("a,b\n1,2\n", encoding="utf-8")
+    (si_dir / "si_bad.standalone.json").write_text(
+        json.dumps(
+            {
+                "schema": SCHEMA,
+                "association_status": "DOI_ONLY",
+                "id": "si_bad",
+                "doi": "10.1000/different-doi",
+                "file_name": f_nr.name,
+                "role": "SUPPLEMENT",
+                "sha256": "0" * 64,
+                "source_url_sha256": "1" * 64,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    nr_res = svc.acquire(
+        doi_nr,
+        metadata_lookup=lambda *_a, **_k: pytest.fail("must not lookup metadata on NEEDS_REVIEW"),
+        pmc_lookup=lambda *_a, **_k: pytest.fail("must not lookup pmc on NEEDS_REVIEW"),
+        page_fetch=lambda *_a, **_k: pytest.fail("must not fetch page on NEEDS_REVIEW"),
+        file_fetch=lambda *_a, **_k: pytest.fail("must not download file on NEEDS_REVIEW"),
+    )
+    assert nr_res["status"] == "NEEDS_REVIEW"
+    assert nr_res["needs_review"] is True
+
+
+def test_m2_standalone_recover_many_local_rebuild_partial_network_and_mixed_batch(
+    tmp_path, monkeypatch
+):
+    import hashlib
+    from dataclasses import replace
+
+    from aletheia_nexus.services import supplement_figshare, supplement_repositories
+    from aletheia_nexus.services.library import LibraryService, sha256_file
+    from aletheia_nexus.services.standalone_supplements import ROOT, SCHEMA, _id
+
+    monkeypatch.setattr(
+        supplement_repositories,
+        "discover_pmc_attachments",
+        lambda *_a, **_k: {"status": "NOT_SUPPORTED", "items": []},
+    )
+    monkeypatch.setattr(
+        supplement_figshare,
+        "discover_publisher_attachments",
+        lambda **_k: {"status": "NOT_FOUND", "items": [], "errors": [], "diagnostics": []},
+    )
+
+    lib = LibraryService(tmp_path / "library")
+    svc = StandaloneSupplementService(lib)
+
+    def _seed_standalone(doi_val: str, name: str, text: str, url: str):
+        dh = hashlib.sha256(doi_val.encode("utf-8")).hexdigest()[:16]
+        sdir = lib.path(ROOT) / dh
+        sdir.mkdir(parents=True, exist_ok=True)
+        fpath = sdir / name
+        fpath.write_text(text, encoding="utf-8")
+        fsha = sha256_file(fpath)
+        usha = hashlib.sha256(url.encode("utf-8")).hexdigest()
+        rid = _id(doi_val, "SUPPLEMENT", usha, fsha)
+        rpath = sdir / f"{rid}.standalone.json"
+        rpath.write_text(
+            json.dumps(
+                {
+                    "schema": SCHEMA,
+                    "association_status": "DOI_ONLY",
+                    "id": rid,
+                    "doi": doi_val,
+                    "title": None,
+                    "file_name": name,
+                    "label": "Supplementary Data 1",
+                    "role": "SUPPLEMENT",
+                    "sha256": fsha,
+                    "source_url_sha256": usha,
+                }
+            ),
+            encoding="utf-8",
+        )
+        return dh, sdir, fpath, fsha, rpath
+
+    # DOI 1: PERSISTENCE_INCOMPLETE with complete prior_inventory -> zero-network local rebuild
+    doi_rebuild = "10.1000/recover-local-rebuild"
+    dh1, dir1, f1, f1_sha, r1 = _seed_standalone(
+        doi_rebuild, "SI-01.csv", "a,b\n1,2\n", "https://example.org/r1.csv"
+    )
+    prior1 = {
+        "schema": "aletheia-nexus/supplement-inventory/v1",
+        "doi": doi_rebuild,
+        "discovery": {"status": "CHECKED", "sources": ["publisher_html"]},
+        "delivery": {
+            "status": "COMPLETED",
+            "persisted": False,
+            "all_selected_candidates_delivered": True,
+        },
+        "counts": {
+            "selected_candidates": 1,
+            "delivered_candidates": 1,
+            "unique_delivered_files": 1,
+        },
+        "entries": [
+            {
+                "id": "cand-1",
+                "role": "SUPPLEMENT",
+                "label": "Supplementary Data 1",
+                "delivery": {
+                    "status": "SAVED",
+                    "path": str(f1),
+                    "sha256": f1_sha,
+                    "source_record": str(r1),
+                },
+            }
+        ],
+    }
+
+    rebuilt_batch = svc.recover_many(
+        [{"doi": doi_rebuild, "title": doi_rebuild}],
+        prior_inventories={doi_rebuild: prior1},
+        page_fetch=lambda *_a, **_k: pytest.fail("offline rebuild must not hit network"),
+        file_fetch=lambda *_a, **_k: pytest.fail("offline rebuild must not hit network"),
+    )
+    assert rebuilt_batch["status"] == "COMPLETED"
+    assert rebuilt_batch["main_status"] == "NOT_REQUESTED"
+    assert rebuilt_batch["association_status"] == "DOI_ONLY"
+    assert rebuilt_batch["reused_count"] == 1
+    assert rebuilt_batch["saved_count"] == 0
+    assert rebuilt_batch["inventory_rebuilt"] is True
+    assert rebuilt_batch["needs_network"] is False
+    assert rebuilt_batch["items"][0]["inventory_rebuilt"] is True
+    assert (dir1 / "json" / f"{dh1}.si-inventory.json").is_file()
+
+    # DOI 2: Incomplete local evidence + local_repair_only=True AND network-failure fallback -> PARTIAL + needs_network=True
+    doi_part = "10.1000/recover-partial-local"
+    _seed_standalone(
+        doi_part, "SI-01.csv", "a,b\n3,4\n", "https://example.org/r2.csv"
+    )
+
+    local_only_res = svc.recover_many(
+        [doi_part],
+        local_repair_only=True,
+        page_fetch=lambda *_a, **_k: pytest.fail("local_repair_only must not hit network"),
+    )
+    assert local_only_res["status"] == "PARTIAL"
+    assert local_only_res["inventory_rebuilt"] is True
+    assert local_only_res["reused_count"] == 1
+    assert local_only_res["needs_network"] is True
+
+    net_fail_res = svc.recover_many(
+        [doi_part],
+        local_repair_only=False,
+        metadata_lookup=lambda _: (_ for _ in ()).throw(RuntimeError("offline")),
+    )
+    assert net_fail_res["status"] == "PARTIAL"
+    assert net_fail_res["reused_count"] == 1
+    assert net_fail_res["needs_network"] is True
+
+    # DOI 3: Normal network recovery reuses existing f3 and downloads missing second candidate
+    doi_net = "10.1000/recover-net-reuse"
+    downloaded_urls: list[str] = []
+
+    def net_file_fetch(url, output_dir, **_k):
+        downloaded_urls.append(url)
+        part = Path(output_dir) / f".{Path(url).name}.part"
+        if url.endswith("first.csv"):
+            part.write_bytes(b"k,v\nfirst,1\n")
+        else:
+            part.write_bytes(b"k,v\nsecond,2\n")
+        return SimpleNamespace(
+            local_path=part,
+            sha256=sha256_file(part),
+            final_url=url,
+            content_type="text/csv",
+        )
+
+    # First acquire only first.csv cleanly, then remove inventory to force recovery + second.csv
+    html_one = (
+        f'<meta name="citation_doi" content="{doi_net}">'
+        '<a href="/files/first.csv">Supplementary Data 1</a>'
+    )
+    first_acq = svc.acquire(
+        doi_net,
+        metadata_lookup=lambda d: replace(metadata(), doi=d, title="Net Reuse", url=PAGE),
+        pmc_lookup=lambda *_: None,
+        page_fetch=lambda *_a, **_k: SimpleNamespace(
+            text=html_one, final_url=PAGE, body_truncated=False, redirects=()
+        ),
+        file_fetch=net_file_fetch,
+    )
+    assert first_acq["status"] == "COMPLETED"
+    Path(first_acq["inventory_path"]).unlink()
+    downloaded_urls.clear()
+
+    html_two = (
+        f'<meta name="citation_doi" content="{doi_net}">'
+        '<a href="/files/first.csv">Supplementary Data 1</a>'
+        '<a href="/files/second.csv">Supplementary Data 2</a>'
+    )
+
+    # DOI 4: Conflicting standalone receipt -> NEEDS_REVIEW in mixed batch
+    doi_nr = "10.1000/recover-mixed-nr"
+    dh_nr = hashlib.sha256(doi_nr.encode("utf-8")).hexdigest()[:16]
+    dir_nr = lib.path(ROOT) / dh_nr
+    dir_nr.mkdir(parents=True, exist_ok=True)
+    (dir_nr / "SI-01.csv").write_text("x,y\n1,2\n", encoding="utf-8")
+    (dir_nr / "si_conflict.standalone.json").write_text(
+        json.dumps(
+            {
+                "schema": SCHEMA,
+                "association_status": "DOI_ONLY",
+                "id": "si_conflict",
+                "doi": "10.1000/other-mixed-nr",
+                "file_name": "SI-01.csv",
+                "role": "SUPPLEMENT",
+                "sha256": "0" * 64,
+                "source_url_sha256": "1" * 64,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    mixed = svc.recover_many(
+        [doi_net, doi_nr],
+        metadata_lookup=lambda d: replace(metadata(), doi=d, title="Net Reuse", url=PAGE),
+        pmc_lookup=lambda *_: None,
+        page_fetch=lambda *_a, **_k: SimpleNamespace(
+            text=html_two, final_url=PAGE, body_truncated=False, redirects=()
+        ),
+        file_fetch=net_file_fetch,
+    )
+    by_doi_mix = {it["doi"]: it for it in mixed["items"]}
+    assert by_doi_mix[doi_net]["status"] == "COMPLETED"
+    assert by_doi_mix[doi_net]["reused_count"] >= 1
+    assert by_doi_mix[doi_net]["saved_count"] >= 1
+    assert any("second.csv" in u for u in downloaded_urls)
+    assert not any("first.csv" in u for u in downloaded_urls)
+    assert by_doi_mix[doi_nr]["status"] == "NEEDS_REVIEW"
+    assert mixed["status"] == "PARTIAL"
+    assert mixed["needs_review"] is True
+    assert mixed["main_status"] == "NOT_REQUESTED"
+    assert mixed["association_status"] == "DOI_ONLY"
+
+
+def test_m2_standalone_unproven_commit_stops_and_include_peer_review_not_completed(
+    tmp_path, monkeypatch
+):
+    import hashlib
+
+    from aletheia_nexus.services import supplement_figshare, supplement_repositories
+    from aletheia_nexus.services.library import LibraryService, sha256_file
+    from aletheia_nexus.services.standalone_supplements import (
+        _COMMIT_SCHEMA,
+        ROOT,
+        SCHEMA,
+        _id,
+    )
+
+    monkeypatch.setattr(
+        supplement_repositories,
+        "discover_pmc_attachments",
+        lambda *_a, **_k: {"status": "NOT_SUPPORTED", "items": []},
+    )
+    monkeypatch.setattr(
+        supplement_figshare,
+        "discover_publisher_attachments",
+        lambda **_k: {"status": "NOT_FOUND", "items": [], "errors": [], "diagnostics": []},
+    )
+
+    lib = LibraryService(tmp_path / "library")
+    svc = StandaloneSupplementService(lib)
+
+    # 1. Malformed .commit.json (missing/non-str doi) triggers UNPROVEN_COMMIT_ARTIFACT and stops both _acquire and recover_many
+    doi_bad = "10.1000/unproven-commit-stop"
+    dh_bad = hashlib.sha256(doi_bad.encode("utf-8")).hexdigest()[:16]
+    commits_dir = lib.path(ROOT) / dh_bad / "json" / ".commits"
+    commits_dir.mkdir(parents=True, exist_ok=True)
+    (commits_dir / "broken.commit.json").write_text(
+        json.dumps({"schema": _COMMIT_SCHEMA, "commit_id": "broken", "doi": 12345}),
+        encoding="utf-8",
+    )
+    acq_res = svc.acquire(
+        doi_bad,
+        metadata_lookup=lambda *_a, **_k: pytest.fail("must stop on UNPROVEN_COMMIT_ARTIFACT"),
+        page_fetch=lambda *_a, **_k: pytest.fail("must stop on UNPROVEN_COMMIT_ARTIFACT"),
+    )
+    assert acq_res["status"] == "NEEDS_REVIEW"
+    assert acq_res["needs_review"] is True
+    assert acq_res["evidence_issue"] == "UNPROVEN_COMMIT_ARTIFACT"
+
+    rec_res = svc.recover_many(
+        [doi_bad],
+        local_repair_only=False,
+        metadata_lookup=lambda *_a, **_k: pytest.fail("must stop on UNPROVEN_COMMIT_ARTIFACT"),
+    )
+    assert rec_res["items"][0]["status"] == "NEEDS_REVIEW"
+    assert rec_res["items"][0]["evidence_issue"] == "UNPROVEN_COMMIT_ARTIFACT"
+    assert rec_res["needs_review"] is True
+
+    # 2. include_peer_review=True with undelivered PEER_REVIEW entry must NOT misreport COMPLETED
+    doi_pr = "10.1000/recover-peer-review-pending"
+    dh_pr = hashlib.sha256(doi_pr.encode("utf-8")).hexdigest()[:16]
+    dir_pr = lib.path(ROOT) / dh_pr
+    dir_pr.mkdir(parents=True, exist_ok=True)
+    f_pr = dir_pr / "SI-01.csv"
+    f_pr.write_text("k,v\nsupp,1\n", encoding="utf-8")
+    sha_pr = sha256_file(f_pr)
+    usha_pr = hashlib.sha256(b"https://example.org/supp.csv").hexdigest()
+    rid_pr = _id(doi_pr, "SUPPLEMENT", usha_pr, sha_pr)
+    rec_pr = dir_pr / f"{rid_pr}.standalone.json"
+    rec_pr.write_text(
+        json.dumps(
+            {
+                "schema": SCHEMA,
+                "association_status": "DOI_ONLY",
+                "id": rid_pr,
+                "doi": doi_pr,
+                "title": None,
+                "file_name": f_pr.name,
+                "role": "SUPPLEMENT",
+                "sha256": sha_pr,
+                "source_url_sha256": usha_pr,
+            }
+        ),
+        encoding="utf-8",
+    )
+    prior_pr = {
+        "schema": "aletheia-nexus/supplement-inventory/v1",
+        "doi": doi_pr,
+        "discovery": {"status": "CHECKED", "sources": ["publisher_html"]},
+        "delivery": {
+            "status": "COMPLETED",
+            "persisted": False,
+            "all_selected_candidates_delivered": True,
+        },
+        "counts": {
+            "selected_candidates": 1,
+            "delivered_candidates": 1,
+            "unique_delivered_files": 1,
+        },
+        "entries": [
+            {
+                "id": "cand-supp",
+                "role": "SUPPLEMENT",
+                "label": "SI 1",
+                "delivery": {
+                    "status": "SAVED",
+                    "path": str(f_pr),
+                    "sha256": sha_pr,
+                    "source_record": str(rec_pr),
+                },
+            },
+            {
+                "id": "cand-pr",
+                "role": "PEER_REVIEW",
+                "label": "Peer Review",
+                "delivery": {"status": "EXCLUDED", "reason": "PEER_REVIEW_EXCLUDED"},
+            },
+        ],
+    }
+    pr_local = svc.recover_many(
+        [doi_pr],
+        prior_inventories={doi_pr: prior_pr},
+        include_peer_review=True,
+        local_repair_only=True,
+    )
+    assert pr_local["items"][0]["status"] == "PARTIAL"
+    assert pr_local["items"][0]["needs_network"] is True
+    assert pr_local["status"] == "PARTIAL"
+
+
+def test_m2_standalone_recover_many_cancel_records_cancelled_inventory(
+    tmp_path, monkeypatch
+):
+    from an_testkit.workbench import wait_job, workbench_app_context
+
+    from aletheia_nexus.acquire.fulltext.exceptions import AcquisitionCancelledError
+    from aletheia_nexus.core.paper_request import PaperRequest
+    from aletheia_nexus.services import supplement_figshare, supplement_repositories
+    from aletheia_nexus.services.supplement_interaction import SIWaitStopped
+
+    monkeypatch.setattr(
+        supplement_repositories,
+        "discover_pmc_attachments",
+        lambda *_a, **_k: {"status": "NOT_SUPPORTED", "items": []},
+    )
+    monkeypatch.setattr(
+        supplement_figshare,
+        "discover_publisher_attachments",
+        lambda **_k: {"status": "NOT_FOUND", "items": [], "errors": [], "diagnostics": []},
+    )
+    html = f'<meta name="citation_doi" content="{DOI}"><a href="/a.csv">Supplementary Data 1</a>'
+
+    def page_fetch(*_a, **_k):
+        return SimpleNamespace(text=html, final_url=PAGE, body_truncated=False, redirects=())
+
+    def stop_file_fetch(*_a, **_k):
+        raise SIWaitStopped(AcquisitionCancelledError("user_cancelled_recover"))
+
+    with workbench_app_context(tmp_path) as app_ctx:
+        ctx = app_ctx.raw_context
+        svc = StandaloneSupplementService(ctx.library)
+        req = PaperRequest(doi=DOI, title=TITLE)
+        job = ctx.jobs.submit(
+            "si_acquisition",
+            "recover_many cancellation records inventory",
+            [{"doi": req.doi, "title": req.title}],
+            lambda task: svc.recover_many(
+                [req],
+                context=task,
+                metadata_lookup=lambda _: metadata(),
+                pmc_lookup=lambda *_: None,
+                page_fetch=page_fetch,
+                file_fetch=stop_file_fetch,
+            ),
+        )
+        receipt = wait_job(ctx.jobs, job["id"])
+        assert receipt["status"] == "CANCELLED"
+        rec = receipt["records"][0]
+        assert rec["status"] == "CANCELLED"
+        assert rec["main_status"] == "NOT_REQUESTED"
+        assert rec["association_status"] == "DOI_ONLY"
+        assert rec["inventory_persisted"] is True
+        assert isinstance(rec.get("inventory"), dict)
+        assert rec["inventory"]["delivery"]["stop_reason"] == "CANCELLED"
+
+
+def test_m2_standalone_atomic_part_cleanup_and_multiprocess_inventory_concurrency(
+    tmp_path,
+):
+    import hashlib
+    import subprocess
+    import sys
+
+    from aletheia_nexus.services.library import LibraryService
+    from aletheia_nexus.services.standalone_supplements import ROOT
+
+    lib = LibraryService(tmp_path / "library")
+    svc = StandaloneSupplementService(lib)
+    doi_mp = "10.1000/mp-atomic-part"
+    dh_mp = hashlib.sha256(doi_mp.encode("utf-8")).hexdigest()[:16]
+    sdir = lib.path(ROOT) / dh_mp
+    records_dir = sdir / "json"
+    records_dir.mkdir(parents=True, exist_ok=True)
+
+    # 1. Stale atomic .part artifacts from crashed process are cleaned up without failing recovery
+    stale_inv_part = records_dir / f"{dh_mp}.si-inventory.json.abcdef0123456789abcdef0123456789.part"
+    stale_inv_part.write_text('{"schema": "aletheia-nexus/supplement-inventory/v1", ', encoding="utf-8")
+    stale_rec_part = sdir / "si_0123456789abcdef01234567.standalone.json.abcdef0123456789abcdef0123456789.part"
+    stale_rec_part.write_text('{"schema": "aletheia-nexus/standalone-attachment-source/v1", ', encoding="utf-8")
+    diags: list[dict] = []
+    svc._recover_incomplete_commits(doi_mp, dh_mp, sdir, records_dir, diags)
+    assert not stale_inv_part.exists()
+    assert not stale_rec_part.exists()
+
+    # 2. Subprocess holding _journal_lock while writing active .si-inventory.json.<hex>.part:
+    # concurrent _recover_incomplete_commits in parent process must wait for lock and NOT unlink active .part
+    started_flag = tmp_path / "sub_started.flag"
+    release_flag = tmp_path / "sub_release.flag"
+    active_part = records_dir / f"{dh_mp}.si-inventory.json.0123456789abcdef0123456789abcdef.part"
+    inv_target = records_dir / f"{dh_mp}.si-inventory.json"
+    sub_code = (
+        "import json, os, time\n"
+        "from pathlib import Path\n"
+        "from aletheia_nexus.services.supplements import _journal_lock\n"
+        f"records_dir = Path({str(records_dir)!r})\n"
+        f"part = Path({str(active_part)!r})\n"
+        f"target = Path({str(inv_target)!r})\n"
+        f"started = Path({str(started_flag)!r})\n"
+        f"release = Path({str(release_flag)!r})\n"
+        "with _journal_lock(records_dir, create=True):\n"
+        "    part.write_text('{\"schema\":\"aletheia-nexus/supplement-inventory/v1\"}', encoding='utf-8')\n"
+        "    started.write_text('1', encoding='utf-8')\n"
+        "    deadline = time.monotonic() + 10.0\n"
+        "    while not release.exists() and time.monotonic() < deadline:\n"
+        "        time.sleep(0.02)\n"
+        "    part.unlink(missing_ok=True)\n"
+    )
+    proc = subprocess.Popen([sys.executable, "-c", sub_code])
+    try:
+        import time
+
+        deadline = time.monotonic() + 10.0
+        while not started_flag.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert started_flag.exists()
+        assert active_part.exists()
+
+        # Release child shortly after parent starts recovery wait so parent acquires lock after child publishes/finishes
+        import threading
+
+        threading.Timer(0.15, lambda: release_flag.write_text("go", encoding="utf-8")).start()
+        diags_mp: list[dict] = []
+        svc._recover_incomplete_commits(doi_mp, dh_mp, sdir, records_dir, diags_mp)
+    finally:
+        release_flag.write_text("go", encoding="utf-8")
+        proc.wait(timeout=10)
+    assert proc.returncode == 0
+    assert not active_part.exists()

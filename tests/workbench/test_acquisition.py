@@ -696,3 +696,248 @@ def test_run_passes_pump_events_to_all_checkpoints_bulk_interval_and_on_item(
     assert all(p is not None and p.__name__ == "pump_events" for p in checkpoint_pumps)
     assert on_item_pumps == [True, True]
     assert pump_calls and all(0 < s <= 0.2 for s in pump_calls)
+
+
+def test_m2_deferred_gates_end_of_batch_revisit_audit_and_skip_guard(
+    tmp_path, monkeypatch
+):
+    import json
+
+    from an_testkit.workbench import acquisition_sidecar_path, write_pdf
+
+    from aletheia_nexus.services.library import sha256_file
+
+    class FakeSession:
+        def __init__(self, config):
+            self.config = config
+            self.connection_diagnostic = None
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+        def pump_events(self, seconds=0.25):
+            pass
+
+    call_counts: dict[str, int] = {}
+
+    def _browser_res(url: str, status: str, error: str | None = None):
+        return SimpleNamespace(
+            browser_attempts=[
+                SimpleNamespace(
+                    final_url=url,
+                    status=status,
+                    error=error,
+                    message=error,
+                    attempts=1,
+                    elapsed_seconds=0.1,
+                    source_candidate=None,
+                    challenge_history=(),
+                    bibliographic_conflicts=(),
+                    file_attempts=(),
+                )
+            ],
+            base_result=None,
+            verified_result=None,
+        )
+
+    def _ensure_pdf(out_dir: Path, paper) -> Path:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        fname = f"{paper.doi.replace('/', '_')}.pdf"
+        target = out_dir / fname
+        if not target.exists():
+            write_pdf(target, "Verified full text content for revisit")
+            digest = sha256_file(target)
+            sc = acquisition_sidecar_path(target)
+            sc.parent.mkdir(parents=True, exist_ok=True)
+            sc.write_text(
+                json.dumps(
+                    {
+                        "schema": "aletheia-nexus/acquisition-record/v1",
+                        "status": "VERIFIED",
+                        "target": {
+                            "title": paper.title or paper.doi,
+                            "doi": paper.doi,
+                            "article_id": f"doi:{paper.doi}",
+                        },
+                        "retrieval": {
+                            "sha256": digest,
+                            "final_url": "https://pub.example.org/verified.pdf",
+                        },
+                        "pdf_validation": {"valid_pdf": True, "page_count": 1},
+                        "identity_validation": {
+                            "status": "MATCH",
+                            "document_role": "ARTICLE",
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+        return target
+
+    def fake_batch(papers, **kwargs):
+        paper = papers[0]
+        out_dir = Path(kwargs["output_dir"])
+        call_counts[paper.doi] = call_counts.get(paper.doi, 0) + 1
+        attempt = call_counts[paper.doi]
+        if paper.doi == "10.1000/gate-cleared":
+            if attempt == 1:
+                return SimpleNamespace(
+                    items=[
+                        BatchAcquisitionItem(
+                            paper,
+                            paper.doi,
+                            BatchItemStatus.AUTH_REQUIRED,
+                            result=_browser_res(
+                                "https://pub.example.org/paper1",
+                                "AUTH_REQUIRED",
+                                "login_required",
+                            ),
+                            error="login_required",
+                        )
+                    ]
+                )
+            valid_pdf = _ensure_pdf(out_dir, paper)
+            return SimpleNamespace(
+                items=[
+                    BatchAcquisitionItem(
+                        paper,
+                        paper.doi,
+                        BatchItemStatus.VERIFIED,
+                        verified_path=valid_pdf,
+                        result=_browser_res(
+                            "https://pub.example.org/paper1",
+                            "VERIFIED",
+                        ),
+                    )
+                ]
+            )
+        if paper.doi == "10.1000/gate-still-blocked":
+            return SimpleNamespace(
+                items=[
+                    BatchAcquisitionItem(
+                        paper,
+                        paper.doi,
+                        BatchItemStatus.INTERACTION_REQUIRED,
+                        result=_browser_res(
+                            "https://pub.example.org/paper2",
+                            "INTERACTION_REQUIRED",
+                            "challenge_active",
+                        ),
+                        error="challenge_active",
+                    )
+                ]
+            )
+        valid_pdf = _ensure_pdf(out_dir, paper)
+        return SimpleNamespace(
+            items=[
+                BatchAcquisitionItem(
+                    paper,
+                    paper.doi,
+                    BatchItemStatus.VERIFIED,
+                    verified_path=valid_pdf,
+                    result=_browser_res(
+                        "https://pub.example.org/unlock",
+                        "VERIFIED",
+                    ),
+                )
+            ]
+        )
+
+    class AuditContext:
+        def __init__(self, skipped: set[str] | None = None):
+            self.skipped = skipped or set()
+            self.recorded = []
+
+        def checkpoint(self, *, pump=None):
+            pass
+
+        def should_skip(self, key):
+            return key in self.skipped
+
+        def progress(self, *args, **kwargs):
+            pass
+
+        def record(self, key, status, **kwargs):
+            self.recorded.append((key, status, kwargs))
+
+        def begin_interaction(self, details):
+            pass
+
+        def wait_interaction(self, details, **kwargs):
+            return "continue"
+
+        def finish_interaction(self, *args, **kwargs):
+            pass
+
+    monkeypatch.setattr(acquisition, "BrowserSession", FakeSession)
+    monkeypatch.setattr(acquisition, "acquire_full_text_batch_maximized", fake_batch)
+
+    service = AcquisitionService(tmp_path / "run1")
+    ctx = AuditContext()
+    res = service.run(
+        [
+            "10.1000/gate-cleared",
+            "10.1000/gate-still-blocked",
+            "10.1000/gate-unlock",
+        ],
+        {
+            "public_only": False,
+            "browser_enabled": True,
+            "include_si": False,
+            "interaction_policy": "wait",
+            "bulk_interval": 0,
+        },
+        ctx,
+    )
+    by_doi = {it["request"]["doi"]: it for it in res["items"]}
+    # First gated item cleared after domain unlock -> exactly 1 revisit, sanitized audit payload
+    assert call_counts["10.1000/gate-cleared"] == 2
+    assert by_doi["10.1000/gate-cleared"]["status"] == "VERIFIED"
+    dr1 = by_doi["10.1000/gate-cleared"]["deferred_revisit"]
+    assert dr1 == {
+        "triggered": True,
+        "trigger": "same_domain_cleared",
+        "attempt_count": 1,
+        "initial_status": "AUTH_REQUIRED",
+        "final_status": "VERIFIED",
+        "domains": ["pub.example.org"],
+    }
+    # Second gated item still blocked -> still records 1 revisit & sanitized final_status
+    assert call_counts["10.1000/gate-still-blocked"] == 2
+    dr2 = by_doi["10.1000/gate-still-blocked"]["deferred_revisit"]
+    assert dr2["triggered"] is True
+    assert dr2["attempt_count"] == 1
+    assert dr2["initial_status"] == "INTERACTION_REQUIRED"
+    assert dr2["final_status"] == "INTERACTION_REQUIRED"
+    assert len(res["deferred_revisits"]) == 2
+    for audit in res["deferred_revisits"]:
+        assert set(audit.keys()) == {
+            "request_key",
+            "triggered",
+            "trigger",
+            "attempt_count",
+            "initial_status",
+            "final_status",
+            "domains",
+        }
+
+    # Explicit interaction_policy="skip" never queues or triggers deferred revisit
+    call_counts.clear()
+    service_skip = AcquisitionService(tmp_path / "run2")
+    res_skip = service_skip.run(
+        ["10.1000/gate-cleared", "10.1000/gate-unlock"],
+        {
+            "public_only": False,
+            "browser_enabled": True,
+            "include_si": False,
+            "interaction_policy": "skip",
+            "bulk_interval": 0,
+        },
+        AuditContext(),
+    )
+    assert call_counts["10.1000/gate-cleared"] == 1
+    assert res_skip["deferred_revisits"] == []
+    assert "deferred_revisit" not in res_skip["items"][0]

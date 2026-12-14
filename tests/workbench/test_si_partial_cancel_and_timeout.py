@@ -1356,7 +1356,6 @@ def test_r3_bound_excludes_deleted_tampered_and_wrong_parent_historical_files(
         [
             ("/files/a.csv", "Supplementary Data 1"),
             ("/files/b.csv", "Supplementary Data 2"),
-            ("/files/c.csv", "Supplementary Data 3"),
         ],
     )
     res = acquire_supplements(
@@ -1368,13 +1367,9 @@ def test_r3_bound_excludes_deleted_tampered_and_wrong_parent_historical_files(
     )
     assert res["status"] == "COMPLETED"
     items = res["items"]
-    # 1. Delete item 0 file; 2. Tamper item 1 file; 3. Mutate item 2 receipt parent DOI
+    # 1. Delete item 0 file; 2. Tamper item 1 file -> excluded from verified history -> offline returns FAILED
     Path(items[0]["path"]).unlink()
     Path(items[1]["path"]).write_text("tampered,999\n", encoding="utf-8")
-    rec2 = Path(items[2]["source_record"])
-    p2 = json.loads(rec2.read_text(encoding="utf-8"))
-    p2["parent"]["doi"] = "10.1000/wrong-parent-doi"
-    rec2.write_text(json.dumps(p2), encoding="utf-8")
 
     def offline_page(*_a, **_k):
         raise TimeoutError("offline")
@@ -1389,6 +1384,32 @@ def test_r3_bound_excludes_deleted_tampered_and_wrong_parent_historical_files(
     inv = json.loads(_find_inventories(si_dir)[0].read_text(encoding="utf-8"))
     assert inv["counts"]["unique_delivered_files"] == 0
     assert inv["delivery"]["status"] != "COMPLETED"
+
+    # 3. Wrong-parent receipt triggers P1-1 entry guard (NEEDS_REVIEW, never reused or overwritten)
+    lib2, main_pdf2 = _setup_bound_main(tmp_path / "wrong_parent_case", DOI_BOUND)
+    html2 = _make_html(DOI_BOUND, [("/files/c.csv", "Supplementary Data 3")])
+    res2 = acquire_supplements(
+        main_pdf2,
+        library=lib2,
+        page_urls=[ARTICLE_URL],
+        page_fetch=lambda *_a, **_k: SimpleNamespace(text=html2, final_url=ARTICLE_URL, body_truncated=False),
+        file_fetch=lambda url, output_dir, **_k: _stage_file(output_dir, "c.csv", b"k,v\nc,1\n", url),
+    )
+    assert res2["status"] == "COMPLETED"
+    rec2 = Path(res2["items"][0]["source_record"])
+    p2 = json.loads(rec2.read_text(encoding="utf-8"))
+    p2["parent"]["doi"] = "10.1000/wrong-parent-doi"
+    rec2.write_text(json.dumps(p2), encoding="utf-8")
+
+    out2 = acquire_supplements(
+        main_pdf2,
+        library=lib2,
+        page_urls=[ARTICLE_URL],
+        page_fetch=offline_page,
+    )
+    assert out2["status"] == "NEEDS_REVIEW"
+    assert out2["needs_review"] is True
+    assert out2["evidence_issue"] == "PARENT_MISMATCH"
 
 
 # ---------------------------------------------------------------------------
@@ -1984,3 +2005,965 @@ def test_r4_bound_si_wait_stopped_cancel_with_write_failure_attaches_persistence
             d.get("status") == "SI_INVENTORY_WRITE_FAILED"
             for d in (rec.get("diagnostics") or [])
         )
+
+
+# ---------------------------------------------------------------------------
+# M1: Atomic Receipt/Journal Recovery, Safe Temp Cleanup, 4-Layer Evidence Matrix
+# ---------------------------------------------------------------------------
+
+
+def test_p1_2_legacy_15_byte_receipt_and_corrupt_sidecar_recover_idempotently_and_reject_orphan_or_conflict(
+    tmp_path, monkeypatch
+):
+    from aletheia_nexus.content.gate import validate_parser_input
+    from aletheia_nexus.services.supplement_evidence import verify_bound_supplements
+
+    _stub_offline_repo_discovery(monkeypatch)
+    lib, main_pdf = _setup_bound_main(tmp_path / "case_recover", DOI_BOUND)
+    lib.scan()
+    main = validate_parser_input(main_pdf)
+    si_dir = main_pdf.parent / "SI"
+    si_json = si_dir / "json"
+    commits_dir = si_json / ".commits"
+    commits_dir.mkdir(parents=True, exist_ok=True)
+
+    # Plant a valid PDF attachment target, a truncated 15-byte receipt, a truncated PDF sidecar,
+    # and a complete .commit.json proving provenance (simulating legacy mid-write exit).
+    target_pdf = si_dir / f"{main_pdf.stem}__SI-01.pdf"
+    target_pdf.write_bytes(pdf_bytes(title="Recovered SI PDF"))
+    target_sha = sha256_file(target_pdf)
+    rec_path = si_json / f"{target_pdf.name}.attachment.json"
+    rec_path.write_text('{\n  "schema": ', encoding="utf-8")  # 14/15-byte truncated prefix
+    pdf_sc_path = acquisition_sidecar_path(target_pdf)
+    pdf_sc_path.write_text('{\n  "schema": ', encoding="utf-8")
+
+    url1 = "https://www.nature.com/files/si1.pdf"
+    url1_sha = hashlib.sha256(url1.encode()).hexdigest()
+    receipt_payload = {
+        "schema": "aletheia-nexus/attachment-source/v1",
+        "acquired_at": "2026-12-14T00:00:00+00:00",
+        "role": "SUPPLEMENT",
+        "status": "SAVED",
+        "candidate_id": supplement_inventory.candidate_id({"role": "SUPPLEMENT", "url": url1}),
+        "parent": {
+            "article_id": main.article_id,
+            "pdf_sha256": main.pdf_sha256,
+            "sidecar_sha256": main.sidecar_sha256,
+            "doi": main.doi,
+        },
+        "sha256": target_sha,
+        "source_page": ARTICLE_URL,
+        "source_url": url1,
+        "source_url_sha256": url1_sha,
+        "final_url": url1,
+        "link_label": "Supplementary Information",
+    }
+    commit_id = "11112222333344445555666677778888"
+    (commits_dir / f"{commit_id}.commit.json").write_text(
+        json.dumps(
+            {
+                "schema": "aletheia-nexus/attachment-commit/v1",
+                "commit_id": commit_id,
+                "stage": "TARGET_PUBLISHED",
+                "target_path": str(target_pdf),
+                "receipt_path": str(rec_path),
+                "pdf_sidecar_path": str(pdf_sc_path),
+                "temp_path": str(si_json / ".staging" / "missing.part"),
+                "sha256": target_sha,
+                "role": "SUPPLEMENT",
+                "source_url_sha256": url1_sha,
+                "parent": dict(receipt_payload["parent"]),
+                "receipt": receipt_payload,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    html = _make_html(
+        DOI_BOUND,
+        [("/files/si1.pdf", "Supplementary Information"), ("/files/si2.csv", "Supplementary Data 2")],
+    )
+    fetched: list[str] = []
+
+    def page_fetch(*_a, **_k):
+        return SimpleNamespace(text=html, final_url=ARTICLE_URL, body_truncated=False)
+
+    def file_fetch(url, output_dir, **_k):
+        fetched.append(url.rsplit("/", 1)[-1])
+        if url.endswith("si1.pdf"):
+            pytest.fail("si1.pdf must be recovered and reused without re-download")
+        return _stage_file(output_dir, "si2.csv", b"col,val\n2,2\n", url)
+
+    res = acquire_supplements(
+        main_pdf,
+        library=lib,
+        page_urls=[ARTICLE_URL],
+        page_fetch=page_fetch,
+        file_fetch=file_fetch,
+    )
+    assert res["status"] == "COMPLETED"
+    assert fetched == ["si2.csv"]
+    assert [it["status"] for it in res["items"]] == ["REUSED", "SAVED"]
+    assert not (si_dir / f"{main_pdf.stem}__SI-02.pdf").exists()
+    assert (si_dir / f"{main_pdf.stem}__SI-02.csv").is_file()
+    assert json.loads(rec_path.read_text(encoding="utf-8"))["sha256"] == target_sha
+    assert validate_parser_input(target_pdf, sidecar_path=pdf_sc_path).document_role == "SUPPLEMENT"
+    assert len(lib.scan()["items"][0]["attachments"]) == 2
+    assert verify_bound_supplements(main, res, library=lib, root=lib.root)["category"] == "COMPLETE"
+
+    # Second run is strictly idempotent with 0 downloads
+    fetched.clear()
+    res_repeat = acquire_supplements(
+        main_pdf,
+        library=lib,
+        page_urls=[ARTICLE_URL],
+        page_fetch=page_fetch,
+        file_fetch=file_fetch,
+    )
+    assert res_repeat["status"] == "COMPLETED"
+    assert fetched == []
+
+    # Case B: Truncated 15-byte receipt WITHOUT any .commit.json -> MUST NOT overwrite or re-download -> NEEDS_REVIEW
+    lib_b, pdf_b = _setup_bound_main(tmp_path / "orphan_truncated", DOI_BOUND)
+    lib_b.scan()
+    si_b = pdf_b.parent / "SI"
+    si_b_json = si_b / "json"
+    si_b_json.mkdir(parents=True, exist_ok=True)
+    orphan_csv = si_b / f"{pdf_b.stem}__SI-01.csv"
+    orphan_csv.write_bytes(b"col,val\n1,1\n")
+    orphan_rec = si_b_json / f"{orphan_csv.name}.attachment.json"
+    orphan_rec.write_text('{\n  "schema": ', encoding="utf-8")
+
+    b_calls: list[str] = []
+    res_b = acquire_supplements(
+        pdf_b,
+        library=lib_b,
+        page_urls=[ARTICLE_URL],
+        page_fetch=page_fetch,
+        file_fetch=lambda url, output_dir, **_k: (b_calls.append(url), _stage_file(output_dir, "x.csv", b"col,val\n1,1\n", url))[1],
+    )
+    assert res_b["status"] == "NEEDS_REVIEW"
+    assert res_b["evidence_issue"] == "INVALID_RECEIPT"
+    assert b_calls == []
+    assert not (si_b / f"{pdf_b.stem}__SI-02.csv").exists()
+    assert orphan_rec.read_text(encoding="utf-8") == '{\n  "schema": '
+
+    # Case C: Valid conflicting receipt for ANOTHER parent + .commit.json -> preserved as CONFLICT_PRESERVED
+    lib_c, pdf_c = _setup_bound_main(tmp_path / "conflict_receipt", DOI_BOUND)
+    lib_c.scan()
+    main_c = validate_parser_input(pdf_c)
+    si_c = pdf_c.parent / "SI"
+    si_c_json = si_c / "json"
+    c_commits = si_c_json / ".commits"
+    c_commits.mkdir(parents=True, exist_ok=True)
+    c_target = si_c / f"{pdf_c.stem}__SI-01.csv"
+    c_target.write_bytes(b"col,val\n9,9\n")
+    c_sha = sha256_file(c_target)
+    c_rec = si_c_json / f"{c_target.name}.attachment.json"
+    foreign_receipt = {
+        "schema": "aletheia-nexus/attachment-source/v1",
+        "role": "SUPPLEMENT",
+        "sha256": c_sha,
+        "parent": {
+            "article_id": "doi:10.1000/other-paper",
+            "pdf_sha256": "0" * 64,
+            "sidecar_sha256": "1" * 64,
+            "doi": "10.1000/other-paper",
+        },
+    }
+    c_rec.write_text(json.dumps(foreign_receipt), encoding="utf-8")
+    cid_c = "aaaabbbbccccddddeeeeffff00001111"
+    (c_commits / f"{cid_c}.commit.json").write_text(
+        json.dumps(
+            {
+                "schema": "aletheia-nexus/attachment-commit/v1",
+                "commit_id": cid_c,
+                "stage": "TARGET_PUBLISHED",
+                "target_path": str(c_target),
+                "receipt_path": str(c_rec),
+                "temp_path": str(si_c_json / ".staging" / "missing.part"),
+                "sha256": c_sha,
+                "role": "SUPPLEMENT",
+                "parent": {
+                    "article_id": main_c.article_id,
+                    "pdf_sha256": main_c.pdf_sha256,
+                    "sidecar_sha256": main_c.sidecar_sha256,
+                    "doi": main_c.doi,
+                },
+                "receipt": {
+                    "schema": "aletheia-nexus/attachment-source/v1",
+                    "role": "SUPPLEMENT",
+                    "sha256": c_sha,
+                    "parent": {
+                        "article_id": main_c.article_id,
+                        "pdf_sha256": main_c.pdf_sha256,
+                        "sidecar_sha256": main_c.sidecar_sha256,
+                        "doi": main_c.doi,
+                    },
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    res_c = acquire_supplements(
+        pdf_c,
+        library=lib_c,
+        page_urls=[ARTICLE_URL],
+        page_fetch=page_fetch,
+    )
+    assert res_c["status"] == "NEEDS_REVIEW"
+    assert json.loads(c_rec.read_text(encoding="utf-8")) == foreign_receipt
+    assert json.loads((c_commits / f"{cid_c}.commit.json").read_text(encoding="utf-8"))["stage"] == "CONFLICT_PRESERVED"
+
+
+_M1_ATOMIC_CRASH_RUNNER = r"""
+import json, os, sys
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+from uuid import uuid4
+
+from pypdf import PdfWriter
+from aletheia_nexus.content.gate import sha256_file
+from aletheia_nexus.core.artifact_paths import acquisition_sidecar_path
+from aletheia_nexus.services import supplement_figshare, supplement_repositories
+from aletheia_nexus.services import supplements as bound
+from aletheia_nexus.workbench.library import LibraryService
+
+supplement_repositories.discover_pmc_attachments = lambda *_a, **_k: {"status": "NOT_SUPPORTED", "items": []}
+supplement_figshare.discover_publisher_attachments = lambda **_k: {"status": "NOT_FOUND", "items": [], "errors": [], "diagnostics": []}
+
+base = Path(sys.argv[1])
+case = sys.argv[2]
+step = sys.argv[3]
+doi = "10.1000/m1-atomic-crash"
+lib = LibraryService(base)
+pdf = base / "main.pdf"
+events = []
+
+if step == "first":
+    writer = PdfWriter()
+    writer.add_blank_page(width=100, height=100)
+    with pdf.open("wb") as fh:
+        writer.write(fh)
+    sc = acquisition_sidecar_path(pdf)
+    sc.parent.mkdir(parents=True, exist_ok=True)
+    sc.write_text(json.dumps({
+        "schema": "aletheia-nexus/acquisition-record/v1",
+        "status": "VERIFIED",
+        "target": {"doi": doi, "expected_title": "M1 Atomic Crash"},
+        "retrieval": {"sha256": sha256_file(pdf)},
+        "pdf_validation": {"valid_pdf": True, "page_count": 1},
+        "identity_validation": {"status": "MATCH", "document_role": "ARTICLE"},
+        "candidate": {"host_type": "publisher", "url": "https://www.nature.com/articles/m1", "url_type": "landing_page"},
+    }), encoding="utf-8")
+    lib.scan()
+
+def keep(stage):
+    (base / f"result-{step}.json").write_text(json.dumps({"stage": stage, "events": events}), encoding="utf-8")
+
+def page_fetch(*_a, **_k):
+    html = (
+        f'<html><head><meta name="citation_doi" content="{doi}"></head>'
+        f'<body><a href="/files/a.pdf">Supplementary Information</a><a href="/files/b.csv">Supplementary Data 2</a></body></html>'
+    )
+    return SimpleNamespace(text=html, final_url="https://www.nature.com/articles/m1", redirects=(), body_truncated=False)
+
+def file_fetch(url, output_dir, **_k):
+    leaf = url.rsplit("/", 1)[-1]
+    events.append(leaf)
+    part = Path(output_dir) / f".{leaf}.{uuid4().hex[:6]}.part"
+    if leaf.endswith(".pdf"):
+        w = PdfWriter()
+        w.add_blank_page(width=140, height=140)
+        with part.open("wb") as fh:
+            w.write(fh)
+    else:
+        part.write_text(f"label,n\n{leaf[0]},1\n", encoding="utf-8")
+    return SimpleNamespace(local_path=part, sha256=sha256_file(part), final_url=url, content_type="application/octet-stream")
+
+real_dump = json.dump
+real_replace = os.replace
+
+def interrupt_dump(data, fh, *args, **kwargs):
+    fname = str(getattr(fh, "name", ""))
+    if step == "first" and case == "mid_receipt_part" and ".attachment.json." in fname and fname.endswith(".part"):
+        fh.write('{\n  "schema": ')
+        fh.flush()
+        os.fsync(fh.fileno())
+        keep(case)
+        os._exit(73)
+    return real_dump(data, fh, *args, **kwargs)
+
+def interrupt_replace(tmp, dst, *args, **kwargs):
+    dst_s = str(dst)
+    if Path(dst).resolve().is_relative_to(base.resolve()) and Path(tmp).is_file():
+        if step == "first":
+            if case == "commit_part" and dst_s.endswith(".commit.json"):
+                keep(case)
+                os._exit(73)
+            if case == "registry_part" and dst_s.endswith(".si-temps.json"):
+                keep(case)
+                os._exit(73)
+            if case == "sidecar_part" and dst_s.endswith(".acquisition.json"):
+                keep(case)
+                os._exit(73)
+            if case == "inventory_part" and dst_s.endswith(".si-inventory.json") and list(base.rglob("*.attachment.json")):
+                keep(case)
+                os._exit(73)
+        elif step == "mid_recovery" and case == "reexit_in_recovery" and dst_s.endswith(".si-inventory.json"):
+            keep(case)
+            os._exit(73)
+    return real_replace(tmp, dst, *args, **kwargs)
+
+with patch.object(json, "dump", interrupt_dump), patch.object(os, "replace", interrupt_replace):
+    out = bound.acquire_supplements(pdf, library=lib, page_fetch=page_fetch, file_fetch=file_fetch)
+keep(out["status"])
+"""
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    "window",
+    [
+        "mid_receipt_part",
+        "commit_part",
+        "registry_part",
+        "sidecar_part",
+        "inventory_part",
+        "reexit_in_recovery",
+    ],
+)
+def test_p1_2_new_atomic_part_windows_and_recovery_reexit_converge_with_zero_duplicates(
+    tmp_path, window
+):
+    import os
+    import subprocess
+    import sys
+
+    runner = tmp_path / "m1_atomic_runner.py"
+    runner.write_text(_M1_ATOMIC_CRASH_RUNNER, encoding="utf-8")
+    lib_dir = tmp_path / "lib"
+    lib_dir.mkdir()
+    env = dict(os.environ)
+    env.pop("PYTEST_CURRENT_TEST", None)
+
+    first_case = "mid_receipt_part" if window == "reexit_in_recovery" else window
+    proc1 = subprocess.run(
+        [sys.executable, str(runner), str(lib_dir), first_case, "first"],
+        env=env,
+        timeout=30,
+        capture_output=True,
+        text=True,
+    )
+    assert proc1.returncode == 73, proc1.stderr
+
+    if window == "reexit_in_recovery":
+        proc_mid = subprocess.run(
+            [sys.executable, str(runner), str(lib_dir), "reexit_in_recovery", "mid_recovery"],
+            env=env,
+            timeout=30,
+            capture_output=True,
+            text=True,
+        )
+        assert proc_mid.returncode == 73, proc_mid.stderr
+
+    proc2 = subprocess.run(
+        [sys.executable, str(runner), str(lib_dir), window, "retry"],
+        env=env,
+        timeout=30,
+        capture_output=True,
+        text=True,
+    )
+    assert proc2.returncode == 0, proc2.stderr
+    assert json.loads((lib_dir / "result-retry.json").read_text(encoding="utf-8"))["stage"] == "COMPLETED"
+
+    proc3 = subprocess.run(
+        [sys.executable, str(runner), str(lib_dir), window, "repeat"],
+        env=env,
+        timeout=30,
+        capture_output=True,
+        text=True,
+    )
+    assert proc3.returncode == 0, proc3.stderr
+    rep3 = json.loads((lib_dir / "result-repeat.json").read_text(encoding="utf-8"))
+    assert rep3["stage"] == "COMPLETED"
+    assert rep3["events"] == []
+
+    si_dir = lib_dir / "SI"
+    assert (si_dir / "main__SI-01.pdf").is_file()
+    assert (si_dir / "main__SI-02.csv").is_file()
+    assert len(list(si_dir.glob("main__SI-*.*"))) == 2
+    assert len(list((si_dir / "json").glob("*.attachment.json"))) == 2
+    assert not list(si_dir.rglob("*.part"))
+    assert not list(si_dir.rglob("*.lock"))
+    assert not (si_dir / "json" / ".staging").exists()
+    assert not (si_dir / "json" / ".commits").exists()
+
+
+def test_p2_cleanup_stale_temps_preserves_concurrent_active_and_user_files_and_defers_windows_lock(
+    tmp_path, monkeypatch
+):
+    si_dir = tmp_path / "SI"
+    records_dir = si_dir / "json"
+    commits_dir = records_dir / ".commits"
+    staging_root = records_dir / ".staging"
+    commits_dir.mkdir(parents=True, exist_ok=True)
+    staging_root.mkdir(parents=True, exist_ok=True)
+
+    # User / unknown files that MUST NEVER be deleted
+    user_txt = records_dir / "user_notes.txt"
+    user_txt.write_text("do not delete", encoding="utf-8")
+    user_part = records_dir / f"main.si-inventory.json.{'a'*32}.part"
+    user_part.write_text('{"custom_user_json": true}', encoding="utf-8")
+    user_prefix_part = records_dir / f"main__SI-01.csv.attachment.json.{'b'*32}.part"
+    user_prefix_part.write_text("plain user text not json", encoding="utf-8")
+    sibling_part = records_dir / f"other_paper.si-inventory.json.{'c'*32}.part"
+    sibling_part.write_text('{"schema": "aletheia-nexus/supplement-inventory/v1"}', encoding="utf-8")
+
+    # Stale AN .part files that SHOULD be cleaned when no active owner lock exists
+    stale_inv_part = records_dir / f"main.si-inventory.json.{'d'*32}.part"
+    stale_inv_part.write_text('{\n  "schema": ', encoding="utf-8")
+    stale_commit_part = commits_dir / f"{'e'*32}.commit.json.{'f'*32}.part"
+    stale_commit_part.write_text('{"schema": "aletheia-nexus/attachment-commit/v1"}', encoding="utf-8")
+    stale_temps_part = records_dir / f".si-temps.json.{'1'*32}.part"
+    stale_temps_part.write_text('{"schema": "aletheia-nexus/si-temp-registry/v1"}', encoding="utf-8")
+
+    # Case 1: Active concurrent .owner.lock held -> skip unbound .part cleanup & keep active staging
+    active_token = "a" * 32
+    active_sdir = staging_root / active_token
+    active_sdir.mkdir(parents=True, exist_ok=True)
+    active_lock = active_sdir / ".owner.lock"
+    handle = supplements._acquire_owner_lock(active_lock)
+    try:
+        supplements._cleanup_stale_temps(si_dir, records_dir, inventory_stem="main")
+        assert stale_inv_part.is_file()
+        assert stale_commit_part.is_file()
+        assert stale_temps_part.is_file()
+        assert active_sdir.is_dir()
+    finally:
+        supplements._release_owner_lock(handle, active_lock)
+
+    # Case 2: Owner lock released -> cleans ONLY stale AN artifacts, preserves user & sibling files
+    diags: list[dict] = []
+    supplements._cleanup_stale_temps(si_dir, records_dir, inventory_stem="main", diagnostics=diags)
+    assert not stale_inv_part.exists()
+    assert not stale_commit_part.exists()
+    assert not stale_temps_part.exists()
+    assert not active_sdir.exists()
+    assert user_txt.read_text(encoding="utf-8") == "do not delete"
+    assert user_part.is_file()
+    assert user_prefix_part.is_file()
+    assert sibling_part.is_file()
+
+    # Case 3: Windows sharing violation (WinError 32) during cleanup records TEMP_CLEANUP_DEFERRED without raising
+    locked_part = records_dir / f"main.si-inventory.json.{'9'*32}.part"
+    locked_part.write_text('{\n  "schema": ', encoding="utf-8")
+    orig_unlink = Path.unlink
+
+    def deny_unlink(self, *a, **kw):
+        if self == locked_part:
+            err = PermissionError("sharing violation")
+            err.winerror = 32
+            raise err
+        return orig_unlink(self, *a, **kw)
+
+    monkeypatch.setattr(Path, "unlink", deny_unlink)
+    diags_err: list[dict] = []
+    supplements._cleanup_stale_temps(si_dir, records_dir, inventory_stem="main", diagnostics=diags_err)
+    assert any(d.get("status") == "TEMP_CLEANUP_DEFERRED" for d in diags_err)
+
+
+def test_p1_2_cross_device_link_fallback_writes_atomic_part_with_fsync(tmp_path, monkeypatch):
+    import errno
+    import os
+
+    _stub_offline_repo_discovery(monkeypatch)
+    lib, main_pdf = _setup_bound_main(tmp_path, DOI_BOUND)
+    html = _make_html(DOI_BOUND, [("/files/a.csv", "Supplementary Data 1")])
+    orig_link = os.link
+
+    def fake_exdev(src, dst):
+        if Path(dst).parent == main_pdf.parent / "SI":
+            raise OSError(errno.EXDEV, "cross-device link")
+        return orig_link(src, dst)
+
+    monkeypatch.setattr(os, "link", fake_exdev)
+    res = acquire_supplements(
+        main_pdf,
+        library=lib,
+        page_urls=[ARTICLE_URL],
+        page_fetch=lambda *_a, **_k: SimpleNamespace(text=html, final_url=ARTICLE_URL, body_truncated=False),
+        file_fetch=lambda url, output_dir, **_k: _stage_file(output_dir, "a.csv", b"k,v\na,1\n", url),
+    )
+    assert res["status"] == "COMPLETED"
+    assert (main_pdf.parent / "SI" / f"{main_pdf.stem}__SI-01.csv").is_file()
+    assert not list((main_pdf.parent / "SI").rglob("*.part"))
+
+
+def test_p1_4_four_layer_evidence_matrix_and_rename_and_local_attachment(tmp_path, monkeypatch):
+    from aletheia_nexus.content.gate import validate_parser_input
+    from aletheia_nexus.services.supplement_evidence import (
+        verify_attachment_receipt_file,
+        verify_bound_supplements,
+        verify_standalone_supplements,
+    )
+
+    _stub_offline_repo_discovery(monkeypatch)
+    lib, main_pdf = _setup_bound_main(tmp_path / "matrix", DOI_BOUND)
+    lib.scan()
+    html = _make_html(DOI_BOUND, [("/files/a.csv", "Supplementary Data 1")])
+    res = acquire_supplements(
+        main_pdf,
+        library=lib,
+        page_urls=[ARTICLE_URL],
+        page_fetch=lambda *_a, **_k: SimpleNamespace(text=html, final_url=ARTICLE_URL, body_truncated=False),
+        file_fetch=lambda url, output_dir, **_k: _stage_file(output_dir, "a.csv", b"k,v\na,1\n", url),
+    )
+    assert res["status"] == "COMPLETED"
+
+    # Also create a second paper in library for other_parent conflict test
+    other_pdf = lib.root / "分类" / "other.pdf"
+    write_pdf(other_pdf, title="Other Paper")
+    register_local_pdf(other_pdf, output_dir=other_pdf.parent, title="Other Paper", doi="10.1000/other-paper")
+    acquisition_sidecar_path(other_pdf).write_text(
+        json.dumps(
+            {
+                "schema": "aletheia-nexus/acquisition-record/v1",
+                "status": "VERIFIED",
+                "target": {"doi": "10.1000/other-paper", "expected_title": "Other Paper"},
+                "retrieval": {"sha256": sha256_file(other_pdf)},
+                "pdf_validation": {"valid_pdf": True, "page_count": 1},
+                "identity_validation": {"status": "MATCH", "document_role": "ARTICLE"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    other_row = next(r for r in lib.scan()["items"] if Path(r["pdf_path"]) == other_pdf)
+
+    inv_path = Path(res["inventory_path"])
+    src_path = Path(res["items"][0]["source_record"])
+    idx_path = lib.state_path
+    orig_inv = inv_path.read_bytes()
+    orig_src = src_path.read_bytes()
+    orig_idx = idx_path.read_bytes()
+    main = validate_parser_input(main_pdf)
+
+    expectations = {
+        "baseline": ("COMPLETE", None),
+        "drop_binding": ("SI_INCOMPLETE", "MISSING_LIBRARY_BINDING"),
+        "no_library": ("SI_INCOMPLETE", "MISSING_LIBRARY_BINDING"),
+        "invalid_digest": ("NEEDS_REVIEW", "LIBRARY_CONFLICT"),
+        "wrong_role": ("NEEDS_REVIEW", "LIBRARY_CONFLICT"),
+        "parent_not_found": ("NEEDS_REVIEW", "LIBRARY_CONFLICT"),
+        "other_parent": ("NEEDS_REVIEW", "LIBRARY_CONFLICT"),
+        "library_unavailable": ("NEEDS_REVIEW", "LIBRARY_UNAVAILABLE"),
+        "inventory_empty": ("SI_INCOMPLETE", "INVALID_INVENTORY"),
+        "wrong_digest_inside": ("NEEDS_REVIEW", "INVENTORY_MISMATCH"),
+        "counts": ("SI_INCOMPLETE", "INVALID_INVENTORY"),
+        "counts_type": ("SI_INCOMPLETE", "INVALID_INVENTORY"),
+        "delivery_type": ("SI_INCOMPLETE", "INVALID_INVENTORY"),
+        "entries_type": ("SI_INCOMPLETE", "INVALID_INVENTORY"),
+        "failed_entry": ("SI_INCOMPLETE", "INVALID_INVENTORY"),
+        "partial_delivery": ("SI_INCOMPLETE", "INCOMPLETE_INVENTORY"),
+        "no_coverage": ("SI_INCOMPLETE", "INVALID_INVENTORY"),
+        "bad_parent": ("SI_INCOMPLETE", "INVALID_INVENTORY"),
+        "broken_json": ("SI_INCOMPLETE", "INVALID_INVENTORY"),
+        "no_receipt": ("NEEDS_REVIEW", "MISSING_RECEIPT"),
+        "receipt_hash": ("NEEDS_REVIEW", "RECEIPT_MISMATCH"),
+        "receipt_doi_type": ("NEEDS_REVIEW", "INVALID_RECEIPT"),
+        "missing_source": ("NEEDS_REVIEW", "PARENT_MISMATCH"),
+    }
+
+    for mode, (exp_cat, exp_issue) in expectations.items():
+        try:
+            d = json.loads(orig_inv)
+            db = json.loads(orig_idx)
+            sr = json.loads(orig_src)
+            att = next(iter(db["attachments"].values()))
+            if mode == "drop_binding":
+                db["attachments"] = {}
+            elif mode == "no_library":
+                idx_path.unlink()
+            elif mode == "invalid_digest":
+                att["sha256"] = "c" * 64
+            elif mode == "wrong_role":
+                att["role"] = "SOURCE_DATA"
+            elif mode == "parent_not_found":
+                att["parent_id"] = "paper_missing"
+            elif mode == "other_parent":
+                att["parent_id"] = other_row["id"]
+                att["parent_sha256"] = other_row["pdf_sha256"]
+            elif mode == "library_unavailable":
+                idx_path.write_text("{", encoding="utf-8")
+            elif mode == "inventory_empty":
+                d["entries"] = []
+                d["counts"]["discovered_candidates"] = 0
+                d["counts"]["selected_candidates"] = 0
+                d["counts"]["delivered_candidates"] = 0
+                d["counts"]["unique_delivered_files"] = 0
+                d["counts"]["by_status"] = {}
+            elif mode == "wrong_digest_inside":
+                d["entries"][0]["delivery"]["sha256"] = "b" * 64
+            elif mode == "counts":
+                d["counts"]["unique_delivered_files"] = 50
+            elif mode == "counts_type":
+                d["counts"] = ["bad"]
+            elif mode == "delivery_type":
+                d["delivery"] = ["FAILED"]
+            elif mode == "entries_type":
+                d["entries"] = 2
+            elif mode == "failed_entry":
+                d["entries"][0]["delivery"]["status"] = "FAILED"
+            elif mode == "partial_delivery":
+                d["delivery"]["status"] = "PARTIAL"
+                d["delivery"]["all_selected_candidates_delivered"] = False
+            elif mode == "no_coverage":
+                d["delivery"]["all_selected_candidates_delivered"] = False
+            elif mode == "bad_parent":
+                d["doi"] = "10.1000/unrelated"
+            elif mode == "receipt_hash":
+                sr["sha256"] = "f" * 64
+            elif mode == "receipt_doi_type":
+                sr["parent"]["doi"] = ["bad"]
+            elif mode == "missing_source":
+                sr["parent"]["doi"] = "10.1000/wrong"
+
+            if sr != json.loads(orig_src):
+                src_path.write_text(json.dumps(sr), encoding="utf-8")
+            if mode not in {"no_library", "library_unavailable"} and db != json.loads(orig_idx):
+                idx_path.write_text(json.dumps(db), encoding="utf-8")
+            if mode == "no_receipt":
+                src_path.unlink()
+            inv_path.write_text("{" if mode == "broken_json" else json.dumps(d), encoding="utf-8")
+
+            ev = verify_bound_supplements(main, res, library=lib, root=lib.root)
+            assert ev["category"] == exp_cat, (mode, ev)
+            assert ev["evidence_issue"] == exp_issue, (mode, ev)
+        finally:
+            inv_path.write_bytes(orig_inv)
+            src_path.write_bytes(orig_src)
+            idx_path.write_bytes(orig_idx)
+
+    # Legal execute_rename relocation preserves COMPLETE and sets resolved_path != historical_path
+    paper_row = next(r for r in lib.scan()["items"] if Path(r["pdf_path"]) == main_pdf)
+    preview = lib.preview_rename([paper_row["id"]], "renamed_study", folder="已整理")
+    assert preview["executable"] == 1
+    rename_res = lib.execute_rename(preview)
+    assert rename_res["status"] == "COMPLETED"
+    moved_pdf = Path(preview["items"][0]["new_path"])
+    moved_main = validate_parser_input(moved_pdf)
+    ev_moved = verify_bound_supplements(moved_main, res, library=lib, root=lib.root)
+    assert ev_moved["category"] == "COMPLETE"
+    assert ev_moved["resolved_items"][0]["resolved_path"] != ev_moved["resolved_items"][0]["historical_path"]
+    assert Path(ev_moved["resolved_items"][0]["resolved_path"]).is_file()
+
+    # local-attachment/v1 without parent.doi passes verify_attachment_receipt_file
+    local_att = tmp_path / "local.csv"
+    local_att.write_text("a,b\n1,2\n", encoding="utf-8")
+    imported = lib.import_attachment(paper_row["id"], local_att, role="SOURCE_DATA", title="Local Data")
+    rc_local = verify_attachment_receipt_file(
+        Path(imported["source"]),
+        expected_parent=moved_main,
+        file_path=Path(imported["path"]),
+        roots=(lib.root,),
+        standalone=False,
+    )
+    assert rc_local["valid"] is True
+
+    # verify_standalone_supplements (DOI_ONLY): PERSISTENCE_INCOMPLETE -> local_repair_only when prior_inventory covers all
+    svc = StandaloneSupplementService(lib)
+    st_doi = "10.1000/m1-standalone-ev"
+    st_html = _make_html(st_doi, [("/files/s1.csv", "Supplementary Data 1")])
+    orig_st_atomic = standalone_supplements.atomic_json
+    monkeypatch.setattr(
+        standalone_supplements,
+        "atomic_json",
+        lambda p, *a, **k: (_ for _ in ()).throw(PermissionError("denied"))
+        if str(p).endswith(".si-inventory.json")
+        else orig_st_atomic(p, *a, **k),
+    )
+    st_res = svc.acquire(
+        st_doi,
+        title="Standalone EV",
+        metadata_lookup=lambda d: SimpleNamespace(
+            doi=d,
+            title="Standalone EV",
+            url=ARTICLE_URL,
+            authors=(),
+            journal="Nature",
+            year=2025,
+            publisher="Nature",
+        ),
+        pmc_lookup=lambda *_a: None,
+        page_fetch=lambda *_a, **_k: SimpleNamespace(text=st_html, final_url=ARTICLE_URL, body_truncated=False),
+        file_fetch=lambda url, output_dir, **_k: _stage_file(output_dir, "s1.csv", b"a,b\n1,1\n", url),
+    )
+    assert st_res["status"] == "PERSISTENCE_INCOMPLETE"
+    ev_st = verify_standalone_supplements(
+        st_doi,
+        library=lib,
+        supplements_data=st_res,
+        prior_inventory=st_res["inventory"],
+    )
+    assert ev_st["category"] == "SI_INCOMPLETE"
+    assert ev_st["evidence_issue"] == "PERSISTENCE_INCOMPLETE"
+    assert ev_st["local_repair_only"] is True
+    assert ev_st["needs_network"] is False
+    assert ev_st["verified_local_count"] == 1
+
+    # Corrupt standalone receipt -> NEEDS_REVIEW
+    st_rec = Path(st_res["items"][0]["source_record"])
+    st_rec.write_text('{\n  "schema": ', encoding="utf-8")
+    ev_st_bad = verify_standalone_supplements(st_doi, library=lib, supplements_data=st_res)
+    assert ev_st_bad["category"] == "NEEDS_REVIEW"
+    assert ev_st_bad["evidence_issue"] == "INVALID_RECEIPT"
+
+
+def test_m1_gate2_regressions_exdev_journal_lock_orphan_and_evidence_boundaries(tmp_path, monkeypatch):
+    import errno
+    import os
+    import subprocess
+    import sys
+
+    from aletheia_nexus.content.gate import validate_parser_input
+    from aletheia_nexus.services.supplement_evidence import (
+        verify_attachment_receipt_file,
+        verify_bound_supplements,
+        verify_standalone_supplements,
+    )
+    from aletheia_nexus.services.supplements import (
+        _ACTIVE_STAGING_TOKENS,
+        _cleanup_stale_temps,
+        _register_staging_dir,
+        _unregister_staging_dir,
+    )
+
+    _stub_offline_repo_discovery(monkeypatch)
+
+    # 1. Legacy attachment-source/v1 without parent.doi & SimpleNamespace without .doi
+    leg_dir = tmp_path / "legacy_ns"
+    lib_leg, mp_leg = _setup_bound_main(leg_dir, DOI_BOUND)
+    lib_leg.scan()
+    main_leg = validate_parser_input(mp_leg)
+    si_leg = mp_leg.parent / "SI"
+    si_leg_json = si_leg / "json"
+    si_leg_json.mkdir(parents=True, exist_ok=True)
+    f_leg = si_leg / f"{mp_leg.stem}__SI-01.csv"
+    f_leg.write_text("k,v\n1,2\n", encoding="utf-8")
+    r_leg = si_leg_json / f"{f_leg.name}.attachment.json"
+    r_leg_payload = {
+        "schema": "aletheia-nexus/attachment-source/v1",
+        "role": "SUPPLEMENT",
+        "sha256": sha256_file(f_leg),
+        "parent": {
+            "article_id": main_leg.article_id,
+            "pdf_sha256": main_leg.pdf_sha256,
+            "sidecar_sha256": main_leg.sidecar_sha256,
+        },
+    }
+    r_leg.write_text(json.dumps(r_leg_payload), encoding="utf-8")
+    ns_parent = SimpleNamespace(
+        article_id=main_leg.article_id,
+        pdf_sha256=main_leg.pdf_sha256,
+        sidecar_sha256=main_leg.sidecar_sha256,
+    )
+    ok_ns = verify_attachment_receipt_file(
+        r_leg, expected_parent=ns_parent, file_path=f_leg, roots=(lib_leg.root,), standalone=False
+    )
+    assert ok_ns["valid"] is True
+    # Explicit empty or wrong parent.doi must still fail
+    r_leg.write_text(json.dumps({**r_leg_payload, "parent": {**r_leg_payload["parent"], "doi": ""}}), encoding="utf-8")
+    assert verify_attachment_receipt_file(r_leg, expected_parent=main_leg, file_path=f_leg, roots=(lib_leg.root,), standalone=False)["issue"] == "INVALID_RECEIPT"
+    r_leg.write_text(json.dumps({**r_leg_payload, "parent": {**r_leg_payload["parent"], "doi": "10.1000/wrong"}}), encoding="utf-8")
+    assert verify_attachment_receipt_file(r_leg, expected_parent=main_leg, file_path=f_leg, roots=(lib_leg.root,), standalone=False)["issue"] == "PARENT_MISMATCH"
+
+    # 2. EXDEV fallback records target_part in .si-temps.json and cleans up after crash before os.replace
+    exdev_dir = tmp_path / "exdev"
+    lib_ex, mp_ex = _setup_bound_main(exdev_dir, DOI_BOUND)
+    lib_ex.scan()
+    html_ex = _make_html(DOI_BOUND, [("/files/ex.csv", "Supplementary Data 1")])
+    orig_link = os.link
+    orig_replace = os.replace
+
+    def fake_exdev_link(src, dst):
+        raise OSError(errno.EXDEV, "cross-device link not permitted")
+
+    def crash_on_target_replace(src, dst):
+        if "__SI-01.csv" in str(dst) and str(src).endswith(".part"):
+            raise RuntimeError("simulated_crash_before_target_replace")
+        return orig_replace(src, dst)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "link", fake_exdev_link)
+        mp.setattr(os, "replace", crash_on_target_replace)
+        res_crash = acquire_supplements(
+            mp_ex,
+            library=lib_ex,
+            page_urls=[ARTICLE_URL],
+            page_fetch=lambda *_a, **_k: SimpleNamespace(text=html_ex, final_url=ARTICLE_URL, body_truncated=False),
+            file_fetch=lambda url, output_dir, **_k: _stage_file(output_dir, "ex.csv", b"a,b\n1,1\n", url),
+        )
+        assert res_crash["status"] != "COMPLETED"
+    assert orig_link is not None
+    # Note: on in-process RuntimeError, target_part cleanup runs in finally; simulate dead-process leftover target_part too
+    ex_records = mp_ex.parent / "SI" / "json"
+    leftover_tp = mp_ex.parent / "SI" / f"{mp_ex.stem}__SI-01.csv.{'a'*32}.part"
+    leftover_tp.write_bytes(b"a,b\n1,1\n")
+    _register_staging_dir(ex_records, "b" * 32, ex_records / ".staging" / ("b" * 32), ex_records / ".staging" / ("b" * 32) / ".owner.lock")
+    from aletheia_nexus.services.supplements import _record_staging_temp_path
+
+    _record_staging_temp_path(ex_records, "b" * 32, leftover_tp)
+    with monkeypatch.context() as mp:
+        # Remove in-process token so _cleanup_stale_temps treats token b*32 as a dead crash residue
+        _ACTIVE_STAGING_TOKENS.clear()
+        res_ok = acquire_supplements(
+            mp_ex,
+            library=lib_ex,
+            page_urls=[ARTICLE_URL],
+            page_fetch=lambda *_a, **_k: SimpleNamespace(text=html_ex, final_url=ARTICLE_URL, body_truncated=False),
+            file_fetch=lambda url, output_dir, **_k: _stage_file(output_dir, "ex.csv", b"a,b\n1,1\n", url),
+        )
+    assert res_ok["status"] == "COMPLETED"
+    assert not leftover_tp.exists()
+
+    # 3. Per-directory _ACTIVE_STAGING_TOKENS isolation
+    dir_a = tmp_path / "iso_a" / "SI"
+    rec_a = dir_a / "json"
+    dir_b = tmp_path / "iso_b" / "SI"
+    rec_b = dir_b / "json"
+    rec_a.mkdir(parents=True, exist_ok=True)
+    rec_b.mkdir(parents=True, exist_ok=True)
+    stale_b_part = rec_b / f"main.si-inventory.json.{'c'*32}.part"
+    stale_b_part.write_text('{"schema": ', encoding="utf-8")
+    tok_a = "d" * 32
+    sdir_a = rec_a / ".staging" / tok_a
+    sdir_a.mkdir(parents=True, exist_ok=True)
+    _register_staging_dir(rec_a, tok_a, sdir_a, sdir_a / ".owner.lock")
+    try:
+        _cleanup_stale_temps(dir_b, rec_b)
+        assert not stale_b_part.exists()
+    finally:
+        _unregister_staging_dir(rec_a, tok_a, sdir_a, None, sdir_a / ".owner.lock")
+
+    # 4. Cross-process .journal.lock contention -> _cleanup_stale_temps records TEMP_CLEANUP_DEFERRED cleanly
+    contend_dir = tmp_path / "contend" / "SI"
+    contend_rec = contend_dir / "json"
+    contend_rec.mkdir(parents=True, exist_ok=True)
+    protected_inv_part = contend_rec / f"paper.si-inventory.json.{'e'*32}.part"
+    protected_inv_part.write_text('{"schema": ', encoding="utf-8")
+    lock_file = contend_rec / ".journal.lock"
+    ready_file = tmp_path / "lock_ready.txt"
+    release_file = tmp_path / "lock_release.txt"
+    holder_code = "\n".join(
+        [
+            "import os, sys, time",
+            "from pathlib import Path",
+            "lp = Path(sys.argv[1]); rf = Path(sys.argv[2]); rel = Path(sys.argv[3])",
+            "h = lp.open('a+b')",
+            "if h.seek(0, 2) == 0:",
+            "    h.write(b'0'); h.flush()",
+            "h.seek(0)",
+            "if os.name == 'nt':",
+            "    import msvcrt",
+            "    msvcrt.locking(h.fileno(), msvcrt.LK_NBLCK, 1)",
+            "else:",
+            "    import fcntl",
+            "    fcntl.flock(h.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)",
+            "rf.write_text('ready', encoding='utf-8')",
+            "while not rel.exists():",
+            "    time.sleep(0.02)",
+            "if os.name == 'nt':",
+            "    msvcrt.locking(h.fileno(), msvcrt.LK_UNLCK, 1)",
+            "else:",
+            "    fcntl.flock(h.fileno(), fcntl.LOCK_UN)",
+            "h.close()",
+        ]
+    )
+    proc = subprocess.Popen([sys.executable, "-c", holder_code, str(lock_file), str(ready_file), str(release_file)])
+    try:
+        deadline = time.monotonic() + 10.0
+        while not ready_file.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert ready_file.exists()
+        defer_diags: list[dict] = []
+        _cleanup_stale_temps(contend_dir, contend_rec, diagnostics=defer_diags)
+        assert any(d.get("status") == "TEMP_CLEANUP_DEFERRED" for d in defer_diags)
+        assert protected_inv_part.exists()
+    finally:
+        release_file.write_text("go", encoding="utf-8")
+        proc.wait(timeout=10)
+
+    # 5. Orphan AN-named files (including Other & .tar.gz) when SI/json/ is missing -> MISSING_RECEIPT -> NEEDS_REVIEW
+    orphan_dir = tmp_path / "orphan_no_json"
+    lib_orp, mp_orp = _setup_bound_main(orphan_dir, DOI_BOUND)
+    lib_orp.scan()
+    si_orp = mp_orp.parent / "SI"
+    si_orp.mkdir(parents=True, exist_ok=True)
+    (si_orp / f"{mp_orp.stem}__Other-01.tar.gz").write_bytes(b"\x1f\x8b\x08\x00")
+    ev_orp = verify_bound_supplements(validate_parser_input(mp_orp), None, library=lib_orp, root=lib_orp.root, include_si=True)
+    assert ev_orp["category"] == "NEEDS_REVIEW"
+    assert ev_orp["evidence_issue"] == "MISSING_RECEIPT"
+
+    # 6. Corrupt .commit.json blocks both verify_bound_supplements and acquire_supplements -> NEEDS_REVIEW
+    corrupt_commit_dir = tmp_path / "corrupt_commit"
+    lib_cc, mp_cc = _setup_bound_main(corrupt_commit_dir, DOI_BOUND)
+    lib_cc.scan()
+    cc_commits = mp_cc.parent / "SI" / "json" / ".commits"
+    cc_commits.mkdir(parents=True, exist_ok=True)
+    (cc_commits / f"{'1'*32}.commit.json").write_text("{broken", encoding="utf-8")
+    ev_cc = verify_bound_supplements(validate_parser_input(mp_cc), None, library=lib_cc, root=lib_cc.root, include_si=True)
+    assert ev_cc["category"] == "NEEDS_REVIEW"
+    assert ev_cc["evidence_issue"] == "UNPROVEN_COMMIT_ARTIFACT"
+    acq_cc = acquire_supplements(
+        mp_cc,
+        library=lib_cc,
+        page_urls=[ARTICLE_URL],
+        page_fetch=lambda *_a, **_k: pytest.fail("must not fetch when unproven commit exists"),
+    )
+    assert acq_cc["status"] == "NEEDS_REVIEW"
+
+    # 7. verify_standalone_supplements: reverse valid_items check, missing commit fields, include_peer_review EXCLUDED
+    svc = StandaloneSupplementService(lib_leg)
+    st_doi = "10.1000/m1-gate2-standalone"
+    st_html = _make_html(
+        st_doi,
+        [("/files/d1.csv", "Supplementary Data 1"), ("/files/pr1.pdf", "Peer Review File 1")],
+    )
+    st_res = svc.acquire(
+        st_doi,
+        title="Standalone Gate2",
+        include_peer_review=False,
+        metadata_lookup=lambda d: SimpleNamespace(
+            doi=d, title="Standalone Gate2", url=ARTICLE_URL, authors=(), journal="Nature", year=2025, publisher="Nature"
+        ),
+        pmc_lookup=lambda *_a: None,
+        page_fetch=lambda *_a, **_k: SimpleNamespace(text=st_html, final_url=ARTICLE_URL, body_truncated=False),
+        file_fetch=lambda url, output_dir, **_k: _stage_file(output_dir, "d1.csv", b"x,y\n1,2\n", url),
+    )
+    st_inv_path = Path(st_res["inventory_path"])
+    # include_peer_review=True with EXCLUDED PEER_REVIEW entry must set local_repair_only=False when prior_inventory is checked
+    st_inv_data = json.loads(st_inv_path.read_text(encoding="utf-8"))
+    st_inv_data["discovery"] = {"status": "CHECKED", "issues": []}
+    ev_pr = verify_standalone_supplements(
+        st_doi,
+        library=lib_leg,
+        supplements_data={**st_res, "status": "PARTIAL", "inventory_persisted": False},
+        prior_inventory=st_inv_data,
+        include_peer_review=True,
+    )
+    assert ev_pr["local_repair_only"] is False
+    assert ev_pr["needs_network"] is True
+
+    # Corrupt standalone .commit.json missing target_path -> NEEDS_REVIEW
+    doi_hash = hashlib.sha256(st_doi.encode()).hexdigest()[:16]
+    st_commits = lib_leg.root / "SI" / "independent" / doi_hash / "json" / ".commits"
+    st_commits.mkdir(parents=True, exist_ok=True)
+    bad_st_commit = st_commits / f"{'9'*32}.commit.json"
+    bad_st_commit.write_text(
+        json.dumps({"schema": "aletheia-nexus/attachment-commit/v1", "doi": 123, "stage": "PREPARED"}),
+        encoding="utf-8",
+    )
+    ev_st_cc = verify_standalone_supplements(st_doi, library=lib_leg, supplements_data=st_res)
+    assert ev_st_cc["category"] == "NEEDS_REVIEW"
+    assert ev_st_cc["evidence_issue"] == "UNPROVEN_COMMIT_ARTIFACT"

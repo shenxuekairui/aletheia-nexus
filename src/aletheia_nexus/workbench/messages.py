@@ -205,6 +205,18 @@ _add(
     ("Invariant violation: si_only recovery must never invoke main acquisition",),
     "仅补取 SI（si_only）恢复范围严禁重新调用正文获取；已拦截越权调度，请重新打开恢复预览核对后再执行。",
 )
+_add(
+    ("missing_doi",),
+    "缺少有效的文献 DOI，无法继续该条独立 SI 操作；请核对输入或历史记录后重试。",
+)
+_add(
+    ("paper_not_found",),
+    "未在当前文献库中找到对应论文，请刷新文献库或切回原文库后重试。",
+)
+_add(
+    ("corrupt_supplements_payload",),
+    "历史任务中的补充材料记录结构损坏，已拒绝盲目恢复；请打开恢复预览重新核对。",
+)
 
 
 _add(

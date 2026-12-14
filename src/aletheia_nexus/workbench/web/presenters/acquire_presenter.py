@@ -3,12 +3,22 @@
 from __future__ import annotations
 
 import hashlib
+import math
 from collections.abc import Sequence
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from aletheia_nexus.acquire.access.browser import (
+    _validate_config as _validate_browser_config,
+)
+from aletheia_nexus.acquire.access.models import BrowserAccessConfig
+from aletheia_nexus.core.identifiers.doi import normalize_doi
+from aletheia_nexus.services.supplement_evidence import (
+    verify_bound_supplements,
+    verify_standalone_supplements,
+)
 from aletheia_nexus.workbench.acquisition import normalize_request
 from aletheia_nexus.workbench.acquisition_batch import apply_assignment, build_requests
 from aletheia_nexus.workbench.acquisition_recovery import (
@@ -50,6 +60,86 @@ def text_fingerprint(text: str) -> str:
 def is_large_normalization_input(text: str) -> bool:
     raw = text or ""
     return len(raw.encode("utf-8")) > LARGE_TEXT_BYTES or len(raw.splitlines()) > LARGE_TEXT_LINES
+
+
+def _normalize_standalone_request(raw_doi: str, raw_title: Any) -> dict[str, Any]:
+    norm_doi = normalize_doi(raw_doi)
+    clean_title: str | None = None
+    if isinstance(raw_title, str) and raw_title.strip():
+        stripped = raw_title.strip()
+        if stripped.casefold() != norm_doi.casefold():
+            try:
+                if normalize_doi(stripped) != norm_doi:
+                    clean_title = stripped
+            except (TypeError, ValueError):
+                clean_title = stripped
+    return {"doi": norm_doi, "title": clean_title}
+
+
+def _build_standalone_browser_config(
+    *,
+    browser_enabled: bool,
+    browser_profile: str | None,
+    interaction_timeout: float,
+    auto_resume_interaction: bool,
+    allow_fake_ip: bool = False,
+    default_browser: dict[str, Any] | None = None,
+) -> tuple[BrowserAccessConfig | None, str | None]:
+    if not browser_enabled:
+        return None, (browser_profile.strip() if isinstance(browser_profile, str) and browser_profile.strip() else None)
+    defaults = default_browser if isinstance(default_browser, dict) else {}
+    effective_profile = (
+        browser_profile.strip()
+        if isinstance(browser_profile, str) and browser_profile.strip()
+        else str(defaults.get("profile_name") or "human-handoff").strip() or "human-handoff"
+    )
+    profile_root = defaults.get("profile_root")
+    cfg = BrowserAccessConfig(
+        profile_name=effective_profile,
+        profile_root=Path(profile_root) if profile_root is not None else None,
+        headless=False,
+        interactive=True,
+        wait_for_interaction=bool(auto_resume_interaction and float(interaction_timeout) == 0.0),
+        interaction_timeout=float(interaction_timeout) if float(interaction_timeout) > 0 else 180.0,
+        allow_fake_ip=bool(allow_fake_ip),
+    )
+    _validate_browser_config(cfg)
+    return cfg, effective_profile
+
+
+def _normalize_bound_preview_options(raw_opts: Any) -> dict[str, Any]:
+    """Map standalone SI option keys in preview['options'] to bound acquisition defaults."""
+    if not isinstance(raw_opts, dict):
+        return {}
+    opts = deepcopy(raw_opts)
+    if "max_files" in opts:
+        val = opts.pop("max_files")
+        opts.setdefault("max_si_files", val)
+    if "max_bytes" in opts:
+        val = opts.pop("max_bytes")
+        opts.setdefault("si_max_bytes", val)
+    if "browser_profile" in opts:
+        prof = opts.pop("browser_profile")
+        if prof is not None:
+            browser_cfg = opts.get("browser")
+            if not isinstance(browser_cfg, dict):
+                browser_cfg = {}
+                opts["browser"] = browser_cfg
+            if isinstance(prof, str):
+                if prof.strip():
+                    browser_cfg.setdefault("profile_name", prof.strip())
+            else:
+                browser_cfg.setdefault("profile_name", prof)
+    if "browser_session" in opts:
+        bs = opts.pop("browser_session")
+        if isinstance(bs, str) and bs.strip():
+            browser_cfg = opts.get("browser")
+            if not isinstance(browser_cfg, dict):
+                browser_cfg = {}
+                opts["browser"] = browser_cfg
+            browser_cfg.setdefault("profile_name", bs.strip())
+    opts.pop("include_peer_review", None)
+    return opts
 
 
 def decorate_preview_rows(library, rows: list[dict[str, Any]], *, default_folder: str = "") -> list[dict[str, Any]]:
@@ -355,41 +445,131 @@ class AcquirePresenter:
         max_files: int = 20,
         max_size_mib: int = 100,
         include_peer_review: bool = False,
-        browser_session: str | None = None,
-        interaction_timeout: int = 0,
+        browser_enabled: bool = False,
+        browser_profile: str | None = None,
+        browser_session: object | None = None,
+        interaction_timeout: int | float = 0,
         auto_resume_interaction: bool = False,
+        allow_fake_ip: bool = False,
     ) -> dict[str, Any]:
-        if not 1 <= int(max_files) <= 100:
+        if type(max_files) is not int or not 1 <= max_files <= 100:
             raise ValueError("单篇 SI 数量上限须在 1 到 100 之间。")
-        if not 1 <= int(max_size_mib) <= 2048:
+        if type(max_size_mib) is not int or not 1 <= max_size_mib <= 2048:
             raise ValueError("单文件大小上限须在 1 到 2048 MiB 之间。")
+        if type(include_peer_review) is not bool:
+            raise ValueError("include_peer_review 必须为布尔值。")
+        if type(auto_resume_interaction) is not bool:
+            raise ValueError("auto_resume_interaction 必须为布尔值。")
+        if type(browser_enabled) is not bool:
+            raise ValueError("browser_enabled 必须为布尔值。")
+        if type(allow_fake_ip) is not bool:
+            raise ValueError("allow_fake_ip 必须为布尔值。")
+        if (
+            isinstance(interaction_timeout, bool)
+            or not isinstance(interaction_timeout, (int, float))
+            or not math.isfinite(interaction_timeout)
+            or interaction_timeout < 0
+        ):
+            raise ValueError("人工验证等待秒数必须为有限非负数值。")
+        if browser_profile is not None and not isinstance(browser_profile, str):
+            raise ValueError("browser_profile 必须为字符串或 None。")
+
+        live_browser_session: object | None = None
+        effective_browser_enabled = browser_enabled
+        effective_profile_arg: str | None = (
+            browser_profile.strip()
+            if isinstance(browser_profile, str) and browser_profile.strip()
+            else None
+        )
+        if browser_session is not None:
+            if isinstance(browser_session, str):
+                cleaned_bs = browser_session.strip()
+                if cleaned_bs:
+                    effective_browser_enabled = True
+                    if effective_profile_arg is None:
+                        effective_profile_arg = cleaned_bs
+            else:
+                live_browser_session = browser_session
+                effective_browser_enabled = True
+
+        default_browser = self.default_parameters().get("browser")
+        browser_cfg: BrowserAccessConfig | None = None
+        persisted_profile: str | None = effective_profile_arg
+        if live_browser_session is None:
+            browser_cfg, persisted_profile = _build_standalone_browser_config(
+                browser_enabled=effective_browser_enabled,
+                browser_profile=effective_profile_arg,
+                interaction_timeout=float(interaction_timeout),
+                auto_resume_interaction=auto_resume_interaction,
+                allow_fake_ip=allow_fake_ip,
+                default_browser=default_browser if isinstance(default_browser, dict) else None,
+            )
+
         report = self.ctx.acquisition.preview_inputs(doi_text)
-        requests = []
-        for it in report["items"]:
+        errors = report.get("errors") or []
+        if errors:
+            parts: list[str] = []
+            for err in errors:
+                if isinstance(err, dict):
+                    line = err.get("line")
+                    msg = err.get("message") or err.get("error") or str(err)
+                    parts.append(f"第 {line} 行：{msg}" if line is not None else str(msg))
+                else:
+                    parts.append(str(err))
+            raise ValueError("独立 SI DOI 输入存在格式错误：" + "；".join(parts))
+
+        requests: list[dict[str, Any]] = []
+        for it in report.get("items") or []:
             if it.get("duplicate"):
                 continue
             req = it.get("request") if isinstance(it.get("request"), dict) else it
-            doi = str(req.get("doi") or "").strip()
-            if not doi:
+            raw_doi = str(req.get("doi") or "").strip()
+            if not raw_doi:
                 raise ValueError("独立 SI 获取需要每条输入都包含有效的 DOI。")
-            requests.append({"doi": doi, "title": str(req.get("title") or doi)})
+            requests.append(_normalize_standalone_request(raw_doi, req.get("title")))
         if not requests:
             raise ValueError("独立 SI 获取需要每条输入都包含有效的 DOI。")
+
         svc = StandaloneSupplementService(self.ctx.library)
-        options = {
-            "max_files": int(max_files),
-            "max_bytes": int(max_size_mib) * 1024 * 1024,
-            "include_peer_review": bool(include_peer_review),
-            "browser_session": browser_session or None,
-            "interaction_timeout": int(interaction_timeout),
-            "auto_resume_interaction": bool(auto_resume_interaction),
+        norm_it: int | float = (
+            int(interaction_timeout)
+            if float(interaction_timeout).is_integer()
+            else float(interaction_timeout)
+        )
+        persisted_options: dict[str, Any] = {
+            "library": str(Path(self.ctx.library.root).resolve()),
+            "max_files": max_files,
+            "max_bytes": max_size_mib * 1024 * 1024,
+            "include_peer_review": include_peer_review,
+            "interaction_timeout": norm_it,
+            "auto_resume_interaction": auto_resume_interaction,
+            "browser_enabled": bool(effective_browser_enabled),
+            "browser_profile": persisted_profile,
+            "allow_fake_ip": allow_fake_ip,
         }
+
+        def _run_standalone(_ctx):
+            call_kwargs: dict[str, Any] = {
+                "context": _ctx,
+                "max_files": max_files,
+                "max_bytes": max_size_mib * 1024 * 1024,
+                "include_peer_review": include_peer_review,
+                "interaction_timeout": norm_it,
+                "auto_resume_interaction": auto_resume_interaction,
+                "allow_fake_ip": allow_fake_ip,
+            }
+            if live_browser_session is not None:
+                call_kwargs["browser_session"] = live_browser_session
+            elif browser_cfg is not None:
+                call_kwargs["browser_config"] = browser_cfg
+            return svc.acquire_many(requests, **call_kwargs)
+
         return self.ctx.jobs.submit(
             "si_acquisition",
             f"独立 SI 获取（{len(requests)} 篇）",
             requests,
-            lambda _ctx: svc.acquire_many(requests, context=_ctx, **options),
-            parameters={"requests": requests, **options},
+            _run_standalone,
+            parameters={"requests": requests, **persisted_options},
         )
 
     def submit_local_import(
@@ -470,6 +650,321 @@ class AcquirePresenter:
             job_lookup=self._lookup_job,
         )
 
+    def _submit_standalone_si_retry(
+        self,
+        preview: dict[str, Any],
+        selected_ids: list[str],
+        *,
+        parameters: dict[str, Any],
+        recovery_scope: str | None = None,
+    ) -> dict[str, Any]:
+        explicit_scope = (
+            validate_recovery_scope(recovery_scope)
+            if recovery_scope is not None
+            else None
+        )
+        if explicit_scope == "main_failed":
+            raise ValueError("独立 SI 任务不支持“仅重试正文失败（main_failed）”范围。")
+
+        preview_lib = preview.get("library")
+        current_lib = str(Path(self.ctx.library.root).resolve())
+        if preview_lib and Path(preview_lib).resolve() != Path(current_lib):
+            raise ValueError("原获取任务属于另一文库，请切回原文库后重试。")
+
+        reqs = recovery_requests(preview, selected_ids)
+        chosen_set = set(selected_ids)
+        chosen_rows = [
+            r
+            for r in (preview.get("rows") or [])
+            if isinstance(r, dict) and r.get("id") in chosen_set
+        ]
+        retryable_rows = [
+            r for r in (preview.get("rows") or []) if isinstance(r, dict) and r.get("can_retry")
+        ]
+
+        raw_preview_opts = preview.get("options")
+        preview_opts: dict[str, Any] = (
+            raw_preview_opts if isinstance(raw_preview_opts, dict) else {}
+        )
+        param_map: dict[str, Any] = parameters if isinstance(parameters, dict) else {}
+
+        raw_local_repair = param_map.get("local_repair_only")
+        if raw_local_repair is not None and type(raw_local_repair) is not bool:
+            raise ValueError("local_repair_only 必须为布尔值。")
+        local_repair_only = (
+            bool(raw_local_repair)
+            if raw_local_repair is not None
+            else (explicit_scope == "inventory_repair")
+        )
+        if explicit_scope == "inventory_repair":
+            local_repair_only = True
+
+        if explicit_scope is not None:
+            effective_scope = explicit_scope
+        elif local_repair_only:
+            effective_scope = "inventory_repair"
+        elif retryable_rows and len(chosen_rows) == len(retryable_rows):
+            effective_scope = "all"
+        else:
+            effective_scope = "selected_subset"
+
+        raw_max_files = param_map.get(
+            "max_files",
+            param_map.get(
+                "max_si_files",
+                preview_opts.get("max_files", preview_opts.get("max_si_files", 20)),
+            ),
+        )
+        if type(raw_max_files) is not int or not 1 <= raw_max_files <= 100:
+            raise ValueError("单篇 SI 数量上限须在 1 到 100 之间。")
+        max_files = raw_max_files
+
+        raw_max_bytes = param_map.get(
+            "max_bytes",
+            param_map.get(
+                "si_max_bytes",
+                preview_opts.get("max_bytes", preview_opts.get("si_max_bytes", 100 * 1024 * 1024)),
+            ),
+        )
+        if type(raw_max_bytes) is not int or not 1 <= raw_max_bytes <= 2048 * 1024 * 1024:
+            raise ValueError("单文件大小上限须在 1 字节到 2048 MiB 之间。")
+        max_bytes = raw_max_bytes
+
+        raw_timeout = param_map.get("timeout", preview_opts.get("timeout", 30.0))
+        if (
+            isinstance(raw_timeout, bool)
+            or not isinstance(raw_timeout, (int, float))
+            or not math.isfinite(raw_timeout)
+            or raw_timeout <= 0
+        ):
+            raise ValueError("请求超时时间必须为有限正数。")
+        timeout = float(raw_timeout)
+
+        raw_include_pr = param_map.get(
+            "include_peer_review", preview_opts.get("include_peer_review", False)
+        )
+        if type(raw_include_pr) is not bool:
+            raise ValueError("include_peer_review 必须为布尔值。")
+        include_peer_review = raw_include_pr
+
+        raw_it = param_map.get(
+            "interaction_timeout", preview_opts.get("interaction_timeout", 0)
+        )
+        if raw_it is None:
+            interaction_timeout: int | float = 0
+        elif (
+            isinstance(raw_it, bool)
+            or not isinstance(raw_it, (int, float))
+            or not math.isfinite(raw_it)
+            or raw_it < 0
+        ):
+            raise ValueError("人工验证等待秒数必须为有限非负数值。")
+        else:
+            interaction_timeout = (
+                int(raw_it) if float(raw_it).is_integer() else float(raw_it)
+            )
+
+        raw_auto = param_map.get(
+            "auto_resume_interaction", preview_opts.get("auto_resume_interaction", False)
+        )
+        if type(raw_auto) is not bool:
+            raise ValueError("auto_resume_interaction 必须为布尔值。")
+        auto_resume_interaction = raw_auto
+
+        raw_fake_ip = param_map.get(
+            "allow_fake_ip", preview_opts.get("allow_fake_ip", False)
+        )
+        if type(raw_fake_ip) is not bool:
+            raise ValueError("allow_fake_ip 必须为布尔值。")
+        allow_fake_ip = raw_fake_ip
+
+        raw_force = param_map.get("force_recheck_si", False)
+        if type(raw_force) is not bool:
+            raise ValueError("force_recheck_si 必须为布尔值。")
+        force_recheck_si = raw_force
+
+        raw_browser_enabled = param_map.get(
+            "browser_enabled", preview_opts.get("browser_enabled", False)
+        )
+        if type(raw_browser_enabled) is not bool:
+            raise ValueError("browser_enabled 必须为布尔值。")
+        browser_enabled = raw_browser_enabled
+
+        browser_dict = param_map.get("browser")
+        raw_profile = param_map.get("browser_profile")
+        if not isinstance(raw_profile, str) or not raw_profile.strip():
+            if isinstance(browser_dict, dict) and isinstance(browser_dict.get("profile_name"), str):
+                raw_profile = browser_dict.get("profile_name")
+            else:
+                raw_profile = preview_opts.get("browser_profile") or preview_opts.get("browser_session")
+
+        live_browser_session: object | None = None
+        raw_bs = param_map.get("browser_session")
+        if raw_bs is not None:
+            if isinstance(raw_bs, str):
+                if raw_bs.strip() and not (isinstance(raw_profile, str) and raw_profile.strip()):
+                    raw_profile = raw_bs.strip()
+                if "browser_enabled" not in param_map and raw_bs.strip():
+                    browser_enabled = True
+            else:
+                live_browser_session = raw_bs
+                browser_enabled = True
+
+        if raw_profile is not None and not isinstance(raw_profile, str):
+            raise ValueError("browser_profile 必须为字符串或 None。")
+
+        default_browser = self.default_parameters().get("browser")
+        browser_cfg: BrowserAccessConfig | None = None
+        persisted_profile: str | None = (
+            raw_profile.strip() if isinstance(raw_profile, str) and raw_profile.strip() else None
+        )
+        if live_browser_session is None and not local_repair_only:
+            browser_cfg, persisted_profile = _build_standalone_browser_config(
+                browser_enabled=browser_enabled,
+                browser_profile=persisted_profile,
+                interaction_timeout=float(interaction_timeout),
+                auto_resume_interaction=auto_resume_interaction,
+                allow_fake_ip=allow_fake_ip,
+                default_browser=default_browser if isinstance(default_browser, dict) else None,
+            )
+
+        raw_prior_map = preview.get("prior_inventories")
+        prior_map = raw_prior_map if isinstance(raw_prior_map, dict) else {}
+        normalized_reqs: list[dict[str, Any]] = []
+        filtered_priors: dict[str, dict[str, Any]] = {}
+        for row, req in zip(chosen_rows, reqs, strict=True):
+            raw_d = str(req.get("doi") or row.get("doi") or "").strip()
+            if not raw_d:
+                raise ValueError("独立 SI 恢复需要有效的 DOI。")
+            norm_req = _normalize_standalone_request(raw_d, req.get("title"))
+            norm_d = norm_req["doi"]
+            prior_inv = prior_map.get(norm_d) or prior_map.get(raw_d)
+            if isinstance(prior_inv, dict):
+                filtered_priors[norm_d] = deepcopy(prior_inv)
+
+            row_resolved = row.get("resolved_items") or []
+            supp_snap = {
+                "status": row.get("si_status"),
+                "inventory_path": row.get("resolved_inventory_path"),
+                "items": [
+                    {
+                        "status": "SAVED",
+                        "path": it.get("resolved_path") or it.get("path"),
+                        "sha256": it.get("sha256"),
+                        "role": it.get("role"),
+                        "source_record": it.get("source_record"),
+                    }
+                    for it in row_resolved
+                    if isinstance(it, dict)
+                    and it.get("valid") is not False
+                    and (it.get("source_record") or it.get("resolved_path") or it.get("path"))
+                ],
+            }
+            ev_recheck = verify_standalone_supplements(
+                norm_d,
+                library=self.ctx.library,
+                supplements_data=supp_snap,
+                prior_inventory=prior_inv if isinstance(prior_inv, dict) else None,
+                include_peer_review=include_peer_review,
+                force_recheck_si=force_recheck_si,
+            )
+            if ev_recheck["category"] == "NEEDS_REVIEW":
+                raise ValueError(
+                    f"独立 SI（{norm_d}）在预览后证据发生变化或存在冲突（{ev_recheck.get('reason') or ev_recheck.get('evidence_issue')}），"
+                    "已停止提交；请重新打开恢复预览。"
+                )
+            preview_valid_items = [
+                it
+                for it in row_resolved
+                if isinstance(it, dict) and it.get("valid") is True
+            ]
+            preview_valid_srs = {
+                str(it.get("source_record"))
+                for it in preview_valid_items
+                if it.get("source_record")
+            }
+            recheck_items = ev_recheck.get("resolved_items") or []
+            recheck_valid_srs = {
+                str(it.get("source_record"))
+                for it in recheck_items
+                if isinstance(it, dict) and it.get("valid") is True and it.get("source_record")
+            }
+            recheck_valid_count = sum(
+                1 for it in recheck_items if isinstance(it, dict) and it.get("valid") is True
+            )
+            if (preview_valid_srs and not preview_valid_srs <= recheck_valid_srs) or recheck_valid_count < len(preview_valid_items):
+                raise ValueError(
+                    f"独立 SI（{norm_d}）已保存附件文件在预览后被修改、损坏或缺失，已停止提交；请重新打开恢复预览。"
+                )
+            normalized_reqs.append(norm_req)
+
+        child_job_id = uuid4().hex
+        parent_id = preview.get("source_job_id") or param_map.get("source_job_id")
+        parent_id = str(parent_id) if parent_id else None
+        parent_job = self._lookup_job(parent_id) if parent_id else None
+        lineage_root_id = (
+            (
+                _resolve_lineage_root_id(parent_job, job_lookup=self._lookup_job)
+                if parent_job is not None
+                else None
+            )
+            or preview.get("lineage_root_id")
+            or parent_id
+            or child_job_id
+        )
+
+        submit_params: dict[str, Any] = {
+            "library": current_lib,
+            "requests": normalized_reqs,
+            "max_files": max_files,
+            "max_bytes": max_bytes,
+            "timeout": timeout,
+            "include_peer_review": include_peer_review,
+            "interaction_timeout": interaction_timeout,
+            "auto_resume_interaction": auto_resume_interaction,
+            "browser_enabled": bool(browser_enabled),
+            "browser_profile": persisted_profile,
+            "allow_fake_ip": allow_fake_ip,
+            "local_repair_only": local_repair_only,
+            "force_recheck_si": force_recheck_si,
+            "source_job_id": parent_id,
+            "lineage_root_id": lineage_root_id,
+            "recovery_scope": effective_scope,
+            "prior_inventories": filtered_priors,
+        }
+
+        svc = StandaloneSupplementService(self.ctx.library)
+
+        def _run_standalone_recover(_ctx):
+            call_kwargs: dict[str, Any] = {
+                "context": _ctx,
+                "prior_inventories": filtered_priors or None,
+                "local_repair_only": local_repair_only,
+                "allow_fake_ip": allow_fake_ip,
+                "max_files": max_files,
+                "max_bytes": max_bytes,
+                "timeout": timeout,
+                "include_peer_review": include_peer_review,
+                "interaction_timeout": interaction_timeout,
+                "auto_resume_interaction": auto_resume_interaction,
+                "force_recheck_si": force_recheck_si,
+            }
+            if live_browser_session is not None and not local_repair_only:
+                call_kwargs["browser_session"] = live_browser_session
+            elif browser_cfg is not None and not local_repair_only:
+                call_kwargs["browser_config"] = browser_cfg
+            return svc.recover_many(normalized_reqs, **call_kwargs)
+
+        return self.ctx.jobs.submit(
+            "si_acquisition",
+            f"恢复独立 SI（{len(normalized_reqs)} 篇）",
+            normalized_reqs,
+            _run_standalone_recover,
+            parameters=submit_params,
+            resume_of=parent_id,
+            job_id=child_job_id,
+        )
+
     def submit_retry(
         self,
         preview: dict[str, Any],
@@ -479,16 +974,30 @@ class AcquirePresenter:
         workflow: dict[str, Any],
         recovery_scope: str | None = None,
     ) -> dict[str, Any]:
+        if preview.get("recovery_mode") == "standalone_si":
+            return self._submit_standalone_si_retry(
+                preview,
+                selected_ids,
+                parameters=parameters,
+                recovery_scope=recovery_scope,
+            )
+
         explicit_scope = (
             validate_recovery_scope(recovery_scope)
             if recovery_scope is not None
             else None
         )
+        if explicit_scope == "inventory_repair":
+            raise ValueError(
+                "仅重建本地 SI 清单（inventory_repair）仅适用于独立 SI 任务，不能用于绑定正文获取任务。"
+            )
         reqs = recovery_requests(preview, selected_ids)
-        rows_by_id = {
-            r["id"]: r for r in (preview.get("rows") or []) if isinstance(r, dict)
-        }
-        chosen_rows = [rows_by_id[rid] for rid in selected_ids if rid in rows_by_id]
+        chosen_set = set(selected_ids)
+        chosen_rows = [
+            r
+            for r in (preview.get("rows") or [])
+            if isinstance(r, dict) and r.get("id") in chosen_set
+        ]
         if explicit_scope is not None:
             effective_scope = explicit_scope
         else:
@@ -514,6 +1023,10 @@ class AcquirePresenter:
                 "recovery_scope must be None or one of: si_only, main_failed, all, selected_subset"
             )
         effective_scope = validated_scope
+        if effective_scope == "inventory_repair":
+            raise ValueError(
+                "仅重建本地 SI 清单（inventory_repair）仅适用于独立 SI 任务，不能用于绑定正文获取任务。"
+            )
 
         if effective_scope == "si_only":
             for row in chosen_rows:
@@ -554,7 +1067,7 @@ class AcquirePresenter:
                 "main_bindings",
             }
         }
-        preview_opts = preview.get("options") or {}
+        preview_opts = _normalize_bound_preview_options(preview.get("options"))
         merged_params = {**preview_opts, **clean_params}
         if isinstance(preview_opts.get("browser"), dict) and isinstance(
             clean_params.get("browser"), dict
@@ -596,7 +1109,7 @@ class AcquirePresenter:
                 )
             req_model = normalize_request(row["request"])
             try:
-                validate_bound_main_source(
+                source = validate_bound_main_source(
                     binding,
                     self.ctx.acquisition,
                     request=req_model,
@@ -606,6 +1119,77 @@ class AcquirePresenter:
                 raise ValueError(
                     "所选正文、来源记录、哈希或保存位置在预览后发生变化，需要重新核对；已停止提交，不会自动重新下载正文。"
                 ) from exc
+            si_snap = binding.get("si_evidence_snapshot")
+            if isinstance(si_snap, dict):
+                snap_dict: dict[str, Any] = {
+                    "status": si_snap.get("supplements_status") or si_snap.get("si_status"),
+                    "items": [
+                        {
+                            "status": "SAVED",
+                            "path": it.get("path"),
+                            "sha256": it.get("sha256"),
+                            "role": it.get("role"),
+                            "source_record": it.get("source_record"),
+                        }
+                        for it in (si_snap.get("items") or ())
+                        if isinstance(it, dict)
+                        and it.get("valid") is not False
+                        and (it.get("path") or it.get("source_record"))
+                    ],
+                }
+                if si_snap.get("resolved_inventory_path"):
+                    snap_dict["inventory_path"] = si_snap["resolved_inventory_path"]
+                si_supp_data: dict[str, Any] | None = snap_dict
+            else:
+                si_supp_data = None
+            lib_obj = getattr(self.ctx.acquisition, "library", None) or getattr(
+                self.ctx, "library", None
+            )
+            acq_root = Path(self.ctx.acquisition.root).resolve()
+            lib_root = (
+                Path(lib_obj.root).resolve()
+                if lib_obj is not None and getattr(lib_obj, "root", None) is not None
+                else acq_root
+            )
+            ev_root = (
+                lib_root if source.pdf_path.resolve().is_relative_to(lib_root) else acq_root
+            )
+            si_ev = verify_bound_supplements(
+                source,
+                si_supp_data,
+                library=lib_obj,
+                root=ev_root,
+                include_si=effective_include_si,
+            )
+            if si_ev["category"] == "NEEDS_REVIEW":
+                raise ValueError(
+                    "所选 SI 附件、来源回执、清单或文库关联在预览后发生变化或存在冲突，需要重新核对；"
+                    "请重新打开恢复预览。"
+                )
+            if isinstance(si_snap, dict):
+                snap_valid_items = [
+                    it
+                    for it in (si_snap.get("items") or ())
+                    if isinstance(it, dict) and it.get("valid") is True
+                ]
+                snap_valid_srs = {
+                    str(it.get("source_record"))
+                    for it in snap_valid_items
+                    if it.get("source_record")
+                }
+                recheck_items = si_ev.get("resolved_items") or []
+                recheck_valid_srs = {
+                    str(it.get("source_record"))
+                    for it in recheck_items
+                    if isinstance(it, dict) and it.get("valid") is True and it.get("source_record")
+                }
+                recheck_valid_count = sum(
+                    1 for it in recheck_items if isinstance(it, dict) and it.get("valid") is True
+                )
+                if (snap_valid_srs and not snap_valid_srs <= recheck_valid_srs) or recheck_valid_count < len(snap_valid_items):
+                    raise ValueError(
+                        "所选 SI 附件文件在预览后被修改、损坏或缺失，需要重新核对；请重新打开恢复预览。"
+                    )
             frozen = deepcopy(binding)
             main_bindings[row["id"]] = frozen
             main_bindings[req_model.batch_key] = deepcopy(frozen)

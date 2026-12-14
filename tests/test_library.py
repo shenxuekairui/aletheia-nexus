@@ -333,3 +333,72 @@ def test_malformed_labels_do_not_hide_verified_papers(tmp_path):
         json.dumps(record), encoding="utf-8"
     )
     assert not scan_library(tmp_path)["items"]
+
+
+def test_library_attachment_bindings_snapshot_and_register_attachment_json_validation(
+    tmp_path,
+):
+    from aletheia_nexus.content.local import register_local_pdf
+    from aletheia_nexus.core.artifact_paths import acquisition_sidecar_path
+    from aletheia_nexus.services.library import LibraryService
+
+    lib = LibraryService(tmp_path / "library")
+    src_pdf = Path(__file__).parents[1] / "benchmarks/v07_fixtures/native_article.pdf"
+    folder = lib.root / "分类"
+    folder.mkdir(parents=True, exist_ok=True)
+    main_pdf = folder / "paper.pdf"
+    main_pdf.write_bytes(src_pdf.read_bytes())
+    register_local_pdf(main_pdf, output_dir=folder, title="Library Test", doi="10.1000/lib-test")
+    sidecar = acquisition_sidecar_path(main_pdf)
+    assert sidecar.is_file()
+    assert not list(folder.glob("*.part"))
+    assert not list((folder / "json").glob("*.part"))
+    sc_payload = json.loads(sidecar.read_text(encoding="utf-8"))
+    assert sc_payload["schema"] == "aletheia-nexus/local-document/v1"
+
+    lib.scan()
+    si_dir = folder / "SI"
+    si_json = si_dir / "json"
+    si_json.mkdir(parents=True, exist_ok=True)
+    si_file = si_dir / "paper__SI-01.csv"
+    si_file.write_text("k,v\n1,2\n", encoding="utf-8")
+
+    # Reject truncated 15-byte JSON, empty object, array JSON, and invalid UTF-8
+    truncated_rec = si_json / "paper__SI-01.csv.attachment.json"
+    truncated_rec.write_text('{\n  "schema": ', encoding="utf-8")
+    with pytest.raises(ValueError, match="valid non-empty JSON"):
+        lib.register_attachment(main_pdf, si_file, role="SUPPLEMENT", source_record=truncated_rec)
+
+    truncated_rec.write_text("{}", encoding="utf-8")
+    with pytest.raises(ValueError, match="non-empty JSON object"):
+        lib.register_attachment(main_pdf, si_file, role="SUPPLEMENT", source_record=truncated_rec)
+
+    truncated_rec.write_text("[]", encoding="utf-8")
+    with pytest.raises(ValueError, match="non-empty JSON object"):
+        lib.register_attachment(main_pdf, si_file, role="SUPPLEMENT", source_record=truncated_rec)
+
+    truncated_rec.write_bytes(b"\xff\xfe\x00")
+    with pytest.raises(ValueError, match="valid non-empty JSON"):
+        lib.register_attachment(main_pdf, si_file, role="SUPPLEMENT", source_record=truncated_rec)
+
+    # Valid receipt succeeds and snapshot returns isolated deep copy
+    truncated_rec.write_text(
+        json.dumps(
+            {
+                "schema": "aletheia-nexus/attachment-source/v1",
+                "role": "SUPPLEMENT",
+                "sha256": hashlib.sha256(si_file.read_bytes()).hexdigest(),
+            }
+        ),
+        encoding="utf-8",
+    )
+    reg = lib.register_attachment(main_pdf, si_file, role="SUPPLEMENT", source_record=truncated_rec)
+    snap = lib.attachment_bindings_snapshot()
+    assert reg["id"] in snap
+    snap[reg["id"]]["sha256"] = "mutated"
+    assert lib.attachment_bindings_snapshot()[reg["id"]]["sha256"] != "mutated"
+
+    # Corrupt library.json causes attachment_bindings_snapshot() to raise
+    lib.state_path.write_text("{", encoding="utf-8")
+    with pytest.raises((ValueError, json.JSONDecodeError)):
+        lib.attachment_bindings_snapshot()

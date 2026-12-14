@@ -208,18 +208,34 @@ def extract_job_inventories(job: dict[str, Any]) -> list[dict[str, Any]]:
         raw_entries = inv.get("entries")
         entries: list[Any] = raw_entries if isinstance(raw_entries, list) else []
         pers_err = delivery.get("persistence_error")
+        raw_disc_cand = counts.get("discovered_candidates")
+        disc_cand_count = (
+            raw_disc_cand
+            if type(raw_disc_cand) is int and raw_disc_cand >= 0
+            else len(entries)
+        )
+        raw_uniq_deliv = counts.get("unique_delivered_files")
+        uniq_deliv_count = (
+            raw_uniq_deliv
+            if type(raw_uniq_deliv) is int and raw_uniq_deliv >= 0
+            else 0
+        )
         sig = (
-            str(inv.get("doi") or ""),
-            str(delivery.get("status") or ""),
-            str(delivery.get("stop_reason") or ""),
-            delivery.get("persisted"),
+            str(inv.get("doi") if isinstance(inv.get("doi"), str) else ""),
+            str(delivery.get("status") if isinstance(delivery.get("status"), str) else ""),
+            str(delivery.get("stop_reason") if isinstance(delivery.get("stop_reason"), str) else ""),
+            delivery.get("persisted") if type(delivery.get("persisted")) is bool else None,
             str(pers_err.get("status") if isinstance(pers_err, dict) else ""),
-            int(counts.get("discovered_candidates") or len(entries)),
-            int(counts.get("unique_delivered_files") or 0),
+            disc_cand_count,
+            uniq_deliv_count,
             tuple(
                 (
                     str(e.get("id") or ""),
-                    str((e.get("delivery") or {}).get("status") or ""),
+                    str(
+                        e["delivery"].get("status")
+                        if isinstance(e.get("delivery"), dict)
+                        else ""
+                    ),
                 )
                 for e in entries
                 if isinstance(e, dict)
@@ -234,7 +250,8 @@ def extract_job_inventories(job: dict[str, Any]) -> list[dict[str, Any]]:
     has_result_items = isinstance(result, dict) and isinstance(result.get("items"), list)
     if isinstance(result, dict):
         _add(result.get("inventory"), container=result)
-        for item in result.get("items") or []:
+        raw_res_items = result.get("items")
+        for item in raw_res_items if isinstance(raw_res_items, list) else []:
             if isinstance(item, dict):
                 _add(item.get("inventory"), container=item)
                 supp = item.get("supplements")
@@ -243,7 +260,8 @@ def extract_job_inventories(job: dict[str, Any]) -> list[dict[str, Any]]:
 
     if not has_result_items:
         latest_records: dict[object, dict[str, Any]] = {}
-        for idx, rec in enumerate(job.get("records") or []):
+        raw_recs = job.get("records")
+        for idx, rec in enumerate(raw_recs if isinstance(raw_recs, list) else []):
             if not isinstance(rec, dict):
                 continue
             key = rec.get("item_id", f"__idx_{idx}")
@@ -256,7 +274,8 @@ def extract_job_inventories(job: dict[str, Any]) -> list[dict[str, Any]]:
             rec_res = rec.get("result")
             if isinstance(rec_res, dict):
                 _add(rec_res.get("inventory"), container=rec_res)
-                for sub in rec_res.get("items") or []:
+                raw_sub_items = rec_res.get("items")
+                for sub in raw_sub_items if isinstance(raw_sub_items, list) else []:
                     if isinstance(sub, dict):
                         _add(sub.get("inventory"), container=sub)
                         sub_supp = sub.get("supplements")
@@ -334,11 +353,21 @@ class TasksPresenter:
 
     @staticmethod
     def reused_summary(kind: str | None, rows: list[dict[str, Any]]) -> str | None:
+        normalized = str(kind or "").strip().lower()
+        if normalized == "si_acquisition":
+            reused_files = sum(
+                int(r["reused_count"])
+                if type(r.get("reused_count")) is int and r["reused_count"] > 0
+                else (1 if r.get("reused") else 0)
+                for r in rows
+            )
+            if not reused_files:
+                return None
+            return f"其中 {reused_files} 份{reused_badge_label(kind)}"
         reused_count = sum(1 for r in rows if r.get("reused"))
         if not reused_count:
             return None
-        normalized = str(kind or "").strip().lower()
-        unit = "份" if normalized in {"parse", "si_acquisition"} else "篇"
+        unit = "份" if normalized == "parse" else "篇"
         return f"其中 {reused_count} {unit}{reused_badge_label(kind)}"
 
     @staticmethod
@@ -539,7 +568,13 @@ class TasksPresenter:
 
     def job_details(self, job: dict[str, Any]) -> dict[str, Any]:
         rows = task_rows(job)
-        att_rows = attachment_rows(job)
+        lib = getattr(self.ctx, "library", None)
+        try:
+            att_rows = attachment_rows(job, library=lib)  # type: ignore[call-arg]
+        except TypeError as exc:
+            if "unexpected keyword argument 'library'" not in str(exc):
+                raise
+            att_rows = attachment_rows(job)
         counts = task_counts(rows)
         costs = task_costs(job)
         controls = allowed_job_controls(job)
@@ -549,11 +584,16 @@ class TasksPresenter:
         raw_result = job.get("result")
         result_dict: dict[str, Any] = raw_result if isinstance(raw_result, dict) else {}
         inventories = extract_job_inventories(job)
+        is_standalone_si = str(job.get("kind") or "") == "si_acquisition"
         has_needs_review = bool(result_dict.get("needs_review")) or any(
             r.get("status") == "NEEDS_REVIEW" for r in rows
         )
         needs_review_notice = (
-            "正文依据在排队或执行前发生变化，需要重新核对；请刷新文库或重新打开恢复预览。"
+            (
+                "独立 SI 附件来源回执、提交冲突或归属证据异常，需要人工核对；未修改既有附件，正文保持未请求。请重新打开恢复预览核查。"
+                if is_standalone_si
+                else "正文依据在排队或执行前发生变化，需要重新核对；请刷新文库或重新打开恢复预览。"
+            )
             if has_needs_review
             else None
         )
@@ -576,6 +616,22 @@ class TasksPresenter:
             if has_persistence_incomplete
             else None
         )
+        si_rebuilt = bool(result_dict.get("inventory_rebuilt")) or any(
+            bool(r.get("inventory_rebuilt")) for r in rows
+        )
+        si_needs_network = bool(result_dict.get("needs_network")) or any(
+            bool(r.get("needs_network")) for r in rows
+        )
+        si_reused_count = (
+            int(result_dict["reused_count"])
+            if type(result_dict.get("reused_count")) is int
+            else sum(int(r.get("reused_count") or 0) for r in rows)
+        )
+        si_saved_count = (
+            int(result_dict["saved_count"])
+            if type(result_dict.get("saved_count")) is int
+            else 0
+        )
         return {
             "job": job,
             "status_spec": status_spec(dim, st),
@@ -595,6 +651,10 @@ class TasksPresenter:
             "needs_review_notice": needs_review_notice,
             "persistence_incomplete": has_persistence_incomplete,
             "persistence_incomplete_notice": persistence_incomplete_notice,
+            "inventory_rebuilt": si_rebuilt,
+            "needs_network": si_needs_network,
+            "reused_count": si_reused_count,
+            "saved_count": si_saved_count,
         }
 
     def validate_and_control(self, job_id: str, action: str) -> dict[str, Any]:

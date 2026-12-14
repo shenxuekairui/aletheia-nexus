@@ -80,17 +80,35 @@ def record_delivery(deliveries, attachment, result):
 
 
 def incomplete_discovery_errors(inventory):
-    errors = []
-    for source in inventory["sources"]:
-        latest = source["attempts"][-1]
+    if not isinstance(inventory, dict):
+        return [{"status": "DISCOVERY_INCOMPLETE", "reason": "INVALID_INVENTORY"}]
+    raw_sources = inventory.get("sources")
+    if not isinstance(raw_sources, (list, tuple)):
+        return [{"status": "DISCOVERY_INCOMPLETE", "reason": "INVALID_SOURCES"}]
+    errors: list[dict[str, Any]] = []
+    for source in raw_sources:
+        if not isinstance(source, dict):
+            errors.append({"status": "DISCOVERY_INCOMPLETE", "reason": "INVALID_SOURCE"})
+            continue
+        attempts = source.get("attempts")
+        if not isinstance(attempts, (list, tuple)) or not attempts or not isinstance(attempts[-1], dict):
+            errors.append({"status": "DISCOVERY_INCOMPLETE", "source": source.get("id")})
+            continue
+        latest = attempts[-1]
+        excluded = latest.get("excluded")
+        has_excluded_role = isinstance(excluded, (list, tuple)) and any(
+            isinstance(item, dict) and item.get("role") for item in excluded
+        )
         if (
-            latest["status"] not in CLEAR | {"NOT_SUPPORTED", "NOT_CHECKED"}
-            or latest["errors"]
-            or latest["truncated"]
-            or any(item.get("role") for item in latest["excluded"])
+            latest.get("status") not in CLEAR | {"NOT_SUPPORTED", "NOT_CHECKED"}
+            or latest.get("errors")
+            or latest.get("truncated")
+            or has_excluded_role
         ):
-            errors.append({"status": "DISCOVERY_INCOMPLETE", "source": source["id"]})
-    if not errors and not any(s["status"] in CLEAR for s in inventory["sources"]):
+            errors.append({"status": "DISCOVERY_INCOMPLETE", "source": source.get("id")})
+    if not errors and not any(
+        isinstance(s, dict) and s.get("status") in CLEAR for s in raw_sources
+    ):
         errors.append(
             {"status": "DISCOVERY_INCOMPLETE", "reason": "NO_SUCCESSFUL_CHECK"}
         )
@@ -193,14 +211,41 @@ def reconcile_delivery(
     historical_inventory=None,
     verified_historical_deliveries=(),
 ):
+    if not isinstance(inventory, dict):
+        raise ValueError("inventory must be a dictionary")
+    raw_entries = inventory.get("entries")
+    if raw_entries is not None and not isinstance(raw_entries, (list, tuple)):
+        raise ValueError("inventory.entries must be a list")
+    raw_sources = inventory.get("sources")
+    if raw_sources is not None and not isinstance(raw_sources, (list, tuple)):
+        raise ValueError("inventory.sources must be a list")
+    raw_manifests = inventory.get("manifests")
+    if raw_manifests is not None and not isinstance(raw_manifests, (list, tuple)):
+        raise ValueError("inventory.manifests must be a list")
+    raw_disc = inventory.get("discovery")
+    if raw_disc is not None and not isinstance(raw_disc, dict):
+        raise ValueError("inventory.discovery must be a dictionary")
+    if deliveries is not None and not isinstance(deliveries, (list, tuple)):
+        raise ValueError("deliveries must be a sequence")
+
     inventory = deepcopy(inventory)
-    current_entries_list = list(inventory.get("entries") or [])
-    current_entry_ids = {e["id"] for e in current_entries_list if isinstance(e, dict) and "id" in e}
+    current_entries_list = [
+        e
+        for e in (inventory.get("entries") or ())
+        if isinstance(e, dict) and isinstance(e.get("id"), str) and isinstance(e.get("role"), str)
+    ]
+    current_entry_ids = {e["id"] for e in current_entries_list}
     entries = {e["id"]: e for e in current_entries_list}
-    sources = list(inventory.get("sources") or [])
-    manifests = list(inventory.get("manifests") or [])
-    issues = list((inventory.get("discovery") or {}).get("issues") or [])
-    outcomes = {d["candidate_id"]: d for d in _safe(deliveries)}
+    sources = [s for s in (inventory.get("sources") or ()) if isinstance(s, dict)]
+    manifests = [m for m in (inventory.get("manifests") or ()) if isinstance(m, dict)]
+    disc_dict = inventory.get("discovery") if isinstance(inventory.get("discovery"), dict) else {}
+    raw_issues = disc_dict.get("issues")
+    issues = list(raw_issues) if isinstance(raw_issues, (list, tuple)) else []
+    outcomes = {
+        d["candidate_id"]: d
+        for d in _safe(deliveries or ())
+        if isinstance(d, dict) and isinstance(d.get("candidate_id"), str)
+    }
 
     vh_list = [v for v in _safe(verified_historical_deliveries or ()) if isinstance(v, dict)]
     vh_by_cid = {
@@ -247,67 +292,87 @@ def reconcile_delivery(
         current_sources_by_id = {
             s["id"]: s for s in sources if isinstance(s, dict) and isinstance(s.get("id"), str)
         }
-        for hist_src in _safe(historical_inventory.get("sources") or ()):
-            if not isinstance(hist_src, dict) or not isinstance(hist_src.get("id"), str):
-                continue
-            sid = hist_src["id"]
-            if sid in current_sources_by_id:
-                cur_attempts = current_sources_by_id[sid].setdefault("attempts", [])
-                hist_attempts = list(hist_src.get("attempts") or ())
-                if hist_attempts:
-                    current_sources_by_id[sid]["attempts"] = hist_attempts + cur_attempts
-            else:
-                sources.append(deepcopy(hist_src))
+        raw_hist_sources = historical_inventory.get("sources")
+        if isinstance(raw_hist_sources, (list, tuple)):
+            for hist_src in _safe(raw_hist_sources):
+                if not isinstance(hist_src, dict) or not isinstance(hist_src.get("id"), str):
+                    continue
+                sid = hist_src["id"]
+                raw_hist_attempts = hist_src.get("attempts")
+                hist_attempts = (
+                    [a for a in raw_hist_attempts if isinstance(a, dict)]
+                    if isinstance(raw_hist_attempts, (list, tuple))
+                    else []
+                )
+                if sid in current_sources_by_id:
+                    cur_attempts = current_sources_by_id[sid].get("attempts")
+                    if not isinstance(cur_attempts, list):
+                        cur_attempts = []
+                    if hist_attempts:
+                        current_sources_by_id[sid]["attempts"] = hist_attempts + cur_attempts
+                else:
+                    copied_src = deepcopy(hist_src)
+                    copied_src["attempts"] = hist_attempts
+                    sources.append(copied_src)
 
         seen_manifest_ids = {
             m["id"] for m in manifests if isinstance(m, dict) and isinstance(m.get("id"), str)
         }
-        for hist_manifest in _safe(historical_inventory.get("manifests") or ()):
-            if not isinstance(hist_manifest, dict):
-                continue
-            mid = hist_manifest.get("id")
-            if isinstance(mid, str) and mid in seen_manifest_ids:
-                continue
-            manifests.append(deepcopy(hist_manifest))
-            if isinstance(mid, str):
-                seen_manifest_ids.add(mid)
+        raw_hist_manifests = historical_inventory.get("manifests")
+        if isinstance(raw_hist_manifests, (list, tuple)):
+            for hist_manifest in _safe(raw_hist_manifests):
+                if not isinstance(hist_manifest, dict):
+                    continue
+                mid = hist_manifest.get("id")
+                if isinstance(mid, str) and mid in seen_manifest_ids:
+                    continue
+                manifests.append(deepcopy(hist_manifest))
+                if isinstance(mid, str):
+                    seen_manifest_ids.add(mid)
 
         current_url_roles = {
             (e.get("role"), e.get("source_url_sha256"))
             for e in entries.values()
             if e.get("source_url_sha256")
         }
-        for hist_entry in _safe(historical_inventory.get("entries") or ()):
-            if not isinstance(hist_entry, dict) or not isinstance(hist_entry.get("id"), str):
-                continue
-            hid = hist_entry["id"]
-            if hid in entries:
-                continue
-            h_url_role = (
-                (hist_entry.get("role"), hist_entry.get("source_url_sha256"))
-                if hist_entry.get("source_url_sha256")
-                else None
-            )
-            if h_url_role and h_url_role in current_url_roles:
-                continue
-            matched_vh = _match_verified_historical(hist_entry)
-            if matched_vh is not None:
-                merged_entry = deepcopy(hist_entry)
-                merged_entry["delivery"] = _build_historical_delivery(matched_vh)
-                entries[hid] = merged_entry
-                if h_url_role:
-                    current_url_roles.add(h_url_role)
-            elif stop_reason is not None or bool(issues):
-                merged_entry = deepcopy(hist_entry)
-                old_deliv = merged_entry.get("delivery")
-                if isinstance(old_deliv, dict) and old_deliv.get("status") in DELIVERED:
-                    merged_entry["delivery"] = {
-                        "status": "NOT_ATTEMPTED",
-                        "reason": stop_reason or "HISTORICAL_FILE_INVALID",
-                    }
-                entries[hid] = merged_entry
-                if h_url_role:
-                    current_url_roles.add(h_url_role)
+        raw_hist_entries = historical_inventory.get("entries")
+        if isinstance(raw_hist_entries, (list, tuple)):
+            for hist_entry in _safe(raw_hist_entries):
+                if (
+                    not isinstance(hist_entry, dict)
+                    or not isinstance(hist_entry.get("id"), str)
+                    or not isinstance(hist_entry.get("role"), str)
+                ):
+                    continue
+                hid = hist_entry["id"]
+                if hid in entries:
+                    continue
+                h_url_role = (
+                    (hist_entry.get("role"), hist_entry.get("source_url_sha256"))
+                    if isinstance(hist_entry.get("source_url_sha256"), str)
+                    and hist_entry.get("source_url_sha256")
+                    else None
+                )
+                if h_url_role and h_url_role in current_url_roles:
+                    continue
+                matched_vh = _match_verified_historical(hist_entry)
+                if matched_vh is not None:
+                    merged_entry = deepcopy(hist_entry)
+                    merged_entry["delivery"] = _build_historical_delivery(matched_vh)
+                    entries[hid] = merged_entry
+                    if h_url_role:
+                        current_url_roles.add(h_url_role)
+                elif stop_reason is not None or bool(issues):
+                    merged_entry = deepcopy(hist_entry)
+                    old_deliv = merged_entry.get("delivery")
+                    if isinstance(old_deliv, dict) and old_deliv.get("status") in DELIVERED:
+                        merged_entry["delivery"] = {
+                            "status": "NOT_ATTEMPTED",
+                            "reason": stop_reason or "HISTORICAL_FILE_INVALID",
+                        }
+                    entries[hid] = merged_entry
+                    if h_url_role:
+                        current_url_roles.add(h_url_role)
 
     represented_cids = set(entries.keys())
     represented_url_roles = {
@@ -318,6 +383,8 @@ def reconcile_delivery(
     for vh in vh_list:
         cid = vh.get("candidate_id")
         role = vh.get("role")
+        if not isinstance(role, str) or not role:
+            continue
         url_sha = vh.get("source_url_sha256")
         url_role = (role, url_sha) if isinstance(role, str) and isinstance(url_sha, str) and url_sha else None
         if (isinstance(cid, str) and cid in represented_cids) or (
@@ -327,8 +394,8 @@ def reconcile_delivery(
         if not url_sha and any(
             e.get("role") == role
             and (
-                (e.get("delivery") or {}).get("sha256") == vh.get("sha256")
-                or outcomes.get(e["id"], {}).get("sha256") == vh.get("sha256")
+                (isinstance(ed := e.get("delivery"), dict) and ed.get("sha256") == vh.get("sha256"))
+                or (isinstance(oc := outcomes.get(e["id"]), dict) and oc.get("sha256") == vh.get("sha256"))
             )
             for e in entries.values()
         ):
@@ -413,15 +480,25 @@ def reconcile_delivery(
                 }
 
     for manifest in manifests:
-        ids = list(dict.fromkeys(manifest.get("candidate_ids", [])))
+        raw_ids = manifest.get("candidate_ids")
+        ids = (
+            list(dict.fromkeys(k for k in raw_ids if isinstance(k, str)))
+            if isinstance(raw_ids, (list, tuple))
+            else []
+        )
         delivered_count = sum(
-            entries.get(key, {}).get("delivery", {}).get("status") in DELIVERED
+            isinstance(entries.get(key), dict)
+            and isinstance(entries[key].get("delivery"), dict)
+            and entries[key]["delivery"].get("status") in DELIVERED
             for key in ids
         )
-        expected = manifest.get("expected_count")
+        raw_expected = manifest.get("expected_count")
+        expected = raw_expected if type(raw_expected) is int else None
         complete = bool(manifest.get("listing_complete"))
         excluded = sum(
-            entries.get(key, {}).get("delivery", {}).get("status") == "EXCLUDED"
+            isinstance(entries.get(key), dict)
+            and isinstance(entries[key].get("delivery"), dict)
+            and entries[key]["delivery"].get("status") == "EXCLUDED"
             for key in ids
         )
         manifest.update(
@@ -434,8 +511,11 @@ def reconcile_delivery(
             missing_candidate_ids=[
                 key
                 for key in ids
-                if entries.get(key, {}).get("delivery", {}).get("status")
-                not in DELIVERED
+                if not (
+                    isinstance(entries.get(key), dict)
+                    and isinstance(entries[key].get("delivery"), dict)
+                    and entries[key]["delivery"].get("status") in DELIVERED
+                )
             ],
         )
         manifest["status"] = (
@@ -495,7 +575,7 @@ def reconcile_delivery(
         delivery_payload["cancelled"] = True
     return {
         "schema": SCHEMA,
-        "doi": inventory["doi"],
+        "doi": inventory.get("doi"),
         "article_completeness": "UNCONFIRMED",
         "completeness_reason": "CHECKED_ROUTES_ARE_NOT_AN_EXHAUSTIVE_ARTICLE_MANIFEST",
         "discovery": {

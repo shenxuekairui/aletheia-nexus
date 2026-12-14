@@ -622,3 +622,782 @@ def test_recovery_dialog_needs_review_label_and_file_limit_preview_metrics(tmp_p
         assert row["file_limit_count"] == 1
         assert row["saved_count"] == 1
         assert "SI-02.csv" in row["file_limit_labels"]
+
+
+def test_standalone_si_input_validation_null_title_and_browser_options(
+    tmp_path, monkeypatch
+):
+    from aletheia_nexus.acquire.access.models import BrowserAccessConfig
+    from aletheia_nexus.services.standalone_supplements import (
+        StandaloneSupplementService,
+    )
+
+    with workbench_app_context(tmp_path) as app_ctx:
+        ctx = app_ctx.raw_context
+        p = AcquirePresenter(app_ctx.lease)
+
+        # Mixed input with malformed DOI line must raise explicit error with line number
+        with pytest.raises(ValueError, match="第 2 行"):
+            p.submit_standalone_si("10.1038/s41467-019-08805-x\n10.1000/bad doi line")
+
+        # Strict parameter type & boundary checks
+        with pytest.raises(ValueError, match="1 到 100"):
+            p.submit_standalone_si("10.1038/s41467-019-08805-x", max_files=True)  # type: ignore[arg-type]
+        with pytest.raises(ValueError, match="2048 MiB"):
+            p.submit_standalone_si("10.1038/s41467-019-08805-x", max_size_mib=0)
+        with pytest.raises(ValueError, match="人工验证等待秒数"):
+            p.submit_standalone_si("10.1038/s41467-019-08805-x", interaction_timeout=-1)
+        with pytest.raises(ValueError, match="profile_name"):
+            p.submit_standalone_si(
+                "10.1038/s41467-019-08805-x",
+                browser_enabled=True,
+                browser_profile="../escape",
+            )
+
+        captured: list[dict] = []
+
+        def fake_acquire_many(self, requests, *, context=None, browser_config=None, allow_fake_ip=False, **options):
+            captured.append(
+                {
+                    "requests": list(requests),
+                    "browser_config": browser_config,
+                    "browser_session": options.get("browser_session"),
+                    "options": dict(options),
+                }
+            )
+            return {
+                "status": "COMPLETED",
+                "items": [],
+                "main_status": "NOT_REQUESTED",
+                "association_status": "DOI_ONLY",
+            }
+
+        monkeypatch.setattr(StandaloneSupplementService, "acquire_many", fake_acquire_many)
+
+        # 1. browser_enabled + browser_profile constructs real BrowserAccessConfig & leaves title=None
+        job1 = p.submit_standalone_si(
+            "10.1038/s41467-019-08805-x",
+            max_files=12,
+            max_size_mib=64,
+            include_peer_review=True,
+            browser_enabled=True,
+            browser_profile="an-test-prof",
+            interaction_timeout=0,
+            auto_resume_interaction=True,
+        )
+        stored1 = wait_job(ctx.jobs, job1["id"])
+        assert stored1["status"] == "COMPLETED"
+        assert stored1["parameters"]["requests"] == [
+            {"doi": "10.1038/s41467-019-08805-x", "title": None}
+        ]
+        assert stored1["parameters"]["browser_enabled"] is True
+        assert stored1["parameters"]["browser_profile"] == "an-test-prof"
+        assert Path(stored1["parameters"]["library"]).resolve() == ctx.library.root.resolve()
+        cfg1 = captured[-1]["browser_config"]
+        assert isinstance(cfg1, BrowserAccessConfig)
+        assert cfg1.profile_name == "an-test-prof"
+        assert cfg1.interactive is True
+        assert cfg1.wait_for_interaction is True
+        assert cfg1.interaction_timeout == 180.0
+        assert captured[-1]["browser_session"] is None
+
+        # 2. Legacy string browser_session maps cleanly to BrowserAccessConfig
+        job2 = p.submit_standalone_si(
+            "10.1038/s41467-019-08805-x",
+            browser_session="legacy-prof",
+            interaction_timeout=45,
+        )
+        wait_job(ctx.jobs, job2["id"])
+        cfg2 = captured[-1]["browser_config"]
+        assert isinstance(cfg2, BrowserAccessConfig)
+        assert cfg2.profile_name == "legacy-prof"
+        assert cfg2.interaction_timeout == 45.0
+
+        # 3. Live BrowserSession object passes straight through and is never persisted
+        live_session = SimpleNamespace(tag="live-session", pump_events=lambda: None)
+        job3 = p.submit_standalone_si(
+            "10.1038/s41467-019-08805-x",
+            browser_session=live_session,
+        )
+        stored3 = wait_job(ctx.jobs, job3["id"])
+        assert captured[-1]["browser_session"] is live_session
+        assert captured[-1]["browser_config"] is None
+        assert "live-session" not in str(stored3["parameters"])
+
+
+def test_standalone_si_recovery_from_persistence_incomplete_interrupted_and_mixed(
+    tmp_path, monkeypatch
+):
+    import hashlib
+    import json
+
+    from aletheia_nexus.acquire.access import batch
+    from aletheia_nexus.services.standalone_supplements import (
+        StandaloneSupplementService,
+    )
+    from aletheia_nexus.services.supplement_inventory import (
+        reconcile_delivery,
+        reconcile_inventory,
+        record_delivery,
+        record_source,
+    )
+    from aletheia_nexus.workbench.web.components.recovery_dialog import SCOPE_LABELS
+
+    assert SCOPE_LABELS["inventory_repair"] == "仅重建本地 SI 清单"
+
+    with workbench_app_context(tmp_path) as app_ctx:
+        ctx = app_ctx.raw_context
+        p = AcquirePresenter(app_ctx.lease)
+
+        # Never enter main acquisition in standalone SI recovery
+        monkeypatch.setattr(
+            batch,
+            "_acquire_item",
+            lambda *a, **k: (_ for _ in ()).throw(AssertionError("standalone SI must not fetch main")),
+        )
+
+        # Helper to seed a real standalone SI file + .standalone.json on disk
+        def seed_standalone_file(doi: str, filename: str, content: bytes):
+            doi_hash = hashlib.sha256(doi.encode()).hexdigest()[:16]
+            doi_dir = ctx.library.root / "SI" / "independent" / doi_hash
+            doi_dir.mkdir(parents=True, exist_ok=True)
+            file_path = doi_dir / filename
+            file_path.write_bytes(content)
+            fsha = sha256_file(file_path)
+            url = f"https://example.org/{filename}"
+            url_sha = hashlib.sha256(url.encode()).hexdigest()
+            rec_id = "si_" + hashlib.sha256(f"{doi}:SUPPLEMENT:{url_sha}:{fsha}".encode()).hexdigest()[:24]
+            rec_path = doi_dir / f"{rec_id}.standalone.json"
+            rec_path.write_text(
+                json.dumps(
+                    {
+                        "schema": "aletheia-nexus/standalone-attachment-source/v1",
+                        "id": rec_id,
+                        "doi": doi,
+                        "title": None,
+                        "association_status": "DOI_ONLY",
+                        "main_pdf": None,
+                        "role": "SUPPLEMENT",
+                        "sha256": fsha,
+                        "file_name": filename,
+                        "source_url_sha256": url_sha,
+                        "source_url": url,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            cand = {"role": "SUPPLEMENT", "url": url, "label": filename}
+            sources: list[dict] = []
+            record_source(sources, "article", "official_article", {"status": "DISCOVERED"}, items=[cand])
+            inv = reconcile_inventory(doi, sources, [cand])
+            delivs: list[dict] = []
+            record_delivery(
+                delivs,
+                cand,
+                {"status": "SAVED", "sha256": fsha, "path": str(file_path), "source_record": str(rec_path)},
+            )
+            prior_inv = reconcile_delivery(inv, delivs)
+            return doi_dir, file_path, rec_path, prior_inv
+
+        # Case 1: PERSISTENCE_INCOMPLETE -> local inventory repair with ZERO network calls
+        doi_pi = "10.1000/standalone-pi"
+        doi_dir_pi, _file_pi, rec_pi, prior_inv_pi = seed_standalone_file(
+            doi_pi, "si_data_1.csv", b"a,b\n1,2\n"
+        )
+        parent_pi = ctx.jobs.submit(
+            "si_acquisition",
+            "独立 SI 获取（1 篇）",
+            [{"doi": doi_pi, "title": doi_pi}],  # legacy title == doi
+            lambda _t: {
+                "status": "PERSISTENCE_INCOMPLETE",
+                "persistence_incomplete": True,
+                "main_status": "NOT_REQUESTED",
+                "association_status": "DOI_ONLY",
+                "items": [
+                    {
+                        "status": "PERSISTENCE_INCOMPLETE",
+                        "doi": doi_pi,
+                        "title": doi_pi,
+                        "items": [
+                            {
+                                "status": "SAVED",
+                                "role": "SUPPLEMENT",
+                                "path": str(_file_pi),
+                                "sha256": sha256_file(_file_pi),
+                                "source_record": str(rec_pi),
+                            }
+                        ],
+                        "inventory": prior_inv_pi,
+                        "inventory_persisted": False,
+                        "inventory_path": None,
+                        "main_status": "NOT_REQUESTED",
+                        "association_status": "DOI_ONLY",
+                    }
+                ],
+            },
+            parameters={
+                "library": str(ctx.library.root),
+                "requests": [{"doi": doi_pi, "title": doi_pi}],
+                "max_files": 20,
+                "max_bytes": 100 * 1024 * 1024,
+                "include_peer_review": False,
+            },
+        )
+        wait_job(ctx.jobs, parent_pi["id"])
+
+        prev_pi = p.retry_preview(parent_pi["id"])
+        assert prev_pi["recovery_mode"] == "standalone_si"
+        assert prev_pi["main_status"] == "NOT_REQUESTED"
+        assert prev_pi["association_status"] == "DOI_ONLY"
+        row_pi = prev_pi["rows"][0]
+        assert row_pi["category"] == "SI_INCOMPLETE"
+        assert row_pi["local_repair_only"] is True
+        assert row_pi["inventory_rebuilt_needed"] is True
+        assert row_pi["reused_count"] == 1
+        assert row_pi["request"]["title"] is None  # title == doi normalized!
+
+        # Intercept historical illegal parameter override
+        with pytest.raises(ValueError, match="1 到 100"):
+            p.submit_retry(
+                prev_pi,
+                [row_pi["id"]],
+                parameters={**prev_pi["options"], "max_files": 500},
+                workflow=p.default_workflow(),
+            )
+
+        # Submit real local inventory repair (zero network!)
+        monkeypatch.setattr(
+            StandaloneSupplementService,
+            "acquire",
+            lambda *a, **k: (_ for _ in ()).throw(AssertionError("local repair must not hit network")),
+        )
+        child_pi = p.submit_retry(
+            prev_pi,
+            [row_pi["id"]],
+            parameters={**prev_pi["options"], "local_repair_only": True},
+            workflow=p.default_workflow(),
+            recovery_scope="inventory_repair",
+        )
+        done_pi = wait_job(ctx.jobs, child_pi["id"])
+        assert done_pi["kind"] == "si_acquisition"
+        assert done_pi["status"] == "COMPLETED"
+        assert done_pi["resume_of"] == parent_pi["id"]
+        assert done_pi["parameters"]["recovery_scope"] == "inventory_repair"
+        assert done_pi["result"]["main_status"] == "NOT_REQUESTED"
+        assert done_pi["result"]["association_status"] == "DOI_ONLY"
+        assert done_pi["result"]["inventory_rebuilt"] is True
+        assert done_pi["result"]["reused_count"] == 1
+        assert done_pi["result"]["saved_count"] == 0
+        assert done_pi["result"]["needs_network"] is False
+        rebuilt_inv = doi_dir_pi / "json" / f"{hashlib.sha256(doi_pi.encode()).hexdigest()[:16]}.si-inventory.json"
+        assert rebuilt_inv.is_file()
+
+        # Re-open retry_preview after repair -> COMPLETE (cannot retry)
+        after_prev = p.retry_preview(done_pi["id"])
+        assert after_prev["rows"][0]["category"] == "COMPLETE"
+        assert after_prev["rows"][0]["can_retry"] is False
+
+        # Case 2: Tampering between preview and submit must be rejected
+        rec_pi.unlink()
+        with pytest.raises(ValueError, match="重新打开恢复预览"):
+            p.submit_retry(
+                prev_pi,
+                [row_pi["id"]],
+                parameters={**prev_pi["options"], "local_repair_only": True},
+                workflow=p.default_workflow(),
+            )
+
+        # Case 3: INTERRUPTED parent job (result=None, records carry progress) & multi-DOI mixed batch
+        doi_int = "10.1000/standalone-interrupted"
+        doi_bad = "10.1000/standalone-corrupt"
+        seed_standalone_file(doi_int, "int_1.csv", b"x,y\n3,4\n")
+        bad_dir, _bad_f, bad_rec, _bad_inv = seed_standalone_file(doi_bad, "bad_1.csv", b"z\n9\n")
+        bad_rec.write_text("{broken-json", encoding="utf-8")
+
+        int_job = ctx.jobs.submit(
+            "si_acquisition",
+            "中断的独立 SI 任务",
+            [{"doi": doi_int}, {"doi": doi_bad}],
+            lambda _t: {"status": "COMPLETED"},
+            parameters={"library": str(ctx.library.root), "requests": [{"doi": doi_int}, {"doi": doi_bad}]},
+        )
+        wait_job(ctx.jobs, int_job["id"])
+        ctx.jobs._update(
+            int_job["id"],
+            status="INTERRUPTED",
+            result=None,
+            records=[{"item_id": doi_int, "status": "PARTIAL", "doi": doi_int}],
+        )
+        mixed_prev = p.retry_preview(int_job["id"])
+        by_doi = {r["doi"]: r for r in mixed_prev["rows"]}
+        assert by_doi[doi_int]["category"] == "SI_INCOMPLETE"
+        assert by_doi[doi_int]["can_retry"] is True
+        assert by_doi[doi_bad]["category"] == "NEEDS_REVIEW"
+        assert by_doi[doi_bad]["can_retry"] is False
+
+        # Mock acquire on StandaloneSupplementService for doi_int network repair
+        monkeypatch.undo()
+        monkeypatch.setattr(
+            batch,
+            "_acquire_item",
+            lambda *a, **k: (_ for _ in ()).throw(AssertionError("standalone SI must not fetch main")),
+        )
+        monkeypatch.setattr(
+            StandaloneSupplementService,
+            "acquire",
+            lambda self, doi, **kw: {
+                "status": "COMPLETED",
+                "doi": doi,
+                "items": [{"status": "REUSED", "role": "SUPPLEMENT"}],
+                "reused_count": 1,
+                "saved_count": 0,
+                "inventory_persisted": True,
+                "main_status": "NOT_REQUESTED",
+                "association_status": "DOI_ONLY",
+            },
+        )
+        child_int = p.submit_retry(
+            mixed_prev,
+            [by_doi[doi_int]["id"]],
+            parameters=mixed_prev["options"],
+            workflow=p.default_workflow(),
+        )
+        done_int = wait_job(ctx.jobs, child_int["id"])
+        assert done_int["status"] == "COMPLETED"
+        assert done_int["result"]["main_status"] == "NOT_REQUESTED"
+
+
+def test_bound_submit_retry_rejects_pre_submit_si_tampering_and_inventory_repair(tmp_path):
+    from dataclasses import asdict
+
+    from an_testkit.library import make_verified_paper
+
+    from aletheia_nexus.content.gate import validate_parser_input
+    from aletheia_nexus.services.supplements import _receipt_path
+
+    with workbench_app_context(tmp_path) as app_ctx:
+        ctx = app_ctx.raw_context
+        paper = make_verified_paper(ctx.library, doi="10.1000/pre-submit-tamper", title="Bound Tamper", folder="分类")
+        pdf = Path(paper["pdf_path"])
+        gate = validate_parser_input(pdf)
+        req = PaperRequest(doi="10.1000/pre-submit-tamper", title="Bound Tamper", folder="分类")
+        ckpt = ctx.acquisition.state_dir / "checkpoints" / "bound-tamper.checkpoint.json"
+        ckpt.parent.mkdir(parents=True, exist_ok=True)
+        ckpt.write_text(
+            '{"schema":"aletheia-nexus/access-batch-checkpoint/v1","records":{"'
+            + req.batch_key
+            + '":{"doi":"10.1000/pre-submit-tamper","status":"VERIFIED","verified_path":"'
+            + str(pdf).replace("\\", "\\\\")
+            + '","sha256":"'
+            + gate.pdf_sha256
+            + '","sidecar_sha256":"'
+            + gate.sidecar_sha256
+            + '"}}}',
+            encoding="utf-8",
+        )
+        si_dir = pdf.parent / "SI"
+        si_dir.mkdir(parents=True, exist_ok=True)
+        si_file = si_dir / f"{pdf.stem}__SI-01.csv"
+        si_file.write_text("k,v\n1,1\n", encoding="utf-8")
+        ctx.library.scan()
+        rec_path = _receipt_path(si_file)
+        rec_path.parent.mkdir(parents=True, exist_ok=True)
+        rec_path.write_text(
+            '{"schema":"aletheia-nexus/attachment-source/v1","role":"SUPPLEMENT","status":"SAVED","sha256":"'
+            + sha256_file(si_file)
+            + '","parent":{"article_id":"'
+            + gate.article_id
+            + '","pdf_sha256":"'
+            + gate.pdf_sha256
+            + '","sidecar_sha256":"'
+            + gate.sidecar_sha256
+            + '","doi":"10.1000/pre-submit-tamper"}}',
+            encoding="utf-8",
+        )
+        ctx.library.register_attachment(pdf, si_file, role="SUPPLEMENT", source_record=rec_path)
+
+        parent = ctx.jobs.submit(
+            "acquisition",
+            "Bound SI parent",
+            [asdict(req)],
+            lambda _t: {
+                "status": "PARTIAL",
+                "checkpoint": str(ckpt),
+                "items": [
+                    {
+                        "request": asdict(req),
+                        "status": "VERIFIED",
+                        "main_status": "VERIFIED",
+                        "si_status": "PARTIAL",
+                        "pdf": str(pdf),
+                        "supplements": {
+                            "status": "PARTIAL",
+                            "items": [{"status": "SAVED", "role": "SUPPLEMENT", "path": str(si_file), "sha256": sha256_file(si_file), "source_record": str(rec_path)}],
+                        },
+                    }
+                ],
+            },
+            parameters={"library": str(ctx.library.root), "requests": [asdict(req)], "options": {"include_si": True}, "checkpoint": str(ckpt)},
+        )
+        wait_job(ctx.jobs, parent["id"])
+        p = AcquirePresenter(app_ctx.lease)
+        preview = p.retry_preview(parent["id"])
+        row = preview["rows"][0]
+        assert row["can_retry"] is True
+
+        # Reject inventory_repair on bound job
+        with pytest.raises(ValueError, match="inventory_repair"):
+            p.submit_retry(
+                preview,
+                [row["id"]],
+                parameters={**p.default_parameters(), "include_si": True},
+                workflow=p.default_workflow(),
+                recovery_scope="inventory_repair",
+            )
+
+        # Delete receipt between preview and submit -> must reject before queuing
+        rec_path.unlink()
+        with pytest.raises(ValueError, match="重新打开恢复预览"):
+            p.submit_retry(
+                preview,
+                [row["id"]],
+                parameters={**p.default_parameters(), "include_si": True},
+                workflow=p.default_workflow(),
+                recovery_scope="si_only",
+            )
+
+
+def test_submit_retry_out_of_order_selected_ids_and_post_preview_file_tampering(
+    tmp_path, monkeypatch
+):
+    import hashlib
+    import json
+    from dataclasses import asdict
+
+    from an_testkit.library import make_verified_paper
+
+    from aletheia_nexus.content.gate import validate_parser_input
+    from aletheia_nexus.services.standalone_supplements import (
+        StandaloneSupplementService,
+    )
+    from aletheia_nexus.services.supplements import _receipt_path
+
+    with workbench_app_context(tmp_path) as app_ctx:
+        ctx = app_ctx.raw_context
+        p = AcquirePresenter(app_ctx.lease)
+
+        # 1. Standalone SI out-of-order selected_ids + post-preview file tampering
+        def _seed_si(doi: str, filename: str, body: bytes):
+            doi_hash = hashlib.sha256(doi.encode()).hexdigest()[:16]
+            doi_dir = ctx.library.root / "SI" / "independent" / doi_hash
+            doi_dir.mkdir(parents=True, exist_ok=True)
+            fp = doi_dir / filename
+            fp.write_bytes(body)
+            fsha = sha256_file(fp)
+            url = f"https://example.org/{filename}"
+            url_sha = hashlib.sha256(url.encode()).hexdigest()
+            rec_id = "si_" + hashlib.sha256(f"{doi}:SUPPLEMENT:{url_sha}:{fsha}".encode()).hexdigest()[:24]
+            rp = doi_dir / f"{rec_id}.standalone.json"
+            rp.write_text(
+                json.dumps(
+                    {
+                        "schema": "aletheia-nexus/standalone-attachment-source/v1",
+                        "id": rec_id,
+                        "doi": doi,
+                        "title": None,
+                        "association_status": "DOI_ONLY",
+                        "main_pdf": None,
+                        "role": "SUPPLEMENT",
+                        "sha256": fsha,
+                        "file_name": filename,
+                        "source_url_sha256": url_sha,
+                        "source_url": url,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            return fp, rp
+
+        doi_a = "10.1000/order-a"
+        doi_b = "10.1000/order-b"
+        fp_a, _rp_a = _seed_si(doi_a, "a.csv", b"k,v\na,1\n")
+        _fp_b, _rp_b = _seed_si(doi_b, "b.csv", b"k,v\nb,2\n")
+
+        parent_si = ctx.jobs.submit(
+            "si_acquisition",
+            "Multi DOI parent",
+            [{"doi": doi_a}, {"doi": doi_b}],
+            lambda _t: {"status": "PARTIAL", "items": [{"doi": doi_a, "status": "PARTIAL"}, {"doi": doi_b, "status": "PARTIAL"}]},
+            parameters={"library": str(ctx.library.root), "requests": [{"doi": doi_a}, {"doi": doi_b}]},
+        )
+        wait_job(ctx.jobs, parent_si["id"])
+
+        prev_si = p.retry_preview(parent_si["id"])
+        row_a, row_b = prev_si["rows"]
+        assert row_a["doi"] == doi_a and row_b["doi"] == doi_b
+
+        monkeypatch.setattr(
+            StandaloneSupplementService,
+            "recover_many",
+            lambda self, reqs, **kw: {
+                "status": "COMPLETED",
+                "items": [],
+                "main_status": "NOT_REQUESTED",
+                "association_status": "DOI_ONLY",
+            },
+        )
+        # Reversed selected_ids [row_b, row_a] must align cleanly without DOI mismatch
+        child_ok = p.submit_retry(
+            prev_si,
+            [row_b["id"], row_a["id"]],
+            parameters=prev_si["options"],
+            workflow=p.default_workflow(),
+        )
+        done_ok = wait_job(ctx.jobs, child_ok["id"])
+        assert done_ok["status"] == "COMPLETED"
+
+        # Tamper physical SI file content on disk after preview -> must reject submit_retry!
+        fp_a.write_bytes(b"k,v\ntampered,999\n")
+        with pytest.raises(ValueError, match="重新打开恢复预览"):
+            p.submit_retry(
+                prev_si,
+                [row_b["id"], row_a["id"]],
+                parameters=prev_si["options"],
+                workflow=p.default_workflow(),
+            )
+
+        # 2. Bound mode post-preview physical SI file tampering -> must reject submit_retry!
+        paper = make_verified_paper(ctx.library, doi="10.1000/bound-file-tamper", title="Bound File Tamper", folder="分类")
+        pdf = Path(paper["pdf_path"])
+        gate = validate_parser_input(pdf)
+        req = PaperRequest(doi="10.1000/bound-file-tamper", title="Bound File Tamper", folder="分类")
+        ckpt = ctx.acquisition.state_dir / "checkpoints" / "bound-file-tamper.checkpoint.json"
+        ckpt.parent.mkdir(parents=True, exist_ok=True)
+        ckpt.write_text(
+            json.dumps(
+                {
+                    "schema": "aletheia-nexus/access-batch-checkpoint/v1",
+                    "records": {
+                        req.batch_key: {
+                            "doi": req.doi,
+                            "status": "VERIFIED",
+                            "verified_path": str(pdf),
+                            "sha256": gate.pdf_sha256,
+                            "sidecar_sha256": gate.sidecar_sha256,
+                        }
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        si_dir = pdf.parent / "SI"
+        si_dir.mkdir(parents=True, exist_ok=True)
+        bound_si = si_dir / f"{pdf.stem}__SI-01.csv"
+        bound_si.write_bytes(b"k,v\n1,1\n")
+        ctx.library.scan()
+        bound_rp = _receipt_path(bound_si)
+        bound_rp.parent.mkdir(parents=True, exist_ok=True)
+        bound_rp.write_text(
+            json.dumps(
+                {
+                    "schema": "aletheia-nexus/attachment-source/v1",
+                    "role": "SUPPLEMENT",
+                    "status": "SAVED",
+                    "sha256": sha256_file(bound_si),
+                    "parent": {
+                        "article_id": gate.article_id,
+                        "pdf_sha256": gate.pdf_sha256,
+                        "sidecar_sha256": gate.sidecar_sha256,
+                        "doi": req.doi,
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        ctx.library.register_attachment(pdf, bound_si, role="SUPPLEMENT", source_record=bound_rp)
+
+        parent_bound = ctx.jobs.submit(
+            "acquisition",
+            "Bound file tamper parent",
+            [asdict(req)],
+            lambda _t: {
+                "status": "PARTIAL",
+                "checkpoint": str(ckpt),
+                "items": [
+                    {
+                        "request": asdict(req),
+                        "status": "VERIFIED",
+                        "main_status": "VERIFIED",
+                        "si_status": "PARTIAL",
+                        "pdf": str(pdf),
+                        "supplements": {
+                            "status": "PARTIAL",
+                            "items": [{"status": "SAVED", "role": "SUPPLEMENT", "path": str(bound_si), "sha256": sha256_file(bound_si), "source_record": str(bound_rp)}],
+                        },
+                    }
+                ],
+            },
+            parameters={"library": str(ctx.library.root), "requests": [asdict(req)], "options": {"include_si": True}, "checkpoint": str(ckpt)},
+        )
+        wait_job(ctx.jobs, parent_bound["id"])
+        bound_prev = p.retry_preview(parent_bound["id"])
+        bound_row = bound_prev["rows"][0]
+        assert bound_row["can_retry"] is True
+
+        # Corrupt physical SI file after preview (receipt stays intact) -> must reject before queuing
+        bound_si.write_bytes(b"k,v\ncorrupted,0\n")
+        with pytest.raises(ValueError, match="重新打开恢复预览"):
+            p.submit_retry(
+                bound_prev,
+                [bound_row["id"]],
+                parameters={**p.default_parameters(), "include_si": True},
+                workflow=p.default_workflow(),
+                recovery_scope="si_only",
+            )
+
+
+def test_si_acquisition_paper_ids_recovery_preview_submit_retry_end_to_end(
+    tmp_path, monkeypatch
+):
+    from an_testkit.library import make_verified_paper
+
+    from aletheia_nexus.acquire.access import batch
+    from aletheia_nexus.workbench import supplements
+
+    with workbench_app_context(tmp_path) as app_ctx:
+        ctx = app_ctx.raw_context
+        p = AcquirePresenter(app_ctx.lease)
+
+        paper_root = make_verified_paper(
+            ctx.library,
+            doi="10.1000/paper-ids-root",
+            title="Root Library Paper",
+            folder="",
+        )
+        paper_sub = make_verified_paper(
+            ctx.library,
+            doi="10.1000/paper-ids-sub",
+            title="Subfolder Library Paper",
+            folder="催化",
+        )
+
+        parent = ctx.jobs.submit(
+            "si_acquisition",
+            "库内论文补取 SI",
+            [{"id": paper_root["id"]}, {"id": paper_sub["id"]}],
+            lambda _t: {
+                "status": "FAILED",
+                "items": [
+                    {"paper_id": paper_root["id"], "status": "FAILED", "items": []},
+                    {"paper_id": paper_sub["id"], "status": "FAILED", "items": []},
+                ],
+            },
+            parameters={
+                "library": str(ctx.library.root),
+                "paper_ids": [paper_root["id"], paper_sub["id"]],
+                "max_files": 15,
+                "max_bytes": 50 * 1024 * 1024,
+                "include_peer_review": True,
+                "browser_enabled": False,
+                "browser_profile": "an-paper-ids",
+                "browser_session": "an-paper-ids",
+            },
+        )
+        wait_job(ctx.jobs, parent["id"])
+
+        monkeypatch.setattr(
+            batch,
+            "_acquire_item",
+            lambda *a, **k: (_ for _ in ()).throw(
+                AssertionError("paper_ids si_only recovery must not fetch main PDF")
+            ),
+        )
+        si_calls: list[Path] = []
+
+        def fake_acquire_si(source_pdf, *a, **k):
+            si_calls.append(Path(source_pdf))
+            return {
+                "status": "COMPLETED",
+                "items": [],
+                "truncated": False,
+                "errors": [],
+                "inventory": {"discovery": {"status": "CHECKED", "issues": []}},
+            }
+
+        monkeypatch.setattr(supplements, "acquire_supplements", fake_acquire_si)
+
+        prev = p.retry_preview(parent["id"])
+        assert "recovery_mode" not in prev
+        assert len(prev["rows"]) == 2
+        assert all(r["main_verified"] is True for r in prev["rows"])
+        assert all(r["category"] == "SI_INCOMPLETE" for r in prev["rows"])
+        assert prev["rows"][0]["folder"] == ""
+
+        # Explicit illegal caller parameter must still fail acquisition_recipe validation
+        with pytest.raises(ValueError, match="unsupported acquisition options"):
+            p.submit_retry(
+                prev,
+                [r["id"] for r in prev["rows"]],
+                parameters={"unsupported_flag": True},
+                workflow={**p.default_workflow(), "auto_parse": False},
+                recovery_scope="si_only",
+            )
+
+        # Real end-to-end submit_retry -> wait_job without mocking acquisition_recipe
+        child = p.submit_retry(
+            prev,
+            [r["id"] for r in prev["rows"]],
+            parameters={},
+            workflow={**p.default_workflow(), "auto_parse": False},
+            recovery_scope="si_only",
+        )
+        done = wait_job(ctx.jobs, child["id"])
+        assert done["status"] == "COMPLETED"
+        assert done["resume_of"] == parent["id"]
+        assert done["parameters"]["recovery_scope"] == "si_only"
+        assert done["parameters"]["max_si_files"] == 15
+        assert done["parameters"]["si_max_bytes"] == 50 * 1024 * 1024
+        assert done["parameters"]["browser"]["profile_name"] == "an-paper-ids"
+        assert {path.resolve() for path in si_calls} == {
+            Path(paper_root["pdf_path"]).resolve(),
+            Path(paper_sub["pdf_path"]).resolve(),
+        }
+
+
+def test_recovery_dialog_standalone_browser_choices_respects_profile_root(tmp_path):
+    """Standalone recovery dialog browser selector uses configured profile_root rather than host defaults."""
+    from types import SimpleNamespace
+
+    from aletheia_nexus.workbench.web.components.recovery_dialog import (
+        resolve_standalone_browser_choices,
+    )
+
+    ws_profiles = tmp_path / "ws_profiles"
+    (ws_profiles / "ws-prof-a").mkdir(parents=True)
+    (ws_profiles / "ws-prof-b").mkdir(parents=True)
+
+    override_profiles = tmp_path / "override_profiles"
+    (override_profiles / "override-prof").mkdir(parents=True)
+
+    fake_presenter = SimpleNamespace(
+        default_parameters=lambda: {"browser": {"profile_root": str(ws_profiles), "profile_name": "default"}}
+    )
+
+    choices_from_ctx = resolve_standalone_browser_choices(
+        fake_presenter,
+        {"max_si_files": 20},
+        {"browser_profile": "default"},
+        selected_profile="ws-prof-a",
+    )
+    assert "ws-prof-a" in choices_from_ctx["options"]
+    assert "ws-prof-b" in choices_from_ctx["options"]
+    assert Path(choices_from_ctx["root"]) == ws_profiles
+
+    choices_from_preview = resolve_standalone_browser_choices(
+        fake_presenter,
+        {"browser": {"profile_root": str(ws_profiles)}},
+        {"profile_root": str(override_profiles), "browser_profile": "override-prof"},
+    )
+    assert "override-prof" in choices_from_preview["options"]
+    assert "ws-prof-a" not in choices_from_preview["options"]
+    assert Path(choices_from_preview["root"]) == override_profiles

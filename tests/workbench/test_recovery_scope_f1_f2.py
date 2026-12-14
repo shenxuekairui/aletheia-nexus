@@ -1168,6 +1168,13 @@ def test_r2_all_six_permutations_order_independent_with_missing_child_checkpoint
             encoding="utf-8",
         )
         done_si["inventory_path"] = str(done_inv_path)
+        ctx.library.scan()
+        ctx.library.register_attachment(
+            pdf_done,
+            done_file,
+            role="SUPPLEMENT",
+            source_record=done_receipt_path,
+        )
 
         pdf_valid, _sc_valid, rec_valid = _make_verified_main(ctx.acquisition, req_valid, filename="valid.pdf")
         pdf_change, _sc_change, rec_change = _make_verified_main(ctx.acquisition, req_change, filename="change.pdf")
@@ -1377,3 +1384,624 @@ def test_r2_missing_parent_corrupt_child_and_non_verified_conflict_fail_closed(
         assert missing_report["items"][0]["status"] == "NEEDS_REVIEW"
         assert main_calls == []
         assert si_calls == []
+
+
+@pytest.mark.parametrize(
+    "tamper_kind",
+    [
+        "queued_no_receipt",
+        "queued_wrong_parent",
+        "queued_library_conflict",
+        "queued_bad_inventory_type",
+    ],
+)
+def test_m2_bound_si_only_queued_tampering_isolated_zero_main_and_zero_si(
+    tmp_path, monkeypatch, tamper_kind
+):
+    from aletheia_nexus.content.gate import validate_parser_input
+    from aletheia_nexus.services.library import sha256_file
+    from aletheia_nexus.services.supplements import _receipt_path
+    from aletheia_nexus.workbench.acquisition_recovery import recovery_preview
+
+    with workbench_app_context(tmp_path / tamper_kind) as app_ctx:
+        ctx = app_ctx.raw_context
+        req_bad = PaperRequest(doi=f"10.1000/bad-{tamper_kind}", title="Tampered SI", folder="分类")
+        req_ok = PaperRequest(doi=f"10.1000/ok-{tamper_kind}", title="Healthy SI", folder="分类")
+        req_other = PaperRequest(doi=f"10.1000/other-{tamper_kind}", title="Other Paper", folder="分类")
+
+        pdf_bad, _sc_bad, rec_bad = _make_verified_main(ctx.acquisition, req_bad, filename="bad.pdf")
+        pdf_ok, _sc_ok, rec_ok = _make_verified_main(ctx.acquisition, req_ok, filename="ok.pdf")
+        pdf_other, _sc_other, _rec_other = _make_verified_main(
+            ctx.acquisition, req_other, filename="other.pdf"
+        )
+        src_bad = validate_parser_input(pdf_bad)
+        src_other = validate_parser_input(pdf_other)
+
+        # Create real SI attachment + receipt + inventory for req_bad in parent category SI dir
+        si_bad_dir = pdf_bad.parent / "SI"
+        si_bad_dir.mkdir(parents=True, exist_ok=True)
+        si_bad_file = si_bad_dir / f"{pdf_bad.stem}__SI-01.csv"
+        si_bad_file.write_text("k,v\nbad,1\n", encoding="utf-8")
+        ctx.library.scan()
+        bad_receipt_path = _receipt_path(si_bad_file)
+        bad_receipt_path.parent.mkdir(parents=True, exist_ok=True)
+        bad_receipt_payload = {
+            "schema": "aletheia-nexus/attachment-source/v1",
+            "role": "SUPPLEMENT",
+            "label": "Supplementary Data 1",
+            "sha256": sha256_file(si_bad_file),
+            "parent": {
+                "doi": req_bad.doi,
+                "pdf_sha256": src_bad.pdf_sha256,
+                "article_id": src_bad.article_id,
+                "sidecar_sha256": src_bad.sidecar_sha256,
+            },
+        }
+        bad_receipt_path.write_text(json.dumps(bad_receipt_payload), encoding="utf-8")
+        if tamper_kind == "queued_library_conflict":
+            # Register the SI attachment under pdf_other in library while receipt/snapshot claim req_bad
+            other_receipt_path = _receipt_path(si_bad_dir / "other_ref.csv")
+            other_receipt_path.write_text(
+                json.dumps(
+                    {
+                        "schema": "aletheia-nexus/attachment-source/v1",
+                        "role": "SUPPLEMENT",
+                        "sha256": sha256_file(si_bad_file),
+                        "parent": {
+                            "doi": req_other.doi,
+                            "pdf_sha256": src_other.pdf_sha256,
+                            "article_id": src_other.article_id,
+                            "sidecar_sha256": src_other.sidecar_sha256,
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            ctx.library.register_attachment(
+                pdf_other, si_bad_file, role="SUPPLEMENT", source_record=other_receipt_path
+            )
+        else:
+            ctx.library.register_attachment(
+                pdf_bad, si_bad_file, role="SUPPLEMENT", source_record=bad_receipt_path
+            )
+
+        bad_inv_path = si_bad_dir / "json" / f"{pdf_bad.stem}.si-inventory.json"
+        bad_inv_path.parent.mkdir(parents=True, exist_ok=True)
+        bad_inv_data = {
+            "schema": "aletheia-nexus/supplement-inventory/v1",
+            "doi": req_bad.doi,
+            "parent_sha256": src_bad.pdf_sha256,
+            "delivery": {"status": "COMPLETED", "persisted": True},
+            "counts": {"unique_delivered_files": 1},
+            "entries": [
+                {
+                    "id": "cand-1",
+                    "role": "SUPPLEMENT",
+                    "label": "Supplementary Data 1",
+                    "delivery": {
+                        "status": "SAVED",
+                        "path": str(si_bad_file),
+                        "sha256": sha256_file(si_bad_file),
+                        "source_record": str(bad_receipt_path),
+                    },
+                }
+            ],
+        }
+        bad_inv_path.write_text(json.dumps(bad_inv_data), encoding="utf-8")
+
+        if tamper_kind == "queued_no_receipt":
+            bad_receipt_path.unlink()
+            bad_inv_path.unlink()
+        elif tamper_kind == "queued_wrong_parent":
+            tampered_rec = dict(bad_receipt_payload)
+            tampered_rec["parent"] = {
+                "doi": req_other.doi,
+                "pdf_sha256": src_other.pdf_sha256,
+                "article_id": src_other.article_id,
+                "sidecar_sha256": src_other.sidecar_sha256,
+            }
+            bad_receipt_path.write_text(json.dumps(tampered_rec), encoding="utf-8")
+        elif tamper_kind == "queued_library_conflict":
+            # Library index owns si_bad_file for pdf_other while req_bad receipt/snapshot claims it
+            pass
+        elif tamper_kind == "queued_bad_inventory_type":
+            bad_inv_path.write_text(
+                json.dumps(
+                    {
+                        "schema": "aletheia-nexus/supplement-inventory/v1",
+                        "doi": req_other.doi,
+                        "counts": "bad-counts-type",
+                        "entries": "bad-entries-type",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            bad_receipt_path.unlink()
+
+        si_snap = {
+            "supplements_status": "COMPLETED",
+            "resolved_inventory_path": str(bad_inv_path) if bad_inv_path.exists() else None,
+            "items": [
+                {
+                    "path": str(si_bad_file),
+                    "sha256": sha256_file(si_bad_file),
+                    "role": "SUPPLEMENT",
+                    "source_record": str(bad_receipt_path),
+                }
+            ],
+        }
+
+        prior_ckpt = ctx.acquisition.state_dir / "checkpoints" / f"{tamper_kind}_prior.json"
+        prior_ckpt.parent.mkdir(parents=True, exist_ok=True)
+        prior_ckpt.write_text(
+            json.dumps(
+                {
+                    "schema": "aletheia-nexus/access-batch-checkpoint/v1",
+                    "records": {req_bad.batch_key: rec_bad, req_ok.batch_key: rec_ok},
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        # Preview isolates tampered paper without crashing sibling healthy paper
+        preview = recovery_preview(
+            {
+                "id": f"job-{tamper_kind}",
+                "kind": "acquisition",
+                "status": "PARTIAL",
+                "parameters": {
+                    "library": str(ctx.library.root),
+                    "requests": [
+                        {"doi": req_bad.doi, "title": req_bad.title, "folder": req_bad.folder},
+                        {"doi": req_ok.doi, "title": req_ok.title, "folder": req_ok.folder},
+                    ],
+                    "options": {"include_si": True, "public_only": True, "browser_enabled": False},
+                    "checkpoint": str(prior_ckpt),
+                },
+                "result": {
+                    "items": [
+                        {
+                            "id": req_bad.batch_key,
+                            "request": {"doi": req_bad.doi, "title": req_bad.title, "folder": req_bad.folder},
+                            "status": "VERIFIED",
+                            "main_status": "VERIFIED",
+                            "si_status": "COMPLETED",
+                            "path": str(pdf_bad),
+                            "supplements": {
+                                "status": "COMPLETED",
+                                "inventory_path": str(bad_inv_path) if bad_inv_path.exists() else None,
+                                "items": [
+                                    {
+                                        "status": "SAVED",
+                                        "path": str(si_bad_file),
+                                        "sha256": sha256_file(si_bad_file),
+                                        "role": "SUPPLEMENT",
+                                        "source_record": str(bad_receipt_path),
+                                    }
+                                ],
+                            },
+                        },
+                        {
+                            "id": req_ok.batch_key,
+                            "request": {"doi": req_ok.doi, "title": req_ok.title, "folder": req_ok.folder},
+                            "status": "VERIFIED",
+                            "main_status": "VERIFIED",
+                            "si_status": "NOT_ATTEMPTED",
+                            "path": str(pdf_ok),
+                        },
+                    ]
+                },
+            },
+            ctx.acquisition,
+        )
+        p_by_doi = {r["request"]["doi"]: r for r in preview["rows"]}
+        assert p_by_doi[req_bad.doi]["category"] == "NEEDS_REVIEW"
+        assert p_by_doi[req_bad.doi]["can_retry"] is False
+        assert p_by_doi[req_bad.doi]["selected"] is False
+        assert p_by_doi[req_ok.doi]["main_verified"] is True
+        assert p_by_doi[req_ok.doi]["category"] != "NEEDS_REVIEW"
+
+        # Queued execution with si_evidence_snapshot must stop tampered paper BEFORE acquire_supplements
+        main_calls: list[str] = []
+        si_calls: list[str] = []
+        monkeypatch.setattr(batch, "_acquire_item", _fake_acquire_item_factory(main_calls))
+        monkeypatch.setattr(
+            supplements,
+            "acquire_supplements",
+            lambda src, *a, **k: (si_calls.append(Path(src).name), _save_real_dummy_si(Path(src)))[1],
+        )
+
+        # Build real main_bindings via recovery_preview output + si_evidence_snapshot
+        child_ckpt = ctx.acquisition.state_dir / "checkpoints" / f"{tamper_kind}_child.json"
+        report = ctx.acquisition.run(
+            [req_bad, req_ok],
+            {"include_si": True, "public_only": True, "browser_enabled": False, "bulk_interval": 0},
+            checkpoint_path=child_ckpt,
+            checkpoint_source=prior_ckpt,
+            main_bindings={
+                req_bad.batch_key: {
+                    **(p_by_doi[req_bad.doi]["main_binding"] or {}),
+                    "si_evidence_snapshot": si_snap,
+                },
+                req_ok.batch_key: p_by_doi[req_ok.doi]["main_binding"],
+            },
+            recovery_scope="si_only",
+        )
+        by_doi = {it["request"]["doi"]: it for it in report["items"]}
+        assert by_doi[req_bad.doi]["status"] == "NEEDS_REVIEW"
+        assert by_doi[req_bad.doi]["main_status"] == "VERIFIED"
+        assert by_doi[req_bad.doi]["si_status"] == "NEEDS_REVIEW"
+        assert by_doi[req_bad.doi]["needs_review"] is True
+        assert by_doi[req_ok.doi]["status"] == "VERIFIED"
+        assert by_doi[req_ok.doi]["si_status"] == "COMPLETED"
+        assert report["status"] == "PARTIAL"
+        assert report["needs_review"] is True
+        assert main_calls == []
+        assert si_calls == [pdf_ok.name]
+
+
+def test_m2_bound_si_only_repair_normal_no_network_and_reject_inventory_repair(
+    tmp_path, monkeypatch
+):
+    from aletheia_nexus.content.gate import validate_parser_input
+    from aletheia_nexus.services.library import sha256_file
+    from aletheia_nexus.services.supplements import _receipt_path
+    from aletheia_nexus.workbench.acquisition_workflow import acquisition_worker
+
+    with workbench_app_context(tmp_path) as app_ctx:
+        ctx = app_ctx.raw_context
+        req = PaperRequest(doi="10.1000/repair-bound", title="Repair Bound", folder="分类")
+        pdf, _sc, rec = _make_verified_main(ctx.acquisition, req, filename="repair.pdf")
+        src_rep = validate_parser_input(pdf)
+
+        # Existing saved SI file with valid receipt & PERSISTENCE_INCOMPLETE (missing inventory)
+        si_dir = pdf.parent / "SI"
+        si_dir.mkdir(parents=True, exist_ok=True)
+        si_01 = si_dir / f"{pdf.stem}__SI-01.csv"
+        si_01.write_text("a,b\n1,2\n", encoding="utf-8")
+        ctx.library.scan()
+        si_receipt = _receipt_path(si_01)
+        si_receipt.parent.mkdir(parents=True, exist_ok=True)
+        si_receipt.write_text(
+            json.dumps(
+                {
+                    "schema": "aletheia-nexus/attachment-source/v1",
+                    "role": "SUPPLEMENT",
+                    "label": "Supplementary Data 1",
+                    "sha256": sha256_file(si_01),
+                    "parent": {
+                        "doi": req.doi,
+                        "pdf_sha256": src_rep.pdf_sha256,
+                        "article_id": src_rep.article_id,
+                        "sidecar_sha256": src_rep.sidecar_sha256,
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        ctx.library.register_attachment(
+            pdf, si_01, role="SUPPLEMENT", source_record=si_receipt
+        )
+
+        ckpt = ctx.acquisition.state_dir / "checkpoints" / "repair.checkpoint.json"
+        ckpt.parent.mkdir(parents=True, exist_ok=True)
+        ckpt.write_text(
+            json.dumps(
+                {
+                    "schema": "aletheia-nexus/access-batch-checkpoint/v1",
+                    "records": {req.batch_key: rec},
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        main_calls: list[str] = []
+        monkeypatch.setattr(batch, "_acquire_item", _fake_acquire_item_factory(main_calls))
+        repair_binding = {
+            "pdf_path": str(pdf),
+            "sidecar_path": str(_sc),
+            "pdf_sha256": src_rep.pdf_sha256,
+            "sidecar_sha256": src_rep.sidecar_sha256,
+            "article_id": src_rep.article_id,
+            "doi": req.doi,
+            "library_root": str(ctx.library.root),
+            "checkpoint_path": str(ckpt),
+        }
+
+        # 1. repair_no_network: network error preserves verified main and returns PARTIAL with existing file
+        monkeypatch.setattr(
+            supplements,
+            "acquire_supplements",
+            lambda src, *a, **k: {
+                "status": "PARTIAL",
+                "items": [
+                    {
+                        "status": "REUSED",
+                        "path": str(si_01),
+                        "sha256": sha256_file(si_01),
+                        "role": "SUPPLEMENT",
+                    }
+                ],
+                "errors": [{"status": "NETWORK_ERROR", "reason": "offline"}],
+            },
+        )
+        no_net = ctx.acquisition.run(
+            [req],
+            {"include_si": True, "public_only": True, "browser_enabled": False, "bulk_interval": 0},
+            checkpoint_path=ctx.acquisition.state_dir / "checkpoints" / "repair_off.json",
+            checkpoint_source=ckpt,
+            main_bindings={req.batch_key: repair_binding},
+            recovery_scope="si_only",
+        )
+        assert main_calls == []
+        assert no_net["status"] == "PARTIAL"
+        assert no_net["items"][0]["status"] == "VERIFIED"
+        assert no_net["items"][0]["main_status"] == "VERIFIED"
+
+        # 2. repair_normal: network succeeds -> COMPLETED with zero main fetches
+        monkeypatch.setattr(
+            supplements,
+            "acquire_supplements",
+            lambda src, *a, **k: _save_real_dummy_si(Path(src)),
+        )
+        ok_rep = ctx.acquisition.run(
+            [req],
+            {"include_si": True, "public_only": True, "browser_enabled": False, "bulk_interval": 0},
+            checkpoint_path=ctx.acquisition.state_dir / "checkpoints" / "repair_ok.json",
+            checkpoint_source=ckpt,
+            main_bindings={req.batch_key: repair_binding},
+            recovery_scope="si_only",
+        )
+        assert main_calls == []
+        assert ok_rep["status"] == "COMPLETED"
+        assert ok_rep["items"][0]["si_status"] == "COMPLETED"
+
+        # 3. Bound AcquisitionService.run & acquisition_worker explicitly reject recovery_scope="inventory_repair"
+        with pytest.raises(ValueError, match="inventory_repair"):
+            ctx.acquisition.run(
+                [req],
+                {"include_si": True, "public_only": True, "browser_enabled": False},
+                recovery_scope="inventory_repair",
+            )
+        with pytest.raises(ValueError, match="inventory_repair"):
+            acquisition_worker(
+                ctx,
+                [req],
+                {"include_si": True, "public_only": True, "browser_enabled": False},
+                None,
+                recovery_scope="inventory_repair",
+            )
+
+
+def test_m2_si_acquisition_paper_ids_end_to_end_and_reject_local_document(
+    tmp_path, monkeypatch
+):
+    from an_testkit.workbench import register_local_pdf, write_pdf
+
+    from aletheia_nexus.workbench.acquisition_recovery import (
+        recovery_checkpoint,
+        recovery_preview,
+    )
+
+    with workbench_app_context(tmp_path) as app_ctx:
+        ctx = app_ctx.raw_context
+        req_verified = PaperRequest(
+            doi="10.1000/lib-verified-si", title="Library Verified", folder="分类"
+        )
+        pdf_v, _sc_v, _rec_v = _make_verified_main(
+            ctx.acquisition, req_verified, filename="lib_verified.pdf"
+        )
+        # Also register a user-declared local-document/v1 PDF (unverified identity_basis)
+        staging = tmp_path / "staging_local.pdf"
+        write_pdf(staging, "Local declared paper content")
+        pdf_local = register_local_pdf(
+            staging,
+            output_dir=ctx.library.root / "分类",
+            title="Local Declared Paper",
+            doi="10.1000/lib-local-declared",
+        )
+        scan = ctx.library.scan()
+        by_path = {Path(it["pdf_path"]).resolve(): it["id"] for it in scan["items"]}
+        pid_verified = by_path[pdf_v.resolve()]
+        pid_local = by_path[pdf_local.resolve()]
+
+        hist_job = {
+            "id": "job-si-paper-ids",
+            "kind": "si_acquisition",
+            "status": "FAILED",
+            "parameters": {
+                "library": str(ctx.library.root),
+                "paper_ids": [pid_verified, pid_local],
+                "options": {"include_peer_review": False, "max_files": 20},
+            },
+            "result": {"items": []},
+        }
+        preview = recovery_preview(hist_job, ctx.acquisition)
+        by_pid = {r["id"]: r for r in preview["rows"]}
+        assert by_pid[pid_verified]["main_verified"] is True
+        assert by_pid[pid_verified]["main_binding"]["binding_mode"] == "library_paper_id"
+        assert by_pid[pid_verified]["main_binding"]["paper_id"] == pid_verified
+        assert "si_evidence_snapshot" in by_pid[pid_verified]["main_binding"]
+        assert "resolved_items" in by_pid[pid_verified]
+        # local-document/v1 must NOT be promoted as main_verified=True
+        assert by_pid[pid_local]["main_verified"] is False
+        assert by_pid[pid_local]["category"] == "NEEDS_REVIEW"
+        assert by_pid[pid_local]["main_binding"] is None
+        assert by_pid[pid_local]["reason_code"] == "main_unverified_local_document"
+
+        # End-to-end execution of verified paper_id using recovery_checkpoint + main_bindings
+        ckpt_path = recovery_checkpoint(preview, ctx.acquisition)
+        assert ckpt_path is not None
+        main_calls: list[str] = []
+        si_calls: list[str] = []
+        monkeypatch.setattr(batch, "_acquire_item", _fake_acquire_item_factory(main_calls))
+        monkeypatch.setattr(
+            supplements,
+            "acquire_supplements",
+            lambda src, *a, **k: (
+                si_calls.append(Path(src).name),
+                _save_real_dummy_si(Path(src)),
+            )[1],
+        )
+        run_res = ctx.acquisition.run(
+            [by_pid[pid_verified]["request"]],
+            {"include_si": True, "public_only": True, "browser_enabled": False, "bulk_interval": 0},
+            checkpoint_path=ckpt_path,
+            main_bindings={
+                by_pid[pid_verified]["main_binding"]["batch_key"]: by_pid[pid_verified][
+                    "main_binding"
+                ]
+            },
+            recovery_scope="si_only",
+        )
+        assert run_res["status"] == "COMPLETED"
+        assert run_res["items"][0]["si_status"] == "COMPLETED"
+        assert main_calls == []
+        assert si_calls == [pdf_v.name]
+
+        # Ordinary missing-checkpoint acquisition job binding (no binding_mode="library_paper_id") MUST still fail closed
+        ordinary_binding = {
+            **by_pid[pid_verified]["main_binding"],
+            "binding_mode": "checkpoint_bound",
+        }
+        ordinary_binding.pop("paper_id", None)
+        fail_closed = ctx.acquisition.run(
+            [by_pid[pid_verified]["request"]],
+            {"include_si": True, "public_only": True, "browser_enabled": False, "bulk_interval": 0},
+            checkpoint_path=ctx.acquisition.state_dir / "checkpoints" / "empty_ord.json",
+            main_bindings={ordinary_binding["batch_key"]: ordinary_binding},
+            recovery_scope="si_only",
+        )
+        assert fail_closed["status"] == "FAILED"
+        assert fail_closed["items"][0]["status"] == "NEEDS_REVIEW"
+        assert main_calls == []
+
+
+def test_m2_bound_si_only_post_preview_corrupt_file_stops_needs_review(
+    tmp_path, monkeypatch
+):
+    from aletheia_nexus.content.gate import validate_parser_input
+    from aletheia_nexus.services.library import sha256_file
+    from aletheia_nexus.services.supplements import _receipt_path
+    from aletheia_nexus.workbench.acquisition_recovery import (
+        recovery_checkpoint,
+        recovery_preview,
+    )
+
+    with workbench_app_context(tmp_path) as app_ctx:
+        ctx = app_ctx.raw_context
+        req = PaperRequest(
+            doi="10.1000/post-preview-corrupt", title="Post Preview Corrupt", folder="分类"
+        )
+        pdf, _sc, rec = _make_verified_main(ctx.acquisition, req, filename="pp_corrupt.pdf")
+        src = validate_parser_input(pdf)
+
+        # Create valid SI-01.csv + valid receipt, but partial inventory (so preview marks SI_INCOMPLETE + valid=True)
+        si_dir = pdf.parent / "SI"
+        si_dir.mkdir(parents=True, exist_ok=True)
+        si_01 = si_dir / f"{pdf.stem}__SI-01.csv"
+        si_01.write_text("k,v\nvalid_at_preview,1\n", encoding="utf-8")
+        ctx.library.scan()
+        rc_01 = _receipt_path(si_01)
+        rc_01.parent.mkdir(parents=True, exist_ok=True)
+        rc_01.write_text(
+            json.dumps(
+                {
+                    "schema": "aletheia-nexus/attachment-source/v1",
+                    "role": "SUPPLEMENT",
+                    "label": "SI 1",
+                    "sha256": sha256_file(si_01),
+                    "parent": {
+                        "doi": req.doi,
+                        "pdf_sha256": src.pdf_sha256,
+                        "article_id": src.article_id,
+                        "sidecar_sha256": src.sidecar_sha256,
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        ctx.library.register_attachment(pdf, si_01, role="SUPPLEMENT", source_record=rc_01)
+
+        prior_ckpt = ctx.acquisition.state_dir / "checkpoints" / "pp_prior.json"
+        prior_ckpt.parent.mkdir(parents=True, exist_ok=True)
+        prior_ckpt.write_text(
+            json.dumps(
+                {
+                    "schema": "aletheia-nexus/access-batch-checkpoint/v1",
+                    "records": {req.batch_key: rec},
+                }
+            ),
+            encoding="utf-8",
+        )
+        preview = recovery_preview(
+            {
+                "id": "job-pp-corrupt",
+                "kind": "acquisition",
+                "status": "PARTIAL",
+                "parameters": {
+                    "library": str(ctx.library.root),
+                    "requests": [{"doi": req.doi, "title": req.title, "folder": req.folder}],
+                    "options": {"include_si": True, "public_only": True, "browser_enabled": False},
+                    "checkpoint": str(prior_ckpt),
+                },
+                "result": {
+                    "items": [
+                        {
+                            "id": req.batch_key,
+                            "request": {"doi": req.doi, "title": req.title, "folder": req.folder},
+                            "status": "VERIFIED",
+                            "main_status": "VERIFIED",
+                            "si_status": "PARTIAL",
+                            "path": str(pdf),
+                            "supplements": {
+                                "status": "PARTIAL",
+                                "items": [
+                                    {
+                                        "status": "SAVED",
+                                        "path": str(si_01),
+                                        "sha256": sha256_file(si_01),
+                                        "role": "SUPPLEMENT",
+                                        "source_record": str(rc_01),
+                                    }
+                                ],
+                            },
+                        }
+                    ]
+                },
+            },
+            ctx.acquisition,
+        )
+        row = preview["rows"][0]
+        assert row["main_binding"]["si_evidence_snapshot"]["items"][0]["valid"] is True
+        child_ckpt = recovery_checkpoint(preview, ctx.acquisition)
+
+        # Tamper physical SI-01.csv AFTER preview and BEFORE queued execution
+        si_01.write_text("k,v\ntampered_after_preview,999\n", encoding="utf-8")
+
+        main_calls: list[str] = []
+        si_calls: list[str] = []
+        monkeypatch.setattr(batch, "_acquire_item", _fake_acquire_item_factory(main_calls))
+        monkeypatch.setattr(
+            supplements,
+            "acquire_supplements",
+            lambda src_p, *a, **k: (si_calls.append(Path(src_p).name), _save_real_dummy_si(Path(src_p)))[1],
+        )
+
+        res = ctx.acquisition.run(
+            [row["request"]],
+            {"include_si": True, "public_only": True, "browser_enabled": False, "bulk_interval": 0},
+            checkpoint_path=child_ckpt,
+            checkpoint_source=prior_ckpt,
+            main_bindings={row["main_binding"]["batch_key"]: row["main_binding"]},
+            recovery_scope="si_only",
+        )
+        assert res["status"] == "FAILED"
+        assert res["needs_review"] is True
+        assert res["items"][0]["status"] == "NEEDS_REVIEW"
+        assert res["items"][0]["main_status"] == "VERIFIED"
+        assert res["items"][0]["si_status"] == "NEEDS_REVIEW"
+        assert res["items"][0]["reason_code"] == "si_file_changed_after_preview"
+        assert main_calls == []
+        assert si_calls == []
+        assert not (si_dir / f"{pdf.stem}__SI-02.csv").exists()
