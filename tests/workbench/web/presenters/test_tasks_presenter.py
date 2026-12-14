@@ -512,6 +512,7 @@ def test_lifecycle_controls_filtering_grouping_progress_and_lineage(tmp_path):
         "total": 4,
         "pct": 50,
         "text": "2/4",
+        "summary_label": "进度 2/4（50%）",
     }
     assert compute_job_progress(
         {"status": "QUEUED", "current_index": 0, "total": 0}
@@ -520,10 +521,17 @@ def test_lifecycle_controls_filtering_grouping_progress_and_lineage(tmp_path):
         "total": 0,
         "pct": 0,
         "text": "0/0",
+        "summary_label": "进度 0/0（0%）",
     }
     assert compute_job_progress(
         {"status": "PAUSED", "progress": {"index": 3, "total": 5}}
-    ) == {"current": 3, "total": 5, "pct": 60, "text": "3/5"}
+    ) == {
+        "current": 3,
+        "total": 5,
+        "pct": 60,
+        "text": "3/5",
+        "summary_label": "进度 3/5（60%）",
+    }
     assert compute_job_progress(
         {"status": "PAUSED", "current_index": 9, "total": 4}
     ) == {
@@ -531,6 +539,7 @@ def test_lifecycle_controls_filtering_grouping_progress_and_lineage(tmp_path):
         "total": 4,
         "pct": 100,
         "text": "4/4",
+        "summary_label": "进度 4/4（100%）",
     }
 
     # 3. Grouping & filtering never put PAUSED/PAUSE_REQUESTED/CANCEL_REQUESTED/CANCELLED under 已完成

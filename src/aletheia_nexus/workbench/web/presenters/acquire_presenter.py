@@ -6,7 +6,7 @@ import hashlib
 import os
 from collections.abc import Sequence
 from copy import deepcopy
-from dataclasses import fields
+from dataclasses import asdict, fields
 from pathlib import Path
 from threading import RLock
 from typing import Any
@@ -880,9 +880,11 @@ class AcquirePresenter:
             )
             valid_fields = {f.name for f in fields(BrowserAccessConfig)}
             defaults_browser = ui_acquisition_defaults()["browser"]
-            default_cfg_vals = {
-                k: v for k, v in defaults_browser.items() if k in valid_fields
-            }
+            default_cfg_vals = asdict(
+                BrowserAccessConfig(
+                    **{k: v for k, v in defaults_browser.items() if k in valid_fields}
+                )
+            )
             browser_opts = {
                 k: v
                 for k, v in {**defaults_browser, **raw_browser}.items()
@@ -900,8 +902,9 @@ class AcquirePresenter:
                 browser_opts["executable_path"] = validate_custom_browser_executable(
                     browser_opts["executable_path"]
                 )
+            resolved_cfg_vals = asdict(BrowserAccessConfig(**browser_opts))
             needs_browser_config = any(
-                browser_opts.get(k) != default_cfg_vals.get(k)
+                resolved_cfg_vals.get(k) != default_cfg_vals.get(k)
                 for k in valid_fields
                 if k != "profile_name"
             )

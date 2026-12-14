@@ -22,6 +22,34 @@ def _add(keys, message):
 
 
 _add(
+    ("unsafe_reparse_parent",),
+    "父文献或其所在目录包含符号链接或目录联接，已拒绝自动恢复或补抓；请检查文库路径安全性。",
+)
+_add(
+    (
+        "tabular_source_parent_mismatch",
+        "PDF 补充材料 (SI) 的父文献绑定与当前选材篮不一致，已拒绝保存或执行。",
+    ),
+    "所选表格或 PDF 补充材料的父文献绑定与当前已授权选材篮不一致，已拒绝保存或执行；请刷新文库并重新生成计划。",
+)
+_add(
+    (
+        "tabular_note_outside_source_scope",
+        "tabular_notice_outside_source_scope",
+        "PDF 补充材料文档不得携带未授权的表格 SI 或表格提示，已拒绝。",
+        "PDF 补充材料文档包含未授权的备注内容，已拒绝。",
+    ),
+    "研究计划包含超出已授权选材范围的表格内容、提示或备注，已拒绝保存或执行；请核对材料范围后重新生成计划。",
+)
+_add(
+    (
+        "tabular_source_content_mismatch",
+        "tabular_note_content_mismatch",
+    ),
+    "计划中的表格内容或备注与磁盘已核验原表不一致，已拒绝保存或执行；请重新从原表生成计划。",
+)
+
+_add(
     (
         "standalone file or role does not match its receipt",
         "standalone receipt is outside its storage directory",
