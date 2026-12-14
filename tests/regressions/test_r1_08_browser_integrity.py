@@ -214,7 +214,8 @@ def test_r1_08_mirror_install_and_explicit_sha256_mismatch_fails_unconditionally
             encoding="utf-8"
         )
     )
-    assert prov["verification_mode"] == "mirror_sha256_file"
+    assert prov["verification_mode"] == "windows_authenticode_and_pe_version"
+    assert prov["authenticode_verified"] is True
     assert prov["source_type"] == "mirror"
     assert runtime.fixed_portable_browser() == installed
 

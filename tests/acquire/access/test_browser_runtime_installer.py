@@ -235,14 +235,16 @@ def test_installer_mirror_fail_closed_and_sha256_verification(monkeypatch, tmp_p
             }
         ).encode("utf-8")
 
-    # 1. Custom mirror WITHOUT --sha256, manifest sha256, or .sha256 -> MUST FAIL CLOSED
+    # 1. Custom mirror WITHOUT independent trust (--sha256 or Windows Authenticode) -> MUST FAIL CLOSED
     def missing_sha_open(address, **kw):
         if address.endswith(".json"):
             return _Response(make_manifest(), address)
-        raise OSError("404 Not Found")
+        if address.endswith(".sha256"):
+            raise OSError("404 Not Found")
+        return _Response(good_bytes, address)
 
     monkeypatch.setattr(installer, "urlopen", missing_sha_open)
-    with pytest.raises(ValueError, match="requires a valid SHA-256"):
+    with pytest.raises(ValueError, match="Authenticode|--sha256"):
         installer.main(mirror_base_url=mirror_base)
     assert not (tmp_path / ".aletheia-nexus/browser-runtimes/chrome-155.0.2.3").exists()
 
@@ -262,10 +264,11 @@ def test_installer_mirror_fail_closed_and_sha256_verification(monkeypatch, tmp_p
         ),
     )
     with pytest.raises(ValueError, match="SHA-256 mismatch"):
-        installer.main(mirror_base_url=mirror_base)
+        installer.main(mirror_base_url=mirror_base, expected_sha256="0" * 64)
     assert not (tmp_path / ".aletheia-nexus/browser-runtimes/chrome-155.0.2.3").exists()
 
-    # 4. Companion .sha256 from mirror succeeds and installs cleanly
+    # 4. Self-attested companion .sha256 from untrusted mirror WITHOUT independent trust fails closed;
+    #    providing independent --sha256 succeeds and installs cleanly.
     def companion_sha_open(address, **kw):
         if address.endswith(".json"):
             return _Response(make_manifest(), address)
@@ -276,7 +279,11 @@ def test_installer_mirror_fail_closed_and_sha256_verification(monkeypatch, tmp_p
         return _Response(good_bytes, address)
 
     monkeypatch.setattr(installer, "urlopen", companion_sha_open)
-    assert installer.main(mirror_base_url=mirror_base) == 0
+    with pytest.raises(ValueError, match="Authenticode|--sha256"):
+        installer.main(mirror_base_url=mirror_base)
+    assert not (tmp_path / ".aletheia-nexus/browser-runtimes/chrome-155.0.2.3").exists()
+
+    assert installer.main(mirror_base_url=mirror_base, expected_sha256=good_sha) == 0
     installed = (
         tmp_path / f".aletheia-nexus/browser-runtimes/chrome-155.0.2.3/{binary_suffix}"
     )
@@ -470,6 +477,7 @@ def test_installer_proxy_delegates_dns_while_blocking_literal_ssrf_and_redirects
         installer.install_browser(
             proxy="http://127.0.0.1:7890",
             mirror_base_url=mirror_base,
+            expected_sha256=good_sha,
             allow_fake_ip=True,
         )
         == 0
@@ -567,7 +575,7 @@ def test_installer_httpx_mock_transport_rejects_oversize_archive(
 
     _patch_httpx_mock(monkeypatch, handler)
     with pytest.raises(ValueError, match="exceeds size limit"):
-        installer.main(mirror_base_url=mirror_base)
+        installer.main(mirror_base_url=mirror_base, expected_sha256=archive_sha)
 
     root = tmp_path / ".aletheia-nexus/browser-runtimes"
     assert not (root / "chrome-155.0.2.3").exists()
@@ -627,7 +635,7 @@ def test_installer_httpx_mock_transport_rejects_corrupted_zip_testzip(
 
     _patch_httpx_mock(monkeypatch, handler)
     with pytest.raises(ValueError, match="Corrupted browser archive entry"):
-        installer.main(mirror_base_url=mirror_base)
+        installer.main(mirror_base_url=mirror_base, expected_sha256=corrupted_sha)
 
     root = tmp_path / ".aletheia-nexus/browser-runtimes"
     assert not (root / "chrome-155.0.2.3").exists()
