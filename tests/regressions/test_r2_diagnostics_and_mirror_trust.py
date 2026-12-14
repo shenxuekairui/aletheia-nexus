@@ -624,3 +624,83 @@ def test_r2_benchmarks_markdown_relative_links_all_resolve() -> None:
                     )
     assert checked >= 49
     assert broken == [], f"Broken relative links in benchmarks/: {broken}"
+
+
+def test_r2_p2_01_hyphen_underscore_prefixed_bare_secrets_and_template_allowlist(
+    tmp_path: Path,
+) -> None:
+    """P2-01 regression: hyphen/underscore-prefixed bare tokens and freeform templates must not leak."""
+    from aletheia_nexus.core.diagnostics import (
+        _safe_template_value,
+        export_diagnostic_bundle,
+    )
+    from aletheia_nexus.core.logging_utils import (
+        contains_bare_secret_token,
+        redact_sensitive,
+    )
+
+    prefixed_tokens = [
+        ("{year}-sk-indep-holdout-998877665544", "sk-indep-holdout-998877665544"),
+        ("{title}-ghp_AbCdEfGhIjKlMnOpQrStUv", "ghp_AbCdEfGhIjKlMnOpQrStUv"),
+        ("err-sk-1234567890abcdef", "sk-1234567890abcdef"),
+        ("prefix_AIzaSyAbCdEfGhIjKlMnOpQrStUvWx", "AIzaSyAbCdEfGhIjKlMnOpQrStUvWx"),
+        ("code_AKIAIOSFODNN7EXAMPLE", "AKIAIOSFODNN7EXAMPLE"),
+    ]
+    for sample, raw_secret in prefixed_tokens:
+        assert contains_bare_secret_token(sample), f"Missed bare secret in {sample!r}"
+        redacted = redact_sensitive(sample)
+        assert isinstance(redacted, str)
+        assert raw_secret not in redacted, (
+            f"Failed to redact {raw_secret!r} in {sample!r}"
+        )
+
+    # Benign words ending in 'sk' before a hyphen must NOT trigger false positives.
+    for benign in (
+        "task-1234567890abcdef",
+        "disk-1234567890abcdef",
+        "flask-1234567890abcdef",
+    ):
+        assert not contains_bare_secret_token(benign), f"False positive on {benign!r}"
+        assert redact_sensitive(benign) == benign
+
+    # Safe placeholder-only templates are preserved; freeform literals / secrets collapse to <CUSTOM>.
+    assert (
+        _safe_template_value("{year}-{journal}-{title_zh}")
+        == "{year}-{journal}-{title_zh}"
+    )
+    assert _safe_template_value("{title_original}") == "{title_original}"
+    assert _safe_template_value("{year}-sk-indep-holdout-998877665544") == "<CUSTOM>"
+    assert _safe_template_value("{title}-ghp_AbCdEfGhIjKlMnOpQrStUv") == "<CUSTOM>"
+    assert _safe_template_value("{year}-SecretProjectLab-245.17") == "<CUSTOM>"
+    assert _safe_template_value("{unknown_field}-{year}") == "<CUSTOM>"
+
+    # End-to-end bundle export via Settings UI and CLI doctor must leak zero prefixed tokens.
+    with workbench_app_context(tmp_path / "app") as ac:
+        ctx = ac.lease
+        ws = Path(ctx.workspace)
+        settings_path = ws / "settings.json"
+        settings_doc = json.loads(settings_path.read_text(encoding="utf-8"))
+        settings_doc.setdefault("defaults", {}).setdefault("workflow", {})[
+            "template"
+        ] = "{year}-sk-indep-holdout-998877665544"
+        settings_doc["defaults"].setdefault("naming", {})["template"] = (
+            "{title}-ghp_AbCdEfGhIjKlMnOpQrStUv"
+        )
+        settings_path.write_text(json.dumps(settings_doc), encoding="utf-8")
+
+        ui_zip = Path(SettingsPresenter(ctx).export_diagnostics(files=ac.files)["path"])
+        cli_zip = tmp_path / "p2_01_cli.zip"
+        export_diagnostic_bundle(cli_zip, workspace=ws)
+
+        for zpath in (ui_zip, cli_zip):
+            with ZipFile(zpath) as zf:
+                exported_settings = json.loads(zf.read("settings.json").decode("utf-8"))
+                assert (
+                    exported_settings["defaults"]["workflow"]["template"] == "<CUSTOM>"
+                )
+                assert exported_settings["defaults"]["naming"]["template"] == "<CUSTOM>"
+                raw_bundle = "\n".join(
+                    zf.read(n).decode("utf-8") for n in zf.namelist()
+                )
+                assert "sk-indep-holdout-998877665544" not in raw_bundle
+                assert "ghp_AbCdEfGhIjKlMnOpQrStUv" not in raw_bundle

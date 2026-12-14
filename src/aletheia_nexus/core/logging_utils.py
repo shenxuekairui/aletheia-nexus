@@ -90,7 +90,7 @@ _PREFIXED_TOKEN_RE = re.compile(
     r"^(?:sk|pk|rk|ak|ghp|gho|ghu|ghs|ghr|glpat|xox[baprs]|pat|tok|eyJ)[A-Za-z0-9._~+/=-]{5,}$"
 )
 _BARE_SECRET_TOKEN_RE = re.compile(
-    r"(?<![A-Za-z0-9_-])(?:"
+    r"(?<![A-Za-z0-9])(?:"
     r"sk-[A-Za-z0-9_-]{12,}"
     r"|sk_(?:live|test|proj|ant)_[A-Za-z0-9_-]{8,}"
     r"|pk_(?:live|test)_[A-Za-z0-9_-]{8,}"

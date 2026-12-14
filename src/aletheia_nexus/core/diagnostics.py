@@ -33,7 +33,20 @@ from aletheia_nexus.core.urls import redact_url_for_record
 
 DIAGNOSTIC_BUNDLE_SCHEMA = "aletheia-nexus/diagnostic-bundle/v1"
 _FAILED_TASK_STATUSES = frozenset({"FAILED", "PARTIAL", "INTERRUPTED"})
-_SAFE_TEMPLATE_RE = re.compile(r"^[{}A-Za-z0-9_.-]{1,120}$")
+_ALLOWED_TEMPLATE_PLACEHOLDERS = frozenset(
+    {
+        "year",
+        "journal",
+        "first_author",
+        "title_original",
+        "title_zh",
+        "custom_name",
+        "title",
+        "doi",
+        "author",
+    }
+)
+_TEMPLATE_TOKEN_RE = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}|([-_.\s/]+)")
 _SAFE_SCHEMA_RE = re.compile(r"^[A-Za-z0-9_./-]{1,80}$")
 _SAFE_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]{0,99}$")
 _SAFE_CODE_TOKEN_RE = re.compile(r"^[A-Za-z0-9_.-]{1,80}$")
@@ -326,7 +339,11 @@ def _safe_status(raw: Any) -> str | None:
     if not isinstance(raw, str):
         return None
     cleaned = raw.strip()
-    if cleaned and _SAFE_STATUS_RE.fullmatch(cleaned):
+    if (
+        cleaned
+        and _SAFE_STATUS_RE.fullmatch(cleaned)
+        and not contains_bare_secret_token(cleaned)
+    ):
         return cleaned
     return None
 
@@ -693,7 +710,22 @@ def _project_doctor_for_bundle(
 def _safe_template_value(raw: Any) -> str | None:
     if not isinstance(raw, str) or not raw:
         return None
-    return raw if _SAFE_TEMPLATE_RE.fullmatch(raw) else "<CUSTOM>"
+    if len(raw) > 120 or contains_bare_secret_token(raw):
+        return "<CUSTOM>"
+    pos = 0
+    has_placeholder = False
+    for match in _TEMPLATE_TOKEN_RE.finditer(raw):
+        if match.start() != pos:
+            return "<CUSTOM>"
+        pos = match.end()
+        placeholder = match.group(1)
+        if placeholder is not None:
+            if placeholder not in _ALLOWED_TEMPLATE_PLACEHOLDERS:
+                return "<CUSTOM>"
+            has_placeholder = True
+    if pos != len(raw) or not has_placeholder:
+        return "<CUSTOM>"
+    return raw
 
 
 def _project_settings_for_bundle(
