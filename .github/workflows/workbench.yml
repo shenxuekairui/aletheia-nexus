@@ -40,11 +40,10 @@ jobs:
           cache: pip
       - run: python -m pip install -e ".[dev,ui]"
       - run: python -m pip check
-      - name: Install source-page renderer for the Linux export browser test
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y poppler-utils
-      - run: python -m ruff check src/aletheia_nexus/workbench src/aletheia_nexus/ui_cli.py tests/workbench benchmarks/verify_workbench.py
-      - run: python -m pytest -q tests/workbench
+      # Ruff lint and deterministic tests/workbench run once in tests.yml on both
+      # ubuntu-latest (test 3.11) and windows-latest (windows), and poppler-utils
+      # for test_visual_download_browser is installed in tests.yml browser-extra.
+      # Keep this workflow focused on the cross-platform workbench acceptance script.
       - run: python benchmarks/verify_workbench.py --output workbench-acceptance
       - uses: actions/upload-artifact@v4
         if: always()

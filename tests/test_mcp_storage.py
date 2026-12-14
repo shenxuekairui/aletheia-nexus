@@ -1,6 +1,8 @@
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from aletheia_nexus import mcp_server
 from aletheia_nexus.storage_paths import PathPreferences, StoragePaths
 
@@ -59,12 +61,13 @@ def test_explicit_allow_directory_uses_original_copy(tmp_path, monkeypatch):
     assert observed == [original / "paper.pdf"]
 
 
+@pytest.mark.mcp
+@pytest.mark.slow
 def test_real_stdio_reads_separate_saved_library_index(tmp_path):
     import asyncio
     import os
     import sys
 
-    import pytest
     from pypdf import PdfWriter
 
     pytest.importorskip("mcp")

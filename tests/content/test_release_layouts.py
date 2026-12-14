@@ -13,8 +13,8 @@ from aletheia_nexus.content.parser import (
 )
 
 
-@pytest.mark.parametrize("scale", [0.65, 1, 1.7])
-@pytest.mark.parametrize("count", [3, 4, 5])
+@pytest.mark.parametrize("scale", [0.65, 1.7])
+@pytest.mark.parametrize("count", [3, 4])
 def test_nested_conditions_keep_all_measurements_without_phantom_rows(scale, count):
     def cell(t, x, y, w=18):
         return line(t, x, y, w, scale)

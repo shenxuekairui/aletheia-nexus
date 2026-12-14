@@ -412,6 +412,15 @@ def test_settings_presenter_export_diagnostics_and_custom_browser_path_validatio
     import json
     import zipfile
 
+    from aletheia_nexus.core import diagnostics
+
+    orig_find_spec = diagnostics.importlib.util.find_spec
+    monkeypatch.setattr(
+        diagnostics.importlib.util,
+        "find_spec",
+        lambda name: None if name == "playwright" else orig_find_spec(name),
+    )
+
     with workbench_app_context(tmp_path) as app_ctx:
         ctx = app_ctx.raw_context
         stp = SettingsPresenter(app_ctx.lease, files=app_ctx.files)

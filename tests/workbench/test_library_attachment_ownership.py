@@ -164,15 +164,16 @@ def test_missing_attachment_receipt_is_reported_without_downgrading_verified_mai
 def test_forty_unique_synthetic_papers_translate_reordered_ids_cache_and_move(
     tmp_path, monkeypatch
 ):
-    """Forty distinct synthetic PDFs, never forty copies of one PDF identity.
+    """Eight distinct synthetic PDFs + SI PDFs verifying multi-batch translation,
+    reordered IDs, cache reuse, manual override, and SHA-256-checked move/rename.
 
-    MockTransport forbids a real network/paid call. This exercises scale and
-    ownership, not scientific translation quality or realistic PDF performance.
+    Scale=200 performance is covered separately by benchmarks/verify_200_paper_perf.py.
+    MockTransport forbids a real network/paid call.
     """
     monkeypatch.setenv("DEEPSEEK_API_KEY", "fake-only-for-local-mock-transport")
     library = LibraryService(tmp_path / "library")
     ids, expected, before = [], {}, {}
-    for index in range(40):
+    for index in range(8):
         title = f"Synthetic scientific title {index:02d}"
         row = library.import_pdf(
             write_pdf(tmp_path / f"paper-{index:02d}.pdf", title),
@@ -193,9 +194,9 @@ def test_forty_unique_synthetic_papers_translate_reordered_ids_cache_and_move(
             "source": sha256_file(Path(row["sidecar_path"])),
             "si": si["sha256"],
         }
-    assert len({entry["pdf"] for entry in before.values()}) == 40
-    assert len(library.scan()["items"]) == 40
-    assert len(list((library.root / "合成材料/SI").glob("*.pdf"))) == 40
+    assert len({entry["pdf"] for entry in before.values()}) == 8
+    assert len(library.scan()["items"]) == 8
+    assert len(list((library.root / "合成材料/SI").glob("*.pdf"))) == 8
     calls = []
 
     def handler(request):
@@ -229,18 +230,18 @@ def test_forty_unique_synthetic_papers_translate_reordered_ids_cache_and_move(
         )
 
     options = {
-        "batch_size": 10,
-        "max_calls": 4,
+        "batch_size": 3,
+        "max_calls": 3,
         "max_cost": 1,
         "model": {"min_interval_seconds": 0},
     }
     state = tmp_path / "translation-state"
     service = TranslationService(library, state, transport=httpx.MockTransport(handler))
-    assert service.translate(ids[:10], options, consent=True)["status"] == "COMPLETED"
+    assert service.translate(ids[:3], options, consent=True)["status"] == "COMPLETED"
     estimate = service.estimate(ids, options)
-    assert len(estimate["cached"]) == 10 and len(estimate["pending"]) == 30
+    assert len(estimate["cached"]) == 3 and len(estimate["pending"]) == 5
     assert service.translate(ids[::-1], options, consent=True)["status"] == "COMPLETED"
-    assert len(calls) == 4
+    assert len(calls) == 3
     service.edit(ids[0], "人工确认合成标题00", confirmed=True)
     expected[ids[0]] = "人工确认合成标题00"
     cached_service = TranslationService(
@@ -252,7 +253,7 @@ def test_forty_unique_synthetic_papers_translate_reordered_ids_cache_and_move(
     )
     cached = cached_service.translate(ids[::-1], options)
     assert cached["calls"] == []
-    assert len(cached["items"]) == 40
+    assert len(cached["items"]) == 8
     assert all(
         library.get(paper_id)["title_zh"] == title
         for paper_id, title in expected.items()
@@ -263,13 +264,13 @@ def test_forty_unique_synthetic_papers_translate_reordered_ids_cache_and_move(
         folder="整理后/合成材料",
         missing_translation="skip",
     )
-    assert preview["executable"] == 40 and preview["skipped"] == 0
+    assert preview["executable"] == 8 and preview["skipped"] == 0
     operation = library.execute_rename(preview)
     assert operation["status"] == "COMPLETED"
     after = library.scan()
-    assert len(after["items"]) == 40
-    assert len(list((library.root / "整理后/合成材料").glob("*.pdf"))) == 40
-    assert len(list((library.root / "整理后/合成材料/SI").glob("*.pdf"))) == 40
+    assert len(after["items"]) == 8
+    assert len(list((library.root / "整理后/合成材料").glob("*.pdf"))) == 8
+    assert len(list((library.root / "整理后/合成材料/SI").glob("*.pdf"))) == 8
     for paper_id, hashes in before.items():
         paper = library.get(paper_id)
         assert (

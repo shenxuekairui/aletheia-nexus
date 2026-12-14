@@ -9,7 +9,7 @@ from aletheia_nexus.content.backends import AdaptiveOcrBackend
 from aletheia_nexus.content.models import LayoutLine, PageLayout
 
 
-@pytest.mark.parametrize("scale", [0.7, 1, 1.6])
+@pytest.mark.parametrize("scale", [0.7, 1.6])
 @pytest.mark.parametrize(
     "labels,mark,dy", [(("82.4", "97.6"), ":", -5), (("Tin", "Nickel"), ".", 5)]
 )

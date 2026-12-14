@@ -75,6 +75,16 @@ def test_r1_03a_scoped_rollback_restores_a_and_preserves_b_across_reopen_and_res
     subsequent edits to tags, translations, selection, and collections survive.
     """
     lib, paper_a, paper_b = _make_pair(tmp_path)
+    make_attachment(
+        paper_b,
+        suffix=".tsv",
+        role="SOURCE_DATA",
+        content=b"wavelength_nm\th2_umol_h\tmarker\n420\t812.93\tBETA_TSV_MARKER\n",
+        filename="paper_b_kinetics.tsv",
+        library=lib,
+    )
+    paper_b = lib.get(paper_b["id"])
+    assert paper_b is not None and len(paper_b["attachments"]) >= 2
 
     ws_init = WorkbenchResearch(lib, tmp_path / "ws")
     try:
@@ -108,7 +118,15 @@ def test_r1_03a_scoped_rollback_restores_a_and_preserves_b_across_reopen_and_res
     assert b_moved_row is not None
     b_after_bytes = _snapshot_paper_files(lib, paper_b["id"])
     b_moved_pdf = b_moved_row["pdf_path"]
-    b_moved_csv = b_moved_row["attachments"][0]
+    b_moved_by_id = {att["id"]: att for att in b_moved_row["attachments"]}
+
+    pre_ws = WorkbenchResearch(lib, tmp_path / "ws")
+    try:
+        pre_prep = pre_ws.prepare([paper_b["id"]], include_si=True)
+        pre_notes = list(pre_prep["documents"][0].get("notes") or [])
+        assert len(pre_notes) >= 1
+    finally:
+        pre_ws.close()
 
     # Subsequent edits after op_a: tags on B, translations/metadata on A & B,
     # selection, and collections.
@@ -131,6 +149,21 @@ def test_r1_03a_scoped_rollback_restores_a_and_preserves_b_across_reopen_and_res
     rb = lib.rollback(op_a["id"])
     assert rb["status"] == "ROLLED_BACK"
 
+    raw_state = json.loads(lib.state_path.read_text(encoding="utf-8"))
+    b_att_rows = [
+        row
+        for row in raw_state["attachments"].values()
+        if row.get("parent_id") == paper_b["id"]
+    ]
+    assert len(b_att_rows) == len(paper_b["attachments"])
+    for row in b_att_rows:
+        assert (lib.root / row["path"]).is_file(), (
+            f"Paper B registry path missing on disk after rollback A: {row['path']}"
+        )
+        assert (lib.root / row["source"]).is_file(), (
+            f"Paper B registry source receipt missing on disk after rollback A: {row['source']}"
+        )
+
     # Reopen both LibraryService and WorkbenchResearch cleanly.
     reopened_lib = LibraryService(lib.root)
     reopened_a = reopened_lib.get(paper_a["id"])
@@ -152,10 +185,14 @@ def test_r1_03a_scoped_rollback_restores_a_and_preserves_b_across_reopen_and_res
     assert reopened_b["pdf_path"] == b_moved_pdf
     assert Path(reopened_b["pdf_path"]).is_file()
     assert Path(reopened_b["sidecar_path"]).is_file()
-    b_reopened_csv = reopened_b["attachments"][0]
-    assert b_reopened_csv["path"] == b_moved_csv["path"]
-    assert b_reopened_csv["source"] == b_moved_csv["source"]
-    assert b_reopened_csv["source_status"] == "PRESENT"
+    assert len(reopened_b["attachments"]) == len(paper_b["attachments"])
+    for b_reopened_att in reopened_b["attachments"]:
+        b_moved_att = b_moved_by_id[b_reopened_att["id"]]
+        assert b_reopened_att["path"] == b_moved_att["path"]
+        assert b_reopened_att["source"] == b_moved_att["source"]
+        assert b_reopened_att["source_status"] == "PRESENT"
+        assert Path(b_reopened_att["path"]).is_file()
+        assert Path(b_reopened_att["source"]).is_file()
     assert _snapshot_paper_files(reopened_lib, paper_b["id"]) == b_after_bytes
 
     # Subsequent edits preserved.
@@ -198,8 +235,10 @@ def test_r1_03a_scoped_rollback_restores_a_and_preserves_b_across_reopen_and_res
         assert b_pdf_hits and b_csv_hits
         b_prep = reopened_ws.prepare([paper_b["id"]], include_si=True)
         assert not b_prep.get("unparsed")
+        assert len(b_prep["documents"][0].get("notes") or []) == len(pre_notes)
         b_notes = "\n".join(b_prep["documents"][0].get("notes") or [])
         assert "BETA_CSV_MARKER" in b_notes
+        assert "BETA_TSV_MARKER" in b_notes
         b_ev_dir = Path(
             reopened_ws.export_evidence(b_pdf_hits[:1] + b_csv_hits[:1])["directory"]
         )

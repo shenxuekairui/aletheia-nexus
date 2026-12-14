@@ -18,15 +18,11 @@ institutional access has been certified.
 | Manual `workflow_dispatch`, `fast` | yes | no | no | no | no | no |
 | Manual `workflow_dispatch`, `full` | yes | yes | yes | yes | yes | yes |
 
-The fast job runs `pip check`, Ruff format/lint, compilation, frozen benchmark
-verification, and the complete deterministic pytest suite on Python 3.11. A
-matrix reruns it on 3.12, 3.13, and 3.14. The package job builds/checks the
-distributions and installs the wheel in a clean virtual environment. The OCR job
-installs Poppler, Tesseract and the image-OCR extra, exercises a real raster-only
-PDF, and reads a self-authored measurement image with bundled RapidOCR models
-while network access is denied by the test. Browser jobs
-run real Chromium on Linux and Windows; the Windows job also reruns the
-deterministic suite. Expensive jobs wait for the fast job.
+The fast job (`test (3.11)`) runs `pip check`, Ruff format/lint across `src tests benchmarks scripts`, mypy, `compileall` across `src benchmarks scripts`, frozen benchmark verification, and fail-closed schema compatibility, suite hygiene, and `python scripts/run_tests.py fast --check-only` manifest validation before running the deterministic pytest suite (with `--ignore=tests/test_schema_compatibility.py --ignore=tests/test_suite_hygiene.py` so those fast-fail gates are not executed twice in the same job). A matrix reruns the full deterministic suite on Python 3.12, 3.13, and 3.14. The package job builds/checks the distributions and installs the wheel in a clean virtual environment. The OCR job (`ocr-extra (Poppler + Tesseract)`) installs Poppler, Tesseract and the image-OCR extra, then runs the targeted PIL/OCR/Poppler-dependent content suite (14 modules in `tests/content/`), `tests/processing/test_page_region.py`, and the two Poppler-gated page-vision tests in `tests/processing/` while network access is denied by the integration test — avoiding ~590 pure-Python duplicates of `test (3.11)` while closing previous Poppler CI blind spots. Browser jobs run real Chromium on Linux and Windows; `browser-extra` installs `poppler-utils` on Linux so `tests/workbench/test_visual_export.py::test_visual_download_browser` verifies real embedded source-page PNG rendering, and the Windows job also reruns the deterministic suite. Expensive jobs wait for `test (3.11)`.
+
+The path-filtered `Local workbench` workflow (`.github/workflows/workbench.yml`) retains its `ubuntu-latest` + `windows-latest` matrix and runs `pip check` plus `benchmarks/verify_workbench.py --output workbench-acceptance` without duplicating Ruff lint or `pytest tests/workbench` (which already run in `tests.yml` on both Linux and Windows).
+
+Locally, developers can iterate using the declarative 3-tier runner (`scripts/run_tests.py` + `tests/test_tiers.toml`): `fast` (curated cross-layer checks with fail-closed required-group verification), `changed --with-fast` (changed-path domain selection unioned and deduplicated with `fast`), and `full` (complete deterministic suite with optional `--include-browser` / `--include-ocr` flags).
 
 Browser jobs cover the shared acquisition engine, CNKI and the default ordinary
 visible launch/reconnect lifecycle. Linux uses Xvfb; Windows uses its test desktop.

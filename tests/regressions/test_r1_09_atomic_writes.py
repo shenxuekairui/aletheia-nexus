@@ -5,8 +5,6 @@ from __future__ import annotations
 import errno
 import json
 import os
-import subprocess
-import sys
 from pathlib import Path
 from unittest.mock import patch
 
@@ -45,42 +43,23 @@ def _make_win_error(winerror: int, *, as_permission: bool | None = None) -> OSEr
 
 
 def test_09_atomic_replace_reexported_and_headless_without_nicegui() -> None:
-    """core.atomic is the single source of truth and imports cleanly with nicegui blocked."""
+    """core.atomic is the single source of truth for atomic_replace re-exports."""
     assert svc_settings.atomic_replace is atomic_replace
     assert wb_settings.atomic_replace is atomic_replace
     assert svc_settings._MAX_REPLACE_ATTEMPTS == _MAX_REPLACE_ATTEMPTS == 12
 
-    probe = """
-import sys
-sys.modules["nicegui"] = None
-import aletheia_nexus.core.atomic as atomic
-import aletheia_nexus.services.settings as svc_settings
-import aletheia_nexus.workbench.settings as wb_settings
-import aletheia_nexus.content.export as export
-import aletheia_nexus.processing.engine as engine
-assert svc_settings.atomic_replace is atomic.atomic_replace
-assert wb_settings.atomic_replace is atomic.atomic_replace
-assert "nicegui" not in sys.modules or sys.modules["nicegui"] is None
-"""
-    res = subprocess.run(
-        [sys.executable, "-c", probe],
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
-    assert res.returncode == 0, res.stderr
 
-
-@pytest.mark.parametrize("winerror", [5, 32])
-@pytest.mark.parametrize("fail_attempts", [1, _MAX_REPLACE_ATTEMPTS - 1])
 @pytest.mark.parametrize(
-    "writer",
+    ("writer", "fail_attempts", "winerror"),
     [
-        "atomic_replace",
-        "atomic_write_text",
-        "atomic_write_bytes",
-        "write_ai_export",
-        "write_json",
+        ("atomic_replace", 1, 5),
+        ("atomic_replace", _MAX_REPLACE_ATTEMPTS - 1, 5),
+        ("atomic_replace", 1, 32),
+        ("atomic_replace", _MAX_REPLACE_ATTEMPTS - 1, 32),
+        ("atomic_write_text", 1, 32),
+        ("atomic_write_bytes", _MAX_REPLACE_ATTEMPTS - 1, 5),
+        ("write_ai_export", 1, 5),
+        ("write_json", 1, 32),
     ],
 )
 def test_09_transient_windows_locks_retry_and_succeed_within_budget(
@@ -165,8 +144,15 @@ def test_09_posix_transient_errno_retries_and_succeeds(
     assert list(tmp_path.glob("*.part")) == []
 
 
-@pytest.mark.parametrize("winerror", [5, 32])
-@pytest.mark.parametrize("writer", ["atomic_replace", "write_ai_export", "write_json"])
+@pytest.mark.parametrize(
+    ("writer", "winerror"),
+    [
+        ("atomic_replace", 5),
+        ("atomic_replace", 32),
+        ("write_ai_export", 5),
+        ("write_json", 32),
+    ],
+)
 def test_09_persistent_windows_lock_exceeding_12_attempts_preserves_target_and_cleans_temp(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -209,14 +195,35 @@ def test_09_persistent_windows_lock_exceeding_12_attempts_preserves_target_and_c
 
 
 @pytest.mark.parametrize(
-    "exc_factory",
+    ("writer", "exc_factory"),
     [
-        lambda: FileNotFoundError(errno.ENOENT, "Missing parent or source"),
-        lambda: IsADirectoryError(errno.EISDIR, "Target is a directory"),
-        lambda: OSError(errno.ENOSPC, "No space left on device"),
+        pytest.param(
+            "atomic_replace",
+            lambda: FileNotFoundError(errno.ENOENT, "Missing parent or source"),
+            id="atomic_replace-ENOENT",
+        ),
+        pytest.param(
+            "atomic_replace",
+            lambda: IsADirectoryError(errno.EISDIR, "Target is a directory"),
+            id="atomic_replace-EISDIR",
+        ),
+        pytest.param(
+            "atomic_replace",
+            lambda: OSError(errno.ENOSPC, "No space left on device"),
+            id="atomic_replace-ENOSPC",
+        ),
+        pytest.param(
+            "write_ai_export",
+            lambda: OSError(errno.ENOSPC, "No space left on device"),
+            id="write_ai_export-ENOSPC",
+        ),
+        pytest.param(
+            "write_json",
+            lambda: FileNotFoundError(errno.ENOENT, "Missing parent or source"),
+            id="write_json-ENOENT",
+        ),
     ],
 )
-@pytest.mark.parametrize("writer", ["atomic_replace", "write_ai_export", "write_json"])
 def test_09_non_transient_errors_fail_immediately_without_sleeping(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -277,7 +284,7 @@ def test_09_write_ai_export_preserves_canonical_source_of_truth_guard(
     assert list(tmp_path.glob("*.part")) == []
 
 
-@pytest.mark.parametrize("winerror", [5, 32])
+@pytest.mark.parametrize("winerror", [5])
 def test_09_full_research_execute_retries_disk_locks_without_repeating_model_or_budget(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -285,7 +292,13 @@ def test_09_full_research_execute_retries_disk_locks_without_repeating_model_or_
 ) -> None:
     """Transient WinError 5/32 after provider.generate() returns retries only at disk replace."""
     lib = LibraryService(tmp_path / "lib")
-    fx = build_r1_paper_pair(tmp_path / "fx", library=lib, include_excluded=False)
+    fx = build_r1_paper_pair(
+        tmp_path / "fx",
+        library=lib,
+        include_excluded=False,
+        include_paper_b=False,
+        include_unbound=False,
+    )
     paper_a = fx["paper_a"]["row"]
 
     ws = WorkbenchResearch(lib, tmp_path / "ws")

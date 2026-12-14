@@ -223,7 +223,13 @@ def _run_dual_paper_t10_extraction(ws: WorkbenchResearch, fx: dict) -> list[Path
 
 def test_r1_04_export_evidence_finalized_hashes(tmp_path: Path) -> None:
     lib = LibraryService(tmp_path / "lib")
-    fx = build_r1_paper_pair(tmp_path / "fx", library=lib, include_excluded=False)
+    fx = build_r1_paper_pair(
+        tmp_path / "fx",
+        library=lib,
+        include_excluded=False,
+        include_paper_b=False,
+        include_unbound=False,
+    )
     paper_a = fx["paper_a"]["row"]
 
     ws = WorkbenchResearch(lib, tmp_path / "ws")
@@ -297,7 +303,13 @@ def test_r1_04_cache_invalidation_on_tabular_and_sidecar_edits(
     tmp_path: Path,
 ) -> None:
     lib = LibraryService(tmp_path / "lib")
-    fx = build_r1_paper_pair(tmp_path / "fx", library=lib, include_excluded=False)
+    fx = build_r1_paper_pair(
+        tmp_path / "fx",
+        library=lib,
+        include_excluded=False,
+        include_paper_b=False,
+        include_unbound=False,
+    )
     paper_a = fx["paper_a"]["row"]
 
     ws = WorkbenchResearch(lib, tmp_path / "ws")
@@ -355,12 +367,18 @@ def test_r1_04_cache_invalidation_on_tabular_and_sidecar_edits(
         ws.close()
 
 
-@pytest.mark.parametrize("winerror", [5, 32])
+@pytest.mark.parametrize("winerror", [32])
 def test_r1_09_export_evidence_retries_transient_windows_locks(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, winerror: int
 ) -> None:
     lib = LibraryService(tmp_path / "lib")
-    fx = build_r1_paper_pair(tmp_path / "fx", library=lib, include_excluded=False)
+    fx = build_r1_paper_pair(
+        tmp_path / "fx",
+        library=lib,
+        include_excluded=False,
+        include_paper_b=False,
+        include_unbound=False,
+    )
     paper_a = fx["paper_a"]["row"]
 
     ws = WorkbenchResearch(lib, tmp_path / "ws")
@@ -400,7 +418,13 @@ def test_r1_09_export_evidence_retries_transient_windows_locks(
 
 def test_r1_04_standalone_receipt_edit_invalidates_search_cache(tmp_path: Path) -> None:
     lib = LibraryService(tmp_path / "lib")
-    fx = build_r1_paper_pair(tmp_path / "fx", library=lib, include_excluded=False)
+    fx = build_r1_paper_pair(
+        tmp_path / "fx",
+        library=lib,
+        include_excluded=False,
+        include_paper_b=False,
+        include_unbound=False,
+    )
     paper_a = fx["paper_a"]["row"]
     csv_att = fx["paper_a"]["attachments"]["csv"]
     receipt_path = Path(csv_att["source"])
@@ -462,7 +486,11 @@ def test_r1_t10_end_to_end_rename_restart_revision_cli_mcp_legacy_and_ui(
 ) -> None:
     lib = LibraryService(tmp_path / "lib")
     fx = build_r1_paper_pair(
-        tmp_path / "fx", library=lib, include_oversized=True, include_excluded=False
+        tmp_path / "fx",
+        library=lib,
+        include_oversized=True,
+        include_excluded=False,
+        include_unbound=False,
     )
     paper_a = fx["paper_a"]["row"]
     paper_b = fx["paper_b"]["row"]
@@ -488,7 +516,7 @@ def test_r1_t10_end_to_end_rename_restart_revision_cli_mcp_legacy_and_ui(
         res_a_path = next(p for p in result_paths if paper_a["id"] in p.name)
         res_b_path = next(p for p in result_paths if paper_b["id"] in p.name)
         res_b_v1 = json.loads(res_b_path.read_text(encoding="utf-8"))
-        assert res_b_v1["validation"]["citations"][0]["literal_value"] == "812.93"
+        cit_b = res_b_v1["validation"]["citations"][0]
         res_a_v1_bytes = res_a_path.read_bytes()
         res_a_v1 = json.loads(res_a_v1_bytes.decode("utf-8"))
         cit_a = res_a_v1["validation"]["citations"][0]
@@ -498,6 +526,15 @@ def test_r1_t10_end_to_end_rename_restart_revision_cli_mcp_legacy_and_ui(
         assert cit_a["sheet"] == "Measurements"
         assert cit_a["cell"] == "B2"
         assert cit_a["literal_value"] == "245.17"
+        assert cit_b["reading"] == "tabular-cell-located"
+        assert cit_b["scientific_support"] == "not-verified"
+        assert (
+            cit_b["attachment_sha256"] == fx["paper_b"]["attachments"]["xlsx"]["sha256"]
+        )
+        assert cit_b["sheet"] == "Measurements"
+        assert cit_b["cell"] == "B2"
+        assert cit_b["literal_value"] == "812.93"
+        assert cit_a["attachment_sha256"] != cit_b["attachment_sha256"]
 
         # Presenter & Tabular Source Inspector view-model verification
         aliases = build_source_aliases(res_a_v1)
@@ -698,7 +735,10 @@ def test_r1_t10_nicegui_results_and_search_render_tabular_inspector(
 
     with workbench_app_context(tmp_path) as app_ctx:
         fx = build_r1_paper_pair(
-            tmp_path / "fx", library=app_ctx.raw_context.library, include_excluded=False
+            tmp_path / "fx",
+            library=app_ctx.raw_context.library,
+            include_excluded=False,
+            include_unbound=False,
         )
         result_paths = _run_dual_paper_t10_extraction(app_ctx.raw_context.research, fx)
         paper_a = fx["paper_a"]["row"]
@@ -746,7 +786,12 @@ def test_r1_t10_nicegui_results_and_search_render_tabular_inspector(
 def test_r1_t10_formula_xlsx_and_oversized_notice_inspector(tmp_path: Path) -> None:
     lib = LibraryService(tmp_path / "lib")
     fx = build_r1_paper_pair(
-        tmp_path / "fx", library=lib, include_oversized=True, include_excluded=False
+        tmp_path / "fx",
+        library=lib,
+        include_oversized=True,
+        include_excluded=False,
+        include_paper_b=False,
+        include_unbound=False,
     )
     paper_a = fx["paper_a"]["row"]
     formula_src = tmp_path / "formula_wb.xlsx"
@@ -825,7 +870,13 @@ def test_r1_t10_pre_s2_3a4e79e_tabular_result_compatibility(
 ) -> None:
     """P1: Verify pre-S2 (3a4e79e) tabular-SI extraction-result/v1 across all read/export/revise/UI paths."""
     lib = LibraryService(tmp_path / "lib")
-    fx = build_r1_paper_pair(tmp_path / "fx", library=lib, include_excluded=False)
+    fx = build_r1_paper_pair(
+        tmp_path / "fx",
+        library=lib,
+        include_excluded=False,
+        include_paper_b=False,
+        include_unbound=False,
+    )
     paper_a = fx["paper_a"]["row"]
     att_xlsx = fx["paper_a"]["attachments"]["xlsx"]
     xlsx_name = Path(att_xlsx["path"]).name

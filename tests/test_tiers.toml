@@ -1,0 +1,284 @@
+# Declarative 3-tier test execution manifest for scripts/run_tests.py.
+# All paths are strictly repo-relative POSIX paths (no drive letters, no "..").
+
+[fast]
+target_range = [200, 300]
+budget_seconds = 120
+targets = [
+  "tests/test_schema_compatibility.py",
+  "tests/test_suite_hygiene.py",
+  "tests/test_storage_paths.py",
+  "tests/test_api_endpoints.py",
+  "tests/acquire/fulltext/test_resolution_identity.py",
+  "tests/content/test_gate.py",
+  "tests/test_cli.py::test_cli_acquire_resume_parse_search_and_export",
+  "tests/test_cli.py::test_cli_export_cannot_overwrite_input_or_known_sources",
+  "tests/test_cli.py::test_public_only_batch_with_incremental_report_and_exit_codes",
+  "tests/test_cli.py::test_acquire_include_si_wires_supplements_and_isolates_si_failure",
+  "tests/test_research_acquisition.py",
+  "tests/test_mcp_storage.py",
+  "tests/workbench/test_supplement_inventory.py",
+  "tests/workbench/test_supplement_formats.py",
+  "tests/workbench/test_revisions_service.py",
+  "tests/workbench/web/presenters/test_search_research_results_settings.py",
+  "tests/processing/test_engine_results_export.py",
+  "tests/regressions/test_r1_01_02_backend.py",
+  "tests/regressions/test_r1_03_rollback.py",
+  "tests/regressions/test_r1_04_evidence_core.py",
+  "tests/regressions/test_r1_05_diagnostics.py",
+  "tests/regressions/test_r1_08_browser_integrity.py",
+  "tests/regressions/test_r1_09_atomic_writes.py",
+  "tests/regressions/test_r1_t10_core.py",
+]
+
+[fast.required_groups]
+schema_hygiene = [
+  "tests/test_schema_compatibility.py",
+  "tests/test_suite_hygiene.py",
+]
+storage_api = [
+  "tests/test_storage_paths.py",
+  "tests/test_api_endpoints.py",
+]
+acquire_content = [
+  "tests/acquire/",
+  "tests/content/",
+]
+cli_mcp = [
+  "tests/test_cli.py",
+  "tests/test_research_acquisition.py",
+  "tests/test_mcp_storage.py",
+]
+workbench_ui = [
+  "tests/workbench/",
+]
+processing = [
+  "tests/processing/",
+]
+regressions = [
+  "tests/regressions/",
+]
+
+[changed]
+escalate_to_fast_prefixes = [
+  "pyproject.toml",
+  "uv.lock",
+  "tests/conftest.py",
+  "tests/an_testkit/",
+  "tests/test_tiers.toml",
+  "scripts/run_tests.py",
+  "src/aletheia_nexus/core/consent.py",
+  "src/aletheia_nexus/core/schemas.py",
+  "src/aletheia_nexus/core/atomic.py",
+  "src/aletheia_nexus/core/diagnostics.py",
+  "src/aletheia_nexus/storage_paths.py",
+  "src/aletheia_nexus/library.py",
+  "src/aletheia_nexus/workbench/defaults.py",
+]
+
+escalate_to_full_prefixes = [
+  "pyproject.toml",
+  "tests/conftest.py",
+]
+
+# Ordered from more-specific prefixes to broader package prefixes (first match wins per file).
+[[changed.rules]]
+prefix = "src/aletheia_nexus/core/"
+targets = [
+  "tests/core",
+  "tests/test_schema_compatibility.py",
+  "tests/test_api_endpoints.py",
+  "tests/regressions/test_r1_05_diagnostics.py",
+  "tests/regressions/test_r1_09_atomic_writes.py",
+]
+
+[[changed.rules]]
+prefix = "src/aletheia_nexus/acquire/access/"
+targets = ["tests/acquire/access"]
+
+[[changed.rules]]
+prefix = "src/aletheia_nexus/acquire/fulltext/"
+targets = ["tests/acquire/fulltext"]
+
+[[changed.rules]]
+prefix = "src/aletheia_nexus/acquire/discovery/"
+targets = [
+  "tests/acquire/discovery",
+  "tests/test_title_discovery.py",
+]
+
+[[changed.rules]]
+prefix = "src/aletheia_nexus/acquire/metadata/"
+targets = ["tests/acquire/metadata"]
+
+[[changed.rules]]
+prefix = "src/aletheia_nexus/acquire/"
+targets = ["tests/acquire"]
+
+[[changed.rules]]
+prefix = "src/aletheia_nexus/content/"
+targets = ["tests/content"]
+
+[[changed.rules]]
+prefix = "src/aletheia_nexus/processing/"
+targets = [
+  "tests/processing",
+  "tests/test_native_table_entrypoints.py",
+  "tests/regressions/test_r1_04_evidence_core.py",
+  "tests/regressions/test_r1_t10_core.py",
+]
+
+[[changed.rules]]
+prefix = "src/aletheia_nexus/services/"
+targets = [
+  "tests/workbench/test_workbench_library.py",
+  "tests/workbench/test_storage.py",
+  "tests/workbench/test_acquisition_input.py",
+  "tests/workbench/test_input_normalization.py",
+  "tests/workbench/test_supplement_inventory.py",
+  "tests/workbench/test_supplement_formats.py",
+  "tests/workbench/test_standalone_supplements.py",
+  "tests/test_library.py",
+  "tests/test_storage_paths.py",
+]
+
+[[changed.rules]]
+prefix = "src/aletheia_nexus/workbench/web/"
+targets = [
+  "tests/workbench/web",
+  "tests/workbench/test_ui_server.py",
+]
+
+[[changed.rules]]
+prefix = "src/aletheia_nexus/workbench/"
+targets = ["tests/workbench"]
+
+[[changed.rules]]
+prefix = "src/aletheia_nexus/cli.py"
+targets = [
+  "tests/test_cli.py",
+  "tests/test_api_endpoints.py",
+]
+
+[[changed.rules]]
+prefix = "src/aletheia_nexus/si_cli.py"
+targets = [
+  "tests/test_cli.py",
+  "tests/test_paper_si_acceptance.py",
+  "tests/test_si_module_benchmark.py",
+  "tests/workbench/test_standalone_supplements.py",
+]
+
+[[changed.rules]]
+prefix = "src/aletheia_nexus/parsing_cli.py"
+targets = [
+  "tests/test_cli.py",
+  "tests/content/test_gate.py",
+  "tests/test_original_page_text.py",
+]
+
+[[changed.rules]]
+prefix = "src/aletheia_nexus/processing_cli.py"
+targets = [
+  "tests/test_research_cli.py",
+  "tests/test_native_table_entrypoints.py",
+  "tests/processing/test_engine_results_export.py",
+]
+
+[[changed.rules]]
+prefix = "src/aletheia_nexus/browser_awake_cli.py"
+targets = ["tests/acquire/access/test_browser_awake.py"]
+
+[[changed.rules]]
+prefix = "src/aletheia_nexus/ui_cli.py"
+targets = [
+  "tests/workbench/test_ui_server.py",
+  "tests/workbench/test_storage_startup.py",
+  "tests/workbench/test_ui_defaults.py",
+]
+
+[[changed.rules]]
+prefix = "src/aletheia_nexus/mcp_server.py"
+targets = [
+  "tests/test_mcp_storage.py",
+  "tests/test_mcp_library.py",
+  "tests/test_mcp_stdio.py",
+  "tests/test_mcp_acquisition_stdio.py",
+  "tests/test_mcp_title_discovery_stdio.py",
+]
+
+[[changed.rules]]
+prefix = "src/aletheia_nexus/research_app.py"
+targets = [
+  "tests/test_research_app.py",
+  "tests/test_research_revision_app.py",
+  "tests/test_research_history.py",
+  "tests/test_research_local_documents.py",
+]
+
+[[changed.rules]]
+prefix = "src/aletheia_nexus/research_ask.py"
+targets = ["tests/test_research_ask.py"]
+
+[[changed.rules]]
+prefix = "src/aletheia_nexus/research_acquisition.py"
+targets = [
+  "tests/test_research_acquisition.py",
+  "tests/test_acquisition_status_app.py",
+]
+
+[[changed.rules]]
+prefix = "src/aletheia_nexus/research_cli.py"
+targets = [
+  "tests/test_research_cli.py",
+  "tests/test_research_app.py",
+]
+
+[[changed.rules]]
+prefix = "src/aletheia_nexus/research_discovery.py"
+targets = [
+  "tests/test_title_discovery.py",
+  "tests/acquire/discovery",
+]
+
+[[changed.rules]]
+prefix = "src/aletheia_nexus/research_planner.py"
+targets = [
+  "tests/test_research_planner.py",
+  "tests/test_research_planner_progress.py",
+]
+
+[[changed.rules]]
+prefix = "src/aletheia_nexus/storage_paths.py"
+targets = [
+  "tests/test_storage_paths.py",
+  "tests/workbench/test_storage.py",
+  "tests/workbench/test_storage_startup.py",
+]
+
+[[changed.rules]]
+prefix = "src/aletheia_nexus/library.py"
+targets = [
+  "tests/test_library.py",
+  "tests/workbench/test_workbench_library.py",
+  "tests/test_mcp_library.py",
+]
+
+[[changed.rules]]
+prefix = "packaging/"
+targets = ["tests/regressions/test_r1_07_installer_manifest.py"]
+
+[[changed.rules]]
+prefix = "benchmarks/"
+targets = ["tests/benchmarks"]
+
+[[changed.rules]]
+prefix = ".github/workflows/"
+targets = ["tests/test_suite_hygiene.py"]
+
+[[changed.rules]]
+prefix = "scripts/"
+targets = ["tests/test_suite_hygiene.py"]
+
+[full]
+targets = ["tests"]

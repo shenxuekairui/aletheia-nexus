@@ -211,7 +211,6 @@ def test_selection_column_locked_and_view_title_modes():
     assert view_title(row, {"title_mode": "original"}) == "Orig"
 
 
-@pytest.mark.slow
 def test_paper_query_param_locate_and_cross_page_merged_untranslated_candidates(
     tmp_path,
 ):
@@ -226,9 +225,10 @@ def test_paper_query_param_locate_and_cross_page_merged_untranslated_candidates(
             TranslationPresenter,
         )
 
-        # Create >50 papers spanning 2 AG Grid pages, plus Chinese original, manual, and translated
+        # 6 real PDFs: Chinese original, manual confirmed, machine translated,
+        # plus 3 untranslated across 2 folders.
         expected_needing: list[str] = []
-        for idx in range(55):
+        for idx in range(6):
             p = tmp_path / f"paper_{idx}.pdf"
             write_pdf(p, width=200 + idx, height=300)
             if idx == 0:
@@ -250,16 +250,17 @@ def test_paper_query_param_locate_and_cross_page_merged_untranslated_candidates(
                     translation={"source": "model", "confirmed": False},
                 )
             else:
+                folder = "催化" if idx == 3 else "电化学"
                 item = ctx.library.import_pdf(
-                    p, title=f"Untranslated Catalyst {idx}", folder="电化学"
+                    p, title=f"Untranslated Catalyst {idx}", folder=folder
                 )
                 expected_needing.append(item["id"])
 
         presenter = LibraryPresenter(app_ctx.lease)
         res = presenter.query({})
         cand = res["untranslated_candidates"]
-        assert cand["paper_count"] == 52
-        assert cand["source_count"] == 52
+        assert cand["paper_count"] == 3
+        assert cand["source_count"] == 3
         assert set(cand["member_ids"]) == set(expected_needing)
 
         # Candidate set matches TranslationPresenter default estimate 1:1
@@ -271,7 +272,6 @@ def test_paper_query_param_locate_and_cross_page_merged_untranslated_candidates(
         target_id = expected_needing[-1]
         loc_hit = presenter.locate_paper_in_result(target_id, res)
         assert loc_hit["found"] is True and loc_hit["in_current_filter"] is True
-        assert loc_hit["group_index"] >= 50  # On page 2!
 
         filtered_res = presenter.query({"folder": "催化"})
         loc_hidden = presenter.locate_paper_in_result(target_id, filtered_res)
@@ -279,6 +279,30 @@ def test_paper_query_param_locate_and_cross_page_merged_untranslated_candidates(
 
         loc_missing = presenter.locate_paper_in_result("paper_nonexistent", res)
         assert loc_missing["found"] is False
+
+    # Cross-page (>50) AG Grid locate check via 55-entry in-memory visible_groups
+    paged_result = {
+        "visible_groups": [
+            {
+                "id": f"p_{i}",
+                "catalog_key": f"cat_{i}",
+                "member_ids": [f"p_{i}"],
+                "all_member_ids": [f"p_{i}"],
+            }
+            for i in range(55)
+        ],
+        "grid_rows": [
+            {"id": f"p_{i}", "_view_row_key": f'["cat_{i}",["p_{i}"]]'}
+            for i in range(55)
+        ],
+        "all_rows": [
+            {"id": f"p_{i}", "title_original": f"Paper {i}", "title_zh": ""}
+            for i in range(55)
+        ],
+    }
+    loc_page2 = LibraryPresenter.locate_paper_in_result("p_54", paged_result)
+    assert loc_page2["found"] is True and loc_page2["in_current_filter"] is True
+    assert loc_page2["group_index"] >= 50  # On page 2!
 
     # Merged catalog group with 2 sources (1 needing translation, 1 already translated)
     merged_groups = [

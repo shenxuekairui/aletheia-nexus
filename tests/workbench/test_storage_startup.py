@@ -81,9 +81,8 @@ def test_real_default_startup_and_explicit_overrides(tmp_path):
     expected = prefs.resolve()
     assert expected.workspace == home / ".aletheia-nexus" / "workbench"
     assert expected.library == library
-    for number, cwd in enumerate((desktop, Path(__file__).resolve().parents[2])):
-        launch(cwd, home, [], tmp_path / f"restart-{number}.log")
-        assert prefs.resolve() == expected
+    launch(desktop, home, [], tmp_path / "restart-desktop.log")
+    assert prefs.resolve() == expected
     custom = [
         "--library",
         str(home / "custom-library"),

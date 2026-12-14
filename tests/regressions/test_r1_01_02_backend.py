@@ -120,7 +120,10 @@ def test_r1_01_scope_digest_mismatch_fails_closed_across_controls_and_si(
     with workbench_app_context(tmp_path) as app_ctx:
         ctx = app_ctx.lease
         fx = build_r1_paper_pair(
-            tmp_path / "fx", library=ctx.library, include_excluded=False
+            tmp_path / "fx",
+            library=ctx.library,
+            include_excluded=False,
+            include_unbound=False,
         )
         paper_a = fx["paper_a"]["row"]
         paper_b = fx["paper_b"]["row"]
@@ -217,7 +220,11 @@ def test_r1_01_local_mode_zero_calls_and_hybrid_extra_pages_boundary(
     with workbench_app_context(tmp_path) as app_ctx:
         ctx = app_ctx.lease
         fx = build_r1_paper_pair(
-            tmp_path / "fx", library=ctx.library, include_excluded=False
+            tmp_path / "fx",
+            library=ctx.library,
+            include_excluded=False,
+            include_paper_b=False,
+            include_unbound=False,
         )
         paper_a = fx["paper_a"]["row"]
         ctx.research.parse([paper_a["id"]], include_si=False)
@@ -284,6 +291,7 @@ def test_r1_01_async_plan_race_json_edit_and_a_to_b_notice_reset(
             library=ctx.library,
             include_oversized=True,
             include_excluded=False,
+            include_unbound=False,
         )
         paper_a = fx["paper_a"]["row"]
         paper_b = fx["paper_b"]["row"]
@@ -375,7 +383,11 @@ def test_r1_01_draft_strips_consents_and_flags_stale_or_cloned_scope(
     with workbench_app_context(tmp_path) as app_ctx:
         ctx = app_ctx.lease
         fx = build_r1_paper_pair(
-            tmp_path / "fx", library=ctx.library, include_excluded=False
+            tmp_path / "fx",
+            library=ctx.library,
+            include_excluded=False,
+            include_paper_b=False,
+            include_unbound=False,
         )
         paper_a = fx["paper_a"]["row"]
         ctx.research.parse([paper_a["id"]], include_si=True)
@@ -539,7 +551,10 @@ def test_r1_02_translation_service_and_presenter_single_use_and_duplicate_guard(
     with workbench_app_context(tmp_path) as app_ctx:
         ctx = app_ctx.lease
         fx = build_r1_paper_pair(
-            tmp_path / "fx", library=ctx.library, include_excluded=False
+            tmp_path / "fx",
+            library=ctx.library,
+            include_excluded=False,
+            include_unbound=False,
         )
         paper_a = fx["paper_a"]["row"]
         paper_b = fx["paper_b"]["row"]

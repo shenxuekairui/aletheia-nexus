@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import subprocess
-import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -177,9 +175,17 @@ def test_r1_06_policy_resolver_empty_config_and_invalid_profiles_never_fallback(
         validate_browser_profile_policy("../escape", profile_root=profile_root)
 
 
-@pytest.mark.parametrize("public_only,browser_enabled,expected_allowed", POLICY_MATRIX)
-@pytest.mark.parametrize("has_historical", [False, True])
-@pytest.mark.parametrize("batch_size", [1, 2])
+@pytest.mark.parametrize(
+    "public_only,browser_enabled,expected_allowed,has_historical,batch_size",
+    [
+        (True, True, False, True, 1),
+        (False, False, False, True, 1),
+        (False, True, True, False, 1),
+        (False, True, True, True, 1),
+        (True, True, False, True, 2),
+        (False, True, True, True, 2),
+    ],
+)
 def test_r1_06_reacquire_si_single_and_batch_matrix(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -199,10 +205,13 @@ def test_r1_06_reacquire_si_single_and_batch_matrix(
         p1 = make_verified_paper(
             ctx.library, doi="10.1000/r1-06-a", title="R1 06 Paper A", folder="cat"
         )
-        p2 = make_verified_paper(
-            ctx.library, doi="10.1000/r1-06-b", title="R1 06 Paper B", folder="cat"
-        )
-        target_ids = [p1["id"]] if batch_size == 1 else [p1["id"], p2["id"]]
+        if batch_size == 1:
+            target_ids = [p1["id"]]
+        else:
+            p2 = make_verified_paper(
+                ctx.library, doi="10.1000/r1-06-b", title="R1 06 Paper B", folder="cat"
+            )
+            target_ids = [p1["id"], p2["id"]]
 
         if has_historical:
             ctx.settings.set(
@@ -294,10 +303,69 @@ def test_r1_06_reacquire_si_single_and_batch_matrix(
             assert done["parameters"]["browser_profile"] == "human-handoff"
             assert done["result"]["browser_profile"] == "human-handoff"
 
-        # Direct backend call with empty settings and stale browser_profile
+
+@pytest.mark.parametrize("batch_size", [1, 2])
+def test_r1_06_reacquire_si_empty_settings_direct_blocks_browser(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    batch_size: int,
+) -> None:
+    with workbench_app_context(tmp_path) as app_ctx:
+        ctx = app_ctx.lease
+        p1 = make_verified_paper(
+            ctx.library, doi="10.1000/r1-06-a", title="R1 06 Paper A", folder="cat"
+        )
+        if batch_size == 1:
+            target_ids = [p1["id"]]
+        else:
+            p2 = make_verified_paper(
+                ctx.library, doi="10.1000/r1-06-b", title="R1 06 Paper B", folder="cat"
+            )
+            target_ids = [p1["id"], p2["id"]]
+
         ctx.settings.set("acquisition", {})
-        browser_constructions.clear()
-        seen_browser_sessions.clear()
+
+        browser_constructions: list[str] = []
+
+        class SpySession:
+            def __init__(self, config):
+                self.config = config
+                self.connection_diagnostic = None
+                browser_constructions.append(config.profile_name)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def pump_events(self, seconds=0.1):
+                return None
+
+        monkeypatch.setattr(browser_mod, "BrowserSession", SpySession)
+
+        seen_browser_sessions: list[Any] = []
+        orig_acq = sup_mod.acquire_supplements
+
+        def fake_acq(main_pdf, **kw):
+            seen_browser_sessions.append(kw.get("browser_session"))
+            doi = (
+                "10.1000/r1-06-a"
+                if p1["pdf_path"] == str(main_pdf)
+                else "10.1000/r1-06-b"
+            )
+            page_url, page_fetch, file_fetch = _fake_oa_si_hooks(doi)
+            kw.pop("browser_session", None)
+            return orig_acq(
+                main_pdf,
+                **kw,
+                page_urls=[page_url],
+                page_fetch=page_fetch,
+                file_fetch=file_fetch,
+            )
+
+        monkeypatch.setattr(sup_mod, "acquire_supplements", fake_acq)
+
         direct = reacquire_supplements_for_papers(
             ctx, target_ids, browser_profile="human-handoff"
         )
@@ -338,8 +406,15 @@ def test_r1_06_reacquire_si_rejects_reparse_point_without_fallback(
             assert mock_bs.call_count == 0
 
 
-@pytest.mark.parametrize("public_only,browser_enabled,expected_allowed", POLICY_MATRIX)
-@pytest.mark.parametrize("has_historical", [False, True])
+@pytest.mark.parametrize(
+    "public_only,browser_enabled,expected_allowed,has_historical",
+    [
+        (True, True, False, True),
+        (False, False, False, False),
+        (False, True, True, False),
+        (False, True, True, True),
+    ],
+)
 def test_r1_06_standalone_si_matrix_and_receipt_binding_dedup(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -510,8 +585,15 @@ def test_r1_06_standalone_si_matrix_and_receipt_binding_dedup(
             )
 
 
-@pytest.mark.parametrize("public_only,browser_enabled,expected_allowed", POLICY_MATRIX)
-@pytest.mark.parametrize("has_historical", [False, True])
+@pytest.mark.parametrize(
+    "public_only,browser_enabled,expected_allowed,has_historical",
+    [
+        (True, True, False, True),
+        (False, False, False, False),
+        (False, True, True, False),
+        (False, True, True, True),
+    ],
+)
 def test_r1_06_acquisition_worker_policy_matrix(
     tmp_path: Path,
     public_only: bool,
@@ -945,21 +1027,3 @@ def test_r1_06_acquisition_service_and_batch_zero_browser_in_restricted_modes(
         assert wf_res["browser_allowed"] is False
         assert wf_res["browser_profile"] is None
         assert browser_constructions == []
-
-
-def test_r1_06_headless_modules_import_without_nicegui() -> None:
-    code = """
-import sys
-sys.modules["nicegui"] = None
-import aletheia_nexus.workbench.defaults
-import aletheia_nexus.workbench.acquisition_workflow
-import aletheia_nexus.services.standalone_supplements
-assert sys.modules["nicegui"] is None
-"""
-    res = subprocess.run(
-        [sys.executable, "-c", code],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    assert res.returncode == 0

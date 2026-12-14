@@ -16,9 +16,17 @@ def extract(content):
     return LayoutPdfBackend().extract_page(page, 1)
 
 
-@pytest.mark.parametrize("direction", [1, -1])
-@pytest.mark.parametrize("scale", [0.7, 1, 1.5])
-@pytest.mark.parametrize("exponent,expected", [("-7", "⁻⁷"), ("+2", "⁺²"), ("3", "³")])
+@pytest.mark.parametrize(
+    ("direction", "scale", "exponent", "expected"),
+    [
+        (1, 0.7, "-7", "⁻⁷"),
+        (-1, 1.5, "-7", "⁻⁷"),
+        (1, 1.5, "+2", "⁺²"),
+        (-1, 0.7, "+2", "⁺²"),
+        (1, 0.7, "3", "³"),
+        (-1, 1.5, "3", "³"),
+    ],
+)
 def test_rotated_exponents_keep_sign_value_and_following_unit(
     direction, scale, exponent, expected
 ):

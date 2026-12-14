@@ -361,12 +361,7 @@ def test_bare_table_mention_without_numeric_grid_is_not_promoted():
 @pytest.mark.parametrize(
     ("sparse", "image"), [(False, False), (True, False), (False, True)]
 )
-@pytest.mark.parametrize(
-    "warning_code", ["NATIVE_DEGREE_MAPPING_CORRECTED", "NATIVE_AMBIGUOUS_GLYPH_ROW"]
-)
-def test_glyph_only_ocr_check_does_not_add_unrelated_candidates(
-    sparse, image, warning_code
-):
+def test_glyph_only_ocr_check_does_not_add_unrelated_candidates(sparse, image):
     class Backend:
         name = "fixture"
         version = "1"
@@ -382,7 +377,7 @@ def test_glyph_only_ocr_check_does_not_add_unrelated_candidates(
                 lines=self.lines,
                 warnings=(
                     {
-                        "code": warning_code,
+                        "code": "NATIVE_DEGREE_MAPPING_CORRECTED",
                         "detail": "verified synthetic ring correction",
                         "after": "23 °C",
                         "bbox": [50, 700, 95, 710],

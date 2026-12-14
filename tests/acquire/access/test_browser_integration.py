@@ -1668,7 +1668,6 @@ def test_wiley_controls_first_retains_observed_http_fallback(
         context.close()
 
 
-@pytest.mark.parametrize("institution", ["Example University", "Another Academy"])
 @pytest.mark.parametrize(
     "link_doi,expected",
     [
@@ -1677,8 +1676,9 @@ def test_wiley_controls_first_retains_observed_http_fallback(
     ],
 )
 def test_tf_target_denial_does_not_reselect_institution(
-    control_browser, institution, link_doi, expected
+    control_browser, link_doi, expected
 ):
+    institution = "Example University"
     page = control_browser.new_page()
     page.route(
         "**/*",

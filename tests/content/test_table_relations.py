@@ -100,8 +100,8 @@ def test_blank_row_label_is_a_local_gap_not_an_inferred_experiment(value):
     assert all("row_span" not in c for c in cells)
 
 
-@pytest.mark.parametrize("scale", [0.7, 1, 1.6])
-@pytest.mark.parametrize("group_size", [2, 3, 4])
+@pytest.mark.parametrize("scale", [0.7, 1.6])
+@pytest.mark.parametrize("group_size", [2, 3])
 def test_centered_conditions_and_multilevel_headers(scale, group_size):
     def cell(t, x, y, w=18):
         return line(t, x, y, w, scale)

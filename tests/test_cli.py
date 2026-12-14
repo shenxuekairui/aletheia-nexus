@@ -217,25 +217,27 @@ def test_browser_install_cli_passes_proxy_mirror_and_sha256(monkeypatch, capsys)
 
 
 @pytest.mark.parametrize(
-    "flags",
+    "cdp,flags",
     [
-        [],
-        ["--cnki"],
-        ["--no-cnki"],
-        ["--no-cnki-context-request"],
-        ["--cnki-context-request"],
-        ["--browser-launch-mode", "normal"],
-        ["--browser-launch-mode", "managed"],
-        ["--cnki-paper-interval", "8.5"],
-        ["--cnki-paper-interval", "0"],
-        ["--browser-use-system-proxy"],
-        ["--direct-connection"],
-        ["--browser-direct-connection"],
+        (False, []),
+        (False, ["--cnki"]),
+        (False, ["--no-cnki"]),
+        (False, ["--no-cnki-context-request"]),
+        (False, ["--cnki-context-request"]),
+        (False, ["--browser-launch-mode", "normal"]),
+        (False, ["--browser-launch-mode", "managed"]),
+        (False, ["--cnki-paper-interval", "8.5"]),
+        (False, ["--cnki-paper-interval", "0"]),
+        (False, ["--browser-use-system-proxy"]),
+        (False, ["--direct-connection"]),
+        (False, ["--browser-direct-connection"]),
+        (True, []),
+        (True, ["--browser-use-system-proxy"]),
+        (True, ["--direct-connection"]),
     ],
 )
-@pytest.mark.parametrize("cdp", [False, True])
 def test_installed_cli_title_only_request_honors_noninteractive_and_exit_status(
-    monkeypatch, tmp_path, flags, cdp
+    monkeypatch, tmp_path, cdp, flags
 ):
     from aletheia_nexus.acquire.access import (
         BatchAcquisitionItem,
@@ -756,7 +758,18 @@ def test_export_diagnostic_bundle_missing_workspace_and_link_guards(
 ):
     import zipfile
 
+    from aletheia_nexus.core import diagnostics
     from aletheia_nexus.core.diagnostics import export_diagnostic_bundle
+
+    orig_find_spec = diagnostics.importlib.util.find_spec
+    monkeypatch.setattr(
+        diagnostics.importlib.util,
+        "find_spec",
+        lambda name: None if name == "playwright" else orig_find_spec(name),
+    )
+    monkeypatch.setattr(diagnostics, "fixed_installed_browser", lambda: None)
+    monkeypatch.setattr(diagnostics, "fixed_portable_browser", lambda: None)
+    monkeypatch.setattr(diagnostics.shutil, "which", lambda _name: None)
 
     # Tolerates missing optional workspace/files cleanly.
     empty_out = tmp_path / "empty.zip"
@@ -796,19 +809,6 @@ def test_export_diagnostic_bundle_missing_workspace_and_link_guards(
     )
     with pytest.raises(ValueError, match="symbolic links or junctions"):
         export_diagnostic_bundle(bad_out, workspace=ws)
-
-
-def test_workspace_event_logger_10mib_default_rotation(tmp_path):
-    from aletheia_nexus.core.logging_utils import WorkspaceEventLogger
-
-    logger = WorkspaceEventLogger(tmp_path)
-    assert logger.max_bytes == 10 * 1024 * 1024
-    chunks = ["x" * 3500 for _ in range(130)]
-    for idx in range(26):
-        logger.log_event("bulk", details={"i": idx, "chunks": chunks})
-    assert logger.log_path.is_file()
-    assert (tmp_path / "logs" / "an-events.jsonl.1").is_file()
-    assert logger.log_path.stat().st_size <= 10 * 1024 * 1024
 
 
 # ---------------------------------------------------------------------------

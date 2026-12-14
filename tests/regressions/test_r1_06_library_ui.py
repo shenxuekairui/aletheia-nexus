@@ -195,13 +195,17 @@ def test_r1_06_library_ui_reacquire_si_dialog_matrix(
                     title="Library UI Paper A",
                     folder="cat",
                 )
-                p2 = make_verified_paper(
-                    ctx.library,
-                    doi="10.1000/lib-ui-b",
-                    title="Library UI Paper B",
-                    folder="cat",
-                )
-                target_papers = [p1] if action_mode == "single" else [p1, p2]
+                p2: dict[str, Any] | None = None
+                if action_mode == "batch":
+                    p2 = make_verified_paper(
+                        ctx.library,
+                        doi="10.1000/lib-ui-b",
+                        title="Library UI Paper B",
+                        folder="cat",
+                    )
+                    target_papers = [p1, p2]
+                else:
+                    target_papers = [p1]
                 target_ids = [p["id"] for p in target_papers]
 
                 acq_cfg: dict[str, Any] = dict(base_policy)
@@ -239,9 +243,11 @@ def test_r1_06_library_ui_reacquire_si_dialog_matrix(
 
                 def fake_acq(main_pdf, **kw):
                     seen_sessions.append(kw.get("browser_session"))
-                    doi = (
-                        p1["doi"] if str(main_pdf) == str(p1["pdf_path"]) else p2["doi"]
-                    )
+                    if str(main_pdf) == str(p1["pdf_path"]):
+                        doi = p1["doi"]
+                    else:
+                        assert p2 is not None
+                        doi = p2["doi"]
                     si_bytes = pdf_bytes(title=f"Verified SI {doi}")
                     expected_bodies[doi] = si_bytes
                     page_url, page_fetch, file_fetch, _ = _fake_oa_si_hooks(

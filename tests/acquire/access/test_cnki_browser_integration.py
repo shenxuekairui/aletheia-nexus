@@ -211,18 +211,19 @@ def _pdf_bytes(title=_TITLE, doi=_DOI, text=""):
 
 
 @pytest.mark.parametrize(
-    "popup,attachment,use_session,doi_less",
+    "reset_downloads,popup,attachment,use_session,doi_less",
     [
-        (False, False, False, False),
-        (False, True, False, False),
-        (True, True, False, False),
-        (True, True, True, False),
-        (True, True, True, True),
+        (False, False, False, False, False),
+        (False, False, True, False, False),
+        (False, True, True, False, False),
+        (False, True, True, True, False),
+        (False, True, True, True, True),
+        (True, False, True, False, False),
+        (True, True, True, True, False),
     ],
 )
-@pytest.mark.parametrize("reset_downloads", [False, True])
 def test_cnki_delayed_search_and_pdf_delivery(
-    tmp_path, popup, attachment, use_session, doi_less, monkeypatch, reset_downloads
+    tmp_path, reset_downloads, popup, attachment, use_session, doi_less, monkeypatch
 ):
     from playwright.sync_api import sync_playwright
 

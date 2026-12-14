@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from aletheia_nexus.acquire.access import browser
-from aletheia_nexus.acquire.access.browser_engine import launcher
+from aletheia_nexus.acquire.access.browser_engine import cdp_relay, launcher
 from aletheia_nexus.acquire.access.cnki_provider import CNKIProvider
 from aletheia_nexus.acquire.access.models import (
     BrowserAccessAttempt,
@@ -17,6 +17,15 @@ from aletheia_nexus.acquire.access.models import (
 from aletheia_nexus.acquire.discovery.models import FullTextCandidate
 
 pytestmark = pytest.mark.usefixtures("in_memory_background_pages")
+
+
+@pytest.fixture(autouse=True)
+def _stub_offline_cdp_probes(monkeypatch):
+    """Avoid real loopback TCP probes to dead mock endpoints in offline unit tests."""
+    monkeypatch.setattr(cdp_relay, "existing_browser_relay", lambda *a, **kw: None)
+    monkeypatch.setattr(
+        browser.BrowserSession, "_start_popup_guard", lambda self, *a, **kw: None
+    )
 
 
 def test_profile_lease_excludes_other_clients_and_releases(tmp_path):
@@ -388,9 +397,7 @@ def test_session_launches_normal_and_preserves_window_on_exit(
     launcher.ProfileLease(session.profile_dir).close()
 
 
-@pytest.mark.parametrize(
-    "mode", [pytest.param("normal", marks=pytest.mark.slow), "managed"]
-)
+@pytest.mark.parametrize("mode", ["normal", "managed"])
 @pytest.mark.parametrize("direct", [False, True])
 def test_safe_provider_reconnect_preserves_network_mode(
     monkeypatch, tmp_path, mode, direct

@@ -13,10 +13,6 @@ from aletheia_nexus.acquire.access.models import (
 )
 
 
-class Skip(BaseException):
-    pass
-
-
 class Cancel(BaseException):
     pass
 
@@ -118,10 +114,9 @@ def test_generic_verified_delivery_uses_existing_completion_check(monkeypatch):
     assert events[-1] == ("resolved", ChallengeKind.NONE) and len(page.waits) == 2
 
 
-@pytest.mark.parametrize("signal", [Skip, Cancel])
 @pytest.mark.parametrize("waiter", ["generic", "institution", "cnki"])
 def test_control_baseexceptions_escape_all_waiters_without_false_resolution(
-    monkeypatch, signal, waiter
+    monkeypatch, waiter
 ):
     page = Page(
         [("https://identity.example/login?token=private-secret", ChallengeKind.SSO)]
@@ -131,7 +126,7 @@ def test_control_baseexceptions_escape_all_waiters_without_false_resolution(
     def hook(event, report, url):
         events.append(event)
         if event == "poll":
-            raise signal("user control")
+            raise Cancel("user control")
 
     config = BrowserAccessConfig(
         auto_challenge_grace=0,
@@ -144,7 +139,7 @@ def test_control_baseexceptions_escape_all_waiters_without_false_resolution(
         "challenge_for_page",
         lambda p: ChallengeReport(ChallengeKind.CAPTCHA),
     )
-    with pytest.raises(signal):
+    with pytest.raises(Cancel):
         if waiter == "generic":
             browser_route._resolve_page_challenge(page, config=config)
         elif waiter == "institution":

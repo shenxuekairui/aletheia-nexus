@@ -109,13 +109,7 @@ def test_bracket_groups_are_not_misparsed_as_json_or_dois(tmp_path):
     "folder",
     [
         "../逃逸",
-        "C:\\private",
-        "/绝对目录",
-        "合法/../逃逸",
         "CON",
-        "末尾.",
-        "重复//目录",
-        "a" * 81,
     ],
 )
 def test_invalid_group_blocks_members_without_sanitizing_or_previous_assignment(

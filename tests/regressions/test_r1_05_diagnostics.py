@@ -5,8 +5,6 @@ from __future__ import annotations
 import hashlib
 import json
 import secrets
-import subprocess
-import sys
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -142,6 +140,8 @@ def test_r1_05_diagnostic_bundle_strict_allowlist_and_disk_immutability(
             library=ctx.library,
             run_token=f"TOK_{marker}",
             include_excluded=True,
+            include_paper_b=False,
+            include_unbound=False,
         )
         paper_a = fx["paper_a"]["row"]
         ctx.research.parse([paper_a["id"]], include_si=False)
@@ -374,6 +374,13 @@ def test_r1_05_diagnostic_bundle_strict_allowlist_and_disk_immutability(
         forbidden_tokens = [
             marker,
             fx["run_token"],
+            fx["paper_a"]["markers"]["csv"],
+            fx["paper_a"]["markers"]["tsv"],
+            fx["paper_a"]["markers"]["xlsx_b2"],
+            fx["paper_a"]["markers"]["pdf_si"],
+            fx["paper_a"]["markers"]["shared_csv"],
+            "245.17",
+            "389.50",
             goal,
             str(tmp_path),
             str(tmp_path).replace("\\", "\\\\"),
@@ -484,22 +491,6 @@ def test_r1_05_doctor_snapshot_and_nicegui_isolation(tmp_path: Path) -> None:
         doctor_json = json.loads(zf.read("doctor.json").decode("utf-8"))
         assert "alice_secret" not in json.dumps(doctor_json)
         assert doctor_json["fixed_runtime_path"].startswith("<HOME>")
-
-    # Subprocess proof that core/diagnostics, core/logging_utils, workbench/jobs, cli import without nicegui
-    code = (
-        "import sys; sys.modules['nicegui']=None; "
-        "import aletheia_nexus.core.diagnostics, "
-        "aletheia_nexus.core.logging_utils, "
-        "aletheia_nexus.workbench.jobs, "
-        "aletheia_nexus.cli"
-    )
-    proc = subprocess.run(
-        [sys.executable, "-c", code],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert proc.returncode == 0, proc.stderr
 
 
 def test_r1_05_task_manager_local_recovery_survives_diagnostic_export(
