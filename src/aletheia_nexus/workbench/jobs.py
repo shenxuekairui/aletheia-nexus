@@ -729,16 +729,49 @@ class TaskManager:
                 state = "FAILED"
             elif state == "SKIPPED_TOO_LARGE":
                 state = "PARTIAL"
+            elif state == "PERSISTENCE_INCOMPLETE":
+                state = "PARTIAL"
+            elif state == "NEEDS_REVIEW":
+                state = (
+                    "PARTIAL"
+                    if statuses
+                    & {
+                        "VERIFIED",
+                        "COMPLETED",
+                        "PARTIAL",
+                        "PERSISTENCE_INCOMPLETE",
+                        "REGISTERED",
+                    }
+                    else "FAILED"
+                )
+            elif state == "SI_NOT_FOUND":
+                state = "COMPLETED"
             elif state == "ROLLED_BACK":
                 state = (
                     "COMPLETED"
                     if self._receipts[job_id]["kind"] == "rollback"
                     else "FAILED"
                 )
+            if state == "COMPLETED" and (
+                statuses & {"PERSISTENCE_INCOMPLETE", "NEEDS_REVIEW"}
+                or (
+                    isinstance(result, dict)
+                    and (result.get("persistence_incomplete") or result.get("needs_review"))
+                )
+            ):
+                state = "PARTIAL"
             if state not in {"COMPLETED", "PARTIAL", "FAILED", "CANCELLED"}:
                 state = (
                     "PARTIAL"
-                    if statuses & {"FAILED", "SKIPPED", "SKIPPED_TOO_LARGE", "PARTIAL"}
+                    if statuses
+                    & {
+                        "FAILED",
+                        "SKIPPED",
+                        "SKIPPED_TOO_LARGE",
+                        "PARTIAL",
+                        "PERSISTENCE_INCOMPLETE",
+                        "NEEDS_REVIEW",
+                    }
                     else "COMPLETED"
                 )
             self._update(job_id, status=state, result=result, finished_at=now())

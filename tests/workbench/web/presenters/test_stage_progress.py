@@ -261,3 +261,53 @@ def test_stage_progress_explicit_control_and_cancelled_states_across_real_kinds(
         }
         assert research_job["解析"]["state"] == expected_state
         assert research_job["解析"]["tone"] == expected_tone
+
+
+def test_stage_progress_surfaces_persistence_incomplete_and_needs_review():
+    acq_pi = {
+        s["name"]: s
+        for s in compute_task_stages(
+            {
+                "kind": "acquisition",
+                "status": "PARTIAL",
+                "parameters": {"include_si": True},
+                "result": {
+                    "items": [
+                        {
+                            "id": "1",
+                            "status": "VERIFIED",
+                            "main_status": "VERIFIED",
+                            "si_status": "PERSISTENCE_INCOMPLETE",
+                        }
+                    ]
+                },
+            }
+        )
+    }
+    assert acq_pi["正文"]["state"] == "已核验"
+    assert acq_pi["SI"]["state"] == "已交付但持久化未完成"
+    assert acq_pi["SI"]["tone"] == "warn"
+
+    acq_nr = {
+        s["name"]: s
+        for s in compute_task_stages(
+            {
+                "kind": "acquisition",
+                "status": "FAILED",
+                "parameters": {"include_si": True, "recovery_scope": "si_only"},
+                "result": {
+                    "needs_review": True,
+                    "items": [
+                        {
+                            "id": "1",
+                            "status": "NEEDS_REVIEW",
+                            "main_status": "NEEDS_REVIEW",
+                            "si_status": "NOT_ATTEMPTED",
+                        }
+                    ],
+                },
+            }
+        )
+    }
+    assert acq_nr["正文"]["state"] == "需要重新核对"
+    assert acq_nr["正文"]["tone"] == "warn"

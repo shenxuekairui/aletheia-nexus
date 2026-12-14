@@ -525,3 +525,100 @@ def test_cancelled_job_renamed_main_pdf_retry_preview_and_submit_retry_preserves
     finally:
         raw_ctx.jobs.close(wait=True)
         raw_ctx.research.close()
+
+
+def test_recovery_dialog_needs_review_label_and_file_limit_preview_metrics(tmp_path):
+    from dataclasses import asdict
+
+    from an_testkit.library import make_verified_paper
+
+    from aletheia_nexus.content.gate import validate_parser_input
+    from aletheia_nexus.workbench.web.components.recovery_dialog import SCOPE_LABELS
+
+    assert SCOPE_LABELS["needs_review"] == "存在需重新核对项（已禁止自动重下正文）"
+    assert SCOPE_LABELS["needs_review"] != SCOPE_LABELS["main_failed"]
+
+    with workbench_app_context(tmp_path) as app_ctx:
+        ctx = app_ctx.raw_context
+        paper = make_verified_paper(ctx.library, doi="10.1000/file-limit-preview", title="File Limit Paper", folder="分类")
+        pdf = Path(paper["pdf_path"])
+        gate = validate_parser_input(pdf)
+        req = PaperRequest(doi="10.1000/file-limit-preview", title="File Limit Paper", folder="分类")
+        ckpt = ctx.acquisition.state_dir / "checkpoints" / "file-limit.checkpoint.json"
+        ckpt.parent.mkdir(parents=True, exist_ok=True)
+        ckpt.write_text(
+            '{"schema":"aletheia-nexus/access-batch-checkpoint/v1","records":{"'
+            + req.batch_key
+            + '":{"doi":"10.1000/file-limit-preview","status":"VERIFIED","verified_path":"'
+            + str(pdf).replace("\\", "\\\\")
+            + '","sha256":"'
+            + gate.pdf_sha256
+            + '","sidecar_sha256":"'
+            + gate.sidecar_sha256
+            + '"}}}',
+            encoding="utf-8",
+        )
+        si_dir = pdf.parent / "SI"
+        si_json = si_dir / "json"
+        si_dir.mkdir(parents=True, exist_ok=True)
+        si_json.mkdir(parents=True, exist_ok=True)
+        si_file = si_dir / f"{pdf.stem}__SI-01.csv"
+        si_file.write_bytes(b"k,v\n1,1\n")
+        si_sha = sha256_file(si_file)
+        rec_file = si_json / f"{si_file.name}.attachment.json"
+        rec_file.write_text(
+            '{"schema":"aletheia-nexus/attachment-source/v1","role":"SUPPLEMENT","status":"SAVED","sha256":"'
+            + si_sha
+            + '","parent":{"article_id":"'
+            + gate.article_id
+            + '","pdf_sha256":"'
+            + gate.pdf_sha256
+            + '","sidecar_sha256":"'
+            + gate.sidecar_sha256
+            + '","doi":"10.1000/file-limit-preview"}}',
+            encoding="utf-8",
+        )
+        inv_file = si_json / f"{pdf.stem}.si-inventory.json"
+        inv_file.write_text(
+            '{"schema":"aletheia-nexus/supplement-inventory/v1","doi":"10.1000/file-limit-preview","discovery":{"status":"CHECKED","issues":[]},"delivery":{"status":"PARTIAL","all_selected_candidates_delivered":false},"counts":{"unique_delivered_files":1,"discovered_candidates":2},"sources":[],"manifests":[],"entries":[{"id":"c1","role":"SUPPLEMENT","label":"SI-01.csv","delivery":{"status":"SAVED","sha256":"'
+            + si_sha
+            + '","path":"'
+            + str(si_file).replace("\\", "\\\\")
+            + '","source_record":"'
+            + str(rec_file).replace("\\", "\\\\")
+            + '"}},{"id":"c2","role":"SUPPLEMENT","label":"SI-02.csv","delivery":{"status":"NOT_ATTEMPTED","reason":"FILE_LIMIT"}}]}',
+            encoding="utf-8",
+        )
+        job = ctx.jobs.submit(
+            "acquisition",
+            "File limit parent",
+            [asdict(req)],
+            lambda _t: {
+                "status": "PARTIAL",
+                "checkpoint": str(ckpt),
+                "items": [
+                    {
+                        "request": asdict(req),
+                        "status": "VERIFIED",
+                        "main_status": "VERIFIED",
+                        "si_status": "PARTIAL",
+                        "pdf": str(pdf),
+                        "supplements": {
+                            "status": "PARTIAL",
+                            "inventory_path": str(inv_file),
+                            "items": [{"status": "SAVED", "role": "SUPPLEMENT", "path": str(si_file), "sha256": si_sha, "source_record": str(rec_file)}],
+                        },
+                    }
+                ],
+            },
+            parameters={"library": str(ctx.library.root), "requests": [asdict(req)], "options": {"include_si": True}, "checkpoint": str(ckpt)},
+        )
+        done = wait_job(ctx.jobs, job["id"])
+        p = AcquirePresenter(app_ctx.lease)
+        preview = p.retry_preview(done["id"])
+        row = preview["rows"][0]
+        assert row["category"] == "SI_INCOMPLETE"
+        assert row["can_retry"] is True
+        assert row["file_limit_count"] == 1
+        assert row["saved_count"] == 1
+        assert "SI-02.csv" in row["file_limit_labels"]

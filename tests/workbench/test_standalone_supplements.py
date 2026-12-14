@@ -1049,3 +1049,565 @@ def test_valid_legacy_standalone_attachments_reuse_with_fresh_integrity_and_doi_
     )
     assert calls == []
     assert {p: p.read_bytes() for p in before} == before
+
+
+# ---------------------------------------------------------------------------
+# R3 / R4 / R5: Standalone SI historical preservation, persistence failure & 6 crash windows
+# ---------------------------------------------------------------------------
+
+
+def test_r3_standalone_inventory_preserves_verified_history_across_cancel_outage_and_limits(
+    setup, monkeypatch
+):
+    import hashlib
+
+    from aletheia_nexus.services import supplement_figshare, supplement_repositories
+    from aletheia_nexus.services.supplement_interaction import SIWaitStopped
+    from aletheia_nexus.workbench.jobs import TaskCancelled
+
+    monkeypatch.setattr(
+        supplement_repositories,
+        "discover_pmc_attachments",
+        lambda *_a, **_k: {"status": "NOT_SUPPORTED", "items": []},
+    )
+    monkeypatch.setattr(
+        supplement_figshare,
+        "discover_publisher_attachments",
+        lambda **_k: {"status": "NOT_FOUND", "items": [], "errors": [], "diagnostics": []},
+    )
+
+    library, service, options, state, calls = setup
+    doi_hash = hashlib.sha256(DOI.encode()).hexdigest()[:16]
+    inv_path = (
+        library.root
+        / "SI"
+        / "independent"
+        / doi_hash
+        / "json"
+        / f"{doi_hash}.si-inventory.json"
+    )
+    state["bodies"]["/a.csv"] = b"k,v\na,1\n"
+    state["bodies"]["/b.csv"] = b"k,v\nb,2\n"
+    state["bodies"]["/c.csv"] = b"k,v\nc,3\n"
+    base_fetch = options["file_fetch"]
+
+    def run_step(*, names="abc", stop=None, limit=5):
+        fetched = []
+
+        def page_fetch(*_a, **_k):
+            if stop == "discovery":
+                raise SIWaitStopped(TaskCancelled("standalone_discovery_cancel"))
+            if stop == "offline":
+                raise TimeoutError("standalone_outage")
+            links = "".join(
+                f'<a href="/{ch}.csv">Supplementary Data {i + 1}</a>'
+                for i, ch in enumerate(names)
+            )
+            return SimpleNamespace(
+                text=f'<meta name="citation_doi" content="{DOI}">{links}',
+                final_url=PAGE,
+                body_truncated=False,
+                redirects=(),
+            )
+
+        def file_fetch(url, *, output_dir, **_k):
+            leaf = url.rsplit("/", 1)[-1]
+            fetched.append(leaf)
+            if len(fetched) == stop:
+                raise SIWaitStopped(TaskCancelled("standalone_file_cancel"))
+            return base_fetch(url, output_dir=output_dir)
+
+        step_opts = {
+            **options,
+            "page_fetch": page_fetch,
+            "file_fetch": file_fetch,
+            "max_files": limit,
+        }
+        try:
+            res = service.acquire(DOI, **step_opts)
+            status = res["status"]
+        except TaskCancelled:
+            status = "TaskCancelled"
+        inv = json.loads(inv_path.read_text(encoding="utf-8"))
+        return status, fetched, inv
+
+    assert run_step(stop=2)[0] == "TaskCancelled"
+    st2, _f2, inv2 = run_step(stop="discovery")
+    assert st2 == "TaskCancelled"
+    assert inv2["counts"]["unique_delivered_files"] == 1
+    assert inv2["delivery"]["status"] == "PARTIAL"
+    assert inv2["delivery"]["stop_reason"] == "CANCELLED"
+
+    st3, f3, inv3 = run_step()
+    assert st3 == "COMPLETED"
+    assert f3 == ["b.csv", "c.csv"]
+    assert inv3["counts"]["unique_delivered_files"] == 3
+
+    st4, _f4, inv4 = run_step(stop="offline")
+    assert st4 == "FAILED"
+    assert inv4["counts"]["unique_delivered_files"] == 3
+    assert inv4["delivery"]["status"] == "PARTIAL"
+    assert inv4["delivery"]["stop_reason"] is not None
+
+    st5, f5, _inv5 = run_step()
+    assert st5 == "COMPLETED" and f5 == []
+
+    st6, _f6, inv6 = run_step(stop="discovery")
+    assert st6 == "TaskCancelled"
+    assert inv6["counts"]["unique_delivered_files"] == 3
+    assert inv6["delivery"]["status"] == "PARTIAL"
+
+    st7, _f7, inv7 = run_step(names="")
+    assert st7 != "COMPLETED"
+    assert inv7["counts"]["unique_delivered_files"] == 3
+
+    st8, f8, inv8 = run_step(names="cba", limit=1)
+    assert f8 == []
+    assert inv8["counts"]["unique_delivered_files"] == 3
+
+
+def test_r4_standalone_persistence_incomplete_and_acquire_many_cancel_write_fail(
+    tmp_path, monkeypatch
+):
+    from dataclasses import asdict
+
+    from an_testkit.workbench import wait_job, workbench_app_context
+
+    from aletheia_nexus.core.paper_request import PaperRequest
+    from aletheia_nexus.services import standalone_supplements as st_mod
+    from aletheia_nexus.services import supplement_figshare, supplement_repositories
+    from aletheia_nexus.services.supplement_interaction import SIWaitStopped
+    from aletheia_nexus.workbench.jobs import TaskCancelled
+
+    monkeypatch.setattr(
+        supplement_repositories,
+        "discover_pmc_attachments",
+        lambda *_a, **_k: {"status": "NOT_SUPPORTED", "items": []},
+    )
+    monkeypatch.setattr(
+        supplement_figshare,
+        "discover_publisher_attachments",
+        lambda **_k: {"status": "NOT_FOUND", "items": [], "errors": [], "diagnostics": []},
+    )
+
+    with workbench_app_context(tmp_path) as app_ctx:
+        ctx = app_ctx.raw_context
+        svc = StandaloneSupplementService(ctx.library)
+        html = f'<meta name="citation_doi" content="{DOI}"><a href="/a.csv">Supplementary Data 1</a><a href="/b.csv">Supplementary Data 2</a>'
+        dl_calls = []
+
+        def page_fetch(*_a, **_k):
+            return SimpleNamespace(text=html, final_url=PAGE, body_truncated=False, redirects=())
+
+        def file_fetch(url, *, output_dir, **_k):
+            leaf = url.rsplit("/", 1)[-1]
+            dl_calls.append(leaf)
+            p = Path(output_dir) / f".{leaf}.{uuid4().hex[:5]}.part"
+            p.write_text(f"k,v\n{leaf[0]},1\n", encoding="utf-8")
+            return SimpleNamespace(local_path=p, final_url=url, sha256=sha256_file(p), content_type="text/csv")
+
+        orig_atomic = st_mod.atomic_json
+
+        def deny_inv(path, *args, **kwargs):
+            if str(path).endswith(".si-inventory.json"):
+                raise PermissionError("standalone write denied")
+            return orig_atomic(path, *args, **kwargs)
+
+        monkeypatch.setattr(st_mod, "atomic_json", deny_inv)
+        res_fail = svc.acquire(
+            DOI,
+            metadata_lookup=lambda _: metadata(),
+            pmc_lookup=lambda *_: None,
+            page_fetch=page_fetch,
+            file_fetch=file_fetch,
+        )
+        assert res_fail["status"] == "PERSISTENCE_INCOMPLETE"
+        assert res_fail["inventory_path"] is None
+        assert res_fail["inventory_persisted"] is False
+        assert res_fail["inventory"]["delivery"]["persisted"] is False
+
+        # Batch rollup in acquire_many must downgrade PERSISTENCE_INCOMPLETE to PARTIAL
+        batch_res = svc.acquire_many(
+            [DOI],
+            metadata_lookup=lambda _: metadata(),
+            pmc_lookup=lambda *_: None,
+            page_fetch=page_fetch,
+            file_fetch=file_fetch,
+        )
+        assert batch_res["status"] == "PARTIAL"
+
+        # Restore permission -> recovers COMPLETED with 0 re-downloads
+        monkeypatch.setattr(st_mod, "atomic_json", orig_atomic)
+        dl_calls.clear()
+        res_ok = svc.acquire(
+            DOI,
+            metadata_lookup=lambda _: metadata(),
+            pmc_lookup=lambda *_: None,
+            page_fetch=page_fetch,
+            file_fetch=file_fetch,
+        )
+        assert res_ok["status"] == "COMPLETED"
+        assert res_ok["inventory_persisted"] is True
+        assert dl_calls == []
+
+        # Combined TaskCancelled + inventory write denial inside TaskManager must not read stale Run 1 inventory
+        doi_cancel = "10.1000/r4-standalone-cancel-write"
+        html_cancel = f'<meta name="citation_doi" content="{doi_cancel}"><a href="/a.csv">Supplementary Data 1</a><a href="/b.csv">Supplementary Data 2</a>'
+
+        def cancel_page_fetch(*_a, **_k):
+            return SimpleNamespace(text=html_cancel, final_url=PAGE, body_truncated=False, redirects=())
+
+        # Run 1 writes a stale inventory with a.csv saved
+        def r1_fetch(url, *, output_dir, **_k):
+            if url.endswith("a.csv"):
+                return file_fetch(url, output_dir=output_dir)
+            raise SIWaitStopped(TaskCancelled("r1_stop"))
+
+        with pytest.raises(TaskCancelled):
+            svc.acquire(
+                doi_cancel,
+                metadata_lookup=lambda d: metadata(doi=d),
+                pmc_lookup=lambda *_: None,
+                page_fetch=cancel_page_fetch,
+                file_fetch=r1_fetch,
+            )
+
+        # Run 2: deny inventory write AND cancel on b.csv -> must NOT fall back to Run 1 stale inventory
+        monkeypatch.setattr(st_mod, "atomic_json", deny_inv)
+        req = PaperRequest(doi=doi_cancel, title=TITLE)
+
+        def cancel_fetch(url, *, output_dir, **_k):
+            raise SIWaitStopped(TaskCancelled("standalone_cancel_write_denied"))
+
+        job = ctx.jobs.submit(
+            "si_acquisition",
+            "Standalone cancel + write failure",
+            [asdict(req)],
+            lambda task: svc.acquire_many(
+                [req],
+                context=task,
+                metadata_lookup=lambda d: metadata(doi=d),
+                pmc_lookup=lambda *_: None,
+                page_fetch=cancel_page_fetch,
+                file_fetch=cancel_fetch,
+            ),
+        )
+        receipt = wait_job(ctx.jobs, job["id"])
+        assert receipt["status"] == "CANCELLED"
+        rec = receipt["records"][0]
+        assert rec["inventory_persisted"] is False
+        assert rec["inventory_path"] is None
+        assert rec["inventory"]["delivery"]["persisted"] is False
+        assert any(d.get("status") == "SI_INVENTORY_WRITE_FAILED" for d in (rec.get("diagnostics") or []))
+
+
+_R5_STANDALONE_RUNNER = r"""
+import hashlib, json, os, sys
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+from uuid import uuid4
+
+from aletheia_nexus.content.gate import sha256_file
+from aletheia_nexus.core.models import PaperMetadata
+from aletheia_nexus.services import standalone_supplements as st_mod
+from aletheia_nexus.services import supplement_figshare, supplement_repositories
+from aletheia_nexus.workbench.library import LibraryService
+from aletheia_nexus.workbench.standalone_supplements import StandaloneSupplementService
+
+supplement_repositories.discover_pmc_attachments = lambda *_a, **_k: {"status": "NOT_SUPPORTED", "items": []}
+supplement_figshare.discover_publisher_attachments = lambda **_k: {"status": "NOT_FOUND", "items": [], "errors": [], "diagnostics": []}
+
+base = Path(sys.argv[1])
+case = sys.argv[2]
+step = sys.argv[3]
+doi = "10.1000/r5-standalone-crash"
+lib = LibraryService(base)
+svc = StandaloneSupplementService(lib)
+events = []
+
+def keep(stage):
+    (base / f"result-{step}.json").write_text(json.dumps({"stage": stage, "events": events}), encoding="utf-8")
+
+def crash_if(target_case, *, when_step="first"):
+    if step == when_step and case == target_case:
+        keep(target_case)
+        os._exit(73)
+
+def page_fetch(*_a, **_k):
+    html = (
+        f'<meta name="citation_doi" content="{doi}">'
+        '<a href="/files/a.csv">Supplementary Data 1</a>'
+        '<a href="/files/b.csv">Supplementary Data 2</a>'
+    )
+    return SimpleNamespace(text=html, final_url="https://www.nature.com/articles/r5s", redirects=(), body_truncated=False)
+
+def file_fetch(url, output_dir, **_k):
+    leaf = url.rsplit("/", 1)[-1]
+    events.append(leaf)
+    part = Path(output_dir) / f".{leaf}.{uuid4().hex[:6]}.part"
+    part.write_text(f"label,n\n{leaf[0]},1\n", encoding="utf-8")
+    if leaf == "a.csv":
+        crash_if("during_temp")
+    if leaf == "b.csv":
+        crash_if("second_file")
+        if case == "crash_in_recovery":
+            crash_if("crash_in_recovery", when_step="retry")
+    return SimpleNamespace(local_path=part, sha256=sha256_file(part), final_url=url, content_type="text/csv")
+
+orig_publish = LibraryService._publish_import
+orig_atomic = st_mod.atomic_json
+orig_write_journal = st_mod._write_journal_json
+
+def wrapped_publish(self, pairs):
+    if len(pairs) == 2 and str(pairs[1][1]).endswith(".standalone.json"):
+        # Publish data target only first so pre_receipt leaves target without receipt
+        out = orig_publish(self, [pairs[0]])
+        crash_if("pre_receipt")
+        out2 = orig_publish(self, [pairs[1]])
+        crash_if("post_receipt")
+        return out + out2
+    return orig_publish(self, pairs)
+
+def wrapped_atomic(path, data, *a, **k):
+    if str(path).endswith(".si-inventory.json"):
+        unique = (data.get("counts") or {}).get("unique_delivered_files")
+        if unique == 1:
+            crash_if("pre_progress")
+        if unique == 2:
+            crash_if("during_inventory")
+    return orig_atomic(path, data, *a, **k)
+
+meta = lambda _d: PaperMetadata(doi, "R5 Standalone", (), None, (), None, None, None, "journal-article", None, None, None, "https://www.nature.com/articles/r5s")
+
+with (
+    patch.object(LibraryService, "_publish_import", wrapped_publish),
+    patch.object(st_mod, "atomic_json", wrapped_atomic),
+):
+    out = svc.acquire(doi, metadata_lookup=meta, pmc_lookup=lambda *_: None, page_fetch=page_fetch, file_fetch=file_fetch)
+keep(out["status"])
+"""
+
+
+@pytest.mark.parametrize(
+    "window",
+    [
+        "during_temp",
+        "pre_receipt",
+        "post_receipt",
+        "pre_progress",
+        "second_file",
+        "during_inventory",
+        "crash_in_recovery",
+    ],
+)
+def test_r5_standalone_all_six_crash_windows_converge_without_duplicates(
+    tmp_path, window
+):
+    import hashlib
+    import os
+    import subprocess
+    import sys
+
+    runner = tmp_path / "r5_standalone_runner.py"
+    runner.write_text(_R5_STANDALONE_RUNNER, encoding="utf-8")
+    lib_dir = tmp_path / "lib"
+    lib_dir.mkdir()
+    doi = "10.1000/r5-standalone-crash"
+    doi_hash = hashlib.sha256(doi.encode()).hexdigest()[:16]
+
+    env = dict(os.environ)
+    env.pop("PYTEST_CURRENT_TEST", None)
+
+    first_case = "pre_receipt" if window == "crash_in_recovery" else window
+    proc1 = subprocess.run(
+        [sys.executable, str(runner), str(lib_dir), first_case, "first"],
+        env=env,
+        timeout=30,
+        capture_output=True,
+        text=True,
+    )
+    assert proc1.returncode == 73, proc1.stderr
+
+    indep_dir = lib_dir / "SI" / "independent" / doi_hash
+    if window == "during_temp":
+        assert not list(indep_dir.glob("*.part"))
+        assert list((indep_dir / "json" / ".staging").rglob("*.part"))
+
+    if window == "crash_in_recovery":
+        proc_mid = subprocess.run(
+            [sys.executable, str(runner), str(lib_dir), "crash_in_recovery", "retry"],
+            env=env,
+            timeout=30,
+            capture_output=True,
+            text=True,
+        )
+        assert proc_mid.returncode == 73, proc_mid.stderr
+
+    proc2 = subprocess.run(
+        [sys.executable, str(runner), str(lib_dir), "done", "retry"],
+        env=env,
+        timeout=30,
+        capture_output=True,
+        text=True,
+    )
+    assert proc2.returncode == 0, proc2.stderr
+    assert json.loads((lib_dir / "result-retry.json").read_text(encoding="utf-8"))["stage"] == "COMPLETED"
+
+    proc3 = subprocess.run(
+        [sys.executable, str(runner), str(lib_dir), "done", "repeat"],
+        env=env,
+        timeout=30,
+        capture_output=True,
+        text=True,
+    )
+    assert proc3.returncode == 0, proc3.stderr
+    info3 = json.loads((lib_dir / "result-repeat.json").read_text(encoding="utf-8"))
+    assert info3["stage"] == "COMPLETED"
+    assert info3["events"] == []
+
+    csv_files = sorted(indep_dir.glob("*.csv"))
+    unique_shas = {sha256_file(p) for p in csv_files}
+    receipts = sorted(indep_dir.glob("*.standalone.json"))
+    inv = json.loads((indep_dir / "json" / f"{doi_hash}.si-inventory.json").read_text(encoding="utf-8"))
+    assert len(csv_files) == 2
+    assert len(unique_shas) == 2
+    assert len(receipts) == 2
+    assert inv["counts"]["unique_delivered_files"] == 2
+    assert not list(indep_dir.rglob("*.part"))
+    commits_dir = indep_dir / "json" / ".commits"
+    assert not list(commits_dir.glob("*.commit.json")) if commits_dir.exists() else True
+
+
+def test_r4_standalone_acquire_many_zero_files_write_failure_stays_failed(
+    tmp_path, monkeypatch
+):
+    from aletheia_nexus.services import standalone_supplements as st_mod
+    from aletheia_nexus.services import supplement_figshare, supplement_repositories
+
+    monkeypatch.setattr(
+        supplement_repositories,
+        "discover_pmc_attachments",
+        lambda *_a, **_k: {"status": "NOT_SUPPORTED", "items": []},
+    )
+    monkeypatch.setattr(
+        supplement_figshare,
+        "discover_publisher_attachments",
+        lambda **_k: {"status": "NOT_FOUND", "items": [], "errors": [], "diagnostics": []},
+    )
+
+    orig_atomic = st_mod.atomic_json
+
+    def deny_inv(path, *args, **kwargs):
+        if str(path).endswith(".si-inventory.json"):
+            raise PermissionError("standalone zero-file write denied")
+        return orig_atomic(path, *args, **kwargs)
+
+    monkeypatch.setattr(st_mod, "atomic_json", deny_inv)
+
+    lib = LibraryService(tmp_path / "library")
+    svc = StandaloneSupplementService(lib)
+    html = f'<meta name="citation_doi" content="{DOI}"><a href="/only.csv">Supplementary Data 1</a>'
+
+    def page_fetch(*_a, **_k):
+        return SimpleNamespace(text=html, final_url=PAGE, body_truncated=False, redirects=())
+
+    def failing_file_fetch(*_a, **_k):
+        raise TimeoutError("download_failed")
+
+    batch = svc.acquire_many(
+        [DOI],
+        metadata_lookup=lambda _: metadata(),
+        pmc_lookup=lambda *_: None,
+        page_fetch=page_fetch,
+        file_fetch=failing_file_fetch,
+    )
+    assert len(batch["items"]) == 1
+    item = batch["items"][0]
+    assert item["status"] == "FAILED"
+    assert item["inventory_persisted"] is False
+    assert batch["status"] == "FAILED"
+    assert batch["persistence_incomplete"] is False
+
+
+def test_r4_standalone_si_wait_stopped_cancel_with_write_failure_attaches_persistence_error(
+    tmp_path, monkeypatch
+):
+    from dataclasses import asdict
+
+    from an_testkit.workbench import wait_job, workbench_app_context
+
+    from aletheia_nexus.acquire.fulltext.exceptions import AcquisitionCancelledError
+    from aletheia_nexus.core.paper_request import PaperRequest
+    from aletheia_nexus.services import standalone_supplements as st_mod
+    from aletheia_nexus.services import supplement_figshare, supplement_repositories
+    from aletheia_nexus.services.supplement_interaction import SIWaitStopped
+    from aletheia_nexus.workbench.jobs import TaskCancelled
+
+    monkeypatch.setattr(
+        supplement_repositories,
+        "discover_pmc_attachments",
+        lambda *_a, **_k: {"status": "NOT_SUPPORTED", "items": []},
+    )
+    monkeypatch.setattr(
+        supplement_figshare,
+        "discover_publisher_attachments",
+        lambda **_k: {"status": "NOT_FOUND", "items": [], "errors": [], "diagnostics": []},
+    )
+
+    orig_atomic = st_mod.atomic_json
+
+    def deny_inv(path, *args, **kwargs):
+        if str(path).endswith(".si-inventory.json"):
+            raise PermissionError("denied during SIWaitStopped")
+        return orig_atomic(path, *args, **kwargs)
+
+    monkeypatch.setattr(st_mod, "atomic_json", deny_inv)
+
+    html = f'<meta name="citation_doi" content="{DOI}"><a href="/a.csv">Supplementary Data 1</a>'
+
+    def page_fetch(*_a, **_k):
+        return SimpleNamespace(text=html, final_url=PAGE, body_truncated=False, redirects=())
+
+    def stop_file_fetch(*_a, **_k):
+        raise SIWaitStopped(AcquisitionCancelledError("user_cancelled_per_file_loop"))
+
+    with workbench_app_context(tmp_path) as app_ctx:
+        ctx = app_ctx.raw_context
+        svc = StandaloneSupplementService(ctx.library)
+
+        with pytest.raises(TaskCancelled) as exc_info:
+            svc.acquire(
+                DOI,
+                metadata_lookup=lambda _: metadata(),
+                pmc_lookup=lambda *_: None,
+                page_fetch=page_fetch,
+                file_fetch=stop_file_fetch,
+            )
+        assert exc_info.value.inventory_persisted is False
+        assert exc_info.value.si_persistence_error["status"] == "SI_INVENTORY_WRITE_FAILED"
+
+        req = PaperRequest(doi=DOI, title=TITLE)
+        job = ctx.jobs.submit(
+            "si_acquisition",
+            "Standalone SIWaitStopped(AcquisitionCancelledError) + write failure",
+            [asdict(req)],
+            lambda task: svc.acquire_many(
+                [req],
+                context=task,
+                metadata_lookup=lambda _: metadata(),
+                pmc_lookup=lambda *_: None,
+                page_fetch=page_fetch,
+                file_fetch=stop_file_fetch,
+            ),
+        )
+        receipt = wait_job(ctx.jobs, job["id"])
+        assert receipt["status"] == "CANCELLED"
+        rec = receipt["records"][0]
+        assert rec["inventory_persisted"] is False
+        assert rec["inventory_path"] is None
+        assert rec["inventory_error"]["status"] == "SI_INVENTORY_WRITE_FAILED"
+        assert any(
+            d.get("status") == "SI_INVENTORY_WRITE_FAILED"
+            for d in (rec.get("diagnostics") or [])
+        )

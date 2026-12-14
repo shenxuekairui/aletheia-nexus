@@ -7,17 +7,22 @@ article identity from filenames are deliberately absent.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import inspect
 import json
+import os
 import re
 import shutil
+import time
 import zipfile
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
+from threading import RLock
 from typing import Any
 from urllib.parse import parse_qs, unquote, urljoin, urlsplit
+from uuid import uuid4
 
 import httpx
 from pypdf import PdfReader
@@ -41,6 +46,7 @@ from aletheia_nexus.core.identifiers.doi import normalize_doi
 from aletheia_nexus.core.urls import redact_url_for_record
 
 from .settings import atomic_json
+from .supplement_evidence import verify_bound_supplements
 from .supplement_interaction import SIInteraction, SIWaitStopped
 from .supplement_inventory import (
     candidate_id,
@@ -52,6 +58,12 @@ from .supplement_inventory import (
 )
 
 _SCHEMA = "aletheia-nexus/attachment-source/v1"
+_INVENTORY_SCHEMA = "aletheia-nexus/supplement-inventory/v1"
+_COMMIT_SCHEMA = "aletheia-nexus/attachment-commit/v1"
+_TEMP_REGISTRY_SCHEMA = "aletheia-nexus/si-temp-registry/v1"
+_TEMP_REGISTRY_LOCK = RLock()
+_ACTIVE_STAGING_TOKENS: set[str] = set()
+_ACTIVE_INVENTORY_STAGING: set[str] = set()
 _SUFFIXES = {
     ".pdf",
     ".xlsx",
@@ -662,6 +674,800 @@ def _validate_attachment(path: Path, suffix: str) -> dict:
     return {"type": suffix[1:], "parseable": False, "opened": False}
 
 
+def _is_symlink_or_junction(path: Path) -> bool:
+    return bool(
+        path.is_symlink()
+        or (hasattr(path, "is_junction") and path.is_junction())
+    )
+
+
+def _normalize_resolved(path: Path) -> Path:
+    resolved = path.resolve()
+    raw = str(resolved)
+    if os.name == "nt" and raw.startswith("\\\\?\\") and not raw.startswith("\\\\?\\UNC\\"):
+        return Path(raw[4:])
+    return resolved
+
+
+def _safe_within(path: Path, root: Path) -> bool:
+    try:
+        root_resolved = _normalize_resolved(root)
+        if _is_symlink_or_junction(path):
+            return False
+        resolved = _normalize_resolved(path)
+        if not resolved.is_relative_to(root_resolved):
+            return False
+        walk = root_resolved
+        for part in resolved.relative_to(root_resolved).parts:
+            walk = walk / part
+            if _is_symlink_or_junction(walk):
+                return False
+        return True
+    except OSError:
+        return False
+
+
+def _doi_key(value: str | None) -> str | None:
+    if not value or not isinstance(value, str):
+        return None
+    try:
+        return normalize_doi(value)
+    except (TypeError, ValueError):
+        return value.strip().casefold() or None
+
+
+def _is_transient_windows_lock_error(exc: OSError) -> bool:
+    return (
+        isinstance(exc, PermissionError)
+        or getattr(exc, "winerror", None) in {5, 32}
+        or exc.errno in {errno.EACCES, errno.EBUSY}
+    )
+
+
+def _read_journal_json(path: Path) -> Any:
+    for attempt in range(12):
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except OSError as exc:
+            if attempt + 1 >= 12 or not _is_transient_windows_lock_error(exc):
+                raise
+            time.sleep(min(0.05, 0.005 * (attempt + 1)))
+
+
+def _unlink_journal_file(path: Path) -> None:
+    for attempt in range(12):
+        try:
+            path.unlink(missing_ok=True)
+            return
+        except OSError as exc:
+            if attempt + 1 >= 12 or not _is_transient_windows_lock_error(exc):
+                raise
+            time.sleep(min(0.05, 0.005 * (attempt + 1)))
+
+
+def _write_journal_json(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if any(
+        _is_symlink_or_junction(p)
+        for p in (path, *path.parents)
+    ):
+        raise ValueError("journal files cannot be symbolic links")
+    temporary = path.with_name(path.name + "." + uuid4().hex + ".part")
+    try:
+        with temporary.open("x", encoding="utf-8") as handle:
+            json.dump(payload, handle, ensure_ascii=False, indent=2, allow_nan=False)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        for attempt in range(12):
+            try:
+                os.replace(temporary, path)
+                break
+            except OSError as exc:
+                if (
+                    attempt + 1 >= 12
+                    or not _is_transient_windows_lock_error(exc)
+                    or not temporary.exists()
+                ):
+                    raise
+                time.sleep(min(0.05, 0.005 * (attempt + 1)))
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _acquire_owner_lock(lock_path: Path):
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    if _is_symlink_or_junction(lock_path):
+        raise ValueError("staging owner lock must not be a symbolic link")
+    handle = lock_path.open("a+b")
+    try:
+        if handle.seek(0, 2) == 0:
+            handle.write(b"0")
+            handle.flush()
+        handle.seek(0)
+        if os.name == "nt":
+            import msvcrt
+
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)  # type: ignore[attr-defined]
+        return handle
+    except Exception:
+        handle.close()
+        raise
+
+
+def _release_owner_lock(handle, lock_path: Path | None = None) -> None:
+    if handle is not None:
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                try:
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+                except OSError:
+                    pass
+            else:
+                import fcntl
+
+                try:
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)  # type: ignore[attr-defined]
+                except OSError:
+                    pass
+        finally:
+            handle.close()
+    if lock_path is not None:
+        try:
+            lock_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _is_owner_lock_held(lock_path: Path) -> bool:
+    if not lock_path.exists() or _is_symlink_or_junction(lock_path):
+        return False
+    handle = None
+    try:
+        handle = lock_path.open("a+b")
+        handle.seek(0)
+        if os.name == "nt":
+            import msvcrt
+
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)  # type: ignore[attr-defined]
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)  # type: ignore[attr-defined]
+        return False
+    except OSError:
+        return True
+    finally:
+        if handle is not None:
+            handle.close()
+
+
+def _register_staging_dir(
+    records_dir: Path,
+    run_token: str,
+    staging_dir: Path,
+    owner_lock_path: Path,
+) -> None:
+    temps_path = records_dir / ".si-temps.json"
+    with _TEMP_REGISTRY_LOCK:
+        _ACTIVE_STAGING_TOKENS.add(run_token)
+        data: dict[str, Any] = {"schema": _TEMP_REGISTRY_SCHEMA, "entries": {}}
+        if temps_path.is_file() and not _is_symlink_or_junction(temps_path):
+            try:
+                loaded = _read_journal_json(temps_path)
+                if (
+                    isinstance(loaded, dict)
+                    and loaded.get("schema") == _TEMP_REGISTRY_SCHEMA
+                    and isinstance(loaded.get("entries"), dict)
+                ):
+                    data = loaded
+            except (OSError, UnicodeError, json.JSONDecodeError):
+                pass
+        data["entries"][run_token] = {
+            "run_token": run_token,
+            "pid": os.getpid(),
+            "staging_dir": str(staging_dir),
+            "owner_lock": str(owner_lock_path),
+            "created_at": datetime.now(timezone.utc).isoformat(),
+            "temp_paths": [],
+        }
+        _write_journal_json(temps_path, data)
+
+
+def _record_staging_temp_path(
+    records_dir: Path, run_token: str, temp_path: Path
+) -> None:
+    temps_path = records_dir / ".si-temps.json"
+    with _TEMP_REGISTRY_LOCK:
+        if not temps_path.is_file() or _is_symlink_or_junction(temps_path):
+            return
+        try:
+            data = _read_journal_json(temps_path)
+        except (OSError, UnicodeError, json.JSONDecodeError):
+            return
+        if not isinstance(data, dict) or not isinstance(data.get("entries"), dict):
+            return
+        entry = data["entries"].get(run_token)
+        if not isinstance(entry, dict):
+            return
+        paths = entry.setdefault("temp_paths", [])
+        raw = str(temp_path)
+        if raw not in paths:
+            paths.append(raw)
+            _write_journal_json(temps_path, data)
+
+
+def _unregister_staging_dir(
+    records_dir: Path,
+    run_token: str,
+    staging_dir: Path,
+    owner_lock_handle,
+    owner_lock_path: Path,
+) -> None:
+    try:
+        _release_owner_lock(owner_lock_handle, owner_lock_path)
+        staging_root = records_dir / ".staging"
+        if staging_dir.is_dir() and _safe_within(staging_dir, staging_root):
+            for child in sorted(
+                staging_dir.rglob("*"), key=lambda p: len(p.parts), reverse=True
+            ):
+                if child.is_dir():
+                    try:
+                        child.rmdir()
+                    except OSError:
+                        pass
+                elif not _is_symlink_or_junction(child):
+                    try:
+                        child.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+            try:
+                staging_dir.rmdir()
+            except OSError:
+                pass
+        if staging_root.is_dir() and not any(staging_root.iterdir()):
+            try:
+                staging_root.rmdir()
+            except OSError:
+                pass
+    finally:
+        with _TEMP_REGISTRY_LOCK:
+            _ACTIVE_STAGING_TOKENS.discard(run_token)
+            temps_path = records_dir / ".si-temps.json"
+            if temps_path.is_file() and not _is_symlink_or_junction(temps_path):
+                try:
+                    data = _read_journal_json(temps_path)
+                    if (
+                        isinstance(data, dict)
+                        and isinstance(data.get("entries"), dict)
+                        and run_token in data["entries"]
+                    ):
+                        data["entries"].pop(run_token, None)
+                        if data["entries"]:
+                            _write_journal_json(temps_path, data)
+                        else:
+                            _unlink_journal_file(temps_path)
+                except (OSError, UnicodeError, json.JSONDecodeError):
+                    pass
+
+
+def _cleanup_stale_temps(
+    directory: Path,
+    records_dir: Path,
+    *,
+    active_commit_temps: set[str] | None = None,
+    inventory_stem: str | None = None,
+) -> None:
+    protected = {
+        str(Path(p).resolve()).casefold()
+        for p in (active_commit_temps or ())
+        if isinstance(p, str)
+    }
+    temps_path = records_dir / ".si-temps.json"
+    staging_root = records_dir / ".staging"
+    with _TEMP_REGISTRY_LOCK:
+        if temps_path.is_file() and not _is_symlink_or_junction(temps_path):
+            try:
+                data = _read_journal_json(temps_path)
+            except (OSError, UnicodeError, json.JSONDecodeError):
+                data = None
+            if (
+                isinstance(data, dict)
+                and data.get("schema") == _TEMP_REGISTRY_SCHEMA
+                and isinstance(data.get("entries"), dict)
+            ):
+                kept: dict[str, Any] = {}
+                for token, info in data["entries"].items():
+                    if not isinstance(info, dict):
+                        continue
+                    if token in _ACTIVE_STAGING_TOKENS:
+                        kept[token] = info
+                        continue
+                    lock_raw = info.get("owner_lock")
+                    if isinstance(lock_raw, str) and _is_owner_lock_held(Path(lock_raw)):
+                        kept[token] = info
+                        continue
+                    sdir_raw = info.get("staging_dir")
+                    sdir = Path(sdir_raw) if isinstance(sdir_raw, str) else None
+                    # Check if any active commit protects a file inside this staging_dir
+                    has_protected_in_sdir = False
+                    if sdir is not None and sdir.is_dir() and _safe_within(sdir, staging_root):
+                        for child in sorted(
+                            sdir.rglob("*"), key=lambda p: len(p.parts), reverse=True
+                        ):
+                            if child.is_dir():
+                                try:
+                                    child.rmdir()
+                                except OSError:
+                                    pass
+                                continue
+                            if _is_symlink_or_junction(child):
+                                continue
+                            if str(child.resolve()).casefold() in protected:
+                                has_protected_in_sdir = True
+                                continue
+                            try:
+                                child.unlink(missing_ok=True)
+                            except OSError:
+                                pass
+                        if not has_protected_in_sdir:
+                            try:
+                                sdir.rmdir()
+                            except OSError:
+                                pass
+                    for raw_tp in info.get("temp_paths") or ():
+                        if not isinstance(raw_tp, str):
+                            continue
+                        tp = Path(raw_tp)
+                        if not _safe_within(tp, directory):
+                            continue
+                        try:
+                            if str(tp.resolve()).casefold() in protected:
+                                has_protected_in_sdir = True
+                                continue
+                            if tp.is_file():
+                                tp.unlink(missing_ok=True)
+                        except OSError:
+                            pass
+                    if has_protected_in_sdir:
+                        kept[token] = info
+                if kept:
+                    data["entries"] = kept
+                    _write_journal_json(temps_path, data)
+                else:
+                    _unlink_journal_file(temps_path)
+        if staging_root.is_dir() and _safe_within(staging_root, records_dir):
+            if not any(staging_root.iterdir()):
+                try:
+                    staging_root.rmdir()
+                except OSError:
+                    pass
+        if inventory_stem and records_dir.is_dir() and _safe_within(records_dir, directory):
+            inv_key = str(
+                _normalize_resolved((records_dir / f"{inventory_stem}.si-inventory.json").resolve())
+            ).casefold()
+            if inv_key not in protected and inv_key not in _ACTIVE_INVENTORY_STAGING:
+                part_re = re.compile(
+                    re.escape(f"{inventory_stem}.si-inventory.json.")
+                    + r"[0-9a-f]{32}\.part$"
+                )
+                for p in list(records_dir.iterdir()):
+                    if p.is_file() and not _is_symlink_or_junction(p) and part_re.fullmatch(p.name):
+                        try:
+                            p.unlink(missing_ok=True)
+                        except OSError:
+                            pass
+
+
+def _collect_commit_temp_paths(commits_dir: Path, records_dir: Path) -> set[str]:
+    temps: set[str] = set()
+    with _TEMP_REGISTRY_LOCK:
+        if not commits_dir.is_dir() or not _safe_within(commits_dir, records_dir):
+            return temps
+        for commit_file in list(commits_dir.glob("*.commit.json")):
+            if _is_symlink_or_junction(commit_file):
+                continue
+            try:
+                cdata = _read_journal_json(commit_file)
+            except (OSError, UnicodeError, json.JSONDecodeError):
+                continue
+            if isinstance(cdata, dict) and isinstance(cdata.get("temp_path"), str):
+                temps.add(cdata["temp_path"])
+    return temps
+
+
+def _recover_incomplete_commits(
+    main,
+    directory: Path,
+    records_dir: Path,
+    library,
+    diagnostics: list[dict[str, Any]],
+) -> None:
+    commits_dir = records_dir / ".commits"
+    active_commit_temps = _collect_commit_temp_paths(commits_dir, records_dir)
+    snapshots: list[tuple[Path, dict[str, Any]]] = []
+    with _TEMP_REGISTRY_LOCK:
+        if commits_dir.is_dir() and _safe_within(commits_dir, records_dir):
+            for commit_file in sorted(commits_dir.glob("*.commit.json")):
+                if _is_symlink_or_junction(commit_file):
+                    diagnostics.append(
+                        {
+                            "status": "UNPROVEN_COMMIT_ARTIFACT",
+                            "commit_path": str(commit_file),
+                            "reason": "commit_file_is_symlink",
+                            "needs_review": True,
+                        }
+                    )
+                    continue
+                try:
+                    cdata = _read_journal_json(commit_file)
+                except (OSError, UnicodeError, json.JSONDecodeError):
+                    diagnostics.append(
+                        {
+                            "status": "UNPROVEN_COMMIT_ARTIFACT",
+                            "commit_path": str(commit_file),
+                            "reason": "corrupt_commit_journal",
+                            "needs_review": True,
+                        }
+                    )
+                    continue
+                if not isinstance(cdata, dict) or cdata.get("schema") != _COMMIT_SCHEMA:
+                    diagnostics.append(
+                        {
+                            "status": "UNPROVEN_COMMIT_ARTIFACT",
+                            "commit_path": str(commit_file),
+                            "reason": "invalid_commit_schema",
+                            "needs_review": True,
+                        }
+                    )
+                    continue
+                parent = cdata.get("parent")
+                if not isinstance(parent, dict):
+                    diagnostics.append(
+                        {
+                            "status": "UNPROVEN_COMMIT_ARTIFACT",
+                            "commit_path": str(commit_file),
+                            "reason": "missing_commit_parent",
+                            "needs_review": True,
+                        }
+                    )
+                    continue
+                # Strictly scope recovery to commits owned by `main`.
+                if (
+                    parent.get("pdf_sha256") != main.pdf_sha256
+                    or parent.get("article_id") != main.article_id
+                    or parent.get("sidecar_sha256") != main.sidecar_sha256
+                    or (
+                        (main.doi or parent.get("doi"))
+                        and _doi_key(parent.get("doi")) != _doi_key(main.doi)
+                    )
+                ):
+                    continue
+                snapshots.append((commit_file, cdata))
+
+    for commit_file, cdata in snapshots:
+        if cdata.get("stage") in {"CONFLICT_PRESERVED", "UNPROVEN_COMMIT_ARTIFACT"}:
+            diagnostics.append(
+                {
+                    "status": "UNPROVEN_COMMIT_ARTIFACT",
+                    "commit_id": cdata.get("commit_id"),
+                    "target_path": cdata.get("target_path"),
+                    "reason": "conflict_preserved",
+                    "needs_review": True,
+                }
+            )
+            continue
+
+        raw_target = cdata.get("target_path")
+        raw_record = cdata.get("receipt_path")
+        raw_temp = cdata.get("temp_path")
+        expected_sha = cdata.get("sha256")
+        role = cdata.get("role")
+        receipt = cdata.get("receipt")
+        if (
+            not isinstance(raw_target, str)
+            or not isinstance(raw_record, str)
+            or not isinstance(raw_temp, str)
+            or not isinstance(expected_sha, str)
+            or not isinstance(role, str)
+            or not isinstance(receipt, dict)
+        ):
+            diagnostics.append(
+                {
+                    "status": "UNPROVEN_COMMIT_ARTIFACT",
+                    "commit_path": str(commit_file),
+                    "reason": "incomplete_commit_fields",
+                    "needs_review": True,
+                }
+            )
+            continue
+
+        target_path = Path(raw_target)
+        record_path = Path(raw_record)
+        temp_path = Path(raw_temp)
+        if (
+            not _safe_within(target_path, directory)
+            or not _safe_within(record_path, records_dir)
+            or not _safe_within(temp_path, directory)
+        ):
+            diagnostics.append(
+                {
+                    "status": "UNPROVEN_COMMIT_ARTIFACT",
+                    "commit_id": cdata.get("commit_id"),
+                    "target_path": raw_target,
+                    "reason": "unsafe_commit_paths",
+                    "needs_review": True,
+                }
+            )
+            cdata["stage"] = "CONFLICT_PRESERVED"
+            with _TEMP_REGISTRY_LOCK:
+                _write_journal_json(commit_file, cdata)
+            continue
+
+        if target_path.exists() or _is_symlink_or_junction(target_path):
+            valid_target = False
+            if (
+                not _is_symlink_or_junction(target_path)
+                and target_path.is_file()
+                and sha256_file(target_path) == expected_sha
+            ):
+                suffix = target_path.suffix.lower()
+                if suffix in _SUFFIXES:
+                    try:
+                        _validate_attachment(target_path, suffix)
+                        valid_target = True
+                    except (OSError, ValueError, KeyError, zipfile.BadZipFile):
+                        valid_target = False
+            if not valid_target:
+                # NEVER overwrite or delete target_path on conflict!
+                if temp_path.is_file() and _safe_within(temp_path, records_dir / ".staging"):
+                    temp_path.unlink(missing_ok=True)
+                active_commit_temps.discard(raw_temp)
+                cdata["stage"] = "CONFLICT_PRESERVED"
+                with _TEMP_REGISTRY_LOCK:
+                    _write_journal_json(commit_file, cdata)
+                diagnostics.append(
+                    {
+                        "status": "UNPROVEN_COMMIT_ARTIFACT",
+                        "commit_id": cdata.get("commit_id"),
+                        "target_path": str(target_path),
+                        "reason": "target_hash_or_format_mismatch",
+                        "needs_review": True,
+                    }
+                )
+                continue
+
+            # Case 1: target exists with exact verified SHA and valid format -> complete idempotently
+            raw_pdf_sidecar = cdata.get("pdf_sidecar_path")
+            if isinstance(raw_pdf_sidecar, str) and raw_pdf_sidecar:
+                sidecar_p = Path(raw_pdf_sidecar)
+                if not sidecar_p.exists() and _safe_within(sidecar_p, records_dir):
+                    register_local_pdf(
+                        target_path,
+                        output_dir=directory,
+                        title=f"{main.title or main.doi} — Supplementary Information",
+                        role="SUPPLEMENT",
+                        parent_pdf=main.pdf_path,
+                        parent_sidecar=main.sidecar_path,
+                    )
+            if not record_path.exists():
+                _write_new_json(record_path, receipt)
+            if library is not None:
+                library.register_attachment(
+                    main.pdf_path,
+                    target_path,
+                    role=role,
+                    source_record=record_path,
+                )
+            # Step 7: unlink temp BEFORE unlinking commit_file
+            if temp_path.is_file():
+                temp_path.unlink(missing_ok=True)
+            active_commit_temps.discard(raw_temp)
+            with _TEMP_REGISTRY_LOCK:
+                _unlink_journal_file(commit_file)
+            diagnostics.append(
+                {
+                    "status": "RECOVERED_INCOMPLETE_COMMIT",
+                    "commit_id": cdata.get("commit_id"),
+                    "path": str(target_path),
+                    "source_record": str(record_path),
+                }
+            )
+        else:
+            # Case 2: target missing -> clean temp_path first, then unlink commit_file
+            if temp_path.is_file():
+                temp_path.unlink(missing_ok=True)
+            active_commit_temps.discard(raw_temp)
+            with _TEMP_REGISTRY_LOCK:
+                _unlink_journal_file(commit_file)
+
+    with _TEMP_REGISTRY_LOCK:
+        if commits_dir.is_dir() and not any(commits_dir.iterdir()):
+            try:
+                commits_dir.rmdir()
+            except OSError:
+                pass
+
+    _cleanup_stale_temps(
+        directory,
+        records_dir,
+        active_commit_temps=active_commit_temps,
+        inventory_stem=main.pdf_path.stem,
+    )
+
+
+def _load_historical_inventory_and_deliveries(
+    main,
+    directory: Path,
+    records_dir: Path,
+    library,
+    diagnostics: list[dict[str, Any]],
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+    historical_inventory: dict[str, Any] | None = None
+    inv_path = records_dir / f"{main.pdf_path.stem}.si-inventory.json"
+    if inv_path.exists() or _is_symlink_or_junction(inv_path):
+        if _safe_within(inv_path, records_dir) and inv_path.is_file():
+            try:
+                parsed = json.loads(inv_path.read_text(encoding="utf-8"))
+                if (
+                    isinstance(parsed, dict)
+                    and parsed.get("schema") == _INVENTORY_SCHEMA
+                    and (
+                        not main.doi
+                        or not parsed.get("doi")
+                        or _doi_key(parsed.get("doi")) == _doi_key(main.doi)
+                    )
+                ):
+                    historical_inventory = parsed
+                else:
+                    diagnostics.append(
+                        {
+                            "status": "HISTORICAL_INVENTORY_INVALID",
+                            "path": str(inv_path),
+                        }
+                    )
+            except (OSError, UnicodeError, json.JSONDecodeError, ValueError):
+                diagnostics.append(
+                    {
+                        "status": "HISTORICAL_INVENTORY_INVALID",
+                        "path": str(inv_path),
+                    }
+                )
+
+    hist_id_by_url_role: dict[tuple[str, str], str] = {}
+    hist_id_by_sha_role: dict[tuple[str, str], str] = {}
+    if isinstance(historical_inventory, dict):
+        for e in historical_inventory.get("entries") or ():
+            if not isinstance(e, dict) or not isinstance(e.get("id"), str):
+                continue
+            role = e.get("role")
+            url_sha = e.get("source_url_sha256")
+            if isinstance(role, str) and isinstance(url_sha, str) and url_sha:
+                hist_id_by_url_role.setdefault((role, url_sha), e["id"])
+            deliv = e.get("delivery")
+            if isinstance(deliv, dict) and isinstance(deliv.get("sha256"), str) and isinstance(role, str):
+                hist_id_by_sha_role.setdefault((role, deliv["sha256"]), e["id"])
+
+    verified: list[dict[str, Any]] = []
+    seen_receipts: set[str] = set()
+    receipts: list[tuple[Path, Path]] = []
+    if records_dir.is_dir() and _safe_within(records_dir, directory):
+        for receipt_path in sorted(records_dir.glob("*.attachment.json")):
+            receipts.append(
+                (receipt_path, directory / receipt_path.name.removesuffix(".attachment.json"))
+            )
+    if library is not None and hasattr(library, "scan"):
+        for paper in library.scan()["items"]:
+            if paper.get("pdf_sha256") != main.pdf_sha256:
+                continue
+            if paper.get("article_id") and paper.get("article_id") != main.article_id:
+                continue
+            if (
+                isinstance(paper.get("sidecar_path"), str)
+                and Path(paper["sidecar_path"]).resolve() != main.sidecar_path.resolve()
+            ):
+                continue
+            for item in paper.get("attachments", []):
+                source = item.get("source")
+                if isinstance(source, str):
+                    try:
+                        receipt_path = library.path(source, existing=True)
+                        candidate = library.path(item["path"], existing=True)
+                        receipts.append((receipt_path, candidate))
+                    except (OSError, ValueError):
+                        continue
+            break
+
+    lib_root_resolved = (
+        Path(library.root).resolve()
+        if library is not None and getattr(library, "root", None) is not None
+        else None
+    )
+    for receipt_path, candidate in receipts:
+        try:
+            rp_key = str(receipt_path.resolve()).casefold()
+        except OSError:
+            continue
+        if rp_key in seen_receipts:
+            continue
+        try:
+            if _is_symlink_or_junction(receipt_path) or _is_symlink_or_junction(candidate):
+                continue
+            in_dir = _safe_within(candidate, directory) and _safe_within(receipt_path, records_dir)
+            in_lib = (
+                lib_root_resolved is not None
+                and _safe_within(candidate, lib_root_resolved)
+                and _safe_within(receipt_path, lib_root_resolved)
+            )
+            if not (in_dir or in_lib):
+                continue
+            if not candidate.is_file() or not receipt_path.is_file():
+                continue
+            receipt = json.loads(receipt_path.read_text("utf-8"))
+            if not isinstance(receipt, dict) or not isinstance(receipt.get("parent"), dict):
+                continue
+            parent = receipt["parent"]
+            if (
+                receipt.get("schema") != _SCHEMA
+                or parent.get("pdf_sha256") != main.pdf_sha256
+                or parent.get("article_id") != main.article_id
+                or parent.get("sidecar_sha256") != main.sidecar_sha256
+            ):
+                continue
+            if (main.doi or parent.get("doi")) and _doi_key(parent.get("doi")) != _doi_key(main.doi):
+                continue
+            role = receipt.get("role")
+            expected_sha = receipt.get("sha256")
+            if not isinstance(role, str) or not isinstance(expected_sha, str):
+                continue
+            if sha256_file(candidate) != expected_sha:
+                continue
+            suffix = candidate.suffix.lower()
+            if suffix not in _SUFFIXES:
+                continue
+            validation_meta = _validate_attachment(candidate, suffix)
+            seen_receipts.add(rp_key)
+            url_sha = receipt.get("source_url_sha256")
+            cid = (
+                receipt.get("candidate_id")
+                or (
+                    hist_id_by_url_role.get((role, url_sha))
+                    if isinstance(url_sha, str)
+                    else None
+                )
+                or hist_id_by_sha_role.get((role, expected_sha))
+            )
+            vh_item: dict[str, Any] = {
+                "candidate_id": cid,
+                "role": role,
+                "sha256": expected_sha,
+                "path": str(candidate),
+                "source_record": str(receipt_path),
+                "source_url": receipt.get("source_url"),
+                "source_url_sha256": url_sha,
+                "label": receipt.get("link_label"),
+                "size_bytes": candidate.stat().st_size,
+                "parseable": bool(validation_meta.get("parseable")),
+            }
+            if "unparseable_reason" in validation_meta:
+                vh_item["unparseable_reason"] = validation_meta["unparseable_reason"]
+            if "integrity_depth" in validation_meta:
+                vh_item["integrity_depth"] = validation_meta["integrity_depth"]
+            verified.append(vh_item)
+        except (OSError, ValueError, KeyError, zipfile.BadZipFile):
+            continue
+    return historical_inventory, verified
+
+
 def _receipt_path(path: Path) -> Path:
     return path.parent / "json" / (path.name + ".attachment.json")
 
@@ -689,6 +1495,13 @@ def _known_attachment(
         for paper in library.scan()["items"]:
             if paper.get("pdf_sha256") != main.pdf_sha256:
                 continue
+            if paper.get("article_id") and paper.get("article_id") != main.article_id:
+                continue
+            if (
+                isinstance(paper.get("sidecar_path"), str)
+                and Path(paper["sidecar_path"]).resolve() != main.sidecar_path.resolve()
+            ):
+                continue
             for item in paper.get("attachments", []):
                 source = item.get("source")
                 if isinstance(source, str):
@@ -698,6 +1511,7 @@ def _known_attachment(
                         receipts.append((receipt_path, candidate))
                     except (OSError, ValueError):
                         continue
+            break
     for receipt_path, candidate in receipts:
         try:
             if any(
@@ -791,6 +1605,13 @@ def _seed_known_content(main, directory: Path, library=None, *, diagnostics=None
         for paper in library.scan()["items"]:
             if paper.get("pdf_sha256") != main.pdf_sha256:
                 continue
+            if paper.get("article_id") and paper.get("article_id") != main.article_id:
+                continue
+            if (
+                isinstance(paper.get("sidecar_path"), str)
+                and Path(paper["sidecar_path"]).resolve() != main.sidecar_path.resolve()
+            ):
+                continue
             for item in paper.get("attachments", []):
                 source = item.get("source")
                 if isinstance(source, str):
@@ -803,6 +1624,7 @@ def _seed_known_content(main, directory: Path, library=None, *, diagnostics=None
                         )
                     except (OSError, ValueError):
                         continue
+            break
     by_content = {}
     for receipt_path, candidate in receipts:
         try:
@@ -1805,19 +2627,29 @@ def acquire_supplements(
             if isinstance(exc.error, AcquisitionCancelledError):
                 from aletheia_nexus.workbench.jobs import TaskCancelled
 
-                raise TaskCancelled(str(exc.error)) from exc.error
+                tc = TaskCancelled(str(exc.error))
+                for attr in ("inventory_persisted", "si_persistence_error", "inventory"):
+                    if hasattr(exc.error, attr):
+                        setattr(tc, attr, getattr(exc.error, attr))
+                raise tc from exc.error
             raise exc.error
         result = {
             "status": "SKIPPED",
             "items": [],
             "errors": [],
             "diagnostics": [],
+            "inventory_persisted": True,
+            "inventory_error": None,
             "main_status_unchanged": True,
         }
     except AcquisitionCancelledError as exc:
         from aletheia_nexus.workbench.jobs import TaskCancelled
 
-        raise TaskCancelled(str(exc)) from exc
+        tc = TaskCancelled(str(exc))
+        for attr in ("inventory_persisted", "si_persistence_error", "inventory"):
+            if hasattr(exc, attr):
+                setattr(tc, attr, getattr(exc, attr))
+        raise tc from exc
     finally:
         if interaction is not None:
             interaction.close()
@@ -1858,6 +2690,8 @@ def _acquire_supplements(
             "status": "NOT_SUPPORTED",
             "items": [],
             "reason": "automatic_SI_requires_DOI_bound_official_page",
+            "inventory_persisted": True,
+            "inventory_error": None,
         }
     if type(max_files) is not int or not 1 <= max_files <= 100:
         raise ValueError("SI file limit must be 1..100")
@@ -1884,6 +2718,48 @@ def _acquire_supplements(
     discovery_state: dict[str, Any] = {}
     reconciled_inventory: dict[str, Any] | None = None
     inv_path: Path | None = None
+    inventory_required = False
+    inventory_persisted = True
+    inventory_persistence_error: dict[str, Any] | None = None
+
+    if directory.exists() or records.exists():
+        _recover_incomplete_commits(main, directory, records, library, diagnostics)
+    historical_inventory, verified_historical_deliveries = (
+        _load_historical_inventory_and_deliveries(
+            main, directory, records, library, diagnostics
+        )
+    )
+
+    run_token = uuid4().hex
+    staging_dir: Path | None = None
+    owner_lock_handle = None
+    owner_lock_path: Path | None = None
+
+    def _ensure_staging_dir() -> Path:
+        nonlocal staging_dir, owner_lock_handle, owner_lock_path
+        with _TEMP_REGISTRY_LOCK:
+            if staging_dir is None:
+                staging_dir = records / ".staging" / run_token
+                staging_dir.mkdir(parents=True, exist_ok=True)
+                owner_lock_path = staging_dir / ".owner.lock"
+                owner_lock_handle = _acquire_owner_lock(owner_lock_path)
+                _register_staging_dir(records, run_token, staging_dir, owner_lock_path)
+        return staging_dir
+
+    def _attach_cancel_persistence(target_exc):
+        if inventory_required and not inventory_persisted:
+            target_exc.inventory_persisted = False
+            target_exc.si_persistence_error = (
+                dict(inventory_persistence_error)
+                if inventory_persistence_error is not None
+                else {"status": "SI_INVENTORY_WRITE_FAILED", "error": "OSError"}
+            )
+            target_exc.inventory = reconciled_inventory
+        else:
+            target_exc.inventory_persisted = inventory_persisted
+            target_exc.si_persistence_error = None
+            target_exc.inventory = reconciled_inventory
+        return target_exc
 
     def _build_cancelled_inventory() -> dict[str, Any]:
         existing = discovery_state.get("discovery")
@@ -1903,41 +2779,79 @@ def _acquire_supplements(
         *,
         inventory_override: dict[str, Any] | None = None,
     ):
+        nonlocal inventory_required, inventory_persisted, inventory_persistence_error
         base_inventory = (
             inventory_override
             if inventory_override is not None
             else discovery_state["discovery"]["inventory"]
         )
+        effective_stop_reason = stop_reason
+        if (
+            effective_stop_reason is None
+            and not discoveries
+            and errors
+            and verified_historical_deliveries
+        ):
+            effective_stop_reason = str(
+                errors[0].get("status") or "DISCOVERY_FAILED"
+            )
         reconciled = reconcile_delivery(
             base_inventory,
             deliveries,
             excluded_roles=() if include_peer_review else ("PEER_REVIEW",),
             max_files=max_files,
-            stop_reason=stop_reason,
+            stop_reason=effective_stop_reason,
+            historical_inventory=historical_inventory,
+            verified_historical_deliveries=verified_historical_deliveries,
         )
         discovery_executed = any(
             source.get("status") != "NOT_CHECKED"
             for source in reconciled.get("sources", ())
         )
         if (
-            not (discoveries or items or deliveries or discovery_executed)
-            and stop_reason != "CANCELLED"
+            not (
+                discoveries
+                or items
+                or deliveries
+                or discovery_executed
+                or verified_historical_deliveries
+                or historical_inventory is not None
+            )
+            and effective_stop_reason != "CANCELLED"
         ):
             return reconciled, None
         candidate_inv = records / f"{main.pdf_path.stem}.si-inventory.json"
-        if not candidate_inv.resolve().is_relative_to(records.resolve()):
-            raise ValueError("unsafe_SI_inventory_path")
+        with _TEMP_REGISTRY_LOCK:
+            if (
+                _is_symlink_or_junction(directory)
+                or _is_symlink_or_junction(records)
+                or not _safe_within(candidate_inv, records)
+            ):
+                raise ValueError("unsafe_SI_inventory_path")
+            inv_key = str(_normalize_resolved(candidate_inv)).casefold()
+            _ACTIVE_INVENTORY_STAGING.add(inv_key)
+        inventory_required = True
         try:
             atomic_json(candidate_inv, reconciled)
+            if not candidate_inv.is_file() or candidate_inv.stat().st_size <= 0:
+                raise OSError("inventory_file_missing_after_write")
+            inventory_persisted = True
+            inventory_persistence_error = None
             return reconciled, candidate_inv
         except Exception as inv_exc:
-            diagnostics.append(
-                {
-                    "status": "SI_INVENTORY_WRITE_FAILED",
-                    "error": type(inv_exc).__name__,
-                }
+            inventory_persisted = False
+            inventory_persistence_error = {
+                "status": "SI_INVENTORY_WRITE_FAILED",
+                "error": type(inv_exc).__name__,
+            }
+            diagnostics.append(dict(inventory_persistence_error))
+            reconciled["delivery"]["persisted"] = False
+            reconciled["delivery"]["persistence_error"] = dict(
+                inventory_persistence_error
             )
             return reconciled, None
+        finally:
+            _ACTIVE_INVENTORY_STAGING.discard(inv_key)
 
     try:
         _raise_if_cancelled(
@@ -1968,22 +2882,23 @@ def _acquire_supplements(
 
         inner_err = exc.error if isinstance(exc, SIWaitStopped) else exc
         if isinstance(inner_err, (TaskCancelled, AcquisitionCancelledError)):
-            try:
-                _persist_inventory(
-                    stop_reason="CANCELLED",
-                    inventory_override=_build_cancelled_inventory(),
-                )
-            except Exception:
-                pass
+            reconciled_inventory, inv_path = _persist_inventory(
+                stop_reason="CANCELLED",
+                inventory_override=_build_cancelled_inventory(),
+            )
             if isinstance(inner_err, TaskCancelled) and isinstance(exc, SIWaitStopped):
+                _attach_cancel_persistence(inner_err)
                 raise inner_err from exc
             if isinstance(inner_err, AcquisitionCancelledError):
-                raise TaskCancelled(str(inner_err)) from exc
+                tc = TaskCancelled(str(inner_err))
+                _attach_cancel_persistence(tc)
+                raise tc from exc
+            _attach_cancel_persistence(inner_err)
             raise
         raise
-    discoveries, errors, diagnostics = (
-        discovery[k] for k in ("items", "errors", "diagnostics")
-    )
+    discoveries = discovery["items"]
+    errors = discovery["errors"]
+    diagnostics.extend(discovery["diagnostics"])
     candidates = [
         item
         for item in discoveries
@@ -2009,6 +2924,7 @@ def _acquire_supplements(
     current_recorded = False
     interaction_skipped = False
     stop_reason = None
+    caught_cancel_exc = None
     pump_fn = (
         getattr(getattr(browser, "session", None), "pump_events", None)
         if browser is not None
@@ -2027,6 +2943,7 @@ def _acquire_supplements(
             )
             temporary = None
             target = None
+            commit_path = None
             created = False
             transport = "http"
             file_diagnostics: list[dict[str, Any]] = []
@@ -2061,6 +2978,7 @@ def _acquire_supplements(
                     continue
                 try:
                     directory.mkdir(parents=True, exist_ok=True)
+                    dl_dir = _ensure_staging_dir()
 
                     def retrieve_file(use_browser=False):
                         nonlocal temporary, transport
@@ -2070,7 +2988,7 @@ def _acquire_supplements(
                                 attachment["url"],
                                 source_page=attachment["page"],
                                 extension=attachment["extension"],
-                                output_dir=directory,
+                                output_dir=dl_dir,
                                 max_bytes=max_bytes,
                                 timeout=timeout,
                                 diagnostics=file_diagnostics,
@@ -2079,7 +2997,7 @@ def _acquire_supplements(
                         elif file_fetch is not None:
                             resource = file_fetch(
                                 attachment["url"],
-                                output_dir=directory,
+                                output_dir=dl_dir,
                                 max_bytes=max_bytes,
                                 timeout=timeout,
                             )
@@ -2097,7 +3015,7 @@ def _acquire_supplements(
                                 attachment["url"],
                                 source_page=attachment["page"],
                                 attachment=attachment,
-                                output_dir=directory,
+                                output_dir=dl_dir,
                                 max_bytes=max_bytes,
                                 timeout=timeout,
                                 diagnostics=file_diagnostics,
@@ -2105,6 +3023,7 @@ def _acquire_supplements(
                                 **extra_official,
                             )
                         temporary = resource.local_path
+                        _record_staging_temp_path(records, run_token, temporary)
                         validation = validate_downloaded_attachment(
                             resource,
                             attachment,
@@ -2172,53 +3091,30 @@ def _acquire_supplements(
                         current_recorded = True
                         iteration_completed = True
                         continue
+                    if temporary is None:
+                        raise ValueError("missing_temporary_attachment")
+                    if sha256_file(temporary) != resource.sha256:
+                        raise ValueError("attachment_transport_hash_mismatch")
                     suffix_label = {
                         "SUPPLEMENT": "SI",
                         "SOURCE_DATA": "SourceData",
                         "PEER_REVIEW": "PeerReview",
                         "REPORTING_SUMMARY": "ReportingSummary",
                     }[role]
-                    number = 1
-                    while True:
-                        prefix = f"{main.pdf_path.stem}__{suffix_label}-{number:02d}"
-                        target = directory / f"{prefix}{attachment['extension']}"
-                        if target.is_symlink() or _receipt_path(target).is_symlink():
-                            raise ValueError("attachment_target_is_symbolic_link")
-                        if (
-                            acquisition_sidecar_path(target).exists()
-                            or _receipt_path(target).exists()
-                            or (
-                                directory.is_dir()
-                                and any(
-                                    p.name.casefold().startswith(
-                                        (prefix + ".").casefold()
-                                    )
-                                    for p in directory.iterdir()
-                                )
-                            )
-                        ):
-                            number += 1
-                            continue
-                        try:
-                            # Exclusive creation protects against concurrent downloads;
-                            # no successful attachment can be overwritten.
-                            if temporary is None:
-                                raise ValueError("missing_temporary_attachment")
-                            with target.open("xb") as output, temporary.open(
-                                "rb"
-                            ) as source:
-                                created = True
-                                shutil.copyfileobj(source, output)
-                            break
-                        except FileExistsError:
-                            number += 1
-                    if sha256_file(target) != resource.sha256:
-                        raise ValueError("attachment_changed_during_copy")
+                    needs_pdf_sidecar = (
+                        attachment["extension"] == ".pdf"
+                        and role == "SUPPLEMENT"
+                        and validation.get("parseable", True)
+                    )
+                    source_url_sha256 = hashlib.sha256(
+                        attachment["url"].encode()
+                    ).hexdigest()
                     receipt = {
                         "schema": _SCHEMA,
                         "acquired_at": datetime.now(timezone.utc).isoformat(),
                         "role": role,
                         "status": "SAVED",
+                        "candidate_id": candidate_id(attachment),
                         "parent": {
                             "article_id": main.article_id,
                             "pdf_sha256": main.pdf_sha256,
@@ -2228,9 +3124,7 @@ def _acquire_supplements(
                         "sha256": resource.sha256,
                         "source_page": attachment["page"],
                         "source_url": redact_url_for_record(attachment["url"]),
-                        "source_url_sha256": hashlib.sha256(
-                            attachment["url"].encode()
-                        ).hexdigest(),
+                        "source_url_sha256": source_url_sha256,
                         "final_url": redact_url_for_record(resource.final_url),
                         "link_label": attachment["label"],
                         "association_basis": attachment.get(
@@ -2244,7 +3138,7 @@ def _acquire_supplements(
                         "retrieval": {
                             "http_status": getattr(resource, "http_status", None),
                             "content_type": getattr(resource, "content_type", None),
-                            "size_bytes": target.stat().st_size,
+                            "size_bytes": temporary.stat().st_size,
                             "elapsed_seconds": getattr(
                                 resource, "elapsed_seconds", None
                             ),
@@ -2259,11 +3153,99 @@ def _acquire_supplements(
                         },
                         "validation": validation,
                     }
-                    if (
-                        attachment["extension"] == ".pdf"
-                        and role == "SUPPLEMENT"
-                        and validation.get("parseable", True)
-                    ):
+                    commit_id = uuid4().hex
+                    commits_dir = records / ".commits"
+                    commit_path = commits_dir / f"{commit_id}.commit.json"
+                    stage_file = dl_dir / f".stage-{commit_id}.part"
+                    with stage_file.open("xb") as out_stage, temporary.open("rb") as src_tmp:
+                        shutil.copyfileobj(src_tmp, out_stage)
+                        out_stage.flush()
+                        os.fsync(out_stage.fileno())
+                    if sha256_file(stage_file) != resource.sha256:
+                        stage_file.unlink(missing_ok=True)
+                        raise ValueError("attachment_changed_during_copy")
+
+                    try:
+                        number = 1
+                        with _TEMP_REGISTRY_LOCK:
+                            while True:
+                                reserved_targets = set()
+                                if commits_dir.is_dir():
+                                    for cf in list(commits_dir.glob("*.commit.json")):
+                                        if _is_symlink_or_junction(cf):
+                                            continue
+                                        try:
+                                            cdata = _read_journal_json(cf)
+                                        except (OSError, UnicodeError, json.JSONDecodeError):
+                                            continue
+                                        if isinstance(cdata, dict) and isinstance(
+                                            cdata.get("target_path"), str
+                                        ):
+                                            reserved_targets.add(
+                                                str(_normalize_resolved(Path(cdata["target_path"]))).casefold()
+                                            )
+                                while True:
+                                    prefix = f"{main.pdf_path.stem}__{suffix_label}-{number:02d}"
+                                    target = directory / f"{prefix}{attachment['extension']}"
+                                    if target.is_symlink() or _receipt_path(target).is_symlink():
+                                        raise ValueError("attachment_target_is_symbolic_link")
+                                    if (
+                                        str(_normalize_resolved(target)).casefold() in reserved_targets
+                                        or acquisition_sidecar_path(target).exists()
+                                        or _receipt_path(target).exists()
+                                        or (
+                                            directory.is_dir()
+                                            and any(
+                                                p.name.casefold().startswith(
+                                                    (prefix + ".").casefold()
+                                                )
+                                                for p in directory.iterdir()
+                                            )
+                                        )
+                                    ):
+                                        number += 1
+                                        continue
+                                    break
+                                record = _receipt_path(target)
+                                commit_payload: dict[str, Any] = {
+                                    "schema": _COMMIT_SCHEMA,
+                                    "commit_id": commit_id,
+                                    "stage": "PREPARED",
+                                    "created_at": datetime.now(timezone.utc).isoformat(),
+                                    "run_token": run_token,
+                                    "target_path": str(target),
+                                    "receipt_path": str(record),
+                                    "pdf_sidecar_path": str(acquisition_sidecar_path(target))
+                                    if needs_pdf_sidecar
+                                    else None,
+                                    "temp_path": str(temporary),
+                                    "sha256": resource.sha256,
+                                    "role": role,
+                                    "source_url_sha256": source_url_sha256,
+                                    "parent": dict(receipt["parent"]),
+                                    "receipt": receipt,
+                                }
+                                _write_journal_json(commit_path, commit_payload)
+                                try:
+                                    os.link(stage_file, target)
+                                    created = True
+                                    break
+                                except FileExistsError:
+                                    number += 1
+                                except OSError:
+                                    with target.open("xb") as output, stage_file.open("rb") as source:
+                                        created = True
+                                        shutil.copyfileobj(source, output)
+                                    break
+                    finally:
+                        stage_file.unlink(missing_ok=True)
+
+                    if sha256_file(target) != resource.sha256:
+                        raise ValueError("attachment_changed_during_copy")
+                    commit_payload["stage"] = "TARGET_PUBLISHED"
+                    with _TEMP_REGISTRY_LOCK:
+                        _write_journal_json(commit_path, commit_payload)
+                    if needs_pdf_sidecar and not acquisition_sidecar_path(target).exists():
                         register_local_pdf(
                             target,
                             output_dir=directory,
@@ -2272,12 +3254,20 @@ def _acquire_supplements(
                             parent_pdf=main.pdf_path,
                             parent_sidecar=main.sidecar_path,
                         )
-                    record = _receipt_path(target)
-                    _write_new_json(record, receipt)
+                    if not record.exists():
+                        _write_new_json(record, receipt)
                     if library:
                         library.register_attachment(
                             main.pdf_path, target, role=role, source_record=record
                         )
+                    # Step 7: unlink temporary BEFORE unlinking commit_path
+                    if temporary is not None:
+                        temporary.unlink(missing_ok=True)
+                        temporary = None
+                    if commit_path is not None:
+                        with _TEMP_REGISTRY_LOCK:
+                            _unlink_journal_file(commit_path)
+                        commit_path = None
                     saved_item = {
                         "status": "SAVED",
                         "path": str(target),
@@ -2300,6 +3290,20 @@ def _acquire_supplements(
                         saved_item["integrity_depth"] = validation["integrity_depth"]
                     items.append(saved_item)
                     by_content[(role, resource.sha256)] = saved_item
+                    verified_historical_deliveries.append(
+                        {
+                            "candidate_id": candidate_id(attachment),
+                            "role": role,
+                            "sha256": resource.sha256,
+                            "path": str(target),
+                            "source_record": str(record),
+                            "source_url": redact_url_for_record(attachment["url"]),
+                            "source_url_sha256": source_url_sha256,
+                            "label": attachment.get("label"),
+                            "size_bytes": target.stat().st_size,
+                            "parseable": bool(validation.get("parseable")),
+                        }
+                    )
                     record_delivery(deliveries, attachment, items[-1])
                     current_recorded = True
                     iteration_completed = True
@@ -2322,6 +3326,10 @@ def _acquire_supplements(
                     if created and target and not _receipt_path(target).exists():
                         target.unlink(missing_ok=True)
                         acquisition_sidecar_path(target).unlink(missing_ok=True)
+                        if commit_path is not None:
+                            with _TEMP_REGISTRY_LOCK:
+                                _unlink_journal_file(commit_path)
+                            commit_path = None
                     reason = (
                         str(exc)
                         if isinstance(exc, ValueError)
@@ -2355,7 +3363,7 @@ def _acquire_supplements(
                     current_recorded = True
                     iteration_completed = True
                 finally:
-                    if temporary:
+                    if temporary and commit_path is None:
                         temporary.unlink(missing_ok=True)
             finally:
                 # Boundary 2: persist per-file delivery/outcome snapshot
@@ -2402,30 +3410,71 @@ def _acquire_supplements(
                 )
                 current_recorded = True
         if isinstance(exc, AcquisitionCancelledError):
-            raise TaskCancelled(str(exc)) from exc
+            caught_cancel_exc = TaskCancelled(str(exc))
+            raise caught_cancel_exc from exc
+        if isinstance(exc, SIWaitStopped) and isinstance(
+            exc.error, AcquisitionCancelledError
+        ):
+            caught_cancel_exc = TaskCancelled(str(exc.error))
+            raise caught_cancel_exc from exc
+        if isinstance(exc, SIWaitStopped) and isinstance(exc.error, TaskCancelled):
+            caught_cancel_exc = exc.error
+            raise caught_cancel_exc from exc
+        elif isinstance(exc, TaskCancelled):
+            caught_cancel_exc = exc
         raise
     finally:
         # Boundary 3: persist inventory on cancel/exception/exit without masking original error
+        if staging_dir is not None and owner_lock_path is not None:
+            _unregister_staging_dir(
+                records, run_token, staging_dir, owner_lock_handle, owner_lock_path
+            )
+        commits_dir = records / ".commits"
+        with _TEMP_REGISTRY_LOCK:
+            if commits_dir.is_dir() and not any(commits_dir.iterdir()):
+                try:
+                    commits_dir.rmdir()
+                except OSError:
+                    pass
         if stop_reason is None and (
             interaction_skipped or any(i.get("status") == "SKIPPED" for i in items)
         ):
             stop_reason = "INTERACTION_SKIPPED"
-        try:
-            reconciled_inventory, inv_path = _persist_inventory(
-                stop_reason=stop_reason
-            )
-        except Exception:
-            pass
+        reconciled_inventory, inv_path = _persist_inventory(
+            stop_reason=stop_reason
+        )
+        if caught_cancel_exc is not None:
+            _attach_cancel_persistence(caught_cancel_exc)
 
-    truncated = discovery_truncated or len(candidates) > max_files
+    un_delivered_over_limit = (
+        any(
+            isinstance(e.get("delivery"), dict)
+            and e["delivery"].get("reason") == "FILE_LIMIT"
+            for e in reconciled_inventory.get("entries", [])
+        )
+        if isinstance(reconciled_inventory, dict)
+        else len(candidates) > max_files
+    )
+    truncated = discovery_truncated or un_delivered_over_limit
+    saved_count = sum(item.get("status") in {"SAVED", "REUSED"} for item in items)
+    if inventory_required and not inventory_persisted:
+        if inventory_persistence_error and inventory_persistence_error not in errors:
+            errors = [*errors, dict(inventory_persistence_error)]
+        final_status = "PERSISTENCE_INCOMPLETE" if saved_count > 0 else "FAILED"
+    else:
+        final_status = supplement_outcome(items, errors, truncated=truncated)
     return {
-        "status": supplement_outcome(
-            items, errors, truncated=truncated
-        ),
+        "status": final_status,
         "items": items,
         "discovered": len(candidates),
         "inventory": reconciled_inventory,
-        "inventory_path": str(inv_path) if inv_path is not None else None,
+        "inventory_path": str(inv_path)
+        if (inv_path is not None and inventory_persisted)
+        else None,
+        "inventory_persisted": inventory_persisted,
+        "inventory_error": dict(inventory_persistence_error)
+        if inventory_persistence_error is not None
+        else None,
         "truncated": truncated,
         "errors": errors,
         "diagnostics": diagnostics
@@ -2444,4 +3493,5 @@ __all__ = [
     "validate_downloaded_attachment",
     "discover_supplement_candidates",
     "acquire_supplements",
+    "verify_bound_supplements",
 ]

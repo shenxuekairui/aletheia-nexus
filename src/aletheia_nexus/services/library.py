@@ -574,6 +574,7 @@ class LibraryService:
                         if isinstance(info.get("source"), str):
                             try:
                                 source_receipt = self.path(info["source"])
+                                item["source"] = str(source_receipt)
                                 item["source_status"] = (
                                     "PRESENT" if source_receipt.is_file() else "MISSING"
                                 )
@@ -582,7 +583,7 @@ class LibraryService:
                             if item["source_status"] != "PRESENT":
                                 result["warnings"].append(
                                     {
-                                        "sidecar": info["source"],
+                                        "sidecar": item["source"],
                                         "paper_id": row["id"],
                                         "attachment_path": item["path"],
                                         "error": "附件的独立来源记录缺失或路径不安全。请恢复原始来源记录；正文状态保持独立，不会因此降级或伪造附件来源。",
@@ -1393,7 +1394,7 @@ class LibraryService:
                     "sidecar": self._relative(sidecar)
                     if staged_sidecar.exists()
                     else None,
-                    "source": str(record),
+                    "source": self._relative(record),
                     "registered_at": _now(),
                 }
                 if standalone is not None:
@@ -1436,7 +1437,8 @@ class LibraryService:
             self.path(path, existing=True),
         )
         main = next(
-            (r for r in self.scan()["items"] if Path(r["pdf_path"]) == main_pdf), None
+            (r for r in self.scan()["items"] if _key(Path(r["pdf_path"])) == _key(main_pdf)),
+            None,
         )
         if main is None:
             raise ValueError("attachment parent must be a registered main article")
@@ -1461,8 +1463,10 @@ class LibraryService:
                 raise ValueError(
                     "attachment source record has a different parent or role"
                 )
+        resolved_source_record = None
         if isinstance(source_record, (str, Path)):
-            source_record = str(self.path(source_record, existing=True))
+            resolved_source_record = self.path(source_record, existing=True)
+            source_record = self._relative(resolved_source_record)
         identity = main["id"] + ":" + digest + ":" + role
         attachment_id = (
             "attachment_" + hashlib.sha256(identity.encode()).hexdigest()[:24]
@@ -1494,7 +1498,10 @@ class LibraryService:
                 info["standalone_ids"] = previous["standalone_ids"]
             state["attachments"][attachment_id] = info
             _write(self.state_path, state)
-            return {"id": attachment_id, **deepcopy(info)}
+            returned = deepcopy(info)
+            if resolved_source_record is not None:
+                returned["source"] = str(resolved_source_record)
+            return {"id": attachment_id, **returned}
 
     def _section(self, name):
         with self._locked():
@@ -2184,9 +2191,13 @@ class LibraryService:
                     )
                 for attachment in state["attachments"].values():
                     for move in moves:
-                        if attachment["path"] == self._relative(move["source"]):
+                        move_source_key = _key(Path(move["source"]))
+                        if _key(self.path(attachment["path"])) == move_source_key:
                             attachment["path"] = self._relative(move["target"])
-                        if attachment.get("sidecar") == self._relative(move["source"]):
+                        if (
+                            attachment.get("sidecar")
+                            and _key(self.path(attachment["sidecar"])) == move_source_key
+                        ):
                             attachment["sidecar"] = self._relative(move["target"])
                 _write(self.state_path, state)
                 journal.update(status="COMPLETED", completed_at=_now())

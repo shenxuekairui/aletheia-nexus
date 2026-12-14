@@ -234,6 +234,8 @@ def acquisition_worker(
     refresh=False,
     recovery_scope: str | None = None,
     main_bindings: dict[str, dict] | None = None,
+    checkpoint_source: str | Path | None = None,
+    checkpoint_source_sha256: str | None = None,
 ):
     """One application path for initial acquisition and reviewed recovery."""
     from .acquisition import _accepts_kwarg
@@ -312,6 +314,17 @@ def acquisition_worker(
                 supplements["si_directory"] = str(
                     Path(current["pdf_path"]).parent / "SI"
                 )
+            new_inv = (
+                Path(current["pdf_path"]).parent
+                / "SI"
+                / "json"
+                / f"{Path(current['pdf_path']).stem}.si-inventory.json"
+            )
+            old_inv = supplements.get("inventory_path")
+            if old_inv and not supplements.get("original_inventory_path"):
+                supplements["original_inventory_path"] = old_inv
+            if new_inv.is_file():
+                supplements["inventory_path"] = str(new_inv)
 
         def process_item(row, *, item_context=None):
             nonlocal budget, budget_path, partial
@@ -510,6 +523,14 @@ def acquisition_worker(
             ctx.acquisition.run, "main_bindings"
         ):
             run_kwargs["main_bindings"] = frozen_bindings
+        if checkpoint_source is not None and _accepts_kwarg(
+            ctx.acquisition.run, "checkpoint_source"
+        ):
+            run_kwargs["checkpoint_source"] = checkpoint_source
+        if checkpoint_source_sha256 is not None and _accepts_kwarg(
+            ctx.acquisition.run, "checkpoint_source_sha256"
+        ):
+            run_kwargs["checkpoint_source_sha256"] = checkpoint_source_sha256
         report = ctx.acquisition.run(
             requests,
             options,
@@ -560,6 +581,15 @@ def acquisition_worker(
                     len(requests),
                     len(requests),
                     stage=review_stage,
+                )
+        elif report.get("persistence_incomplete"):
+            persist_stage = "已保存 SI 附件，但批次清单持久化未完成；恢复权限后可重建清单"
+            report.setdefault("stage", persist_stage)
+            if context is not None and hasattr(context, "progress"):
+                context.progress(
+                    len(requests),
+                    len(requests),
+                    stage=persist_stage,
                 )
         return report
 
@@ -727,6 +757,8 @@ class AcquisitionPostprocessor:
         refresh=False,
         recovery_scope: str | None = None,
         main_bindings: dict[str, dict] | None = None,
+        checkpoint_source: str | Path | None = None,
+        checkpoint_source_sha256: str | None = None,
     ):
         return acquisition_worker(
             self.ctx,
@@ -737,6 +769,8 @@ class AcquisitionPostprocessor:
             refresh=refresh,
             recovery_scope=recovery_scope,
             main_bindings=main_bindings,
+            checkpoint_source=checkpoint_source,
+            checkpoint_source_sha256=checkpoint_source_sha256,
         )
 
 
@@ -1034,30 +1068,71 @@ def reacquire_supplements_for_papers(
                     interaction_timeout=interaction_timeout,
                     **({"allow_fake_ip": True} if effective_allow_fake_ip else {}),
                 )
-            except TaskCancelled:
+            except TaskCancelled as exc:
                 if context is not None:
-                    inv_path = (
-                        main.pdf_path.parent
-                        / "SI"
-                        / "json"
-                        / f"{main.pdf_path.stem}.si-inventory.json"
-                    )
-                    inv_data = None
-                    if inv_path.is_file():
-                        try:
-                            inv_data = json.loads(inv_path.read_text("utf-8"))
-                        except (OSError, UnicodeError, json.JSONDecodeError):
-                            inv_data = None
-                    context.record(
-                        paper_id,
-                        "CANCELLED",
-                        doi=main.doi,
-                        title=paper_title,
-                        pdf_path=str(main.pdf_path),
-                        inventory_path=str(inv_path) if inv_data is not None else None,
-                        inventory=inv_data,
-                        main_status_unchanged=True,
-                    )
+                    persisted_flag = getattr(exc, "inventory_persisted", None)
+                    persistence_error = getattr(exc, "si_persistence_error", None)
+                    exc_inventory = getattr(exc, "inventory", None)
+                    if persisted_flag is False or persistence_error is not None:
+                        err_entry = (
+                            dict(persistence_error)
+                            if isinstance(persistence_error, dict)
+                            else {
+                                "status": "SI_INVENTORY_WRITE_FAILED",
+                                "error": "OSError",
+                            }
+                        )
+                        context.record(
+                            paper_id,
+                            "CANCELLED",
+                            doi=main.doi,
+                            title=paper_title,
+                            pdf_path=str(main.pdf_path),
+                            inventory_path=None,
+                            inventory_persisted=False,
+                            inventory_error=err_entry,
+                            inventory=exc_inventory
+                            if isinstance(exc_inventory, dict)
+                            else None,
+                            errors=[err_entry],
+                            diagnostics=[dict(err_entry)],
+                            main_status_unchanged=True,
+                        )
+                    else:
+                        inv_path = (
+                            main.pdf_path.parent
+                            / "SI"
+                            / "json"
+                            / f"{main.pdf_path.stem}.si-inventory.json"
+                        )
+                        inv_data = None
+                        if inv_path.is_file() and not (
+                            inv_path.is_symlink()
+                            or (
+                                hasattr(inv_path, "is_junction")
+                                and inv_path.is_junction()
+                            )
+                        ):
+                            try:
+                                inv_data = json.loads(inv_path.read_text("utf-8"))
+                            except (OSError, UnicodeError, json.JSONDecodeError):
+                                inv_data = None
+                        if inv_data is None and isinstance(exc_inventory, dict):
+                            inv_data = exc_inventory
+                        context.record(
+                            paper_id,
+                            "CANCELLED",
+                            doi=main.doi,
+                            title=paper_title,
+                            pdf_path=str(main.pdf_path),
+                            inventory_path=str(inv_path)
+                            if inv_data is not None and inv_path.is_file()
+                            else None,
+                            inventory_persisted=inv_data is not None
+                            and inv_path.is_file(),
+                            inventory=inv_data,
+                            main_status_unchanged=True,
+                        )
                 raise
             except Exception as exc:
                 si = {
@@ -1092,13 +1167,24 @@ def reacquire_supplements_for_papers(
         for item in items
         for entry in item.get("items", [])
     )
+    persistence_incomplete_items = [
+        item
+        for item in items
+        if item.get("status") == "PERSISTENCE_INCOMPLETE"
+        or item.get("inventory_persisted") is False
+    ]
     if all(s == "SI_NOT_FOUND" for s in statuses):
         overall = "SI_NOT_FOUND"
     elif all(s == "SKIPPED" for s in statuses):
         overall = "SKIPPED"
-    elif all(s in {"COMPLETED", "SI_NOT_FOUND"} for s in statuses):
+    elif (
+        all(s in {"COMPLETED", "SI_NOT_FOUND"} for s in statuses)
+        and not persistence_incomplete_items
+    ):
         overall = "COMPLETED"
-    elif any_saved or any(s in {"COMPLETED", "PARTIAL"} for s in statuses):
+    elif any_saved or any(
+        s in {"COMPLETED", "PARTIAL", "PERSISTENCE_INCOMPLETE"} for s in statuses
+    ):
         overall = "PARTIAL"
     elif any(s == "INTERACTION_REQUIRED" for s in statuses):
         overall = "INTERACTION_REQUIRED"
@@ -1110,9 +1196,29 @@ def reacquire_supplements_for_papers(
         )
     else:
         overall = "FAILED"
+    warnings: list[str] = []
+    if persistence_incomplete_items:
+        saved_count = sum(
+            1
+            for item in persistence_incomplete_items
+            for entry in item.get("items", [])
+            if isinstance(entry, dict) and entry.get("status") in {"SAVED", "REUSED"}
+        )
+        err_types = [
+            str((item.get("inventory_error") or {}).get("error"))
+            for item in persistence_incomplete_items
+            if isinstance(item.get("inventory_error"), dict)
+            and (item.get("inventory_error") or {}).get("error")
+        ]
+        err_desc = "、".join(dict.fromkeys(err_types)) or "SI_INVENTORY_WRITE_FAILED"
+        warnings.append(
+            f"已保存 {saved_count} 份 SI 附件与单件回执，但 {len(persistence_incomplete_items)} 篇论文的批次清单持久化未完成（{err_desc}）；恢复写入权限后可从恢复入口重建清单，无需重复下载。"
+        )
     return {
         "status": overall,
         "items": items,
         "total": total,
+        "persistence_incomplete": bool(persistence_incomplete_items),
+        "warnings": warnings,
         "main_status_unchanged": True,
     }

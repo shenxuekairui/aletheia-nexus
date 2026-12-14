@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 from typing import Any
 
 from aletheia_nexus.workbench.jobs import TERMINAL
@@ -33,6 +34,8 @@ ATTENTION_STATUSES = {
     "PARTIAL",
     "FAILED",
     "INTERRUPTED",
+    "PERSISTENCE_INCOMPLETE",
+    "NEEDS_REVIEW",
 }
 
 
@@ -87,7 +90,14 @@ def group_tasks_for_queue(
     jobs: list[dict[str, Any]],
 ) -> list[tuple[str, list[dict[str, Any]]]]:
     """Group jobs into explicit lifecycle buckets without misclassifying non-terminal or cancelled jobs."""
-    attention_set = {"INTERACTION_REQUIRED", "FAILED", "PARTIAL", "INTERRUPTED"}
+    attention_set = {
+        "INTERACTION_REQUIRED",
+        "FAILED",
+        "PARTIAL",
+        "INTERRUPTED",
+        "PERSISTENCE_INCOMPLETE",
+        "NEEDS_REVIEW",
+    }
     paused_hold_set = {"PAUSED", "PAUSE_REQUESTED", "CANCEL_REQUESTED"}
     running_set = {"RUNNING", "QUEUED"}
     completed_set = {"COMPLETED"}
@@ -151,6 +161,8 @@ def allowed_job_controls(job: dict[str, Any] | None) -> dict[str, bool]:
         "FAILED",
         "CANCELLED",
         "INTERRUPTED",
+        "PERSISTENCE_INCOMPLETE",
+        "NEEDS_REVIEW",
     }
     raw_params = job.get("parameters")
     has_requests = isinstance(raw_params, dict) and bool(raw_params.get("requests"))
@@ -172,19 +184,36 @@ def extract_job_inventories(job: dict[str, Any]) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     seen_keys: set[tuple[Any, ...]] = set()
 
-    def _add(inv: Any) -> None:
+    def _add(inv: Any, *, container: dict[str, Any] | None = None) -> None:
         if not isinstance(inv, dict) or not inv:
             return
         raw_delivery = inv.get("delivery")
         delivery: dict[str, Any] = raw_delivery if isinstance(raw_delivery, dict) else {}
+        if (
+            isinstance(container, dict)
+            and container.get("inventory_persisted") is False
+            and delivery.get("persisted") is not False
+        ):
+            inv = deepcopy(inv)
+            deliv_copy = inv.setdefault("delivery", {})
+            if isinstance(deliv_copy, dict):
+                deliv_copy["persisted"] = False
+                if container.get("inventory_error") is not None:
+                    deliv_copy.setdefault(
+                        "persistence_error", deepcopy(container["inventory_error"])
+                    )
+            delivery = deliv_copy if isinstance(deliv_copy, dict) else delivery
         raw_counts = inv.get("counts")
         counts: dict[str, Any] = raw_counts if isinstance(raw_counts, dict) else {}
         raw_entries = inv.get("entries")
         entries: list[Any] = raw_entries if isinstance(raw_entries, list) else []
+        pers_err = delivery.get("persistence_error")
         sig = (
             str(inv.get("doi") or ""),
             str(delivery.get("status") or ""),
             str(delivery.get("stop_reason") or ""),
+            delivery.get("persisted"),
+            str(pers_err.get("status") if isinstance(pers_err, dict) else ""),
             int(counts.get("discovered_candidates") or len(entries)),
             int(counts.get("unique_delivered_files") or 0),
             tuple(
@@ -200,17 +229,17 @@ def extract_job_inventories(job: dict[str, Any]) -> list[dict[str, Any]]:
             seen_keys.add(sig)
             out.append(inv)
 
-    _add(job.get("inventory"))
+    _add(job.get("inventory"), container=job)
     result = job.get("result")
     has_result_items = isinstance(result, dict) and isinstance(result.get("items"), list)
     if isinstance(result, dict):
-        _add(result.get("inventory"))
+        _add(result.get("inventory"), container=result)
         for item in result.get("items") or []:
             if isinstance(item, dict):
-                _add(item.get("inventory"))
+                _add(item.get("inventory"), container=item)
                 supp = item.get("supplements")
                 if isinstance(supp, dict):
-                    _add(supp.get("inventory"))
+                    _add(supp.get("inventory"), container=supp)
 
     if not has_result_items:
         latest_records: dict[object, dict[str, Any]] = {}
@@ -220,19 +249,19 @@ def extract_job_inventories(job: dict[str, Any]) -> list[dict[str, Any]]:
             key = rec.get("item_id", f"__idx_{idx}")
             latest_records[key] = rec
         for rec in latest_records.values():
-            _add(rec.get("inventory"))
+            _add(rec.get("inventory"), container=rec)
             supp = rec.get("supplements")
             if isinstance(supp, dict):
-                _add(supp.get("inventory"))
+                _add(supp.get("inventory"), container=supp)
             rec_res = rec.get("result")
             if isinstance(rec_res, dict):
-                _add(rec_res.get("inventory"))
+                _add(rec_res.get("inventory"), container=rec_res)
                 for sub in rec_res.get("items") or []:
                     if isinstance(sub, dict):
-                        _add(sub.get("inventory"))
+                        _add(sub.get("inventory"), container=sub)
                         sub_supp = sub.get("supplements")
                         if isinstance(sub_supp, dict):
-                            _add(sub_supp.get("inventory"))
+                            _add(sub_supp.get("inventory"), container=sub_supp)
     return out
 
 
@@ -519,12 +548,32 @@ class TasksPresenter:
         dim = job_status_dimension(job.get("kind"), st)
         raw_result = job.get("result")
         result_dict: dict[str, Any] = raw_result if isinstance(raw_result, dict) else {}
+        inventories = extract_job_inventories(job)
         has_needs_review = bool(result_dict.get("needs_review")) or any(
             r.get("status") == "NEEDS_REVIEW" for r in rows
         )
         needs_review_notice = (
             "正文依据在排队或执行前发生变化，需要重新核对；请刷新文库或重新打开恢复预览。"
             if has_needs_review
+            else None
+        )
+        has_persistence_incomplete = (
+            st == "PERSISTENCE_INCOMPLETE"
+            or bool(result_dict.get("persistence_incomplete"))
+            or any(
+                r.get("status") == "PERSISTENCE_INCOMPLETE"
+                or r.get("si_status") == "PERSISTENCE_INCOMPLETE"
+                for r in rows
+            )
+            or any(
+                isinstance(inv.get("delivery"), dict)
+                and inv["delivery"].get("persisted") is False
+                for inv in inventories
+            )
+        )
+        persistence_incomplete_notice = (
+            "已交付 SI 附件与单件回执，但批次清单（.si-inventory.json）持久化未完成；恢复目录写入权限后可从恢复入口重建清单，无需重复下载。"
+            if has_persistence_incomplete
             else None
         )
         return {
@@ -541,9 +590,11 @@ class TasksPresenter:
             "counts": counts,
             "costs": costs,
             "browser_cards": browser_connection_summaries(job),
-            "inventories": extract_job_inventories(job),
+            "inventories": inventories,
             "needs_review": has_needs_review,
             "needs_review_notice": needs_review_notice,
+            "persistence_incomplete": has_persistence_incomplete,
+            "persistence_incomplete_notice": persistence_incomplete_notice,
         }
 
     def validate_and_control(self, job_id: str, action: str) -> dict[str, Any]:

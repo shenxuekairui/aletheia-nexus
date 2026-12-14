@@ -118,8 +118,40 @@ def test_supplement_reconciliation_status_badges_are_explicit_and_registered():
         "SI_NOT_FOUND": "SI · 已查路线未见",
         "MAIN_LINKED": "SI · 已关联正文",
         "NOT_ATTEMPTED": "SI · 尚未尝试",
+        "PERSISTENCE_INCOMPLETE": "SI · 已交付但持久化未完成",
+        "NEEDS_REVIEW": "SI · 需要重新核对",
     }
     for code, expected_badge in expected.items():
         assert is_registered("supplement", code), f"Missing supplement status: {code}"
         spec = status_spec("supplement", code)
         assert spec.badge_text == expected_badge
+
+
+def test_ten_core_semantic_statuses_and_persistence_incomplete_across_dimensions():
+    from aletheia_nexus.workbench.web.status_registry import is_registered
+
+    core_codes = (
+        "NOT_REQUESTED",
+        "NOT_ATTEMPTED",
+        "INTERACTION_REQUIRED",
+        "CANCELLED",
+        "FAILED",
+        "PARTIAL",
+        "COMPLETED",
+        "NEEDS_REVIEW",
+        "PERSISTENCE_INCOMPLETE",
+        "SI_NOT_FOUND",
+    )
+    for code in core_codes:
+        assert find_dimensions_for_code(code), f"Unregistered core code: {code}"
+
+    for dim in ("acquisition", "supplement"):
+        assert is_registered(dim, "PERSISTENCE_INCOMPLETE")
+        p_spec = status_spec(dim, "PERSISTENCE_INCOMPLETE")
+        assert p_spec.tone == "warn"
+        assert "持久化未完成" in p_spec.label
+
+        assert is_registered(dim, "NEEDS_REVIEW")
+        nr_spec = status_spec(dim, "NEEDS_REVIEW")
+        assert nr_spec.tone == "warn"
+        assert "需要重新核对" in nr_spec.label

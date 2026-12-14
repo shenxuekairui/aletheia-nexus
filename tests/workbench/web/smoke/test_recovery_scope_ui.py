@@ -397,6 +397,16 @@ ui.run(host="127.0.0.1", port={port}, reload=False, show=False, storage_secret="
                     assert f"父任务 #{cancelled_id[:8]}" in nr_body
                     assert f"谱系根任务：#{cancelled_id[:8]}" in nr_body
 
+                    # Open recovery dialog for NEEDS_REVIEW child: must show needs_review guidance, NEVER "仅重试正文失败"
+                    page.goto(f"{base}/acquire?retry={needs_review_id}", wait_until="networkidle")
+                    nr_dialog = page.get_by_role("dialog")
+                    nr_dialog.wait_for(timeout=15000)
+                    nr_dlg_txt = nr_dialog.inner_text()
+                    assert "存在需重新核对项（已禁止自动重下正文）" in nr_dlg_txt
+                    assert "仅重试正文失败" not in nr_dlg_txt
+                    assert "强制重新获取正文（忽略缓存）" in nr_dlg_txt
+                    nr_dialog.get_by_role("button", name="取消", exact=True).click()
+
                     assert not errors, f"Browser console/page errors: {errors}"
                     bctx.close()
                 finally:

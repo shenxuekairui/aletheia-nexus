@@ -558,3 +558,66 @@ def test_lifecycle_controls_filtering_grouping_progress_and_lineage(tmp_path):
         assert det["lineage"]["resume_of"] == parent["id"]
         assert det["lineage"]["recovery_scope_label"] == "所选子集恢复"
         assert det["progress"]["total"] == 1
+
+
+def test_tasks_presenter_handles_persistence_incomplete_and_needs_review_attention_and_inventories():
+    from aletheia_nexus.workbench.web.presenters.tasks_presenter import (
+        ATTENTION_STATUSES,
+        extract_job_inventories,
+        group_tasks_for_queue,
+    )
+
+    assert "PERSISTENCE_INCOMPLETE" in ATTENTION_STATUSES
+    assert "NEEDS_REVIEW" in ATTENTION_STATUSES
+
+    for st in ("PERSISTENCE_INCOMPLETE", "NEEDS_REVIEW"):
+        ctrl = allowed_job_controls({"id": f"j-{st}", "kind": "acquisition", "status": st})
+        assert ctrl["retry_acq"] is True
+
+    pi_job = {
+        "id": "j-pi",
+        "kind": "acquisition",
+        "status": "PERSISTENCE_INCOMPLETE",
+        "result": {
+            "items": [
+                {
+                    "id": "p1",
+                    "request": {"doi": "10.1000/pi"},
+                    "status": "VERIFIED",
+                    "main_status": "VERIFIED",
+                    "si_status": "PERSISTENCE_INCOMPLETE",
+                    "supplements": {
+                        "status": "PERSISTENCE_INCOMPLETE",
+                        "inventory_persisted": False,
+                        "inventory_error": {"status": "SI_INVENTORY_WRITE_FAILED", "error": "PermissionError"},
+                        "inventory": {
+                            "doi": "10.1000/pi",
+                            "counts": {"unique_delivered_files": 1},
+                            "delivery": {
+                                "status": "COMPLETED",
+                                "persisted": False,
+                                "persistence_error": {"status": "SI_INVENTORY_WRITE_FAILED", "error": "PermissionError"},
+                            },
+                            "entries": [],
+                        },
+                    },
+                }
+            ]
+        },
+    }
+    nr_job = {"id": "j-nr", "kind": "acquisition", "status": "NEEDS_REVIEW"}
+    grouped = dict(group_tasks_for_queue([pi_job, nr_job]))
+    attention_ids = {j["id"] for j in grouped.get("需人工处理", [])}
+    assert {"j-pi", "j-nr"} <= attention_ids
+
+    ctx = SimpleNamespace(
+        jobs=SimpleNamespace(get=lambda jid: {}, control=lambda jid, act: {}),
+        library=SimpleNamespace(operations=lambda: []),
+        research=SimpleNamespace(history=lambda: []),
+    )
+    presenter = TasksPresenter(ctx)
+    assert {j["id"] for j in presenter.filter_jobs([pi_job, nr_job], status_filter="attention")} == {"j-pi", "j-nr"}
+    invs = extract_job_inventories(pi_job)
+    assert len(invs) == 1
+    assert invs[0]["delivery"]["persisted"] is False
+    assert invs[0]["delivery"]["persistence_error"]["error"] == "PermissionError"

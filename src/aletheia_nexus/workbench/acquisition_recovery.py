@@ -4,17 +4,17 @@ from __future__ import annotations
 
 import json
 import os
-import zipfile
 from copy import deepcopy
 from dataclasses import asdict
 from hashlib import sha256
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 from aletheia_nexus.content.gate import ParserInput, sha256_file, validate_parser_input
 from aletheia_nexus.core.artifact_paths import acquisition_sidecar_path
 from aletheia_nexus.core.identifiers.doi import normalize_doi
-from aletheia_nexus.services.supplements import _SUFFIXES, _validate_attachment
+from aletheia_nexus.services.supplement_evidence import verify_bound_supplements
 
 from .acquisition import _options, get_acquisition_defaults, normalize_request
 from .settings import atomic_json
@@ -260,42 +260,6 @@ def validate_bound_main_source(
     return checked
 
 
-def _valid_saved_si_item(item: dict, root: Path) -> bool:
-    if not isinstance(item, dict) or item.get("status") not in {"SAVED", "REUSED"}:
-        return False
-    raw_path = item.get("path")
-    if not isinstance(raw_path, str):
-        return False
-    path = Path(raw_path)
-    if path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction()):
-        return False
-    try:
-        resolved = path.resolve()
-        if not resolved.is_relative_to(root):
-            return False
-        if path.is_relative_to(root):
-            cur = root
-            for part in path.relative_to(root).parts[:-1]:
-                cur = cur / part
-                if cur.is_symlink() or (hasattr(cur, "is_junction") and cur.is_junction()):
-                    return False
-        elif path.parent.is_symlink() or (
-            hasattr(path.parent, "is_junction") and path.parent.is_junction()
-        ):
-            return False
-        if not path.is_file():
-            return False
-        if sha256_file(path) != item.get("sha256"):
-            return False
-        suffix = path.suffix.lower()
-        if suffix not in _SUFFIXES:
-            return False
-        _validate_attachment(path, suffix)
-    except (OSError, ValueError, KeyError, zipfile.BadZipFile):
-        return False
-    return True
-
-
 def _doi_key(value: str | None) -> str | None:
     if not value or not isinstance(value, str):
         return None
@@ -339,6 +303,43 @@ def _resolve_lineage_root_id(job: dict, *, job_lookup=None) -> str | None:
     return last_id
 
 
+def _extract_si_limit_metrics(
+    supplements_data: dict[str, Any], resolved_inventory_path: str | None
+) -> dict[str, Any]:
+    inv = supplements_data.get("inventory")
+    if not isinstance(inv, dict) and resolved_inventory_path:
+        p = Path(resolved_inventory_path)
+        if p.is_file() and not _is_symlink_or_junction(p):
+            try:
+                loaded = json.loads(p.read_text("utf-8"))
+                if isinstance(loaded, dict):
+                    inv = loaded
+            except (OSError, UnicodeError, json.JSONDecodeError):
+                inv = None
+    if not isinstance(inv, dict):
+        return {
+            "saved_count": 0,
+            "reused_count": 0,
+            "file_limit_count": 0,
+            "file_limit_labels": [],
+        }
+    entries = [e for e in (inv.get("entries") or []) if isinstance(e, dict)]
+    saved_count = sum(1 for e in entries if (e.get("delivery") or {}).get("status") == "SAVED")
+    reused_count = sum(1 for e in entries if (e.get("delivery") or {}).get("status") == "REUSED")
+    limit_entries = [
+        e
+        for e in entries
+        if (e.get("delivery") or {}).get("status") == "NOT_ATTEMPTED"
+        and (e.get("delivery") or {}).get("reason") == "FILE_LIMIT"
+    ]
+    return {
+        "saved_count": saved_count,
+        "reused_count": reused_count,
+        "file_limit_count": len(limit_entries),
+        "file_limit_labels": [str(e.get("label") or e.get("id") or "") for e in limit_entries[:5]],
+    }
+
+
 def recovery_preview(
     job,
     service,
@@ -357,11 +358,18 @@ def recovery_preview(
         "FAILED",
         "CANCELLED",
         "INTERRUPTED",
+        "PERSISTENCE_INCOMPLETE",
+        "NEEDS_REVIEW",
     }:
         raise ValueError(
             "原获取任务尚未结束，请先等待完成或在安全边界取消，避免重复调度。"
         )
     parameters = job.get("parameters") or {}
+    job_scope = validate_recovery_scope(
+        parameters.get("recovery_scope") or job.get("recovery_scope")
+    )
+    raw_bindings = parameters.get("main_bindings")
+    job_bindings = raw_bindings if isinstance(raw_bindings, dict) else {}
     root = service.root.resolve()
     library_root = (
         service.library.root.resolve()
@@ -407,7 +415,12 @@ def recovery_preview(
         if path.is_file():
             raw = path.read_bytes()
             before = sha256(raw).hexdigest()
-            payload = json.loads(raw)
+            try:
+                payload = json.loads(raw)
+            except (UnicodeError, json.JSONDecodeError) as exc:
+                raise ValueError(
+                    "获取检查点格式无效或读取期间发生变化，请先核对原任务。"
+                ) from exc
             if (
                 not isinstance(payload, dict)
                 or payload.get("schema") != CHECKPOINT_SCHEMA
@@ -514,67 +527,98 @@ def recovery_preview(
         if not isinstance(record, dict):
             raise ValueError("检查点包含无效逐篇记录，请先核对原任务。")
         source = current_source(request, record)
+        if source is not None and job_bindings:
+            bound = job_bindings.get(request.batch_key) or job_bindings.get(request.key)
+            if isinstance(bound, dict):
+                if (
+                    (bound.get("pdf_sha256") and source.pdf_sha256 != bound.get("pdf_sha256"))
+                    or (bound.get("sidecar_sha256") and source.sidecar_sha256 != bound.get("sidecar_sha256"))
+                    or (bound.get("article_id") and source.article_id != bound.get("article_id"))
+                ):
+                    source = None
         main_status = item.get("main_status") or item.get("status") or "NOT_ATTEMPTED"
         si_status = item.get("si_status") or "NOT_ATTEMPTED"
+        reason_code = ""
+        evidence_issue = None
+        resolved_inventory_path = None
+        limit_metrics: dict[str, Any] = {
+            "saved_count": 0,
+            "reused_count": 0,
+            "file_limit_count": 0,
+            "file_limit_labels": [],
+        }
         if source:
-            supplements_data = item.get("supplements") or {}
-            discovery_status = (
-                (supplements_data.get("inventory") or {}).get("discovery") or {}
-            ).get("status")
-            checked_zero_si = (
-                si_status == "SI_NOT_FOUND"
-                and discovery_status == "CHECKED"
-                and not supplements_data.get("truncated")
+            raw_supplements = item.get("supplements")
+            supplements_data = (
+                dict(raw_supplements) if isinstance(raw_supplements, dict) else {}
             )
-            complete_si = not options["include_si"] or (
-                si_status == "COMPLETED"
-                and not supplements_data.get("truncated")
+            if "status" not in supplements_data and si_status:
+                supplements_data["status"] = si_status
+            si_check = verify_bound_supplements(
+                source,
+                supplements_data,
+                library=getattr(service, "library", None),
+                root=root,
+                include_si=bool(options["include_si"]),
+                force_recheck_si=force_recheck_si,
             )
-            if complete_si and options["include_si"]:
-                saved = supplements_data.get("items") or []
-                complete_si = bool(saved) and all(
-                    _valid_saved_si_item(a, root) for a in saved
+            category = str(si_check["category"])
+            si_status = str(si_check["si_status"])
+            can_retry = bool(si_check["can_retry"])
+            selected = bool(si_check["selected"])
+            reason = str(si_check["reason"])
+            reason_code = str(si_check.get("reason_code") or "")
+            evidence_issue = si_check.get("evidence_issue")
+            resolved_inventory_path = si_check.get("resolved_inventory_path")
+            limit_metrics = _extract_si_limit_metrics(
+                supplements_data, resolved_inventory_path
+            )
+            if (
+                category == "SI_INCOMPLETE"
+                and limit_metrics["file_limit_count"] > 0
+                and "FILE_LIMIT" not in reason
+            ):
+                reason += (
+                    f" 另有 {limit_metrics['file_limit_count']} 项候选因数量上限（FILE_LIMIT）未尝试，"
+                    "可调高“每篇最多获取 SI 数量”后补齐。"
                 )
-            if complete_si:
-                category = "COMPLETE"
-                can_retry = False
-                selected = False
-                reason = "正文来源与检查点当前有效，完整完成项不重复调度。"
-            elif checked_zero_si:
-                category = "COMPLETE"
-                can_retry = force_recheck_si
-                selected = False
-                reason = (
-                    "正文来源有效且已完成 SI 路线检查（未发现 SI）；已启用手动强制重查。"
-                    if force_recheck_si
-                    else "正文来源有效且已完成 SI 路线检查（未发现 SI），默认不重复调度。"
-                )
-            else:
-                category = "SI_INCOMPLETE"
-                can_retry = True
-                selected = True
-                reason = "复用已验证正文，仅继续发现或获取未完整取得的 SI；已有附件仍由原服务检查后复用。"
             folder = source.pdf_path.parent.relative_to(root).as_posix()
             main_status = "VERIFIED"
-        elif main_status == "VERIFIED":
-            category, can_retry = "NEEDS_REVIEW", False
-            selected = False
-            reason = "旧记录称正文成功，但当前缺少唯一、有效的检查点与来源绑定；请先检查文件和原任务，避免重复下载。"
-            folder = request.folder or ""
         else:
-            category = (
-                "NOT_STARTED"
-                if main_status in {"NOT_ATTEMPTED", "DEFERRED", "SKIPPED", "CANCELLED"}
-                else "MAIN_FAILED"
+            is_protected_main = (
+                main_status in {"VERIFIED", "NEEDS_REVIEW"}
+                or item.get("status") == "NEEDS_REVIEW"
+                or bool(item.get("needs_review"))
+                or job_scope == "si_only"
+                or request.batch_key in job_bindings
+                or request.key in job_bindings
             )
-            can_retry = True
-            selected = True
-            folder = request.folder or ""
-            reason = (
-                "此前尚未完成获取，将按保留的逐篇参数开始。"
-                if category == "NOT_STARTED"
-                else "正文未通过当前来源核验，将重新尝试原获取路线；不会把旧状态当作成功。"
-            )
+            if is_protected_main:
+                category = "NEEDS_REVIEW"
+                main_status = "NEEDS_REVIEW"
+                can_retry = False
+                selected = False
+                reason_code = "main_evidence_needs_review"
+                reason = (
+                    "正文来源、文件哈希、旁车或检查点依据已变化或缺失，需要重新核对；"
+                    "已禁止自动重新下载正文（若确需重下正文，请使用独立的“强制重新获取”入口）。"
+                )
+                folder = request.folder or ""
+            else:
+                category = (
+                    "NOT_STARTED"
+                    if main_status in {"NOT_ATTEMPTED", "DEFERRED", "SKIPPED", "CANCELLED"}
+                    else "MAIN_FAILED"
+                )
+                can_retry = True
+                selected = True
+                reason_code = category.lower()
+                folder = request.folder or ""
+                reason = (
+                    "此前尚未完成获取，将按保留的逐篇参数开始。"
+                    if category == "NOT_STARTED"
+                    else "正文未通过当前来源核验，将重新尝试原获取路线；不会把旧状态当作成功。"
+                )
         main_binding = (
             {
                 "batch_key": request.batch_key,
@@ -610,6 +654,10 @@ def recovery_preview(
                 "can_retry": can_retry,
                 "selected": selected,
                 "reason": reason,
+                "reason_code": reason_code,
+                "evidence_issue": evidence_issue,
+                "resolved_inventory_path": resolved_inventory_path,
+                **limit_metrics,
             }
         )
     return {

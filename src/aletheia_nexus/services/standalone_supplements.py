@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import builtins
 import hashlib
 import html
 import inspect
@@ -43,11 +44,27 @@ from .supplement_inventory import (
 )
 from .supplement_repositories import _title
 from .supplements import (
+    _ACTIVE_INVENTORY_STAGING,
+    _COMMIT_SCHEMA,
+    _INVENTORY_SCHEMA,
     _SUFFIXES,
+    _TEMP_REGISTRY_LOCK,
+    _acquire_owner_lock,
+    _cleanup_stale_temps,
+    _collect_commit_temp_paths,
     _is_attachment_too_large,
+    _is_symlink_or_junction,
+    _normalize_resolved,
     _oversized_attachment,
+    _read_journal_json,
+    _record_staging_temp_path,
+    _register_staging_dir,
     _retrieve_official_file,
+    _safe_within,
+    _unlink_journal_file,
+    _unregister_staging_dir,
     _validate_attachment,
+    _write_journal_json,
     _write_new_json,
     discover_supplement_candidates,
     supplement_outcome,
@@ -296,7 +313,11 @@ class StandaloneSupplementService:
                 if isinstance(exc.error, AcquisitionCancelledError):
                     from aletheia_nexus.workbench.jobs import TaskCancelled
 
-                    raise TaskCancelled(str(exc.error)) from exc.error
+                    tc = TaskCancelled(str(exc.error))
+                    for attr in ("inventory_persisted", "si_persistence_error", "inventory"):
+                        if hasattr(exc.error, attr):
+                            setattr(tc, attr, getattr(exc.error, attr))
+                    raise tc from exc.error
                 raise exc.error
             return {
                 "status": "SKIPPED",
@@ -306,12 +327,18 @@ class StandaloneSupplementService:
                 "association_status": "DOI_ONLY",
                 "si_count": 0,
                 "diagnostics": [],
+                "inventory_persisted": True,
+                "inventory_error": None,
                 "interaction_skipped": True,
             }
         except AcquisitionCancelledError as exc:
             from aletheia_nexus.workbench.jobs import TaskCancelled
 
-            raise TaskCancelled(str(exc)) from exc
+            tc = TaskCancelled(str(exc))
+            for attr in ("inventory_persisted", "si_persistence_error", "inventory"):
+                if hasattr(exc, attr):
+                    setattr(tc, attr, getattr(exc, attr))
+            raise tc from exc
         finally:
             if interaction is not None:
                 interaction.close()
@@ -352,6 +379,180 @@ class StandaloneSupplementService:
         )
         context.checkpoint(pump=browser.session.pump_events)
         return decision == "continue"
+
+    def _recover_incomplete_commits(
+        self,
+        doi: str,
+        doi_hash: str,
+        directory: Path,
+        records_dir: Path,
+        diagnostics: builtins.list[dict[str, Any]],
+    ) -> None:
+        commits_dir = records_dir / ".commits"
+        active_commit_temps = _collect_commit_temp_paths(commits_dir, records_dir)
+        commit_snapshots: builtins.list[tuple[Path, str | None, dict[str, Any] | None]] = []
+        with _TEMP_REGISTRY_LOCK:
+            if commits_dir.is_dir() and _safe_within(commits_dir, records_dir):
+                for commit_file in sorted(commits_dir.glob("*.commit.json")):
+                    if _is_symlink_or_junction(commit_file):
+                        commit_snapshots.append((commit_file, "commit_file_is_symlink", None))
+                        continue
+                    try:
+                        cdata = _read_journal_json(commit_file)
+                    except (OSError, UnicodeError, json.JSONDecodeError):
+                        commit_snapshots.append((commit_file, "corrupt_commit_journal", None))
+                        continue
+                    if not isinstance(cdata, dict) or cdata.get("schema") != _COMMIT_SCHEMA:
+                        commit_snapshots.append((commit_file, "invalid_commit_schema", None))
+                        continue
+                    commit_snapshots.append((commit_file, None, cdata))
+
+        if commit_snapshots:
+            for commit_file, err_reason, cdata in commit_snapshots:
+                if err_reason is not None or cdata is None:
+                    diagnostics.append(
+                        {
+                            "status": "UNPROVEN_COMMIT_ARTIFACT",
+                            "commit_path": str(commit_file),
+                            "reason": err_reason or "corrupt_commit_journal",
+                            "needs_review": True,
+                        }
+                    )
+                    continue
+                if cdata.get("doi") != doi:
+                    continue
+                if cdata.get("stage") in {"CONFLICT_PRESERVED", "UNPROVEN_COMMIT_ARTIFACT"}:
+                    diagnostics.append(
+                        {
+                            "status": "UNPROVEN_COMMIT_ARTIFACT",
+                            "commit_id": cdata.get("commit_id"),
+                            "target_path": cdata.get("target_path"),
+                            "reason": "conflict_preserved",
+                            "needs_review": True,
+                        }
+                    )
+                    continue
+                raw_target = cdata.get("target_path")
+                raw_record = cdata.get("receipt_path")
+                raw_temp = cdata.get("temp_path")
+                expected_sha = cdata.get("sha256")
+                receipt = cdata.get("receipt")
+                if (
+                    not isinstance(raw_target, str)
+                    or not isinstance(raw_record, str)
+                    or not isinstance(raw_temp, str)
+                    or not isinstance(expected_sha, str)
+                    or not isinstance(receipt, dict)
+                ):
+                    diagnostics.append(
+                        {
+                            "status": "UNPROVEN_COMMIT_ARTIFACT",
+                            "commit_path": str(commit_file),
+                            "reason": "incomplete_commit_fields",
+                            "needs_review": True,
+                        }
+                    )
+                    continue
+                target_path = Path(raw_target)
+                record_path = Path(raw_record)
+                temp_path = Path(raw_temp)
+                if (
+                    not _safe_within(target_path, directory)
+                    or not _safe_within(record_path, directory)
+                    or not _safe_within(temp_path, directory)
+                ):
+                    cdata["stage"] = "CONFLICT_PRESERVED"
+                    with _TEMP_REGISTRY_LOCK:
+                        _write_journal_json(commit_file, cdata)
+                    diagnostics.append(
+                        {
+                            "status": "UNPROVEN_COMMIT_ARTIFACT",
+                            "commit_id": cdata.get("commit_id"),
+                            "target_path": raw_target,
+                            "reason": "unsafe_commit_paths",
+                            "needs_review": True,
+                        }
+                    )
+                    continue
+
+                if target_path.exists() or _is_symlink_or_junction(target_path):
+                    valid_target = False
+                    if (
+                        not _is_symlink_or_junction(target_path)
+                        and target_path.is_file()
+                        and sha256_file(target_path) == expected_sha
+                    ):
+                        suffix = target_path.suffix.lower()
+                        if suffix in _SUFFIXES:
+                            try:
+                                _validate_attachment(target_path, suffix)
+                                valid_target = True
+                            except (OSError, ValueError, KeyError, zipfile.BadZipFile):
+                                valid_target = False
+                    if not valid_target:
+                        if temp_path.is_file() and _safe_within(temp_path, records_dir / ".staging"):
+                            temp_path.unlink(missing_ok=True)
+                        active_commit_temps.discard(raw_temp)
+                        cdata["stage"] = "CONFLICT_PRESERVED"
+                        with _TEMP_REGISTRY_LOCK:
+                            _write_journal_json(commit_file, cdata)
+                        diagnostics.append(
+                            {
+                                "status": "UNPROVEN_COMMIT_ARTIFACT",
+                                "commit_id": cdata.get("commit_id"),
+                                "target_path": str(target_path),
+                                "reason": "target_hash_or_format_mismatch",
+                                "needs_review": True,
+                            }
+                        )
+                        continue
+
+                    with self.library._locked():
+                        if not record_path.exists():
+                            _write_new_json(record_path, receipt)
+                    if temp_path.is_file():
+                        temp_path.unlink(missing_ok=True)
+                    raw_staged_rec = cdata.get("staged_receipt_path")
+                    if isinstance(raw_staged_rec, str):
+                        srp = Path(raw_staged_rec)
+                        if _safe_within(srp, directory) and srp.is_file():
+                            srp.unlink(missing_ok=True)
+                    active_commit_temps.discard(raw_temp)
+                    with _TEMP_REGISTRY_LOCK:
+                        _unlink_journal_file(commit_file)
+                    diagnostics.append(
+                        {
+                            "status": "RECOVERED_INCOMPLETE_COMMIT",
+                            "commit_id": cdata.get("commit_id"),
+                            "path": str(target_path),
+                            "source_record": str(record_path),
+                        }
+                    )
+                else:
+                    if temp_path.is_file():
+                        temp_path.unlink(missing_ok=True)
+                    raw_staged_rec = cdata.get("staged_receipt_path")
+                    if isinstance(raw_staged_rec, str):
+                        srp = Path(raw_staged_rec)
+                        if _safe_within(srp, directory) and srp.is_file():
+                            srp.unlink(missing_ok=True)
+                    active_commit_temps.discard(raw_temp)
+                    with _TEMP_REGISTRY_LOCK:
+                        _unlink_journal_file(commit_file)
+
+            with _TEMP_REGISTRY_LOCK:
+                if commits_dir.is_dir() and not any(commits_dir.iterdir()):
+                    try:
+                        commits_dir.rmdir()
+                    except OSError:
+                        pass
+
+        _cleanup_stale_temps(
+            directory,
+            records_dir,
+            active_commit_temps=active_commit_temps,
+            inventory_stem=doi_hash,
+        )
 
     def _acquire(
         self,
@@ -404,6 +605,12 @@ class StandaloneSupplementService:
         )
         doi_hash = hashlib.sha256(doi.encode()).hexdigest()[:16]
         directory = self.library.path(ROOT / doi_hash)
+        records_dir = directory / "json"
+        if (
+            records_dir.is_symlink()
+            or (hasattr(records_dir, "is_junction") and records_dir.is_junction())
+        ):
+            raise ValueError("unsafe_SI_record_directory")
         diagnostics: list[dict[str, Any]] = []
         metadata: dict[str, Any] | None = None
         items: list[dict[str, Any]] = []
@@ -413,6 +620,137 @@ class StandaloneSupplementService:
         discovery_state: dict[str, Any] = {}
         reconciled_inventory: dict[str, Any] | None = None
         inv_path: Path | None = None
+        inventory_required = False
+        inventory_persisted = True
+        inventory_persistence_error: dict[str, Any] | None = None
+
+        if directory.exists() or records_dir.exists():
+            self._recover_incomplete_commits(
+                doi, doi_hash, directory, records_dir, diagnostics
+            )
+
+        historical_state: dict[str, Any] = {
+            "loaded": False,
+            "historical_inventory": None,
+            "cached": [],
+            "verified_historical": [],
+        }
+
+        def _ensure_historical_loaded() -> None:
+            if historical_state["loaded"]:
+                return
+            historical_state["loaded"] = True
+            hist_inv = None
+            hist_inv_path = records_dir / f"{doi_hash}.si-inventory.json"
+            if hist_inv_path.exists() or _is_symlink_or_junction(hist_inv_path):
+                if _safe_within(hist_inv_path, records_dir) and hist_inv_path.is_file():
+                    try:
+                        parsed = json.loads(hist_inv_path.read_text(encoding="utf-8"))
+                        if (
+                            isinstance(parsed, dict)
+                            and parsed.get("schema") == _INVENTORY_SCHEMA
+                            and (not parsed.get("doi") or normalize_doi(parsed["doi"]) == doi)
+                        ):
+                            hist_inv = parsed
+                        else:
+                            diagnostics.append(
+                                {
+                                    "status": "HISTORICAL_INVENTORY_INVALID",
+                                    "path": str(hist_inv_path),
+                                }
+                            )
+                    except (OSError, UnicodeError, json.JSONDecodeError, ValueError):
+                        diagnostics.append(
+                            {
+                                "status": "HISTORICAL_INVENTORY_INVALID",
+                                "path": str(hist_inv_path),
+                            }
+                        )
+            historical_state["historical_inventory"] = hist_inv
+            hist_id_by_url_role: dict[tuple[str, str], str] = {}
+            hist_id_by_sha_role: dict[tuple[str, str], str] = {}
+            if isinstance(hist_inv, dict):
+                for e in hist_inv.get("entries") or ():
+                    if not isinstance(e, dict) or not isinstance(e.get("id"), str):
+                        continue
+                    role = e.get("role")
+                    url_sha = e.get("source_url_sha256")
+                    if isinstance(role, str) and isinstance(url_sha, str) and url_sha:
+                        hist_id_by_url_role.setdefault((role, url_sha), e["id"])
+                    deliv = e.get("delivery")
+                    if isinstance(deliv, dict) and isinstance(deliv.get("sha256"), str) and isinstance(role, str):
+                        hist_id_by_sha_role.setdefault((role, deliv["sha256"]), e["id"])
+
+            cached_entries, cache_warnings = self._verified_doi_cache(doi)
+            diagnostics.extend(cache_warnings)
+            historical_state["cached"] = cached_entries
+            vh_list: list[dict[str, Any]] = []
+            for entry in cached_entries:
+                rec = entry.get("record") or {}
+                url_sha = rec.get("source_url_sha256")
+                role = entry["role"]
+                sha = entry["sha256"]
+                cid = (
+                    rec.get("candidate_id")
+                    or (
+                        hist_id_by_url_role.get((role, url_sha))
+                        if isinstance(url_sha, str)
+                        else None
+                    )
+                    or hist_id_by_sha_role.get((role, sha))
+                )
+                vh_entry: dict[str, Any] = {
+                    "candidate_id": cid,
+                    "role": role,
+                    "sha256": sha,
+                    "path": entry["path"],
+                    "source_record": entry["source_record"],
+                    "source_url": rec.get("source_url"),
+                    "source_url_sha256": url_sha,
+                    "label": rec.get("link_label"),
+                    "size_bytes": entry.get("size_bytes"),
+                    "parseable": bool(entry.get("parseable")),
+                }
+                if "unparseable_reason" in entry:
+                    vh_entry["unparseable_reason"] = entry["unparseable_reason"]
+                if "integrity_depth" in entry:
+                    vh_entry["integrity_depth"] = entry["integrity_depth"]
+                vh_list.append(vh_entry)
+            historical_state["verified_historical"] = vh_list
+
+        # Load historical inventory before Boundary 1 can overwrite it (when directory exists)
+        if directory.is_dir():
+            _ensure_historical_loaded()
+
+        run_token = uuid4().hex
+        staging_dir: Path | None = None
+        owner_lock_handle = None
+        owner_lock_path: Path | None = None
+
+        def _ensure_staging_dir() -> Path:
+            nonlocal staging_dir, owner_lock_handle, owner_lock_path
+            if staging_dir is None:
+                staging_dir = records_dir / ".staging" / run_token
+                staging_dir.mkdir(parents=True, exist_ok=True)
+                owner_lock_path = staging_dir / ".owner.lock"
+                owner_lock_handle = _acquire_owner_lock(owner_lock_path)
+                _register_staging_dir(records_dir, run_token, staging_dir, owner_lock_path)
+            return staging_dir
+
+        def _attach_cancel_persistence(target_exc):
+            if inventory_required and not inventory_persisted:
+                target_exc.inventory_persisted = False
+                target_exc.si_persistence_error = (
+                    dict(inventory_persistence_error)
+                    if inventory_persistence_error is not None
+                    else {"status": "SI_INVENTORY_WRITE_FAILED", "error": "OSError"}
+                )
+                target_exc.inventory = reconciled_inventory
+            else:
+                target_exc.inventory_persisted = inventory_persisted
+                target_exc.si_persistence_error = None
+                target_exc.inventory = reconciled_inventory
+            return target_exc
 
         def _build_cancelled_inventory() -> dict[str, Any]:
             existing = discovery_state.get("discovery")
@@ -434,41 +772,84 @@ class StandaloneSupplementService:
             *,
             inventory_override: dict[str, Any] | None = None,
         ):
+            nonlocal inventory_required, inventory_persisted, inventory_persistence_error
+            _ensure_historical_loaded()
             base_inventory = (
                 inventory_override
                 if inventory_override is not None
                 else discovery_state["discovery"]["inventory"]
             )
+            effective_stop_reason = stop_reason
+            discovery_errors = (discovery_state.get("discovery") or {}).get("errors") or ()
+            if (
+                effective_stop_reason is None
+                and not all_candidates
+                and discovery_errors
+                and historical_state["verified_historical"]
+            ):
+                effective_stop_reason = str(
+                    discovery_errors[0].get("status") or "DISCOVERY_FAILED"
+                )
             reconciled = reconcile_delivery(
                 base_inventory,
                 deliveries,
                 excluded_roles=() if include_peer_review else ("PEER_REVIEW",),
                 max_files=max_files,
-                stop_reason=stop_reason,
+                stop_reason=effective_stop_reason,
+                historical_inventory=historical_state["historical_inventory"],
+                verified_historical_deliveries=historical_state["verified_historical"],
             )
             discovery_executed = any(
                 source.get("status") != "NOT_CHECKED"
                 for source in reconciled.get("sources", ())
             )
             if (
-                not (all_candidates or items or deliveries or discovery_executed)
-                and stop_reason != "CANCELLED"
+                not (
+                    all_candidates
+                    or items
+                    or deliveries
+                    or discovery_executed
+                    or historical_state["verified_historical"]
+                    or historical_state["historical_inventory"] is not None
+                )
+                and effective_stop_reason != "CANCELLED"
             ):
                 return reconciled, None
-            candidate_inv = self.library.path(
-                directory / "json" / f"{doi_hash}.si-inventory.json"
-            )
+            inventory_required = True
+            inv_key: str | None = None
             try:
+                with _TEMP_REGISTRY_LOCK:
+                    records_dir.mkdir(parents=True, exist_ok=True)
+                    candidate_inv = self.library.path(
+                        records_dir / f"{doi_hash}.si-inventory.json"
+                    )
+                    if _is_symlink_or_junction(candidate_inv) or not _safe_within(
+                        candidate_inv, records_dir
+                    ):
+                        raise ValueError("unsafe_SI_inventory_path")
+                    inv_key = str(_normalize_resolved(candidate_inv)).casefold()
+                    _ACTIVE_INVENTORY_STAGING.add(inv_key)
                 atomic_json(candidate_inv, reconciled)
+                if not candidate_inv.is_file() or candidate_inv.stat().st_size <= 0:
+                    raise OSError("inventory_file_missing_after_write")
+                inventory_persisted = True
+                inventory_persistence_error = None
                 return reconciled, candidate_inv
             except Exception as inv_exc:
-                diagnostics.append(
-                    {
-                        "status": "SI_INVENTORY_WRITE_FAILED",
-                        "error": type(inv_exc).__name__,
-                    }
+                inventory_persisted = False
+                inventory_persistence_error = {
+                    "status": "SI_INVENTORY_WRITE_FAILED",
+                    "error": type(inv_exc).__name__,
+                }
+                diagnostics.append(dict(inventory_persistence_error))
+                reconciled["delivery"]["persisted"] = False
+                reconciled["delivery"]["persistence_error"] = dict(
+                    inventory_persistence_error
                 )
                 return reconciled, None
+            finally:
+                if inv_key is not None:
+                    _ACTIVE_INVENTORY_STAGING.discard(inv_key)
 
         discovery_cancel_kwargs: dict[str, Any] = {}
         if cancel_check is not None:
@@ -610,19 +991,20 @@ class StandaloneSupplementService:
 
             inner_err = exc.error if isinstance(exc, SIWaitStopped) else exc
             if isinstance(inner_err, (TaskCancelled, AcquisitionCancelledError)):
-                try:
-                    _persist_inventory(
-                        stop_reason="CANCELLED",
-                        inventory_override=_build_cancelled_inventory(),
-                    )
-                except Exception:
-                    pass
+                reconciled_inventory, inv_path = _persist_inventory(
+                    stop_reason="CANCELLED",
+                    inventory_override=_build_cancelled_inventory(),
+                )
                 if isinstance(inner_err, TaskCancelled) and isinstance(
                     exc, SIWaitStopped
                 ):
+                    _attach_cancel_persistence(inner_err)
                     raise inner_err from exc
                 if isinstance(inner_err, AcquisitionCancelledError):
-                    raise TaskCancelled(str(inner_err)) from exc
+                    tc = TaskCancelled(str(inner_err))
+                    _attach_cancel_persistence(tc)
+                    raise tc from exc
+                _attach_cancel_persistence(inner_err)
                 raise
             raise
         diagnostics.extend(discovery["diagnostics"])
@@ -650,8 +1032,8 @@ class StandaloneSupplementService:
                 }
             )
         errors = discovery["errors"]
-        cached, cache_warnings = self._verified_doi_cache(doi)
-        diagnostics.extend(cache_warnings)
+        _ensure_historical_loaded()
+        cached = historical_state["cached"]
         by_url = {
             (item["record"]["source_url_sha256"], item["role"]): item for item in cached
         }
@@ -665,6 +1047,7 @@ class StandaloneSupplementService:
         current_attachment = None
         current_recorded = False
         stop_reason = None
+        caught_cancel_exc = None
         try:
             for attachment in candidates[:max_files]:
                 current_attachment = attachment
@@ -676,7 +1059,7 @@ class StandaloneSupplementService:
                     cancel_event=cancel_event,
                     pump=pump_fn,
                 )
-                resource, staged_receipt = None, None
+                resource, staged_receipt, commit_path = None, None, None
                 file_diagnostics: list[dict[str, Any]] = []
                 transport = "http"
                 try:
@@ -735,6 +1118,7 @@ class StandaloneSupplementService:
                         continue
                     try:
                         directory.mkdir(parents=True, exist_ok=True)
+                        dl_dir = _ensure_staging_dir()
                         while True:
                             try:
                                 if transport == "browser_session":
@@ -742,7 +1126,7 @@ class StandaloneSupplementService:
                                         attachment["url"],
                                         source_page=attachment["page"],
                                         extension=attachment["extension"],
-                                        output_dir=directory,
+                                        output_dir=dl_dir,
                                         max_bytes=max_bytes,
                                         timeout=timeout,
                                         diagnostics=file_diagnostics,
@@ -750,7 +1134,7 @@ class StandaloneSupplementService:
                                     )
                                 else:
                                     kwargs = dict(
-                                        output_dir=directory,
+                                        output_dir=dl_dir,
                                         max_bytes=max_bytes,
                                         timeout=timeout,
                                     )
@@ -769,6 +1153,9 @@ class StandaloneSupplementService:
                                     resource = (file_fetch or _retrieve_official_file)(
                                         attachment["url"], **kwargs
                                     )
+                                _record_staging_temp_path(
+                                    records_dir, run_token, resource.local_path
+                                )
                                 validation = validate_downloaded_attachment(
                                     resource,
                                     attachment,
@@ -870,6 +1257,7 @@ class StandaloneSupplementService:
                             "association_status": "DOI_ONLY",
                             "main_pdf": None,
                             "role": attachment["role"],
+                            "candidate_id": candidate_id(attachment),
                             "sha256": resource.sha256,
                             "file_name": name,
                             "acquired_at": _now(),
@@ -890,22 +1278,68 @@ class StandaloneSupplementService:
                             "transport_diagnostics": file_diagnostics,
                             "limits": {"max_bytes": max_bytes},
                         }
-                        staged_receipt = directory / (
+                        staged_receipt = dl_dir / (
                             "." + uuid4().hex + ".receipt.part"
                         )
                         _write_new_json(staged_receipt, payload)
                         with self.library._locked():
                             if record.exists():
+                                if not target.exists() and not _is_symlink_or_junction(target):
+                                    try:
+                                        rec_data = json.loads(record.read_text("utf-8"))
+                                    except (OSError, UnicodeError, json.JSONDecodeError):
+                                        rec_data = None
+                                    if (
+                                        isinstance(rec_data, dict)
+                                        and rec_data.get("schema") == SCHEMA
+                                        and rec_data.get("id") == identifier
+                                        and normalize_doi(rec_data.get("doi")) == doi
+                                        and rec_data.get("role") == attachment["role"]
+                                        and rec_data.get("sha256") == resource.sha256
+                                        and rec_data.get("file_name") == name
+                                    ):
+                                        self.library._publish_import(
+                                            [(resource.local_path, target)]
+                                        )
                                 existing = self._entry(record)
                                 existing.pop("record")
                                 items.append({**existing, "status": "REUSED"})
                             else:
-                                self.library._publish_import(
-                                    [
-                                        (resource.local_path, target),
-                                        (staged_receipt, record),
-                                    ]
-                                )
+                                commit_id = uuid4().hex
+                                commits_dir = records_dir / ".commits"
+                                commit_path = commits_dir / f"{commit_id}.commit.json"
+                                commit_payload = {
+                                    "schema": _COMMIT_SCHEMA,
+                                    "commit_id": commit_id,
+                                    "stage": "PREPARED",
+                                    "created_at": _now(),
+                                    "run_token": run_token,
+                                    "doi": doi,
+                                    "id": identifier,
+                                    "target_path": str(target),
+                                    "receipt_path": str(record),
+                                    "temp_path": str(resource.local_path),
+                                    "staged_receipt_path": str(staged_receipt),
+                                    "sha256": resource.sha256,
+                                    "role": attachment["role"],
+                                    "source_url_sha256": source_hash,
+                                    "receipt": payload,
+                                }
+                                with _TEMP_REGISTRY_LOCK:
+                                    _write_journal_json(commit_path, commit_payload)
+                                try:
+                                    self.library._publish_import(
+                                        [
+                                            (resource.local_path, target),
+                                            (staged_receipt, record),
+                                        ]
+                                    )
+                                except Exception:
+                                    if not target.exists() and not record.exists():
+                                        with _TEMP_REGISTRY_LOCK:
+                                            _unlink_journal_file(commit_path)
+                                        commit_path = None
+                                    raise
                                 saved = self._entry(record)
                                 items.append(
                                     {
@@ -920,6 +1354,30 @@ class StandaloneSupplementService:
                                 by_content[(attachment["role"], resource.sha256)] = (
                                     saved
                                 )
+                                historical_state["verified_historical"].append(
+                                    {
+                                        "candidate_id": candidate_id(attachment),
+                                        "role": attachment["role"],
+                                        "sha256": resource.sha256,
+                                        "path": str(target),
+                                        "source_record": str(record),
+                                        "source_url": redact_url_for_record(
+                                            attachment["url"]
+                                        ),
+                                        "source_url_sha256": source_hash,
+                                        "label": attachment.get("label"),
+                                        "size_bytes": saved.get("size_bytes"),
+                                        "parseable": False,
+                                    }
+                                )
+                                # Step 7: unlink temporary files BEFORE unlinking commit_path
+                                resource.local_path.unlink(missing_ok=True)
+                                resource = None
+                                staged_receipt.unlink(missing_ok=True)
+                                staged_receipt = None
+                                with _TEMP_REGISTRY_LOCK:
+                                    _unlink_journal_file(commit_path)
+                                commit_path = None
                         record_delivery(deliveries, attachment, items[-1])
                         current_recorded = True
                         iteration_completed = True
@@ -966,10 +1424,11 @@ class StandaloneSupplementService:
                         current_recorded = True
                         iteration_completed = True
                     finally:
-                        if resource is not None:
-                            resource.local_path.unlink(missing_ok=True)
-                        if staged_receipt is not None:
-                            staged_receipt.unlink(missing_ok=True)
+                        if commit_path is None:
+                            if resource is not None:
+                                resource.local_path.unlink(missing_ok=True)
+                            if staged_receipt is not None:
+                                staged_receipt.unlink(missing_ok=True)
                 finally:
                     if iteration_completed:
                         reconciled_inventory, inv_path = _persist_inventory(
@@ -1016,20 +1475,61 @@ class StandaloneSupplementService:
                     )
                     current_recorded = True
             if isinstance(exc, AcquisitionCancelledError):
-                raise TaskCancelled(str(exc)) from exc
+                caught_cancel_exc = TaskCancelled(str(exc))
+                raise caught_cancel_exc from exc
+            if isinstance(exc, SIWaitStopped) and isinstance(
+                exc.error, AcquisitionCancelledError
+            ):
+                caught_cancel_exc = TaskCancelled(str(exc.error))
+                raise caught_cancel_exc from exc
+            if isinstance(exc, SIWaitStopped) and isinstance(exc.error, TaskCancelled):
+                caught_cancel_exc = exc.error
+                raise caught_cancel_exc from exc
+            elif isinstance(exc, TaskCancelled):
+                caught_cancel_exc = exc
             raise
         finally:
+            if staging_dir is not None and owner_lock_path is not None:
+                _unregister_staging_dir(
+                    records_dir,
+                    run_token,
+                    staging_dir,
+                    owner_lock_handle,
+                    owner_lock_path,
+                )
+            commits_dir = records_dir / ".commits"
+            with _TEMP_REGISTRY_LOCK:
+                if commits_dir.is_dir() and not any(commits_dir.iterdir()):
+                    try:
+                        commits_dir.rmdir()
+                    except OSError:
+                        pass
             if stop_reason is None and interaction_skipped:
                 stop_reason = "INTERACTION_SKIPPED"
-            try:
-                reconciled_inventory, inv_path = _persist_inventory(
-                    stop_reason=stop_reason
-                )
-            except Exception:
-                pass
-        truncated = discovery["truncated"] or len(candidates) > max_files
+            reconciled_inventory, inv_path = _persist_inventory(
+                stop_reason=stop_reason
+            )
+            if caught_cancel_exc is not None:
+                _attach_cancel_persistence(caught_cancel_exc)
+        un_delivered_over_limit = (
+            any(
+                isinstance(e.get("delivery"), dict)
+                and e["delivery"].get("reason") == "FILE_LIMIT"
+                for e in reconciled_inventory.get("entries", [])
+            )
+            if isinstance(reconciled_inventory, dict)
+            else len(candidates) > max_files
+        )
+        truncated = discovery["truncated"] or un_delivered_over_limit
+        saved_count = sum(item.get("status") in {"SAVED", "REUSED"} for item in items)
+        if inventory_required and not inventory_persisted:
+            if inventory_persistence_error and inventory_persistence_error not in errors:
+                errors = [*errors, dict(inventory_persistence_error)]
+            final_status = "PERSISTENCE_INCOMPLETE" if saved_count > 0 else "FAILED"
+        else:
+            final_status = supplement_outcome(items, errors, truncated=truncated)
         return {
-            "status": supplement_outcome(items, errors, truncated=truncated),
+            "status": final_status,
             "doi": doi,
             "title": title,
             "items": items,
@@ -1038,7 +1538,13 @@ class StandaloneSupplementService:
             "truncated": truncated,
             "discovered": len(candidates),
             "inventory": reconciled_inventory,
-            "inventory_path": str(inv_path) if inv_path is not None else None,
+            "inventory_path": str(inv_path)
+            if (inv_path is not None and inventory_persisted)
+            else None,
+            "inventory_persisted": inventory_persisted,
+            "inventory_error": dict(inventory_persistence_error)
+            if inventory_persistence_error is not None
+            else None,
             "si_directory": str(directory) if directory.exists() else None,
             "association_status": "DOI_ONLY",
             "main_status": "NOT_REQUESTED",
@@ -1113,35 +1619,70 @@ class StandaloneSupplementService:
                     if context is not None:
                         try:
                             doi_norm = normalize_doi(request.doi)
-                            doi_hash = hashlib.sha256(doi_norm.encode()).hexdigest()[
-                                :16
-                            ]
-                            inv_path = self.library.path(
-                                ROOT
-                                / doi_hash
-                                / "json"
-                                / f"{doi_hash}.si-inventory.json"
+                            persist_failed = (
+                                getattr(cancel_exc, "inventory_persisted", None) is False
+                                or getattr(cancel_exc, "si_persistence_error", None)
+                                is not None
                             )
-                            inv_data = None
-                            if inv_path.is_file() and not inv_path.is_symlink():
-                                inv_data = json.loads(
-                                    inv_path.read_text(encoding="utf-8")
+                            if persist_failed:
+                                persistence_err = getattr(
+                                    cancel_exc, "si_persistence_error", None
                                 )
-                            context.record(
-                                request.doi,
-                                "CANCELLED",
-                                doi=doi_norm,
-                                title=request.title,
-                                inventory_path=str(inv_path)
-                                if inv_data is not None
-                                else None,
-                                inventory=inv_data,
-                                main_status="NOT_REQUESTED",
-                                association_status="DOI_ONLY",
-                            )
+                                inv_data = getattr(cancel_exc, "inventory", None)
+                                context.record(
+                                    request.doi,
+                                    "CANCELLED",
+                                    doi=doi_norm,
+                                    title=request.title,
+                                    inventory_path=None,
+                                    inventory_persisted=False,
+                                    inventory_error=persistence_err,
+                                    inventory=inv_data,
+                                    diagnostics=[persistence_err]
+                                    if persistence_err is not None
+                                    else [],
+                                    main_status="NOT_REQUESTED",
+                                    association_status="DOI_ONLY",
+                                )
+                            else:
+                                doi_hash = hashlib.sha256(doi_norm.encode()).hexdigest()[
+                                    :16
+                                ]
+                                inv_path = self.library.path(
+                                    ROOT
+                                    / doi_hash
+                                    / "json"
+                                    / f"{doi_hash}.si-inventory.json"
+                                )
+                                inv_data = None
+                                if inv_path.is_file() and not inv_path.is_symlink():
+                                    inv_data = json.loads(
+                                        inv_path.read_text(encoding="utf-8")
+                                    )
+                                context.record(
+                                    request.doi,
+                                    "CANCELLED",
+                                    doi=doi_norm,
+                                    title=request.title,
+                                    inventory_path=str(inv_path)
+                                    if inv_data is not None
+                                    else None,
+                                    inventory_persisted=True,
+                                    inventory_error=None,
+                                    inventory=inv_data,
+                                    main_status="NOT_REQUESTED",
+                                    association_status="DOI_ONLY",
+                                )
                         except Exception:
                             pass
                     if isinstance(exc, AcquisitionCancelledError):
+                        for attr in (
+                            "inventory_persisted",
+                            "si_persistence_error",
+                            "inventory",
+                        ):
+                            if hasattr(exc, attr):
+                                setattr(cancel_exc, attr, getattr(exc, attr))
                         raise cancel_exc from exc
                     raise
                 result = {
@@ -1161,7 +1702,18 @@ class StandaloneSupplementService:
         saved = any(
             entry["status"] in {"SAVED", "REUSED"}
             for row in items
-            for entry in row["items"]
+            for entry in row.get("items", [])
+        )
+        has_persistence_incomplete = any(
+            item.get("status") == "PERSISTENCE_INCOMPLETE"
+            or (
+                item.get("inventory_persisted") is False
+                and any(
+                    entry.get("status") in {"SAVED", "REUSED"}
+                    for entry in item.get("items", [])
+                )
+            )
+            for item in items
         )
         return {
             "status": "SI_NOT_FOUND"
@@ -1169,7 +1721,7 @@ class StandaloneSupplementService:
             else "COMPLETED"
             if complete == len(items)
             else "PARTIAL"
-            if saved
+            if (saved or has_persistence_incomplete)
             else "INTERACTION_REQUIRED"
             if any(item["status"] == "INTERACTION_REQUIRED" for item in items)
             else "SKIPPED_TOO_LARGE"
@@ -1178,6 +1730,7 @@ class StandaloneSupplementService:
             if items and all(item["status"] == "SI_NOT_FOUND" for item in items)
             else "FAILED",
             "items": items,
+            "persistence_incomplete": has_persistence_incomplete,
             "main_status": "NOT_REQUESTED",
             "network_access": True,
             "model_calls": 0,

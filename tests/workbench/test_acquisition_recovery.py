@@ -699,3 +699,566 @@ def test_recovery_checkpoint_custom_path_and_containment(service):
         recovery_checkpoint(
             preview, service, checkpoint_path=service.state_dir.parent / "escape.json"
         )
+
+
+# ---------------------------------------------------------------------------
+# R6: Shared SI delivery evidence verification, isolation, and rename reconciliation
+# ---------------------------------------------------------------------------
+
+
+def _acquire_real_offline_si(pdf_path: Path, doi: str, library: LibraryService, *, suffix: str = "a.csv"):
+    from types import SimpleNamespace
+
+    from aletheia_nexus.services import supplement_figshare, supplement_repositories
+    from aletheia_nexus.services.supplements import acquire_supplements
+
+    orig_pmc = supplement_repositories.discover_pmc_attachments
+    orig_fig = supplement_figshare.discover_publisher_attachments
+    supplement_repositories.discover_pmc_attachments = lambda *_a, **_k: {"status": "NOT_SUPPORTED", "items": []}
+    supplement_figshare.discover_publisher_attachments = lambda **_k: {"status": "NOT_FOUND", "items": [], "errors": [], "diagnostics": []}
+    try:
+        html = (
+            f'<html><head><meta name="citation_doi" content="{doi}"></head>'
+            f'<body><a href="/files/{suffix}">Supplementary Data 1</a></body></html>'
+        )
+        file_calls: list[str] = []
+
+        def page_fetch(*_a, **_k):
+            return SimpleNamespace(
+                text=html,
+                final_url="https://www.nature.com/articles/r6-test",
+                redirects=(),
+                body_truncated=False,
+            )
+
+        def file_fetch(url, output_dir, **_k):
+            file_calls.append(url)
+            part = Path(output_dir) / f".r6-{suffix}.part"
+            part.write_text(f"k,v\n{doi},1\n", encoding="utf-8")
+            return SimpleNamespace(
+                local_path=part,
+                sha256=sha256_file(part),
+                final_url=url,
+                content_type="text/csv",
+            )
+
+        res = acquire_supplements(
+            pdf_path,
+            library=library,
+            page_urls=["https://www.nature.com/articles/r6-test"],
+            page_fetch=page_fetch,
+            file_fetch=file_fetch,
+        )
+        return res, file_calls
+    finally:
+        supplement_repositories.discover_pmc_attachments = orig_pmc
+        supplement_figshare.discover_publisher_attachments = orig_fig
+
+
+@pytest.mark.parametrize(
+    ("mutation", "expected_category", "expected_retry"),
+    [
+        ("missing_receipt", "NEEDS_REVIEW", False),
+        ("wrong_parent_doi", "NEEDS_REVIEW", False),
+        ("missing_inventory", "SI_INCOMPLETE", True),
+        ("missing_file", "SI_INCOMPLETE", True),
+    ],
+)
+def test_r6_evidence_mutations_classify_preview_strictly(
+    service, mutation, expected_category, expected_retry
+):
+    request = PaperRequest(doi=f"10.1000/r6-{mutation}", folder="分类")
+    pdf, record = verified(service, request)
+    si_res, _ = _acquire_real_offline_si(pdf, request.doi, service.library)
+    assert si_res["status"] == "COMPLETED"
+
+    att = si_res["items"][0]
+    receipt_path = Path(att["source_record"])
+    delivered_path = Path(att["path"])
+    inv_path = Path(si_res["inventory_path"])
+
+    if mutation == "missing_receipt":
+        receipt_path.unlink()
+    elif mutation == "wrong_parent_doi":
+        payload = json.loads(receipt_path.read_text(encoding="utf-8"))
+        payload["parent"]["doi"] = "10.1000/other-paper-doi"
+        receipt_path.write_text(json.dumps(payload), encoding="utf-8")
+    elif mutation == "missing_inventory":
+        inv_path.unlink()
+    elif mutation == "missing_file":
+        delivered_path.unlink()
+
+    job = original_job(
+        service,
+        [request],
+        {request.batch_key: record},
+        [
+            {
+                "request": asdict(request),
+                "status": "VERIFIED",
+                "main_status": "VERIFIED",
+                "si_status": "COMPLETED",
+                "pdf": str(pdf),
+                "supplements": si_res,
+            }
+        ],
+    )
+    row = recovery_preview(job, service)["rows"][0]
+    assert row["category"] == expected_category
+    assert row["can_retry"] is expected_retry
+    assert row["selected"] is expected_retry
+
+
+def test_r6_missing_inventory_rebuilds_without_redownload_and_composite_cases(service):
+    # Case 1: valid file + valid receipt + missing inventory -> REBUILDABLE_INVENTORY -> rebuilds with 0 file fetches
+    req_rebuild = PaperRequest(doi="10.1000/r6-rebuild", folder="分类1")
+    pdf_r, rec_r = verified(service, req_rebuild)
+    si_r, _ = _acquire_real_offline_si(pdf_r, req_rebuild.doi, service.library, suffix="rebuild.csv")
+    inv_r = Path(si_r["inventory_path"])
+    inv_r.unlink()
+
+    job_r = original_job(
+        service,
+        [req_rebuild],
+        {req_rebuild.batch_key: rec_r},
+        [
+            {
+                "request": asdict(req_rebuild),
+                "status": "VERIFIED",
+                "main_status": "VERIFIED",
+                "si_status": "COMPLETED",
+                "pdf": str(pdf_r),
+                "supplements": si_r,
+            }
+        ],
+    )
+    preview_r = recovery_preview(job_r, service)
+    row_r = preview_r["rows"][0]
+    assert row_r["category"] == "SI_INCOMPLETE"
+    assert row_r["can_retry"] is True
+    assert row_r["selected"] is True
+
+    rebuilt, file_calls = _acquire_real_offline_si(pdf_r, req_rebuild.doi, service.library, suffix="rebuild.csv")
+    assert rebuilt["status"] == "COMPLETED"
+    assert file_calls == []
+    assert Path(rebuilt["inventory_path"]).is_file()
+    assert recovery_preview(job_r, service)["rows"][0]["category"] == "COMPLETE"
+
+    # Case 2: composite valid-file-missing-receipt + valid-receipt-missing-file on two papers
+    req_no_rec = PaperRequest(doi="10.1000/r6-comp-norec", folder="分类2")
+    req_no_file = PaperRequest(doi="10.1000/r6-comp-nofile", folder="分类2")
+    pdf_a, rec_a = verified(service, req_no_rec)
+    pdf_b, rec_b = verified(service, req_no_file)
+    si_a, _ = _acquire_real_offline_si(pdf_a, req_no_rec.doi, service.library, suffix="a.csv")
+    si_b, _ = _acquire_real_offline_si(pdf_b, req_no_file.doi, service.library, suffix="b.csv")
+    Path(si_a["items"][0]["source_record"]).unlink()
+    Path(si_b["items"][0]["path"]).unlink()
+
+    comp_job = original_job(
+        service,
+        [req_no_rec, req_no_file],
+        {req_no_rec.batch_key: rec_a, req_no_file.batch_key: rec_b},
+        [
+            {"request": asdict(req_no_rec), "status": "VERIFIED", "main_status": "VERIFIED", "si_status": "COMPLETED", "pdf": str(pdf_a), "supplements": si_a},
+            {"request": asdict(req_no_file), "status": "VERIFIED", "main_status": "VERIFIED", "si_status": "COMPLETED", "pdf": str(pdf_b), "supplements": si_b},
+        ],
+    )
+    comp_rows = {r["request"]["doi"]: r for r in recovery_preview(comp_job, service)["rows"]}
+    assert comp_rows[req_no_rec.doi]["category"] == "NEEDS_REVIEW"
+    assert comp_rows[req_no_rec.doi]["can_retry"] is False
+    assert comp_rows[req_no_file.doi]["category"] == "SI_INCOMPLETE"
+    assert comp_rows[req_no_file.doi]["can_retry"] is True
+
+
+def test_r6_shared_si_json_directory_isolates_sibling_receipt_tampering(service):
+    req_a = PaperRequest(doi="10.1000/r6-shared-a", folder="共享目录")
+    req_b = PaperRequest(doi="10.1000/r6-shared-b", folder="共享目录")
+    pdf_a, rec_a = verified(service, req_a)
+    pdf_b, rec_b = verified(service, req_b)
+    si_a, _ = _acquire_real_offline_si(pdf_a, req_a.doi, service.library, suffix="a.csv")
+    si_b, _ = _acquire_real_offline_si(pdf_b, req_b.doi, service.library, suffix="b.csv")
+
+    # Tamper Paper B's receipt inside the shared 共享目录/SI/json/ folder
+    rec_b_path = Path(si_b["items"][0]["source_record"])
+    payload_b = json.loads(rec_b_path.read_text(encoding="utf-8"))
+    payload_b["parent"]["doi"] = "10.1000/forged-b"
+    rec_b_path.write_text(json.dumps(payload_b), encoding="utf-8")
+
+    job = original_job(
+        service,
+        [req_a, req_b],
+        {req_a.batch_key: rec_a, req_b.batch_key: rec_b},
+        [
+            {"request": asdict(req_a), "status": "VERIFIED", "main_status": "VERIFIED", "si_status": "COMPLETED", "pdf": str(pdf_a), "supplements": si_a},
+            {"request": asdict(req_b), "status": "VERIFIED", "main_status": "VERIFIED", "si_status": "COMPLETED", "pdf": str(pdf_b), "supplements": si_b},
+        ],
+    )
+    rows = {r["request"]["doi"]: r for r in recovery_preview(job, service)["rows"]}
+    assert rows[req_a.doi]["category"] == "COMPLETE"
+    assert rows[req_a.doi]["can_retry"] is False
+    assert rows[req_b.doi]["category"] == "NEEDS_REVIEW"
+    assert rows[req_b.doi]["can_retry"] is False
+
+
+def test_r6_library_rename_updates_inventory_preserves_receipt_and_reuses_after_restart(
+    tmp_path, monkeypatch
+):
+    from types import SimpleNamespace
+
+    from an_testkit.workbench import wait_job, workbench_app_context
+
+    from aletheia_nexus.acquire.access import batch
+    from aletheia_nexus.acquire.access.models import MaximizedAcquisitionStatus
+    from aletheia_nexus.workbench import supplements as wb_sup
+    from aletheia_nexus.workbench.web.presenters.acquire_presenter import (
+        AcquirePresenter,
+    )
+
+    # Part 1: workflow organize_paper/rename via acquisition_worker updates inventory_path & original_inventory_path
+    with workbench_app_context(tmp_path / "wf_rename") as app_ctx, monkeypatch.context() as mp:
+        ctx = app_ctx.raw_context
+        req_wf = PaperRequest(doi="10.1000/r6-wf-rename", title="Workflow Rename Paper", folder="初始")
+        pdf_wf, _rec_wf = verified(ctx.acquisition, req_wf)
+        si_wf, _ = _acquire_real_offline_si(pdf_wf, req_wf.doi, ctx.library, suffix="wf.csv")
+        old_wf_inv = si_wf["inventory_path"]
+
+        mp.setattr(
+            batch,
+            "_acquire_item",
+            lambda *_a, **_k: SimpleNamespace(
+                status=MaximizedAcquisitionStatus.VERIFIED,
+                doi=req_wf.doi,
+                verified_path=pdf_wf,
+                verified_result=None,
+                message="verified",
+                base_result=None,
+                elsevier_attempt=None,
+                browser_attempts=(),
+            ),
+        )
+        mp.setattr(wb_sup, "acquire_supplements", lambda *_a, **_k: si_wf)
+
+        p = AcquirePresenter(app_ctx.lease)
+        prev = p.build_preview(req_wf.doi, default_folder="初始")
+        params = {**p.default_parameters(), "include_si": True, "public_only": True, "browser_enabled": False}
+        wf = {
+            **p.default_workflow(),
+            "auto_parse": False,
+            "title_translation": {"enabled": False},
+            "template": "归档-{title_original}",
+        }
+        job = p.submit_paper_acquisition(
+            prev["rows"], prev["request_map"], default_folder="初始", parameters=params, workflow=wf
+        )
+        done_job = wait_job(ctx.jobs, job["id"])
+        assert done_job["status"] == "COMPLETED"
+        done_item = done_job["result"]["items"][0]
+        renamed_wf_pdf = Path(done_item["pdf"])
+        assert renamed_wf_pdf.name.startswith("归档-")
+        expected_wf_inv = (
+            renamed_wf_pdf.parent / "SI" / "json" / f"{renamed_wf_pdf.stem}.si-inventory.json"
+        )
+        assert expected_wf_inv.is_file()
+        assert Path(done_item["supplements"]["inventory_path"]).resolve() == expected_wf_inv.resolve()
+        assert done_item["supplements"]["original_inventory_path"] == old_wf_inv
+
+    # Part 2: manual library.rename after job completion -> cold restart -> COMPLETE & 0-download reuse
+    lib1 = LibraryService(tmp_path / "library", reference_roots=[tmp_path / "workspace"])
+    svc1 = AcquisitionService(lib1.root, tmp_path / "workspace", library=lib1)
+
+    request = PaperRequest(doi="10.1000/r6-rename", folder="旧目录")
+    pdf, rec = verified(svc1, request)
+    lib1.scan()
+    si_res, _ = _acquire_real_offline_si(pdf, request.doi, lib1, suffix="rename.csv")
+    old_receipt = Path(si_res["items"][0]["source_record"])
+    old_receipt_sha = sha256_file(old_receipt)
+    old_receipt_text = old_receipt.read_text(encoding="utf-8")
+
+    lib_item = lib1.scan()["items"][0]
+    assert len(lib_item["attachments"]) == 1, f"before rename: {lib_item}"
+    ren_preview = lib1.preview_rename([lib_item["id"]], "合法重命名文献", folder="新目录")
+    assert ren_preview["items"][0]["status"] == "READY", ren_preview["items"][0]
+    lib1.execute_rename(ren_preview)
+
+    renamed_row = lib1.scan()["items"][0]
+    assert len(renamed_row["attachments"]) == 1, f"after rename: {renamed_row}"
+    new_receipt = Path(renamed_row["attachments"][0]["source"])
+    assert new_receipt.is_file()
+    assert sha256_file(new_receipt) == old_receipt_sha
+    assert new_receipt.read_text(encoding="utf-8") == old_receipt_text
+
+    # Historical job item still points to pre-rename paths; cold-restart preview must resolve via library
+    job_item = {
+        "request": asdict(request),
+        "status": "VERIFIED",
+        "main_status": "VERIFIED",
+        "si_status": "COMPLETED",
+        "pdf": str(pdf),
+        "supplements": si_res,
+    }
+    lib2 = LibraryService(tmp_path / "library", reference_roots=[tmp_path / "workspace"])
+    svc2 = AcquisitionService(lib2.root, tmp_path / "workspace", library=lib2)
+    job = original_job(svc2, [request], {request.batch_key: rec}, [job_item])
+    preview = recovery_preview(job, svc2)
+    assert preview["rows"][0]["category"] == "COMPLETE"
+    assert preview["rows"][0]["can_retry"] is False
+
+    reused, file_calls = _acquire_real_offline_si(
+        Path(renamed_row["pdf_path"]), request.doi, lib2, suffix="rename.csv"
+    )
+    assert reused["status"] == "COMPLETED"
+    assert file_calls == []
+    assert [it["status"] for it in reused["items"]] == ["REUSED"]
+
+
+def test_r6_verify_bound_supplements_allows_distinct_library_and_service_roots(
+    tmp_path,
+):
+    from aletheia_nexus.services.supplement_evidence import verify_bound_supplements
+
+    lib_root = tmp_path / "library_root"
+    ws_root = tmp_path / "workspace_root"
+    lib_root.mkdir(parents=True, exist_ok=True)
+    ws_root.mkdir(parents=True, exist_ok=True)
+
+    # Case 1: main PDF + SI live under ws_root (matching service root=ws_root) while library.root=lib_root
+    lib_ws = LibraryService(lib_root, reference_roots=[ws_root])
+    svc_place = AcquisitionService(ws_root, ws_root / "state_place")
+    req_ws = PaperRequest(doi="10.1000/r6-distinct-ws")
+    pdf_ws, _ = verified(svc_place, req_ws)
+    si_ws, _ = _acquire_real_offline_si(pdf_ws, req_ws.doi, None, suffix="ws.csv")
+    assert si_ws["status"] == "COMPLETED", si_ws
+    out_ws = verify_bound_supplements(
+        validate_parser_input(pdf_ws),
+        si_ws,
+        library=lib_ws,
+        root=ws_root,
+    )
+    assert out_ws["category"] == "COMPLETE", out_ws
+    assert out_ws["evidence_issue"] is None
+    assert out_ws["can_retry"] is False
+
+    # Case 2: main PDF + SI live under library.root=lib_root while service root passed is ws_root
+    svc_ws = AcquisitionService(lib_root, ws_root, library=lib_ws)
+    req_lib = PaperRequest(doi="10.1000/r6-distinct-lib", folder="分组")
+    pdf_lib, _ = verified(svc_ws, req_lib)
+    lib_ws.scan()
+    si_lib, _ = _acquire_real_offline_si(pdf_lib, req_lib.doi, lib_ws, suffix="lib.csv")
+    assert si_lib["status"] == "COMPLETED", si_lib
+    out_lib = verify_bound_supplements(
+        validate_parser_input(pdf_lib),
+        si_lib,
+        library=lib_ws,
+        root=ws_root,
+    )
+    assert out_lib["category"] == "COMPLETE", out_lib
+    assert out_lib["evidence_issue"] is None
+    assert out_lib["can_retry"] is False
+
+
+def test_r6_shared_si_json_stem_prefix_collision_does_not_taint_base_paper(
+    tmp_path, monkeypatch
+):
+
+    from aletheia_nexus.services import supplement_figshare, supplement_repositories
+    from aletheia_nexus.services.supplement_evidence import verify_bound_supplements
+
+    monkeypatch.setattr(
+        supplement_repositories,
+        "discover_pmc_attachments",
+        lambda *_a, **_k: {"status": "NOT_SUPPORTED", "items": []},
+    )
+    monkeypatch.setattr(
+        supplement_figshare,
+        "discover_publisher_attachments",
+        lambda **_k: {"status": "NOT_FOUND", "items": [], "errors": [], "diagnostics": []},
+    )
+
+    def _make_pdf_named(folder: Path, stem: str, doi: str) -> Path:
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"{stem}.pdf"
+        writer = PdfWriter()
+        writer.add_blank_page(width=200, height=200)
+        writer.add_metadata({"/Title": stem})
+        with path.open("wb") as handle:
+            writer.write(handle)
+        sidecar = acquisition_sidecar_path(path)
+        sidecar.parent.mkdir(parents=True, exist_ok=True)
+        sidecar.write_text(
+            json.dumps(
+                {
+                    "schema": "aletheia-nexus/acquisition-record/v1",
+                    "status": "VERIFIED",
+                    "target": {"doi": doi, "expected_title": stem},
+                    "retrieval": {"sha256": sha256_file(path)},
+                    "pdf_validation": {"valid_pdf": True, "page_count": 1},
+                    "identity_validation": {"status": "MATCH", "document_role": "ARTICLE"},
+                }
+            ),
+            encoding="utf-8",
+        )
+        return path
+
+    # Subcase A: paper.pdf (complete SI) + paper__v2.pdf (complete SI) in shared folder
+    lib_a = LibraryService(tmp_path / "lib_a", reference_roots=[tmp_path / "ws_a"])
+    shared_a = lib_a.root / "同目录"
+    paper_a = _make_pdf_named(shared_a, "paper", "10.1000/r6-prefix-base")
+    paper_a_v2 = _make_pdf_named(shared_a, "paper__v2", "10.1000/r6-prefix-v2")
+    lib_a.scan()
+    si_a, _ = _acquire_real_offline_si(paper_a, "10.1000/r6-prefix-base", lib_a, suffix="base.csv")
+    _si_v2, _ = _acquire_real_offline_si(paper_a_v2, "10.1000/r6-prefix-v2", lib_a, suffix="v2.csv")
+    assert (shared_a / "SI" / "json" / "paper__v2__SI-01.csv.attachment.json").is_file()
+
+    out_a = verify_bound_supplements(
+        validate_parser_input(paper_a),
+        si_a,
+        library=lib_a,
+        root=lib_a.root,
+    )
+    assert out_a["category"] == "COMPLETE", out_a
+    assert out_a["evidence_issue"] is None
+    assert out_a["can_retry"] is False
+
+    # Subcase B: paper.pdf has checked zero SI (SI_NOT_FOUND) while sibling paper__v2.pdf has SI in shared SI/json/
+    lib_b = LibraryService(tmp_path / "lib_b", reference_roots=[tmp_path / "ws_b"])
+    shared_b = lib_b.root / "同目录"
+    paper_b = _make_pdf_named(shared_b, "paper", "10.1000/r6-prefix-zero")
+    paper_b_v2 = _make_pdf_named(shared_b, "paper__v2", "10.1000/r6-prefix-zero-v2")
+    lib_b.scan()
+    zero_inv_dir = shared_b / "SI" / "json"
+    zero_inv_dir.mkdir(parents=True, exist_ok=True)
+    zero_inv_path = zero_inv_dir / "paper.si-inventory.json"
+    zero_inv_payload = {
+        "schema": "aletheia-nexus/supplement-inventory/v1",
+        "doi": "10.1000/r6-prefix-zero",
+        "discovery": {"status": "CHECKED", "issues": []},
+        "delivery": {
+            "status": "NOT_DELIVERED",
+            "all_selected_candidates_delivered": False,
+        },
+        "counts": {"discovered_candidates": 0, "unique_delivered_files": 0},
+        "sources": [],
+        "manifests": [],
+        "entries": [],
+    }
+    zero_inv_path.write_text(json.dumps(zero_inv_payload), encoding="utf-8")
+    si_zero = {
+        "status": "SI_NOT_FOUND",
+        "items": [],
+        "inventory_path": str(zero_inv_path),
+        "inventory": zero_inv_payload,
+    }
+    _acquire_real_offline_si(paper_b_v2, "10.1000/r6-prefix-zero-v2", lib_b, suffix="v2zero.csv")
+    assert (shared_b / "SI" / "json" / "paper__v2__SI-01.csv.attachment.json").is_file()
+
+    out_b = verify_bound_supplements(
+        validate_parser_input(paper_b),
+        si_zero,
+        library=lib_b,
+        root=lib_b.root,
+    )
+    assert out_b["category"] == "COMPLETE", out_b
+    assert out_b["si_status"] == "SI_NOT_FOUND"
+    assert out_b["evidence_issue"] is None
+    assert out_b["can_retry"] is False
+
+
+def test_r6_user_modified_si_file_recovers_as_si_02_and_preserves_modified_si_01(
+    tmp_path, monkeypatch
+):
+    from types import SimpleNamespace
+
+    from aletheia_nexus.services import supplement_figshare, supplement_repositories
+    from aletheia_nexus.services.supplement_evidence import verify_bound_supplements
+    from aletheia_nexus.services.supplements import acquire_supplements
+
+    monkeypatch.setattr(
+        supplement_repositories,
+        "discover_pmc_attachments",
+        lambda *_a, **_k: {"status": "NOT_SUPPORTED", "items": []},
+    )
+    monkeypatch.setattr(
+        supplement_figshare,
+        "discover_publisher_attachments",
+        lambda **_k: {"status": "NOT_FOUND", "items": [], "errors": [], "diagnostics": []},
+    )
+
+    lib = LibraryService(tmp_path / "library", reference_roots=[tmp_path / "workspace"])
+    svc = AcquisitionService(lib.root, tmp_path / "workspace", library=lib)
+    req = PaperRequest(doi="10.1000/r6-user-edit", folder="研究")
+    pdf, _ = verified(svc, req)
+    lib.scan()
+
+    html = (
+        f'<html><head><meta name="citation_doi" content="{req.doi}"></head>'
+        '<body><a href="/files/table.csv">Supplementary Data 1</a></body></html>'
+    )
+    payload_body = {"text": "k,v\norig,1\n"}
+
+    def page_fetch(*_a, **_k):
+        return SimpleNamespace(
+            text=html,
+            final_url="https://www.nature.com/articles/r6-edit",
+            redirects=(),
+            body_truncated=False,
+        )
+
+    def file_fetch(url, output_dir, **_k):
+        part = Path(output_dir) / ".edit-table.csv.part"
+        part.write_text(payload_body["text"], encoding="utf-8")
+        return SimpleNamespace(
+            local_path=part,
+            sha256=sha256_file(part),
+            final_url=url,
+            content_type="text/csv",
+        )
+
+    first = acquire_supplements(
+        pdf,
+        library=lib,
+        page_urls=["https://www.nature.com/articles/r6-edit"],
+        page_fetch=page_fetch,
+        file_fetch=file_fetch,
+    )
+    assert first["status"] == "COMPLETED"
+    si_01 = Path(first["items"][0]["path"])
+    assert si_01.name.endswith("__SI-01.csv")
+
+    # User modifies main__SI-01.csv on disk before retry
+    user_bytes = b"user_modified,999\n"
+    si_01.write_bytes(user_bytes)
+
+    pre_retry = verify_bound_supplements(
+        validate_parser_input(pdf),
+        first,
+        library=lib,
+        root=lib.root,
+    )
+    assert pre_retry["category"] == "SI_INCOMPLETE"
+    assert pre_retry["evidence_issue"] == "CORRUPT_FILE"
+    assert pre_retry["can_retry"] is True
+
+    # Retry delivers updated replacement main__SI-02.csv while preserving user-modified main__SI-01.csv
+    payload_body["text"] = "k,v\nupdated,2\n"
+    retried = acquire_supplements(
+        pdf,
+        library=lib,
+        page_urls=["https://www.nature.com/articles/r6-edit"],
+        page_fetch=page_fetch,
+        file_fetch=file_fetch,
+    )
+    assert retried["status"] == "COMPLETED"
+    si_02 = Path(retried["items"][0]["path"])
+    assert si_02.name.endswith("__SI-02.csv")
+    assert si_02.is_file()
+    assert si_01.read_bytes() == user_bytes
+
+    post_retry = verify_bound_supplements(
+        validate_parser_input(pdf),
+        retried,
+        library=lib,
+        root=lib.root,
+    )
+    assert post_retry["category"] == "COMPLETE", post_retry
+    assert post_retry["evidence_issue"] is None
+    assert post_retry["can_retry"] is False

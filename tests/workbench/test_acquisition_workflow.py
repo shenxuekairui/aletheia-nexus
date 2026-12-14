@@ -909,10 +909,41 @@ def test_chain_b_si_reacquisition_browser_transport_formats_inventory_and_recove
                 p for p in (si_dir / "_browser-downloads").rglob("*") if p.is_file()
             ]
 
-        # Verify acquisition_recovery classifies a checked SI_NOT_FOUND paper as COMPLETE (can_retry=False).
+        # Verify acquisition_recovery classifies a genuine checked zero-SI paper as COMPLETE (can_retry=False).
         acq_service = ctx.acquisition
-        p1_checked = validate_parser_input(p1_pdf)
-        req_dict = {"doi": doi_p1, "title": title_p1, "folder": "催化"}
+        doi_zero = "10.1000/chain-b-checked-zero-si"
+        title_zero = "Chain B Checked Zero SI"
+        zero_row = make_verified_paper(
+            ctx.library,
+            doi=doi_zero,
+            title=title_zero,
+            folder="催化-zero",
+            filename="zero_si.pdf",
+        )
+        p_zero_pdf = Path(zero_row["pdf_path"])
+        p_zero_checked = validate_parser_input(p_zero_pdf)
+        zero_si_json_dir = p_zero_pdf.parent / "SI" / "json"
+        zero_si_json_dir.mkdir(parents=True, exist_ok=True)
+        zero_inv_path = zero_si_json_dir / f"{p_zero_pdf.stem}.si-inventory.json"
+        zero_inv_path.write_text(
+            json.dumps(
+                {
+                    "schema": "aletheia-nexus/supplement-inventory/v1",
+                    "doi": doi_zero,
+                    "discovery": {"status": "CHECKED", "issues": []},
+                    "delivery": {
+                        "status": "NOT_DELIVERED",
+                        "all_selected_candidates_delivered": False,
+                    },
+                    "counts": {"discovered_candidates": 0, "unique_delivered_files": 0},
+                    "sources": [],
+                    "manifests": [],
+                    "entries": [],
+                }
+            ),
+            encoding="utf-8",
+        )
+        req_dict = {"doi": doi_zero, "title": title_zero, "folder": "催化-zero"}
         req_batch_key = normalize_request(req_dict).batch_key
         cp_path = acq_service.state_dir / "checked-si-not-found.checkpoint.json"
         cp_path.parent.mkdir(parents=True, exist_ok=True)
@@ -922,11 +953,11 @@ def test_chain_b_si_reacquisition_browser_transport_formats_inventory_and_recove
                     "schema": "aletheia-nexus/access-batch-checkpoint/v1",
                     "records": {
                         req_batch_key: {
-                            "doi": doi_p1,
+                            "doi": doi_zero,
                             "status": "VERIFIED",
-                            "verified_path": str(p1_pdf),
-                            "sha256": p1_checked.pdf_sha256,
-                            "sidecar_sha256": p1_checked.sidecar_sha256,
+                            "verified_path": str(p_zero_pdf),
+                            "sha256": p_zero_checked.pdf_sha256,
+                            "sidecar_sha256": p_zero_checked.sidecar_sha256,
                         }
                     },
                 }
@@ -952,6 +983,8 @@ def test_chain_b_si_reacquisition_browser_transport_formats_inventory_and_recove
                         "main_status": "VERIFIED",
                         "si_status": "SI_NOT_FOUND",
                         "supplements": {
+                            "status": "SI_NOT_FOUND",
+                            "inventory_path": str(zero_inv_path),
                             "truncated": False,
                             "inventory": {"discovery": {"status": "CHECKED"}},
                         },

@@ -131,6 +131,11 @@ _REGISTERED_SPECS: tuple[SchemaSpec, ...] = (
         description="Deterministic structure-aware export derived from parsed document.",
     ),
     _spec(
+        "aletheia-nexus/attachment-commit/v1",
+        "services/supplements.py",
+        description="Write-ahead crash-recovery commit intent for supplement attachment publication.",
+    ),
+    _spec(
         "aletheia-nexus/attachment-source/v1",
         "services/supplements.py",
         description="Verified or bound attachment source sidecar receipt.",
@@ -284,6 +289,11 @@ _REGISTERED_SPECS: tuple[SchemaSpec, ...] = (
         "aletheia-nexus/search-results/v1",
         "content/corpus.py",
         description="Corpus search results payload.",
+    ),
+    _spec(
+        "aletheia-nexus/si-temp-registry/v1",
+        "services/supplements.py",
+        description="Task-owned temporary staging directory registry for SI downloads.",
     ),
     _spec(
         "aletheia-nexus/source-inventory/v1",

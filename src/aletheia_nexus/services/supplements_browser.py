@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import inspect
 import re
 import shutil
 import time
@@ -170,6 +171,30 @@ def _public_si_discovery(html, page_url, *, doi, title, visible_text, challenge)
     return None
 
 
+def _is_page_closed(page, session=None) -> bool:
+    if session is not None:
+        if getattr(session, "_context_closed", False):
+            return True
+        browser = getattr(session, "_attached_browser", None)
+        if browser is not None:
+            is_connected = getattr(browser, "is_connected", None)
+            if callable(is_connected):
+                try:
+                    if not is_connected():
+                        return True
+                except Exception:
+                    return True
+    if page is None:
+        return True
+    is_closed = getattr(page, "is_closed", None)
+    if not callable(is_closed):
+        return False
+    try:
+        return bool(is_closed())
+    except Exception:
+        return True
+
+
 class SupplementBrowserTransport:
     def __init__(
         self,
@@ -222,10 +247,33 @@ class SupplementBrowserTransport:
             register(page)
         return page
 
-    def _unregister_page(self, page) -> None:
+    def _unregister_page(self, page, *, target_closed: bool | None = None) -> None:
         unregister = getattr(self.session, "_unregister_controlled_page", None)
-        if callable(unregister):
+        if not callable(unregister):
+            return
+        if target_closed is None:
             unregister(page)
+            return
+        try:
+            sig = inspect.signature(unregister)
+            accepts_kw = "target_closed" in sig.parameters or any(
+                param.kind == inspect.Parameter.VAR_KEYWORD
+                for param in sig.parameters.values()
+            )
+        except (TypeError, ValueError):
+            accepts_kw = False
+        if accepts_kw:
+            unregister(page, target_closed=target_closed)
+        else:
+            unregister(page)
+
+    def _close_owned_page(self, page) -> None:
+        if page is None:
+            return
+        closed = _is_page_closed(page, self.session)
+        self._unregister_page(page, target_closed=True if closed else None)
+        if not closed and not _is_page_closed(page, self.session):
+            page.close()
 
     def _challenge_config(self, deadline, stage, page=None):
         config = replace(
@@ -267,14 +315,16 @@ class SupplementBrowserTransport:
 
     def close(self):
         """Release only our clear article tabs after every attachment is handled."""
-        for page in self._owned_pages:
+        for page in list(self._owned_pages):
             if any(page is retained for retained in self._retained_pages):
                 continue
             try:
-                if not page.is_closed():
-                    page.close()
-                self._unregister_page(page)
+                self._close_owned_page(page)
             except Exception as exc:
+                from aletheia_nexus.workbench.jobs import TaskCancelled
+
+                if isinstance(exc, (TaskCancelled, AcquisitionCancelledError)):
+                    raise
                 self.diagnostics.append(
                     {
                         "status": "BROWSER_ARTICLE_CLEANUP_FAILED",
@@ -922,10 +972,11 @@ class SupplementBrowserTransport:
                                             )
                                         except Exception:
                                             pass
-                                try:
-                                    candidate_probe_session.detach()
-                                except Exception:
-                                    pass
+                                if not _is_page_closed(page, self.session):
+                                    try:
+                                        candidate_probe_session.detach()
+                                    except Exception:
+                                        pass
                             probe_fetch_session = None
                             probe_fetch_handler = None
                 response, error_type, error_code = None, None, None
@@ -961,11 +1012,12 @@ class SupplementBrowserTransport:
                                     remove("Fetch.requestPaused", probe_fetch_handler)
                                 except Exception:
                                     pass
-                        _safe_probe_send(probe_fetch_session, "Fetch.disable")
-                        try:
-                            probe_fetch_session.detach()
-                        except Exception:
-                            pass
+                        if not _is_page_closed(page, self.session):
+                            _safe_probe_send(probe_fetch_session, "Fetch.disable")
+                            try:
+                                probe_fetch_session.detach()
+                            except Exception:
+                                pass
                         probe_fetch_session = None
                 diagnostic = {
                     "status": "BROWSER_ARTICLE_NAVIGATION",
@@ -1259,9 +1311,7 @@ class SupplementBrowserTransport:
                 remembered = any(value is page for value in self.pages.values())
                 retained = any(value is page for value in self._retained_pages)
                 if not remembered and not retained:
-                    if not page.is_closed():
-                        page.close()
-                    self._unregister_page(page)
+                    self._close_owned_page(page)
         raise SupplementBrowserError("browser_parent_page_not_available")
 
     def _article_expansions(self, page, *, deadline, max_bytes, http_status):
@@ -1666,9 +1716,7 @@ class SupplementBrowserTransport:
                     unroute("**/*", guard)
                 except Exception:
                     pass
-            if not page.is_closed():
-                page.close()
-            self._unregister_page(page)
+            self._close_owned_page(page)
 
     def _origin_pdf_fetch(
         self,
@@ -1786,9 +1834,7 @@ class SupplementBrowserTransport:
                     unroute("**/*", guard)
                 except Exception:
                     pass
-            if not page.is_closed():
-                page.close()
-            self._unregister_page(page)
+            self._close_owned_page(page)
 
     def _native_file(
         self,
@@ -2368,7 +2414,9 @@ class SupplementBrowserTransport:
                     inline_fetch_session = candidate_fetch_session
                     inline_fetch_handler = _on_inline_fetch_paused
                 except Exception:
-                    if candidate_fetch_session is not None:
+                    if candidate_fetch_session is not None and not _is_page_closed(
+                        page, self.session
+                    ):
                         try:
                             candidate_fetch_session.detach()
                         except Exception:
@@ -2726,7 +2774,8 @@ class SupplementBrowserTransport:
                                     "needs_manual_check": True,
                                 }
                             )
-            if not retained and frame_session is not None:
+            page_closed = _is_page_closed(page, self.session)
+            if not retained and frame_session is not None and not page_closed:
                 try:
                     frame_session.send("Page.stopLoading")
                 except Exception:
@@ -2739,14 +2788,15 @@ class SupplementBrowserTransport:
                             remove("Fetch.requestPaused", inline_fetch_handler)
                         except Exception:
                             pass
-                try:
-                    inline_fetch_session.send("Fetch.disable")
-                except Exception:
-                    pass
-                try:
-                    inline_fetch_session.detach()
-                except Exception:
-                    pass
+                if not page_closed and not _is_page_closed(page, self.session):
+                    try:
+                        inline_fetch_session.send("Fetch.disable")
+                    except Exception:
+                        pass
+                    try:
+                        inline_fetch_session.detach()
+                    except Exception:
+                        pass
             page_unroute = getattr(page, "unroute", None)
             if callable(page_unroute):
                 try:
@@ -2793,10 +2843,11 @@ class SupplementBrowserTransport:
                                 frame_remove(event_name, handler)
                             except Exception:
                                 pass
-                try:
-                    frame_session.detach()
-                except Exception:
-                    pass
+                if not page_closed and not _is_page_closed(page, self.session):
+                    try:
+                        frame_session.detach()
+                    except Exception:
+                        pass
             if capture.staging_dir is not None:
                 cleanup_guids: set[str] = set(owned_guids.keys())
                 capture_transfers = getattr(capture, "_transfers", None)
@@ -2850,9 +2901,7 @@ class SupplementBrowserTransport:
                         except OSError:
                             pass
             if not retained:
-                if not page.is_closed():
-                    page.close()
-                self._unregister_page(page)
+                self._close_owned_page(page)
 
     def _network_pdf_resource(
         self,

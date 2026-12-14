@@ -1817,3 +1817,163 @@ def test_native_file_skips_competing_fetch_session_when_capture_owns_fetch(
     assert any(
         d.get("capture_method") == "cdp_capture_inline_pdf" for d in transport_pdf.diagnostics
     )
+
+
+def test_close_owned_page_unregisters_before_close_across_all_five_sites(
+    tmp_path, monkeypatch
+):
+    from aletheia_nexus.acquire.access.models import (
+        BrowserAccessConfig,
+        ChallengeKind,
+        ChallengeReport,
+    )
+    from aletheia_nexus.services import supplements_browser as sb_mod
+
+    events: list[tuple[str, str, object]] = []
+
+    class TrackingPage:
+        def __init__(self, url: str = PAGE, *, closed: bool = False):
+            self.url = url
+            self._closed = closed
+            self.main_frame = object()
+
+        def is_closed(self):
+            return self._closed
+
+        def close(self):
+            events.append(("page.close", self.url, self._closed))
+            self._closed = True
+
+        def route(self, *_a):
+            pass
+
+        def unroute(self, *_a):
+            pass
+
+        def on(self, *_a):
+            pass
+
+        def remove_listener(self, *_a):
+            pass
+
+        def goto(self, *_a, **_k):
+            return SimpleNamespace(status=200, headers={"content-type": "text/html"})
+
+        def wait_for_timeout(self, _ms):
+            pass
+
+    def make_session(default_url: str = PAGE):
+        context = SimpleNamespace(
+            pages=[],
+            new_page=lambda: TrackingPage(default_url),
+            new_cdp_session=lambda _p: SimpleNamespace(
+                send=lambda *_a, **_k: {"frameTree": {"frame": {"id": "f1"}}},
+                on=lambda *_a: None,
+                remove_listener=lambda *_a: None,
+                detach=lambda: events.append(("frame_session.detach", "", None)),
+            ),
+        )
+        return SimpleNamespace(
+            _context=context,
+            config=BrowserAccessConfig(launch_mode="normal", auto_challenge_grace=0),
+            _ensure_started=lambda: context,
+            new_background_page=lambda: TrackingPage(default_url),
+            pump_events=lambda *_a, **_k: None,
+            _unregister_controlled_page=lambda p, *, target_closed=False: events.append(
+                ("unregister", getattr(p, "url", ""), target_closed)
+            ),
+        )
+
+    # Site 1: SupplementBrowserTransport.close() unregisters before closing owned pages, skips already-closed page.close()
+    p_alive = TrackingPage("https://example.org/alive")
+    p_dead = TrackingPage("https://example.org/dead", closed=True)
+    sess1 = make_session()
+    t1 = sb_mod.SupplementBrowserTransport(sess1, doi=DOI)
+    t1._owned_pages.extend([p_alive, p_dead])
+    t1.close()
+    assert events == [
+        ("unregister", "https://example.org/alive", False),
+        ("page.close", "https://example.org/alive", False),
+        ("unregister", "https://example.org/dead", True),
+    ]
+
+    # Site 2: page_fetch cleanup unregisters owned page before close
+    events.clear()
+    sess2 = make_session(PAGE)
+    t2 = sb_mod.SupplementBrowserTransport(sess2, doi=DOI)
+    monkeypatch.setattr(sb_mod, "validate_browser_network_url", lambda u: u)
+    monkeypatch.setattr(
+        sb_mod,
+        "_resolve_page_challenge",
+        lambda *_a, **_k: (ChallengeReport(ChallengeKind.NONE), (), False),
+    )
+    monkeypatch.setattr(
+        t2,
+        "_confirmed_html",
+        lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("boom")),
+    )
+    with pytest.raises(sb_mod.SupplementBrowserError):
+        t2.page_fetch(PAGE)
+    assert events.index(("unregister", PAGE, False)) < events.index(("page.close", PAGE, False))
+
+    # Site 3: _origin_media_fetch unregisters owned page before close
+    events.clear()
+    sess3 = make_session("https://www.nature.com/movie.mp4")
+    t3 = sb_mod.SupplementBrowserTransport(sess3, doi=DOI)
+    monkeypatch.setattr(sb_mod, "stream_browser_file", lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("stream_err")))
+    t3._origin_media_fetch(
+        "https://www.nature.com/movie.mp4",
+        source_page=PAGE,
+        output_dir=tmp_path,
+        max_bytes=1024,
+        timeout=1,
+        attachment={"url": "https://www.nature.com/movie.mp4", "page": PAGE},
+    )
+    assert events.index(("unregister", "https://www.nature.com/movie.mp4", False)) < events.index(("page.close", "https://www.nature.com/movie.mp4", False))
+
+    # Site 4: _origin_pdf_fetch unregisters owned page before close
+    events.clear()
+    sess4 = make_session(FILE)
+    t4 = sb_mod.SupplementBrowserTransport(sess4, doi=DOI)
+    t4._origin_pdf_fetch(
+        FILE,
+        source_page=PAGE,
+        output_dir=tmp_path,
+        max_bytes=1024,
+        timeout=1,
+    )
+    assert events.index(("unregister", FILE, False)) < events.index(("page.close", FILE, False))
+
+    # Site 5: _native_file unregisters owned page before close AND skips frame_session.detach() when page already closed
+    events.clear()
+    p_native_closed = TrackingPage("https://www.nature.com/s1.csv", closed=True)
+    sess5 = make_session("https://www.nature.com/s1.csv")
+    sess5._context.new_page = lambda: p_native_closed
+    sess5.new_background_page = lambda: p_native_closed
+
+    class DeadCapture:
+        active = False
+        uses_browser_download_behavior = False
+        too_large_detected = False
+        inline_pdf_started = False
+        session = None
+
+        def __init__(self, _ctx, _dir):
+            self.staging_dir = None
+
+        def close(self, **_k):
+            pass
+
+    monkeypatch.setattr(sb_mod, "CdpDownloadCapture", DeadCapture)
+    t5 = sb_mod.SupplementBrowserTransport(sess5, doi=DOI, cancel_check=lambda: True)
+    with pytest.raises(Exception):
+        t5._native_file(
+            "https://www.nature.com/s1.csv",
+            source_page=PAGE,
+            output_dir=tmp_path,
+            max_bytes=1024,
+            timeout=1,
+        )
+    assert ("frame_session.detach", "", None) not in events
+    assert ("unregister", "https://www.nature.com/s1.csv", True) in events
+    assert not any(ev[0] == "page.close" for ev in events)

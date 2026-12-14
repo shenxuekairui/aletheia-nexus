@@ -696,3 +696,152 @@ def test_task_lineage_and_non_terminal_stage_text():
     plain = task_lineage({"id": "plain-1", "kind": "acquisition", "status": "RUNNING"})
     assert plain["has_lineage"] is False
     assert plain["resume_of"] is None
+
+
+def test_attachment_rows_never_label_zero_delivery_failure_as_partial_and_surface_persistence_incomplete():
+    # 1. Zero-delivery FAILED / CANCELLED / INTERACTION_REQUIRED with errors/truncated MUST NOT become PARTIAL
+    for si_status in ("FAILED", "CANCELLED", "INTERACTION_REQUIRED"):
+        job = {
+            "kind": "acquisition",
+            "status": si_status,
+            "result": {
+                "items": [
+                    {
+                        "id": "p0",
+                        "request": {"doi": "10.1000/zero-del", "title": "Zero Delivery"},
+                        "status": "VERIFIED",
+                        "main_status": "VERIFIED",
+                        "si_status": si_status,
+                        "supplements": {
+                            "status": si_status,
+                            "items": [],
+                            "truncated": True,
+                            "errors": [{"status": si_status}],
+                        },
+                    }
+                ]
+            },
+        }
+        atts = attachment_rows(job)
+        assert len(atts) == 1
+        assert atts[0]["status"] == si_status
+        assert atts[0]["status"] != "PARTIAL"
+
+    # 2. PERSISTENCE_INCOMPLETE projects clear coverage status and reason
+    pers_job = {
+        "kind": "acquisition",
+        "status": "PARTIAL",
+        "result": {
+            "items": [
+                {
+                    "id": "p-pers",
+                    "request": {"doi": "10.1000/pers-inc", "title": "Persistence Incomplete"},
+                    "status": "VERIFIED",
+                    "main_status": "VERIFIED",
+                    "si_status": "PERSISTENCE_INCOMPLETE",
+                    "supplements": {
+                        "status": "PERSISTENCE_INCOMPLETE",
+                        "inventory_persisted": False,
+                        "items": [{"status": "SAVED", "label": "SI-01.csv", "role": "SUPPLEMENT", "path": "SI-01.csv"}],
+                        "inventory": {
+                            "counts": {"unique_delivered_files": 1},
+                            "delivery": {"status": "COMPLETED", "persisted": False},
+                            "entries": [],
+                        },
+                    },
+                }
+            ]
+        },
+    }
+    pers_atts = attachment_rows(pers_job)
+    cov = pers_atts[-1]
+    assert cov["status"] == "PERSISTENCE_INCOMPLETE"
+    assert "持久化未完成" in cov["reason"]
+    assert "1 份" in cov["reason"]
+
+    # 3. Real partial delivery (1 saved + FILE_LIMIT) projects PARTIAL coverage
+    partial_job = {
+        "kind": "acquisition",
+        "status": "PARTIAL",
+        "result": {
+            "items": [
+                {
+                    "id": "p-part",
+                    "request": {"doi": "10.1000/real-part", "title": "Real Partial"},
+                    "status": "VERIFIED",
+                    "main_status": "VERIFIED",
+                    "si_status": "PARTIAL",
+                    "supplements": {
+                        "status": "PARTIAL",
+                        "truncated": True,
+                        "items": [{"status": "SAVED", "label": "SI-01.csv", "role": "SUPPLEMENT", "path": "SI-01.csv"}],
+                        "inventory": {
+                            "counts": {"unique_delivered_files": 1},
+                            "delivery": {"status": "PARTIAL"},
+                            "entries": [
+                                {"id": "e1", "delivery": {"status": "SAVED"}},
+                                {"id": "e2", "delivery": {"status": "NOT_ATTEMPTED", "reason": "FILE_LIMIT"}},
+                            ],
+                        },
+                    },
+                }
+            ]
+        },
+    }
+    part_atts = attachment_rows(partial_job)
+    assert part_atts[-1]["status"] == "PARTIAL"
+
+    # task_rows & task_counts never count PERSISTENCE_INCOMPLETE or NEEDS_REVIEW as success
+    rows = task_rows(
+        {
+            "kind": "si_acquisition",
+            "status": "PARTIAL",
+            "result": {
+                "items": [
+                    {"id": "a", "doi": "10.1000/a", "status": "PERSISTENCE_INCOMPLETE"},
+                    {"id": "b", "doi": "10.1000/b", "status": "NEEDS_REVIEW"},
+                ]
+            },
+        }
+    )
+    assert [r["status"] for r in rows] == ["PERSISTENCE_INCOMPLETE", "NEEDS_REVIEW"]
+    counts = task_counts(rows)
+    assert counts["success"] == 0
+
+
+def test_jobs_run_never_coerces_persistence_incomplete_or_needs_review_to_completed(
+    tmp_path,
+):
+    from an_testkit.workbench import wait_job, workbench_app_context
+
+    with workbench_app_context(tmp_path) as app_ctx:
+        jobs = app_ctx.raw_context.jobs
+        j1 = jobs.submit(
+            "si_acquisition",
+            "Single persistence incomplete",
+            [{"doi": "10.1000/p"}],
+            lambda _t: {"status": "PERSISTENCE_INCOMPLETE", "items": []},
+        )
+        r1 = wait_job(jobs, j1["id"])
+        assert r1["status"] == "PARTIAL"
+
+        j2 = jobs.submit(
+            "acquisition",
+            "Single needs review",
+            [{"doi": "10.1000/nr"}],
+            lambda _t: {"status": "NEEDS_REVIEW", "items": []},
+        )
+        r2 = wait_job(jobs, j2["id"])
+        assert r2["status"] == "FAILED"
+
+        j3 = jobs.submit(
+            "acquisition",
+            "Record persistence incomplete",
+            [{"doi": "10.1000/rec-pi"}],
+            lambda task: (
+                task.record("10.1000/rec-pi", "PERSISTENCE_INCOMPLETE"),
+                {"status": "COMPLETED", "items": []},
+            )[1],
+        )
+        r3 = wait_job(jobs, j3["id"])
+        assert r3["status"] == "PARTIAL"

@@ -201,6 +201,10 @@ _add(
     ("attachment_entitlement_required",),
     "官方附件需要当前会话尚未取得的访问权限。请按出版社要求登录或联系机构，软件不会绕过限制。",
 )
+_add(
+    ("Invariant violation: si_only recovery must never invoke main acquisition",),
+    "仅补取 SI（si_only）恢复范围严禁重新调用正文获取；已拦截越权调度，请重新打开恢复预览核对后再执行。",
+)
 
 
 _add(

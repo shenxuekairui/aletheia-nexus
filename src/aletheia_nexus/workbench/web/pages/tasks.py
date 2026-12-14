@@ -550,6 +550,18 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                                         or "正文依据在排队或执行前发生变化，需要重新核对；请刷新文库或重新打开恢复预览。"
                                     ).classes("font-medium")
 
+                            if details.get("persistence_incomplete"):
+                                with ui.element("div").classes(
+                                    "an-warn-banner w-full flex items-center gap-2 text-xs"
+                                ):
+                                    ui.icon("save_as", size="18px").props(
+                                        "aria-hidden=true"
+                                    )
+                                    ui.label(
+                                        details.get("persistence_incomplete_notice")
+                                        or "已交付 SI 附件与单件回执，但批次清单持久化未完成；恢复权限后可从恢复入口重建清单，无需重复下载。"
+                                    ).classes("font-medium")
+
                             # Safe control actions
                             def run_control(act: str):
                                 presenter.validate_and_control(jid, act)

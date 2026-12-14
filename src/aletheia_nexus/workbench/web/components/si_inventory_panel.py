@@ -31,6 +31,15 @@ def render_si_inventory_panel(inventory: dict[str, Any] | None) -> None:
                     status_chip("supplement", "CANCELLED")
                 status_chip("supplement", summary["completeness_spec"].code)
 
+        if summary.get("persistence_incomplete"):
+            with ui.element("div").classes(
+                "an-warn-banner w-full flex items-center gap-2 text-xs"
+            ):
+                ui.icon("save_as", size="18px").props("aria-hidden=true")
+                ui.label(
+                    summary.get("persistence_notice")
+                    or "已交付但持久化未完成：请恢复写入权限后重建清单。"
+                ).classes("font-medium")
         if summary.get("cancelled"):
             ui.label(
                 f"任务已取消（CANCELLED）：已在安全边界停止，已保存的 {summary['unique_delivered_files']} 份附件与回执保持完整。"
@@ -39,6 +48,19 @@ def render_si_inventory_panel(inventory: dict[str, Any] | None) -> None:
             ui.label(f"停止原因：{summary['stop_reason_label'] or summary['stop_reason']}").classes(
                 "an-warn-banner w-full text-xs"
             )
+        if summary.get("file_limit_notice"):
+            with ui.column().classes("an-warn-banner w-full gap-1 text-xs"):
+                ui.label(str(summary["file_limit_notice"])).classes("font-medium")
+                if summary.get("file_limit_candidates"):
+                    cand_text = "、".join(
+                        str(c.get("label") or c.get("id"))
+                        for c in summary["file_limit_candidates"]
+                    )
+                    ui.label(f"未尝试候选摘要：{cand_text}").classes("an-muted text-[11px]")
+        if summary.get("discovery_truncated"):
+            ui.label(
+                "发现阶段已触发页数或候选上限截断（discovery_truncated），未穷尽所有潜在链接。"
+            ).classes("an-warn-banner w-full text-xs")
 
         with ui.row().classes("w-full items-center gap-1.5 text-xs an-muted"):
             ui.icon("info", size="14px").props("aria-hidden=true")
@@ -60,6 +82,18 @@ def render_si_inventory_panel(inventory: dict[str, Any] | None) -> None:
             with ui.element("div").classes("an-metric-cell"):
                 ui.label("唯一交付文件").classes("an-metric-label")
                 ui.label(f"{summary['unique_delivered_files']} 份").classes("an-metric-val")
+            if summary.get("saved_count") or summary.get("reused_count"):
+                with ui.element("div").classes("an-metric-cell"):
+                    ui.label("本次新保存 / 已复用").classes("an-metric-label")
+                    ui.label(
+                        f"{summary.get('saved_count', 0)} / {summary.get('reused_count', 0)} 份"
+                    ).classes("an-metric-val")
+            if summary.get("file_limit_count"):
+                with ui.element("div").classes("an-metric-cell"):
+                    ui.label("达上限未尝试 (FILE_LIMIT)").classes("an-metric-label")
+                    ui.label(f"{summary['file_limit_count']} 项").classes(
+                        "an-metric-val text-[var(--an-tone-warn-fg)]"
+                    )
             if summary["skipped_too_large_count"]:
                 with ui.element("div").classes("an-metric-cell"):
                     ui.label("超限跳过 (≥单文件上限)").classes("an-metric-label")

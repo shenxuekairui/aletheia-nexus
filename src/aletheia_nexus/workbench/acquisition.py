@@ -8,12 +8,15 @@ boundaries. It never invokes the CLI or converts an unverified PDF to VERIFIED.
 from __future__ import annotations
 
 import csv
+import hashlib
 import inspect
 import io
 import json
 import math
+import os
 import re
 import time
+from copy import deepcopy
 from dataclasses import asdict, fields, replace
 from difflib import SequenceMatcher
 from pathlib import Path
@@ -488,17 +491,46 @@ def _item_domains(row: dict, item) -> set[str]:
     return hosts
 
 
-def _cancelled_supplements_summary(pdf_path: Path) -> dict:
+def _cancelled_supplements_summary(
+    pdf_path: Path, exc: BaseException | None = None
+) -> dict:
+    persisted_flag = getattr(exc, "inventory_persisted", None) if exc is not None else None
+    persistence_error = (
+        getattr(exc, "si_persistence_error", None) if exc is not None else None
+    )
+    exc_inventory = getattr(exc, "inventory", None) if exc is not None else None
+    if persisted_flag is False or persistence_error is not None:
+        err_entry = (
+            dict(persistence_error)
+            if isinstance(persistence_error, dict)
+            else {"status": "SI_INVENTORY_WRITE_FAILED", "error": "OSError"}
+        )
+        return {
+            "status": "CANCELLED",
+            "inventory_path": None,
+            "inventory_persisted": False,
+            "inventory_error": err_entry,
+            "inventory": exc_inventory if isinstance(exc_inventory, dict) else None,
+            "errors": [err_entry],
+            "diagnostics": [dict(err_entry)],
+        }
     inv_path = pdf_path.parent / "SI" / "json" / f"{pdf_path.stem}.si-inventory.json"
     inv_data = None
-    if inv_path.is_file():
+    if inv_path.is_file() and not (
+        inv_path.is_symlink()
+        or (hasattr(inv_path, "is_junction") and inv_path.is_junction())
+    ):
         try:
             inv_data = json.loads(inv_path.read_text("utf-8"))
         except (OSError, UnicodeError, json.JSONDecodeError):
             inv_data = None
+    if inv_data is None and isinstance(exc_inventory, dict):
+        inv_data = exc_inventory
     return {
         "status": "CANCELLED",
-        "inventory_path": str(inv_path) if inv_data is not None else None,
+        "inventory_path": str(inv_path) if inv_data is not None and inv_path.is_file() else None,
+        "inventory_persisted": inv_data is not None and inv_path.is_file(),
+        "inventory_error": None,
         "inventory": inv_data,
     }
 
@@ -532,14 +564,24 @@ class AcquisitionService:
         be unique. The original checkpoint is retained; a new lineage file holds
         the effective placement and is still revalidated by the core batch.
         """
+        if checkpoint.is_symlink() or (
+            hasattr(checkpoint, "is_junction") and checkpoint.is_junction()
+        ):
+            return checkpoint, prepared, []
         if not checkpoint.exists():
             return checkpoint, prepared, []
-        payload = json.loads(checkpoint.read_text("utf-8"))
-        if payload.get("schema") != "aletheia-nexus/access-batch-checkpoint/v1":
-            raise ValueError("unsupported acquisition checkpoint schema")
+        try:
+            payload = json.loads(checkpoint.read_text("utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError):
+            return checkpoint, prepared, []
+        if (
+            not isinstance(payload, dict)
+            or payload.get("schema") != "aletheia-nexus/access-batch-checkpoint/v1"
+        ):
+            return checkpoint, prepared, []
         records = payload.get("records")
         if not isinstance(records, dict):
-            raise ValueError("invalid acquisition checkpoint records")
+            return checkpoint, prepared, []
         if self.library is None:
             return checkpoint, prepared, []
         rows = None
@@ -844,6 +886,8 @@ class AcquisitionService:
         refresh=False,
         recovery_scope: str | None = None,
         main_bindings: dict[str, dict] | None = None,
+        checkpoint_source: str | Path | None = None,
+        checkpoint_source_sha256: str | None = None,
     ) -> dict:
         """Run sequentially with safe paper and browser-interaction boundaries.
 
@@ -851,8 +895,11 @@ class AcquisitionService:
         No thread is killed during a file transfer; cancellation is checked after
         the engine returns, so persisted files and provenance remain consistent.
         """
+        from aletheia_nexus.acquire.access import batch as access_batch
+
         from .acquisition_recovery import (
             CHECKPOINT_SCHEMA,
+            _is_symlink_or_junction,
             validate_bound_main_source,
             validate_recovery_scope,
         )
@@ -911,17 +958,315 @@ class AcquisitionService:
                 if r.batch_key not in main_bindings and r.key not in main_bindings
             ]
             if unbound:
-                checkpoint, relocated_unbound, relocations = self._resume_locations(
-                    checkpoint, unbound
-                )
-                reloc_map = dict(zip([r.key for r in unbound], relocated_unbound))
-                prepared = [reloc_map.get(r.key, r) for r in prepared]
+                try:
+                    checkpoint, relocated_unbound, relocations = self._resume_locations(
+                        checkpoint, unbound
+                    )
+                    reloc_map = dict(zip([r.key for r in unbound], relocated_unbound))
+                    prepared = [reloc_map.get(r.key, r) for r in prepared]
+                except (OSError, UnicodeError, json.JSONDecodeError, ValueError):
+                    relocations = []
             else:
                 relocations = []
         else:
-            checkpoint, prepared, relocations = self._resume_locations(
-                checkpoint, prepared
+            try:
+                checkpoint, prepared, relocations = self._resume_locations(
+                    checkpoint, prepared
+                )
+            except (OSError, UnicodeError, json.JSONDecodeError, ValueError):
+                relocations = []
+
+        state_dir_resolved = self.state_dir.resolve()
+        lib_root_resolved = (
+            self.library.root.resolve()
+            if getattr(self, "library", None) is not None
+            else self.root
+        )
+
+        def _inspect_checkpoint_file(
+            raw_ckpt: str | Path, *, expected_sha256: str | None = None
+        ) -> tuple[dict | None, dict[str, dict] | None, str | None]:
+            try:
+                ckpt_raw = Path(raw_ckpt)
+                ckpt_resolved = ckpt_raw.resolve()
+            except OSError:
+                return None, None, "checkpoint_invalid_path"
+            if not ckpt_resolved.is_relative_to(state_dir_resolved):
+                return None, None, "checkpoint_outside_state_dir"
+            cur = ckpt_raw
+            root_norm = os.path.normcase(str(state_dir_resolved))
+            while True:
+                if _is_symlink_or_junction(cur):
+                    return None, None, "checkpoint_symlink"
+                if os.path.normcase(str(cur.resolve())) == root_norm:
+                    break
+                if cur.parent == cur:
+                    break
+                cur = cur.parent
+            if not ckpt_raw.exists() and not ckpt_resolved.exists():
+                return None, None, "MISSING"
+            if not ckpt_raw.is_file() or not ckpt_resolved.is_file():
+                return None, None, "checkpoint_not_file"
+            try:
+                raw_bytes = ckpt_resolved.read_bytes()
+                if (
+                    expected_sha256 is not None
+                    and hashlib.sha256(raw_bytes).hexdigest() != expected_sha256
+                ):
+                    return None, None, "checkpoint_sha256_mismatch"
+                payload = json.loads(raw_bytes)
+            except (OSError, UnicodeError, json.JSONDecodeError):
+                return None, None, "checkpoint_corrupt"
+            if (
+                not isinstance(payload, dict)
+                or payload.get("schema") != CHECKPOINT_SCHEMA
+                or not isinstance(payload.get("records"), dict)
+            ):
+                return None, None, "checkpoint_invalid_schema"
+            return payload, payload["records"], None
+
+        def _binding_from_record(
+            paper: PaperRequest, rec: dict, ckpt_file: Path, ckpt_sha: str | None = None
+        ) -> dict | None:
+            verified_path = rec.get("verified_path")
+            pdf_sha256 = rec.get("sha256")
+            sidecar_sha256 = rec.get("sidecar_sha256")
+            if (
+                not isinstance(verified_path, str)
+                or not isinstance(pdf_sha256, str)
+                or not isinstance(sidecar_sha256, str)
+            ):
+                return None
+            rec_pdf = Path(verified_path)
+            rec_doi = rec.get("doi") or paper.doi
+            rec_article_id = rec.get("article_id")
+            if not rec_article_id:
+                if rec_doi:
+                    from aletheia_nexus.core.identifiers.doi import normalize_doi
+
+                    rec_article_id = "doi:" + normalize_doi(rec_doi)
+                elif paper.cnki_id:
+                    rec_article_id = paper.cnki_id
+            return {
+                "batch_key": paper.batch_key,
+                "request_key": paper.key,
+                "pdf_path": str(rec_pdf),
+                "sidecar_path": str(acquisition_sidecar_path(rec_pdf)),
+                "pdf_sha256": pdf_sha256,
+                "sidecar_sha256": sidecar_sha256,
+                "doi": rec_doi,
+                "title": rec.get("title"),
+                "article_id": rec_article_id,
+                "library_root": str(lib_root_resolved),
+                "checkpoint_path": str(ckpt_file),
+                "checkpoint_sha256": ckpt_sha,
+            }
+
+        def _is_valid_historical_verified_record(rec: object) -> bool:
+            if not isinstance(rec, dict) or rec.get("status") != "VERIFIED":
+                return False
+            vpath = rec.get("verified_path")
+            psha = rec.get("sha256")
+            ssha = rec.get("sidecar_sha256")
+            if (
+                not isinstance(vpath, str)
+                or not isinstance(psha, str)
+                or not isinstance(ssha, str)
+            ):
+                return False
+            try:
+                pdf_raw = Path(vpath)
+                pdf_res = pdf_raw.resolve()
+                sidecar_raw = acquisition_sidecar_path(pdf_res)
+                sidecar_res = sidecar_raw.resolve()
+                if (
+                    _is_symlink_or_junction(pdf_raw)
+                    or _is_symlink_or_junction(sidecar_raw)
+                    or not pdf_res.is_relative_to(self.root)
+                    or not sidecar_res.is_relative_to(self.root)
+                    or not pdf_res.is_file()
+                    or not sidecar_res.is_file()
+                ):
+                    return False
+                checked = validate_parser_input(
+                    pdf_res, requested_doi=rec.get("doi"), sidecar_path=sidecar_res
+                )
+                return (
+                    checked.document_role == "ARTICLE"
+                    and checked.identity_basis == "acquisition_verified"
+                    and checked.pdf_sha256 == psha
+                    and checked.sidecar_sha256 == ssha
+                )
+            except (OSError, ValueError):
+                return False
+
+        # Upfront pre-execution resolution & safe atomic checkpoint reconstruction (R2)
+        exec_payload, exec_records, exec_err = _inspect_checkpoint_file(checkpoint)
+        exec_ckpt_corrupt = exec_err not in (None, "MISSING")
+        upfront_blocked: dict[str, dict | None] = {}
+        records_to_reconstruct: dict[str, dict] = {}
+        validated_parent_records: dict[Path, dict[str, dict]] = {}
+        parent_cache: dict[tuple[Path, str | None], tuple[dict | None, dict | None, str | None]] = {}
+
+        def _get_parent_checkpoint(
+            raw_parent: str | Path, expected_sha: str | None
+        ) -> tuple[Path | None, dict | None, str | None]:
+            try:
+                resolved = Path(raw_parent).resolve()
+            except OSError:
+                return None, None, "checkpoint_invalid_path"
+            cache_key = (resolved, expected_sha)
+            if cache_key not in parent_cache:
+                parent_cache[cache_key] = _inspect_checkpoint_file(
+                    resolved, expected_sha256=expected_sha
+                )
+            _p_payload, p_records, p_err = parent_cache[cache_key]
+            return resolved, p_records, p_err
+
+        for paper in prepared:
+            is_bound = recovery_scope == "si_only" or bool(
+                main_bindings
+                and (paper.batch_key in main_bindings or paper.key in main_bindings)
             )
+            if not is_bound:
+                continue
+            raw_bound = (
+                (main_bindings.get(paper.batch_key) or main_bindings.get(paper.key))
+                if main_bindings is not None
+                else None
+            )
+            binding = dict(raw_bound) if isinstance(raw_bound, dict) else None
+            if exec_ckpt_corrupt:
+                upfront_blocked[paper.batch_key] = binding
+                continue
+            if exec_records is not None and paper.batch_key in exec_records:
+                existing_rec = exec_records[paper.batch_key]
+                # Non-overwrite invariant: never overwrite existing conflicting/non-VERIFIED records
+                if not isinstance(existing_rec, dict) or existing_rec.get("status") != "VERIFIED":
+                    upfront_blocked[paper.batch_key] = binding
+                    continue
+                cand_binding = binding or _binding_from_record(paper, existing_rec, checkpoint)
+                if cand_binding is None:
+                    upfront_blocked[paper.batch_key] = binding
+                    continue
+                try:
+                    validate_bound_main_source(
+                        cand_binding,
+                        self,
+                        request=paper,
+                        check_checkpoint=True,
+                        checkpoint_path=checkpoint,
+                    )
+                except (ValueError, OSError):
+                    upfront_blocked[paper.batch_key] = cand_binding
+                continue
+
+            # Execution checkpoint missing or lacks paper.batch_key: try safe parent reconstruction
+            raw_parent = checkpoint_source or (
+                binding.get("checkpoint_path") if isinstance(binding, dict) else None
+            )
+            if not raw_parent:
+                upfront_blocked[paper.batch_key] = binding
+                continue
+            try:
+                parent_resolved_candidate = Path(raw_parent).resolve()
+            except OSError:
+                upfront_blocked[paper.batch_key] = binding
+                continue
+            if parent_resolved_candidate == checkpoint.resolve():
+                upfront_blocked[paper.batch_key] = binding
+                continue
+            expected_shas: list[str] = []
+            if (
+                checkpoint_source is not None
+                and checkpoint_source_sha256
+                and Path(checkpoint_source).resolve() == parent_resolved_candidate
+            ):
+                expected_shas.append(checkpoint_source_sha256)
+            if (
+                isinstance(binding, dict)
+                and binding.get("checkpoint_path")
+                and Path(binding["checkpoint_path"]).resolve() == parent_resolved_candidate
+                and binding.get("checkpoint_sha256")
+            ):
+                expected_shas.append(str(binding["checkpoint_sha256"]))
+
+            parent_records: dict[str, dict] | None = None
+            parent_err: str | None = None
+            if expected_shas:
+                for exp_sha in expected_shas:
+                    _pr, parent_records, parent_err = _get_parent_checkpoint(
+                        parent_resolved_candidate, exp_sha
+                    )
+                    if parent_err is not None:
+                        break
+            else:
+                _pr, parent_records, parent_err = _get_parent_checkpoint(
+                    parent_resolved_candidate, None
+                )
+
+            if parent_err is not None or parent_records is None:
+                upfront_blocked[paper.batch_key] = binding
+                continue
+            parent_rec = parent_records.get(paper.batch_key)
+            if not isinstance(parent_rec, dict) or parent_rec.get("status") != "VERIFIED":
+                upfront_blocked[paper.batch_key] = binding
+                continue
+            cand_binding = binding or _binding_from_record(
+                paper,
+                parent_rec,
+                parent_resolved_candidate,
+                expected_shas[0] if expected_shas else None,
+            )
+            if cand_binding is None:
+                upfront_blocked[paper.batch_key] = binding
+                continue
+            try:
+                source = validate_bound_main_source(
+                    cand_binding,
+                    self,
+                    request=paper,
+                    check_checkpoint=True,
+                    checkpoint_path=parent_resolved_candidate,
+                )
+            except (ValueError, OSError):
+                upfront_blocked[paper.batch_key] = cand_binding
+                continue
+            records_to_reconstruct[paper.batch_key] = {
+                **deepcopy(parent_rec),
+                "status": "VERIFIED",
+                "doi": source.doi or parent_rec.get("doi") or paper.doi,
+                "verified_path": str(source.pdf_path.resolve()),
+                "sha256": source.pdf_sha256,
+                "sidecar_sha256": source.sidecar_sha256,
+            }
+            validated_parent_records[parent_resolved_candidate] = parent_records
+
+        if records_to_reconstruct and not exec_ckpt_corrupt:
+            prepared_batch_keys = {p.batch_key for p in prepared}
+            for parent_records in validated_parent_records.values():
+                for hist_key, hist_rec in parent_records.items():
+                    if (
+                        hist_key in prepared_batch_keys
+                        or (exec_records is not None and hist_key in exec_records)
+                        or hist_key in records_to_reconstruct
+                    ):
+                        continue
+                    if _is_valid_historical_verified_record(hist_rec):
+                        records_to_reconstruct[hist_key] = deepcopy(hist_rec)
+            with access_batch._checkpoint_lock(checkpoint):
+                disk_existing = (
+                    access_batch._load_checkpoint(checkpoint)
+                    if checkpoint.exists() and checkpoint.stat().st_size > 0
+                    else {}
+                )
+                to_write = {
+                    k: v
+                    for k, v in records_to_reconstruct.items()
+                    if k not in disk_existing
+                }
+                if to_write:
+                    access_batch._write_checkpoint(checkpoint, to_write)
         verified_cache = VerifiedArticleCache(self.root)
         if context:
             context.progress(
@@ -1156,7 +1501,7 @@ class AcquisitionService:
                                 folder=str(source.pdf_path.parent),
                                 checkpoint=str(checkpoint),
                                 supplements=_cancelled_supplements_summary(
-                                    source.pdf_path
+                                    source.pdf_path, exc=exc
                                 ),
                             )
                         raise
@@ -1178,6 +1523,8 @@ class AcquisitionService:
                     if row["si_status"] == "COMPLETED"
                     else "正文已验证，未发现 SI"
                     if row["si_status"] == "SI_NOT_FOUND"
+                    else "正文已验证，SI 已交付但清单持久化未完成"
+                    if row["si_status"] == "PERSISTENCE_INCOMPLETE"
                     else "正文已验证，附件需核对"
                 )
 
@@ -1196,6 +1543,31 @@ class AcquisitionService:
                     )
                 )
                 if is_bound_si_only:
+                    if current.batch_key in upfront_blocked:
+                        blocked_binding = upfront_blocked[current.batch_key]
+                        needs_review_row = {
+                            "id": current.key,
+                            "request": asdict(current),
+                            "status": "NEEDS_REVIEW",
+                            "main_status": "NEEDS_REVIEW",
+                            "si_status": "NOT_ATTEMPTED",
+                            "needs_review": True,
+                            "resumed": False,
+                            "reused": False,
+                            "phase": "需要重新核对",
+                            "reason_code": "main_evidence_changed_needs_review",
+                            "reason": "所选正文、来源记录、检查点或保存位置依据不可信或已发生变化，需要重新核对；已停止仅补取 SI，未自动重新下载正文。",
+                            "pdf": blocked_binding.get("pdf_path")
+                            if isinstance(blocked_binding, dict)
+                            else None,
+                            "sidecar": blocked_binding.get("sidecar_path")
+                            if isinstance(blocked_binding, dict)
+                            else None,
+                            "folder": str(destination(self.root, current.folder)),
+                            "checkpoint": str(checkpoint),
+                            "attempts": 0,
+                        }
+                        return needs_review_row, None
                     binding = _resolve_binding_for_item(current)
                     try:
                         if binding is None:
@@ -1316,9 +1688,13 @@ class AcquisitionService:
                             row = updated
                     return row, None
 
+                if recovery_scope == "si_only":
+                    raise RuntimeError(
+                        "Invariant violation: si_only recovery must never invoke main acquisition"
+                    )
                 kwargs = {
                     "output_dir": self.root,
-                    "checkpoint_path": checkpoint,
+                    "checkpoint_path": None if exec_ckpt_corrupt else checkpoint,
                     "resume": options["resume"],
                     "refresh": refresh,
                     "verified_cache": verified_cache,
@@ -1673,6 +2049,12 @@ class AcquisitionService:
             row.get("status") == "NEEDS_REVIEW" or bool(row.get("needs_review"))
             for row in items
         )
+        persistence_incomplete_items = [
+            row
+            for row in items
+            if row.get("si_status") == "PERSISTENCE_INCOMPLETE"
+            or (row.get("supplements") or {}).get("inventory_persisted") is False
+        ]
         incomplete_si = [
             row["id"]
             for row in items
@@ -1681,13 +2063,18 @@ class AcquisitionService:
             and (
                 row.get("si_status") not in {"COMPLETED", "SI_NOT_FOUND"}
                 or (row.get("supplements") or {}).get("truncated", False)
+                or (row.get("supplements") or {}).get("inventory_persisted") is False
             )
         ]
 
         def _si_item_has_delivery(row: dict) -> bool:
             if row.get("status") != "VERIFIED":
                 return False
-            if row.get("si_status") in {"COMPLETED", "SI_NOT_FOUND"}:
+            if row.get("si_status") in {
+                "COMPLETED",
+                "SI_NOT_FOUND",
+                "PERSISTENCE_INCOMPLETE",
+            }:
                 return True
             supp = row.get("supplements") or {}
             return any(
@@ -1700,6 +2087,7 @@ class AcquisitionService:
                 row.get("status") == "VERIFIED"
                 and row.get("si_status") in {"COMPLETED", "SI_NOT_FOUND"}
                 and not (row.get("supplements") or {}).get("truncated", False)
+                and (row.get("supplements") or {}).get("inventory_persisted") is not False
                 for row in items
             )
             any_si_progress = any(_si_item_has_delivery(row) for row in items)
@@ -1718,6 +2106,37 @@ class AcquisitionService:
                 if successes
                 else "FAILED"
             )
+        warnings: list[str] = []
+        if persistence_incomplete_items:
+            saved_files = 0
+            err_types: list[str] = []
+            for p_row in persistence_incomplete_items:
+                supp = p_row.get("supplements") or {}
+                item_saved = sum(
+                    1
+                    for att in (supp.get("items") or [])
+                    if isinstance(att, dict) and att.get("status") in {"SAVED", "REUSED"}
+                )
+                if not item_saved:
+                    inv_counts = (supp.get("inventory") or {}).get("counts") or {}
+                    item_saved = int(inv_counts.get("unique_delivered_files") or 0)
+                saved_files += item_saved
+                inv_err = supp.get("inventory_error")
+                if isinstance(inv_err, dict) and inv_err.get("error"):
+                    err_types.append(str(inv_err["error"]))
+            err_desc = "、".join(dict.fromkeys(err_types)) or "SI_INVENTORY_WRITE_FAILED"
+            warnings.append(
+                f"正文验证结果保留；已保存 {saved_files} 份 SI 附件与单件回执，但 {len(persistence_incomplete_items)} 篇论文的批次清单（.si-inventory.json）持久化未完成（{err_desc}）。恢复目录写入权限后可通过恢复入口重建清单，无需重复下载。"
+            )
+        other_incomplete = [
+            rid
+            for rid in incomplete_si
+            if rid not in {r["id"] for r in persistence_incomplete_items}
+        ]
+        if other_incomplete:
+            warnings.append(
+                f"正文验证结果保留；{len(other_incomplete)} 篇论文的 SI 未完整取得或无法确认覆盖，请查看逐篇附件状态与诊断。"
+            )
         return {
             "status": batch_status,
             "items": items,
@@ -1726,12 +2145,9 @@ class AcquisitionService:
             "success": successes,
             "si_incomplete_count": len(incomplete_si),
             "needs_review": needs_review,
+            "persistence_incomplete": bool(persistence_incomplete_items),
             "recovery_scope": recovery_scope,
-            "warnings": [
-                f"正文验证结果保留；{len(incomplete_si)} 篇论文的 SI 未完整取得或无法确认覆盖，请查看逐篇附件状态与诊断。"
-            ]
-            if incomplete_si
-            else [],
+            "warnings": warnings,
             "network_access": True,
             "model_calls": 0,
             "relocations": relocations,

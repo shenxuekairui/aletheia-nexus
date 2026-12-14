@@ -85,3 +85,49 @@ def test_si_inventory_presenter_exposes_reference_only_count():
     assert summary is not None
     assert summary["reference_only_count"] == 1
     assert summary["unique_delivered_files"] == 1
+
+
+def test_si_inventory_presenter_projects_persistence_incomplete_and_file_limit_breakdown():
+    from aletheia_nexus.workbench.supplement_inventory import candidate_id
+
+    cand1 = {"role": "SUPPLEMENT", "url": "https://example.org/si_1.csv", "label": "SI Data 1"}
+    cand2 = {"role": "SUPPLEMENT", "url": "https://example.org/si_2.csv", "label": "SI Data 2"}
+    cand3 = {"role": "SUPPLEMENT", "url": "https://example.org/si_3.csv", "label": "SI Data 3"}
+    sources = []
+    record_source(
+        sources,
+        "publisher:html",
+        "publisher_html",
+        {"status": "DISCOVERED", "truncated": True, "manifests": []},
+        items=[cand1, cand2, cand3],
+    )
+    inv = reconcile_inventory("10.1038/file-limit-test", sources, [cand1, cand2, cand3])
+    reconciled = reconcile_delivery(
+        inv,
+        deliveries=[
+            {"candidate_id": candidate_id(cand1), "status": "REUSED", "sha256": "a" * 64},
+            {"candidate_id": candidate_id(cand2), "status": "SAVED", "sha256": "b" * 64},
+        ],
+        max_files=2,
+    )
+    # Simulate boundary-3 persistence failure metadata injected on in-memory inventory
+    reconciled["delivery"]["persisted"] = False
+    reconciled["delivery"]["persistence_error"] = {
+        "status": "SI_INVENTORY_WRITE_FAILED",
+        "error": "PermissionError",
+    }
+
+    summary = summarize_si_inventory(reconciled)
+    assert summary is not None
+    assert summary["persistence_incomplete"] is True
+    assert summary["delivery_spec"].code == "PERSISTENCE_INCOMPLETE"
+    assert summary["persistence_error_type"] == "PermissionError"
+    assert summary["persistence_notice"] is not None
+    assert "持久化未完成" in summary["persistence_notice"]
+    assert summary["saved_count"] == 1
+    assert summary["reused_count"] == 1
+    assert summary["file_limit_count"] == 1
+    assert summary["discovery_truncated"] is True
+    assert summary["file_limit_candidates"][0]["label"] == "SI Data 3"
+    assert summary["file_limit_notice"] is not None
+    assert "FILE_LIMIT" in summary["file_limit_notice"]

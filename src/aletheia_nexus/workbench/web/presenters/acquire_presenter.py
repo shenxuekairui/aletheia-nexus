@@ -666,12 +666,18 @@ class AcquirePresenter:
             or child_job_id
         )
         checkpoint_source = preview.get("checkpoint") or preview.get("checkpoint_source")
+        checkpoint_source_sha256 = (
+            preview.get("checkpoint_sha256")
+            if checkpoint_source and checkpoint_source == preview.get("checkpoint")
+            else None
+        )
         if not checkpoint_source and parent_job is not None:
             checkpoint_source = (
                 (parent_job.get("result") or {}).get("checkpoint")
                 or parent_job.get("checkpoint")
                 or (parent_job.get("parameters") or {}).get("checkpoint")
             )
+            checkpoint_source_sha256 = None
         submit_params: dict[str, Any] = {
             **recipe["parameters"],
             "library": str(self.ctx.library.root),
@@ -683,6 +689,8 @@ class AcquirePresenter:
             "checkpoint_source": checkpoint_source,
             "lineage_root_id": lineage_root_id,
         }
+        if checkpoint_source_sha256:
+            submit_params["checkpoint_source_sha256"] = checkpoint_source_sha256
         if main_bindings:
             submit_params["main_bindings"] = main_bindings
         return self.ctx.jobs.submit(
@@ -697,6 +705,8 @@ class AcquirePresenter:
                 checkpoint_path=str(ckpt),
                 recovery_scope=effective_scope,
                 main_bindings=main_bindings or None,
+                checkpoint_source=checkpoint_source,
+                checkpoint_source_sha256=checkpoint_source_sha256,
             ),
             parameters=submit_params,
             resume_of=parent_id,

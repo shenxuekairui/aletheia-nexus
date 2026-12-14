@@ -29,6 +29,8 @@ _SI_INCOMPLETE = {
     "NOT_FOUND",
     "NOT_SUPPORTED",
     "NOT_ATTEMPTED",
+    "PERSISTENCE_INCOMPLETE",
+    "NEEDS_REVIEW",
 }
 
 UNRECORDED_PAGE_LABEL = "页码未单独记录（见原始说明）"
@@ -1116,7 +1118,13 @@ def task_rows(job: dict) -> list[dict]:
                 entry.get("status") == "REFERENCE_ONLY"
                 for entry in item.get("items", [])
             )
-            reason = f"已保存或复用 {saved} 份附件；正文未请求。" + (reason or "")
+            if state == "PERSISTENCE_INCOMPLETE":
+                reason = (
+                    f"已保存或复用 {saved} 份附件与单件回执，但 .si-inventory.json 持久化未完成；恢复写入权限后可从恢复入口重建清单，无需重复下载。正文未请求。"
+                    + (reason or "")
+                )
+            else:
+                reason = f"已保存或复用 {saved} 份附件；正文未请求。" + (reason or "")
             if oversized:
                 reason += f" {oversized} 份文件过大，未下载；可调高单文件上限后重试。"
             if state == "SI_NOT_FOUND":
@@ -1154,6 +1162,11 @@ def task_rows(job: dict) -> list[dict]:
             else:
                 reason = connection_reason or "正文已取得并通过来源身份核验。"
             if (
+                not connection_reason
+                and item.get("si_status") == "PERSISTENCE_INCOMPLETE"
+            ):
+                reason += " SI 阶段：附件与单件回执已保存，但 .si-inventory.json 持久化未完成；恢复写入权限后可从恢复入口重建清单，无需重复下载。"
+            elif (
                 not connection_reason
                 and isinstance(item.get("si_status"), str)
                 and item["si_status"] in _SI_INCOMPLETE
@@ -1377,17 +1390,116 @@ def attachment_rows(job: dict) -> list[dict]:
                     "path": item.get("path", ""),
                 }
             )
-        if supplements.get("truncated") or supplements.get("errors"):
+        inv_obj = (
+            supplements.get("inventory")
+            if isinstance(supplements.get("inventory"), dict)
+            else (
+                paper.get("inventory")
+                if isinstance(paper.get("inventory"), dict)
+                else None
+            )
+        )
+        delivered_att_count = sum(
+            1
+            for a in att_items
+            if isinstance(a, dict) and a.get("status") in {"SAVED", "REUSED"}
+        )
+        inv_counts = (inv_obj.get("counts") or {}) if isinstance(inv_obj, dict) else {}
+        inv_delivered = inv_counts.get("unique_delivered_files")
+        delivered_count = max(
+            delivered_att_count,
+            int(inv_delivered) if isinstance(inv_delivered, int) else 0,
+        )
+        raw_si_status = str(
+            (paper.get("status") if independent_si else paper.get("si_status"))
+            or supplements.get("status")
+            or ""
+        ).strip()
+        inv_delivery = (
+            (inv_obj.get("delivery") or {}) if isinstance(inv_obj, dict) else {}
+        )
+        persisted_false = (
+            supplements.get("inventory_persisted") is False
+            or inv_delivery.get("persisted") is False
+            or raw_si_status == "PERSISTENCE_INCOMPLETE"
+        )
+        file_limit_entries = (
+            [
+                e
+                for e in (inv_obj.get("entries") or ())
+                if isinstance(e, dict)
+                and (e.get("delivery") or {}).get("status") == "NOT_ATTEMPTED"
+                and (e.get("delivery") or {}).get("reason") == "FILE_LIMIT"
+            ]
+            if isinstance(inv_obj, dict)
+            else []
+        )
+        if (
+            supplements.get("truncated")
+            or supplements.get("errors")
+            or persisted_false
+            or file_limit_entries
+        ):
+            if persisted_false:
+                cov_status = "PERSISTENCE_INCOMPLETE"
+                cov_reason = (
+                    f"已保存 {delivered_count} 份附件与单件回执，但 .si-inventory.json 持久化未完成；"
+                    "恢复写入权限后可从恢复入口重建清单，无需重复下载。"
+                )
+            elif (
+                delivered_count == 0
+                and raw_si_status
+                in {
+                    "FAILED",
+                    "CANCELLED",
+                    "INTERACTION_REQUIRED",
+                    "AUTH_REQUIRED",
+                    "NEEDS_REVIEW",
+                }
+            ):
+                cov_status = raw_si_status
+                cov_reason = _reason(supplements.get("errors")) or (
+                    "任务已取消，本次未交付任何 SI 附件。"
+                    if raw_si_status == "CANCELLED"
+                    else "SI 获取未成功，本次未交付任何附件。"
+                )
+            elif (
+                delivered_count == 0
+                and supplements.get("errors")
+                and not supplements.get("truncated")
+            ):
+                cov_status = (
+                    raw_si_status
+                    if raw_si_status
+                    in {
+                        "FAILED",
+                        "CANCELLED",
+                        "INTERACTION_REQUIRED",
+                        "AUTH_REQUIRED",
+                        "NEEDS_REVIEW",
+                    }
+                    else "FAILED"
+                )
+                cov_reason = _reason(supplements.get("errors"))
+            else:
+                cov_status = "PARTIAL"
+                if file_limit_entries:
+                    cov_reason = (
+                        f"已交付 {delivered_count} 份附件；尚有 {len(file_limit_entries)} 项候选因单篇数量上限（FILE_LIMIT）未尝试，"
+                        "可调高“每篇最多获取 SI 数量”后发起恢复。"
+                    )
+                elif supplements.get("truncated"):
+                    cov_reason = "达到附件数量限制，尚有附件未尝试；可调高上限后发起恢复。"
+                else:
+                    cov_reason = _reason(supplements.get("errors"))
             rows.append(
                 {
                     "id": f"{paper_index}:coverage",
                     "title": title,
                     "filename": "附件覆盖范围",
                     "role": "SUPPLEMENT",
-                    "status": "PARTIAL",
-                    "reason": "达到附件数量限制，尚有附件未尝试。"
-                    if supplements.get("truncated")
-                    else _reason(supplements.get("errors")),
+                    "status": cov_status,
+                    "reason": cov_reason,
                     "path": "",
                 }
             )
@@ -1505,7 +1617,7 @@ def task_counts(rows: list[dict]) -> dict:
         "success": success,
         "failed": failed,
         "interaction": {"INTERACTION_REQUIRED", "AUTH_REQUIRED"},
-        "partial": {"PARTIAL"},
+        "partial": {"PARTIAL", "PERSISTENCE_INCOMPLETE"},
         "skipped": {"SKIP", "SKIPPED", "SKIPPED_TOO_LARGE", "CANCELLED"},
         "not_found": {"SI_NOT_FOUND"},
     }
@@ -1520,7 +1632,14 @@ def state_color(state):
         return "teal-7"
     if state in {"FAILED", "ROLLBACK_REQUIRED"}:
         return "red-7"
-    if state in {"PARTIAL", "INTERACTION_REQUIRED", "AUTH_REQUIRED", "INTERRUPTED", "NEEDS_REVIEW"}:
+    if state in {
+        "PARTIAL",
+        "INTERACTION_REQUIRED",
+        "AUTH_REQUIRED",
+        "INTERRUPTED",
+        "NEEDS_REVIEW",
+        "PERSISTENCE_INCOMPLETE",
+    }:
         return "orange-8"
     return "blue-grey-6"
 

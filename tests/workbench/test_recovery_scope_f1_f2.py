@@ -821,3 +821,559 @@ def test_f1_f2_compute_task_stages_shows_main_verified_for_si_only_failed_and_ca
     nr_main = next(s for s in compute_task_stages(nr_job) if s["name"] == "正文")
     assert nr_main["state"] != "已核验"
     assert nr_main["tone"] == "warn"
+
+
+# ---------------------------------------------------------------------------
+# R1: Multi-generation recovery_scope contract & NEEDS_REVIEW protection
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "mode",
+    [
+        "pdf_changed",
+        "sidecar_changed",
+        "sidecar_removed",
+        "pdf_removed",
+        "cancel_and_change",
+    ],
+)
+def test_r1_multi_generation_needs_review_never_downgrades_and_blocks_main_refetch(
+    tmp_path, monkeypatch, mode
+):
+    lib_dir = tmp_path / "lib"
+    ws_dir = tmp_path / "ws"
+    main_calls: list[str] = []
+    si_calls: list[str] = []
+
+    with workbench_app_context(tmp_path, library_dir=lib_dir, workspace_dir=ws_dir) as app_ctx:
+        ctx = app_ctx.raw_context
+        req = PaperRequest(
+            doi=f"10.1000/r1-{mode}", title=f"R1 {mode}", folder="分类"
+        )
+        pdf, sidecar, record = _make_verified_main(
+            ctx.acquisition, req, filename="r1_kept.pdf"
+        )
+        orig_pdf_bytes = pdf.read_bytes()
+        orig_sidecar_bytes = sidecar.read_bytes()
+
+        parent, parent_ckpt = _seed_parent_job(
+            ctx,
+            [req],
+            {req.batch_key: record},
+            [
+                {
+                    "request": asdict(req),
+                    "status": "VERIFIED",
+                    "main_status": "VERIFIED",
+                    "si_status": "FAILED",
+                    "pdf": str(pdf),
+                }
+            ],
+            include_si=True,
+        )
+        parent_ckpt_sha = sha256_file(parent_ckpt)
+        presenter = AcquirePresenter(app_ctx.lease)
+        preview = presenter.retry_preview(parent["id"])
+        assert preview["rows"][0]["category"] == "SI_INCOMPLETE"
+
+        monkeypatch.setattr(
+            batch, "_acquire_item", _fake_acquire_item_factory(main_calls)
+        )
+        monkeypatch.setattr(
+            supplements,
+            "acquire_supplements",
+            lambda src, *a, **k: (
+                si_calls.append(Path(src).name),
+                _save_real_dummy_si(Path(src)),
+            )[1],
+        )
+
+        entered = threading.Event()
+        release = threading.Event()
+        blocker = ctx.jobs.submit(
+            "acquisition",
+            "R1 lock holder",
+            [],
+            lambda _t: (entered.set(), release.wait(10.0), {"status": "COMPLETED"})[2],
+        )
+        assert entered.wait(timeout=5.0)
+        wf = {**presenter.default_workflow(), "auto_parse": False}
+        params = {
+            **presenter.default_parameters(),
+            "include_si": True,
+            "public_only": True,
+            "browser_enabled": False,
+            "auto_official_api": False,
+            "bulk_interval": 0,
+        }
+        try:
+            child = presenter.submit_retry(
+                preview,
+                [preview["rows"][0]["id"]],
+                parameters=params,
+                workflow=wf,
+                recovery_scope="si_only",
+            )
+            assert ctx.jobs.get(child["id"])["status"] == "QUEUED"
+            if mode == "pdf_changed":
+                pdf.write_bytes(orig_pdf_bytes + b"\n% mutated")
+            elif mode == "sidecar_changed":
+                sidecar.write_bytes(orig_sidecar_bytes + b"\n")
+            elif mode == "sidecar_removed":
+                sidecar.unlink()
+            elif mode == "pdf_removed":
+                pdf.unlink()
+            elif mode == "cancel_and_change":
+                ctx.jobs.control(child["id"], "cancel")
+                pdf.unlink()
+        finally:
+            release.set()
+
+        wait_job(ctx.jobs, blocker["id"])
+        child_final = wait_job(ctx.jobs, child["id"])
+        assert main_calls == []
+        assert si_calls == []
+        assert child_final["parameters"]["recovery_scope"] == "si_only"
+        assert child_final["resume_of"] == parent["id"]
+        assert child_final["parameters"]["lineage_root_id"] == parent["id"]
+        assert sha256_file(parent_ckpt) == parent_ckpt_sha
+
+    # Simulate cold process restart with fresh workbench_app_context
+    with workbench_app_context(tmp_path, library_dir=lib_dir, workspace_dir=ws_dir) as restarted_ctx:
+        r_ctx = restarted_ctx.raw_context
+        r_presenter = AcquirePresenter(restarted_ctx.lease)
+        preview2 = r_presenter.retry_preview(child["id"])
+        row2 = preview2["rows"][0]
+        assert row2["category"] == "NEEDS_REVIEW"
+        assert row2["main_status"] == "NEEDS_REVIEW"
+        assert row2["can_retry"] is False
+        assert row2["selected"] is False
+        assert preview2["lineage_root_id"] == parent["id"]
+
+        for scope in (None, "si_only", "main_failed", "all"):
+            with pytest.raises(ValueError):
+                r_presenter.submit_retry(
+                    preview2,
+                    [row2["id"]],
+                    parameters=params,
+                    workflow=wf,
+                    recovery_scope=scope,
+                )
+        assert main_calls == []
+        assert si_calls == []
+
+        # Restoring exact original PDF + sidecar recovers preview to SI_INCOMPLETE and runs SI only
+        pdf.write_bytes(orig_pdf_bytes)
+        sidecar.write_bytes(orig_sidecar_bytes)
+        monkeypatch.setattr(
+            batch, "_acquire_item", _fake_acquire_item_factory(main_calls)
+        )
+        monkeypatch.setattr(
+            supplements,
+            "acquire_supplements",
+            lambda src, *a, **k: (
+                si_calls.append(Path(src).name),
+                _save_real_dummy_si(Path(src)),
+            )[1],
+        )
+        recovered_preview = r_presenter.retry_preview(child["id"])
+        r_row = recovered_preview["rows"][0]
+        assert r_row["category"] == "SI_INCOMPLETE"
+        assert r_row["can_retry"] is True
+        assert r_row["selected"] is True
+        grandchild = r_presenter.submit_retry(
+            recovered_preview,
+            [r_row["id"]],
+            parameters=params,
+            workflow=wf,
+            recovery_scope="si_only",
+        )
+        grandchild_final = wait_job(r_ctx.jobs, grandchild["id"])
+        assert grandchild_final["status"] == "COMPLETED"
+        assert grandchild_final["resume_of"] == child["id"]
+        assert grandchild_final["parameters"]["lineage_root_id"] == parent["id"]
+        assert grandchild_final["parameters"]["recovery_scope"] == "si_only"
+        assert main_calls == []
+        assert si_calls == ["r1_kept.pdf"]
+
+        # Explicit refresh=True remains available as the intentional re-fetch path
+        monkeypatch.setattr(r_ctx.acquisition, "run", lambda *a, refresh=False, **k: {"status": "COMPLETED", "items": [], "refresh": refresh})
+        refreshed = r_presenter.submit_refresh_acquisition(child["id"])
+        refreshed_final = wait_job(r_ctx.jobs, refreshed["id"])
+        assert refreshed_final["parameters"]["refresh"] is True
+        assert refreshed_final["result"]["refresh"] is True
+
+
+def test_r1_legal_rename_reuses_and_mixed_batch_preserves_scope(tmp_path, monkeypatch):
+    with workbench_app_context(tmp_path) as app_ctx:
+        ctx = app_ctx.raw_context
+        req_ok = PaperRequest(doi="10.1000/r1-mix-ok", title="R1 Mix OK", folder="原目录")
+        req_nr = PaperRequest(doi="10.1000/r1-mix-nr", title="R1 Mix NR", folder="原目录")
+        pdf_ok, sc_ok, rec_ok = _make_verified_main(ctx.acquisition, req_ok, filename="mix_ok.pdf")
+        pdf_nr, sc_nr, rec_nr = _make_verified_main(ctx.acquisition, req_nr, filename="mix_nr.pdf")
+
+        # Legal library rename on req_ok before preview
+        ok_lib_item = next(
+            it for it in ctx.library.scan()["items"] if Path(it["pdf_path"]).resolve() == pdf_ok.resolve()
+        )
+        ctx.library.execute_rename(
+            ctx.library.preview_rename([ok_lib_item["id"]], "合法改名论文", folder="新目录")
+        )
+        renamed_ok_pdf = ctx.library.root / "新目录" / "合法改名论文.pdf"
+        assert renamed_ok_pdf.is_file()
+
+        parent, _ = _seed_parent_job(
+            ctx,
+            [req_ok, req_nr],
+            {req_ok.batch_key: rec_ok, req_nr.batch_key: rec_nr},
+            [
+                {"request": asdict(req_ok), "status": "VERIFIED", "main_status": "VERIFIED", "si_status": "FAILED", "pdf": str(pdf_ok)},
+                {"request": asdict(req_nr), "status": "VERIFIED", "main_status": "VERIFIED", "si_status": "FAILED", "pdf": str(pdf_nr)},
+            ],
+            include_si=True,
+        )
+        presenter = AcquirePresenter(app_ctx.lease)
+        preview = presenter.retry_preview(parent["id"])
+        by_doi = {r["request"]["doi"]: r for r in preview["rows"]}
+        assert by_doi[req_ok.doi]["category"] == "SI_INCOMPLETE"
+        assert by_doi[req_nr.doi]["category"] == "SI_INCOMPLETE"
+
+        main_calls: list[str] = []
+        si_calls: list[str] = []
+        monkeypatch.setattr(batch, "_acquire_item", _fake_acquire_item_factory(main_calls))
+        monkeypatch.setattr(
+            supplements,
+            "acquire_supplements",
+            lambda src, *a, **k: (si_calls.append(Path(src).name), _save_real_dummy_si(Path(src)))[1],
+        )
+
+        entered = threading.Event()
+        release = threading.Event()
+        blocker = ctx.jobs.submit(
+            "acquisition",
+            "Hold lock",
+            [],
+            lambda _t: (entered.set(), release.wait(10.0), {"status": "COMPLETED"})[2],
+        )
+        assert entered.wait(timeout=5.0)
+        wf = {**presenter.default_workflow(), "auto_parse": False}
+        params = {**presenter.default_parameters(), "include_si": True, "public_only": True, "browser_enabled": False, "bulk_interval": 0}
+        try:
+            child = presenter.submit_retry(
+                preview,
+                [by_doi[req_ok.doi]["id"], by_doi[req_nr.doi]["id"]],
+                parameters=params,
+                workflow=wf,
+                recovery_scope="si_only",
+            )
+            pdf_nr.write_bytes(pdf_nr.read_bytes() + b"\n% tampered")
+        finally:
+            release.set()
+
+        wait_job(ctx.jobs, blocker["id"])
+        child_final = wait_job(ctx.jobs, child["id"])
+        assert child_final["status"] == "PARTIAL"
+        assert main_calls == []
+        assert si_calls == ["合法改名论文.pdf"]
+
+        preview2 = presenter.retry_preview(child["id"])
+        by_doi2 = {r["request"]["doi"]: r for r in preview2["rows"]}
+        assert by_doi2[req_nr.doi]["category"] == "NEEDS_REVIEW"
+        assert by_doi2[req_nr.doi]["can_retry"] is False
+        assert by_doi2[req_nr.doi]["selected"] is False
+
+
+# ---------------------------------------------------------------------------
+# R2: Order-independent upfront checkpoint resolution & safe reconstruction
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "order",
+    [
+        ("unavailable", "valid", "change"),
+        ("unavailable", "change", "valid"),
+        ("valid", "unavailable", "change"),
+        ("valid", "change", "unavailable"),
+        ("change", "unavailable", "valid"),
+        ("change", "valid", "unavailable"),
+    ],
+)
+def test_r2_all_six_permutations_order_independent_with_missing_child_checkpoint(
+    tmp_path, monkeypatch, order
+):
+    with workbench_app_context(tmp_path) as app_ctx:
+        ctx = app_ctx.raw_context
+        req_done = PaperRequest(doi="10.1000/done", title="Done Paper", folder="分类")
+        req_unavail = PaperRequest(doi="10.1000/unavailable", title="Unavail Paper", folder="分类")
+        req_valid = PaperRequest(doi="10.1000/valid", title="Valid Paper", folder="分类")
+        req_change = PaperRequest(doi="10.1000/change", title="Change Paper", folder="分类")
+
+        pdf_done, _sc_done, rec_done = _make_verified_main(ctx.acquisition, req_done, filename="done.pdf")
+        done_si = _save_real_dummy_si(pdf_done, filename="done__SI-01.csv")
+        # Write valid receipt + inventory so R6 verifies done as COMPLETE
+        si_json = pdf_done.parent / "SI" / "json"
+        si_json.mkdir(parents=True, exist_ok=True)
+        done_file = Path(done_si["items"][0]["path"])
+        done_sha = done_si["items"][0]["sha256"]
+        done_gate = validate_parser_input(pdf_done, requested_doi=req_done.doi)
+        done_receipt_path = si_json / f"{done_file.name}.attachment.json"
+        done_receipt_path.write_text(
+            json.dumps(
+                {
+                    "schema": "aletheia-nexus/attachment-source/v1",
+                    "role": "SUPPLEMENT",
+                    "status": "SAVED",
+                    "sha256": done_sha,
+                    "source_url": "https://www.nature.com/files/done.csv",
+                    "source_url_sha256": hashlib.sha256(b"https://www.nature.com/files/done.csv").hexdigest(),
+                    "parent": {
+                        "article_id": done_gate.article_id,
+                        "pdf_sha256": done_gate.pdf_sha256,
+                        "sidecar_sha256": done_gate.sidecar_sha256,
+                        "doi": req_done.doi,
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        done_si["items"][0]["source_record"] = str(done_receipt_path)
+        done_inv_path = si_json / f"{pdf_done.stem}.si-inventory.json"
+        done_inv_path.write_text(
+            json.dumps(
+                {
+                    "schema": "aletheia-nexus/supplement-inventory/v1",
+                    "doi": req_done.doi,
+                    "discovery": {"status": "CHECKED", "issues": []},
+                    "delivery": {"status": "COMPLETED", "all_selected_candidates_delivered": True},
+                    "counts": {"unique_delivered_files": 1, "discovered_candidates": 1},
+                    "sources": [],
+                    "manifests": [],
+                    "entries": [
+                        {
+                            "id": "cand-done",
+                            "role": "SUPPLEMENT",
+                            "source_url": "https://www.nature.com/files/done.csv",
+                            "delivery": {
+                                "status": "SAVED",
+                                "sha256": done_sha,
+                                "path": str(done_file),
+                                "source_record": str(done_receipt_path),
+                            },
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        done_si["inventory_path"] = str(done_inv_path)
+
+        pdf_valid, _sc_valid, rec_valid = _make_verified_main(ctx.acquisition, req_valid, filename="valid.pdf")
+        pdf_change, _sc_change, rec_change = _make_verified_main(ctx.acquisition, req_change, filename="change.pdf")
+
+        by_key = {
+            "done": (req_done, rec_done, {"request": asdict(req_done), "status": "VERIFIED", "main_status": "VERIFIED", "si_status": "COMPLETED", "pdf": str(pdf_done), "supplements": done_si}),
+            "unavailable": (req_unavail, None, {"request": asdict(req_unavail), "status": "EXHAUSTED", "main_status": "EXHAUSTED", "si_status": "NOT_ATTEMPTED"}),
+            "valid": (req_valid, rec_valid, {"request": asdict(req_valid), "status": "VERIFIED", "main_status": "VERIFIED", "si_status": "FAILED", "pdf": str(pdf_valid)}),
+            "change": (req_change, rec_change, {"request": asdict(req_change), "status": "VERIFIED", "main_status": "VERIFIED", "si_status": "FAILED", "pdf": str(pdf_change)}),
+        }
+        full_order = ("done", *order)
+        requests = [by_key[k][0] for k in full_order]
+        records = {by_key[k][0].batch_key: by_key[k][1] for k in full_order if by_key[k][1] is not None}
+        items = [by_key[k][2] for k in full_order]
+
+        parent, parent_ckpt = _seed_parent_job(ctx, requests, records, items, include_si=True)
+        parent_ckpt_sha = sha256_file(parent_ckpt)
+        presenter = AcquirePresenter(app_ctx.lease)
+        preview = presenter.retry_preview(parent["id"])
+
+        real_acquire_si = supplements.acquire_supplements
+        main_calls: list[str] = []
+        si_calls: list[str] = []
+
+        def controlled_si(pdf_path, *a, **k):
+            gate = validate_parser_input(Path(pdf_path))
+            doi = gate.doi or "10.1000/unknown"
+            si_calls.append(Path(pdf_path).name)
+            html = (
+                f'<html><head><meta name="citation_doi" content="{doi}"></head>'
+                f'<body><a href="/files/{doi.rsplit("/", 1)[-1]}.csv">Supplementary Data 1</a></body></html>'
+            )
+
+            def _page(*_pa, **_pk):
+                return SimpleNamespace(
+                    text=html,
+                    final_url="https://www.nature.com/articles/r2-orders",
+                    redirects=(),
+                    body_truncated=False,
+                )
+
+            def _file(url, output_dir, **_fk):
+                p = Path(output_dir) / f".{doi.rsplit('/', 1)[-1]}.part"
+                p.write_text(f"k,v\n{doi},1\n", encoding="utf-8")
+                return SimpleNamespace(
+                    local_path=p,
+                    sha256=sha256_file(p),
+                    final_url=url,
+                    content_type="text/csv",
+                )
+
+            return real_acquire_si(
+                pdf_path,
+                page_fetch=_page,
+                file_fetch=_file,
+                library=k.get("library"),
+            )
+
+        monkeypatch.setattr(batch, "_acquire_item", _fake_acquire_item_factory(main_calls))
+        monkeypatch.setattr(supplements, "acquire_supplements", controlled_si)
+
+        entered = threading.Event()
+        release = threading.Event()
+        blocker = ctx.jobs.submit(
+            "acquisition",
+            "Lock holder",
+            [],
+            lambda _t: (entered.set(), release.wait(10.0), {"status": "COMPLETED"})[2],
+        )
+        assert entered.wait(timeout=5.0)
+        wf = {**presenter.default_workflow(), "auto_parse": False}
+        params = {
+            **presenter.default_parameters(),
+            "include_si": True,
+            "public_only": True,
+            "browser_enabled": False,
+            "auto_official_api": False,
+            "bulk_interval": 0,
+            "max_item_attempts": 1,
+        }
+        try:
+            selected_ids = [r["id"] for r in preview["rows"] if r["selected"]]
+            child = presenter.submit_retry(
+                preview, selected_ids, parameters=params, workflow=wf, recovery_scope="all"
+            )
+            child_ckpt = Path(ctx.jobs.get(child["id"])["parameters"]["checkpoint"])
+            if child_ckpt.exists():
+                child_ckpt.unlink()
+        finally:
+            release.set()
+
+        wait_job(ctx.jobs, blocker["id"])
+        final = wait_job(ctx.jobs, child["id"])
+        assert final["status"] == "COMPLETED"
+        assert final["result"].get("needs_review") is False
+        assert sha256_file(parent_ckpt) == parent_ckpt_sha
+        assert main_calls == [req_unavail.doi]
+        assert set(si_calls) == {"unavailable.pdf", "valid.pdf", "change.pdf"}
+        assert child_ckpt.is_file()
+        child_records = json.loads(child_ckpt.read_text(encoding="utf-8"))["records"]
+        assert {req_unavail.batch_key, req_valid.batch_key, req_change.batch_key} <= set(child_records)
+        assert all(child_records[k]["status"] == "VERIFIED" for k in (req_unavail.batch_key, req_valid.batch_key, req_change.batch_key))
+
+        # Re-opening retry_preview on child must classify all rows COMPLETE (never NEEDS_REVIEW)
+        next_preview = presenter.retry_preview(child["id"])
+        for row in next_preview["rows"]:
+            if row["request"]["doi"] in {req_valid.doi, req_change.doi}:
+                assert row["main_verified"] is True
+                assert row["category"] != "NEEDS_REVIEW"
+
+
+def test_r2_missing_parent_corrupt_child_and_non_verified_conflict_fail_closed(
+    tmp_path, monkeypatch
+):
+    with workbench_app_context(tmp_path) as app_ctx:
+        ctx = app_ctx.raw_context
+        req_valid = PaperRequest(doi="10.1000/r2-valid", title="R2 Valid", folder="分类")
+        req_conflict = PaperRequest(doi="10.1000/r2-conflict", title="R2 Conflict", folder="分类")
+        req_unavail = PaperRequest(doi="10.1000/r2-unavail", title="R2 Unavail", folder="分类")
+        pdf_v, _sc_v, rec_v = _make_verified_main(ctx.acquisition, req_valid, filename="r2v.pdf")
+        pdf_c, _sc_c, rec_c = _make_verified_main(ctx.acquisition, req_conflict, filename="r2c.pdf")
+
+        main_calls: list[str] = []
+        si_calls: list[str] = []
+        monkeypatch.setattr(batch, "_acquire_item", _fake_acquire_item_factory(main_calls))
+        monkeypatch.setattr(
+            supplements,
+            "acquire_supplements",
+            lambda src, *a, **k: (si_calls.append(Path(src).name), _save_real_dummy_si(Path(src)))[1],
+        )
+
+        # 1. Corrupt child checkpoint in mixed batch must NOT crash _resume_locations
+        corrupt_ckpt = ctx.acquisition.state_dir / "checkpoints" / "corrupt.checkpoint.json"
+        corrupt_ckpt.parent.mkdir(parents=True, exist_ok=True)
+        corrupt_ckpt.write_text("{broken-json", encoding="utf-8")
+        parent_ckpt = ctx.acquisition.state_dir / "checkpoints" / "parent_valid.checkpoint.json"
+        parent_ckpt.write_text(
+            json.dumps({"schema": "aletheia-nexus/access-batch-checkpoint/v1", "records": {req_valid.batch_key: rec_v}}),
+            encoding="utf-8",
+        )
+        corrupt_report = ctx.acquisition.run(
+            [req_valid, req_unavail],
+            {"include_si": True, "public_only": True, "browser_enabled": False, "bulk_interval": 0},
+            checkpoint_path=corrupt_ckpt,
+            checkpoint_source=parent_ckpt,
+            main_bindings={req_valid.batch_key: {**rec_v, "checkpoint_path": str(parent_ckpt)}},
+            recovery_scope="all",
+        )
+        by_doi_corrupt = {it["request"]["doi"]: it for it in corrupt_report["items"]}
+        assert by_doi_corrupt[req_valid.doi]["status"] == "NEEDS_REVIEW"
+        assert by_doi_corrupt[req_valid.doi]["si_status"] == "NOT_ATTEMPTED"
+        assert main_calls == [req_unavail.doi]
+        assert "r2v.pdf" not in si_calls
+
+        # 2. Existing non-VERIFIED record in child checkpoint must NEVER be overwritten by parent VERIFIED record
+        main_calls.clear()
+        si_calls.clear()
+        conflict_child_ckpt = ctx.acquisition.state_dir / "checkpoints" / "conflict_child.checkpoint.json"
+        conflict_child_ckpt.write_text(
+            json.dumps(
+                {
+                    "schema": "aletheia-nexus/access-batch-checkpoint/v1",
+                    "records": {
+                        req_conflict.batch_key: {"doi": req_conflict.doi, "status": "EXHAUSTED", "attempts": 1}
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        conflict_parent_ckpt = ctx.acquisition.state_dir / "checkpoints" / "conflict_parent.checkpoint.json"
+        conflict_parent_ckpt.write_text(
+            json.dumps(
+                {
+                    "schema": "aletheia-nexus/access-batch-checkpoint/v1",
+                    "records": {req_conflict.batch_key: rec_c},
+                }
+            ),
+            encoding="utf-8",
+        )
+        conflict_report = ctx.acquisition.run(
+            [req_conflict],
+            {"include_si": True, "public_only": True, "browser_enabled": False, "bulk_interval": 0},
+            checkpoint_path=conflict_child_ckpt,
+            checkpoint_source=conflict_parent_ckpt,
+            main_bindings={req_conflict.batch_key: {**rec_c, "checkpoint_path": str(conflict_parent_ckpt)}},
+            recovery_scope="si_only",
+        )
+        assert conflict_report["status"] == "FAILED"
+        assert conflict_report["items"][0]["status"] == "NEEDS_REVIEW"
+        assert main_calls == []
+        assert si_calls == []
+        persisted_conflict = json.loads(conflict_child_ckpt.read_text(encoding="utf-8"))["records"]
+        assert persisted_conflict[req_conflict.batch_key]["status"] == "EXHAUSTED"
+
+        # 3. Missing both child & parent checkpoints fails closed as NEEDS_REVIEW
+        missing_child = ctx.acquisition.state_dir / "checkpoints" / "missing_child.checkpoint.json"
+        missing_parent = ctx.acquisition.state_dir / "checkpoints" / "missing_parent.checkpoint.json"
+        missing_report = ctx.acquisition.run(
+            [req_valid],
+            {"include_si": True, "public_only": True, "browser_enabled": False, "bulk_interval": 0},
+            checkpoint_path=missing_child,
+            checkpoint_source=missing_parent,
+            main_bindings={req_valid.batch_key: {**rec_v, "checkpoint_path": str(missing_parent)}},
+            recovery_scope="si_only",
+        )
+        assert missing_report["status"] == "FAILED"
+        assert missing_report["items"][0]["status"] == "NEEDS_REVIEW"
+        assert main_calls == []
+        assert si_calls == []
