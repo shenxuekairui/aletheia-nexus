@@ -91,6 +91,7 @@ def render_research_page(
     }
     consent_cbs: dict[str, Any] = {"content": None, "extra": None}
     stale_banner_slot: Any = None
+    plan_status_label: Any = None
 
     with ui.column().classes("w-full gap-4"):
         # Canvas-native Page Header
@@ -411,6 +412,14 @@ def render_research_page(
         presenter.save_draft(payload)
 
     def _render_stale_banner():
+        if plan_status_label is not None and not getattr(
+            plan_status_label, "is_deleted", False
+        ):
+            plan_status_label.set_text(
+                "待重建确认 · 当前计划已过期"
+                if state.get("task_stale")
+                else "已就绪 · 中文计划摘要"
+            )
         if stale_banner_slot is None or getattr(stale_banner_slot, "is_deleted", False):
             return
         stale_banner_slot.clear()
@@ -558,12 +567,13 @@ def render_research_page(
         )
 
     def render_plan():
-        nonlocal stale_banner_slot
+        nonlocal stale_banner_slot, plan_status_label
         if getattr(plan_col, "is_deleted", False):
             return
         consent_cbs["content"] = None
         consent_cbs["extra"] = None
         stale_banner_slot = None
+        plan_status_label = None
         plan_col.clear()
         with plan_col:
             task = state["task"]
@@ -640,7 +650,7 @@ def render_research_page(
                     with ui.row().classes(
                         "w-full items-center justify-between gap-2 flex-wrap"
                     ):
-                        ui.label(
+                        plan_status_label = ui.label(
                             "待重建确认 · 当前计划已过期"
                             if state.get("task_stale")
                             else "已就绪 · 中文计划摘要"
@@ -651,13 +661,91 @@ def render_research_page(
                     ui.label(
                         f"研究目标：{task.get('objective') or state['goal'] or '未填写'}"
                     ).classes("text-[13px] font-medium leading-relaxed")
+                    model_cfg = task.get("model") or {}
+                    budget_cfg = task.get("budget") or {}
+                    model_name = (
+                        "本地规则提取（零费用）"
+                        if task_mode == "local"
+                        else str(model_cfg.get("name") or "未指定模型")
+                    )
+                    currency = str(model_cfg.get("currency") or "CNY")
+                    max_cost_val = budget_cfg.get("max_cost")
+                    cost_cap_text = (
+                        "零费用（不调用远程模型）"
+                        if task_mode == "local"
+                        else (
+                            f"{max_cost_val} {currency}"
+                            if max_cost_val is not None
+                            else "未设置"
+                        )
+                    )
+                    max_calls_val = budget_cfg.get("max_calls")
+                    tab_items_preview: list[str] = []
+                    doc_items_preview: list[str] = []
+                    for doc_item in docs_list:
+                        if not isinstance(doc_item, dict):
+                            continue
+                        did = str(doc_item.get("id") or "文档")
+                        pages_spec = doc_item.get("pages")
+                        img_pages = doc_item.get("image_pages") or []
+                        scope_parts = [f"页码 {pages_spec}" if pages_spec else "全部页"]
+                        if img_pages:
+                            scope_parts.append(f"原页图 {img_pages}")
+                        doc_items_preview.append(f"{did}（{'，'.join(scope_parts)}）")
+                        for ts in doc_item.get("tabular_sources") or []:
+                            if not isinstance(ts, dict):
+                                continue
+                            fname = str(ts.get("attachment_filename") or "表格 SI")
+                            sh_names = [
+                                str(s.get("sheet"))
+                                for s in (ts.get("sheets") or [])
+                                if isinstance(s, dict) and s.get("sheet")
+                            ]
+                            sh_txt = (
+                                f"［工作表：{', '.join(sh_names)}］" if sh_names else ""
+                            )
+                            tab_items_preview.append(f"{fname}{sh_txt}")
+
                     with ui.row().classes("w-full gap-3 flex-wrap text-xs an-muted"):
                         ui.label(
                             f"锁定材料：{len(docs_list)} 份来源（{'含关联 SI' if state['include_si'] else '仅论文正文'}）"
                         )
                         ui.label(f"执行方式：{mode_label}")
+                        ui.label(f"模型：{model_name}")
+                        ui.label(
+                            f"费用上限：{cost_cap_text}"
+                            + (
+                                f" · 调用上限：{max_calls_val} 次"
+                                if task_mode != "local" and max_calls_val is not None
+                                else ""
+                            )
+                        )
                         if (kw_in.value or "").strip():
                             ui.label(f"聚焦关键词：{(kw_in.value or '').strip()}")
+                    if doc_items_preview:
+                        ui.label(
+                            "拟发送文献与页码范围："
+                            + "；".join(doc_items_preview[:6])
+                            + (
+                                f" 等共 {len(doc_items_preview)} 份"
+                                if len(doc_items_preview) > 6
+                                else ""
+                            )
+                        ).classes("text-[11px] an-muted break-all")
+                    if state["include_si"] and tab_items_preview:
+                        ui.label(
+                            "拟纳入已绑定表格 SI："
+                            + "；".join(tab_items_preview[:6])
+                            + (
+                                f" 等共 {len(tab_items_preview)} 份"
+                                if len(tab_items_preview) > 6
+                                else ""
+                            )
+                        ).classes("text-[11px] an-muted break-all")
+                    elif not state["include_si"]:
+                        ui.label(
+                            "补充材料边界：当前未勾选 SI，已排除所有 PDF SI 与表格附件。"
+                        ).classes("text-[11px] an-muted")
 
                 if task_mode != "local" or needs_extra:
                     with ui.element("div").classes("an-consent-inset w-full"):
@@ -686,25 +774,34 @@ def render_research_page(
                             ).classes("an-field-hint pl-6")
 
                 def save_plan_edits():
-                    edited = json.loads(task_json.value or "{}")
-                    rules = [
-                        line.strip()
-                        for line in (rules_in.value or "").splitlines()
-                        if line.strip()
-                    ]
-                    current_basket = list(
-                        dict.fromkeys(str(x) for x in app_ctx.basket.ids() if x)
-                    )
-                    updated_task = presenter.apply_plan_edits(
-                        edited,
-                        extraction_strategy=state["extraction_strategy"],
-                        context_pages=int(state["context_pages"]),
-                        query=kw_in.value or "",
-                        rules=rules or None,
-                        basket_ids=current_basket,
-                        include_si=bool(state["include_si"]),
-                        mode=state["mode"],
-                    )
+                    try:
+                        edited = json.loads(task_json.value or "{}")
+                        rules = [
+                            line.strip()
+                            for line in (rules_in.value or "").splitlines()
+                            if line.strip()
+                        ]
+                        current_basket = list(
+                            dict.fromkeys(str(x) for x in app_ctx.basket.ids() if x)
+                        )
+                        updated_task = presenter.apply_plan_edits(
+                            edited,
+                            extraction_strategy=state["extraction_strategy"],
+                            context_pages=int(state["context_pages"]),
+                            query=kw_in.value or "",
+                            rules=rules or None,
+                            basket_ids=current_basket,
+                            include_si=bool(state["include_si"]),
+                            mode=state["mode"],
+                        )
+                    except Exception:
+                        presenter.bump_scope_epoch(clear_notices=True)
+                        state["table_notices"] = []
+                        state["task_stale"] = True
+                        _reset_consents()
+                        _save_draft()
+                        _render_stale_banner()
+                        raise
                     state["suppress_change"] = True
                     try:
                         state["task"] = updated_task

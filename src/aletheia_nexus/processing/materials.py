@@ -19,6 +19,7 @@ from aletheia_nexus.content.corpus import Corpus, CorpusDocument, search_corpus
 from aletheia_nexus.content.evidence import build_evidence_pack
 from aletheia_nexus.content.gate import sha256_file, validate_parser_input
 from aletheia_nexus.content.query import match_score, query_terms
+from aletheia_nexus.core.identifiers.doi import normalize_doi
 from aletheia_nexus.core.logging_utils import is_reparse_point
 
 from .contracts import digest
@@ -26,6 +27,7 @@ from .native_table import (
     TABULAR_EVIDENCE_PREFIX,
     NativeTableLimitError,
     build_tabular_cell_index,
+    format_native_table_evidence,
     make_table_notice,
     parse_tabular_evidence_note,
     read_native_delimited,
@@ -231,7 +233,88 @@ def _check_tabular_path_safe(path: Path) -> Path:
     return path.resolve()
 
 
-def _verify_tabular_source_files(entry: dict) -> None:
+def extract_supplied_tabular_cell_index(raw_ts: dict) -> dict[str, dict]:
+    """Extract caller-supplied cell mappings from a tabular_source dict for validation."""
+    supplied: dict[str, dict] = {}
+    if isinstance(raw_ts.get("cell_index"), dict):
+        for cref, cell in raw_ts["cell_index"].items():
+            if isinstance(cell, dict):
+                supplied[str(cell.get("cell_ref") or cref)] = deepcopy(cell)
+    elif raw_ts.get("cells"):
+        for cell in raw_ts["cells"]:
+            if isinstance(cell, dict):
+                cref = str(cell.get("cell_ref") or f"{cell['sheet']}!{cell['cell']}")
+                supplied[cref] = deepcopy(cell)
+    elif raw_ts.get("sheets") and any(
+        isinstance(s, dict) and ("rows" in s or "cells" in s) for s in raw_ts["sheets"]
+    ):
+        if any(isinstance(s, dict) and "rows" in s for s in raw_ts["sheets"]):
+            supplied = build_tabular_cell_index({"sheets": raw_ts["sheets"]})
+        else:
+            for sheet in raw_ts["sheets"]:
+                if not isinstance(sheet, dict):
+                    continue
+                sname = str(sheet.get("sheet") or "")
+                for cell in sheet.get("cells", []):
+                    if isinstance(cell, dict):
+                        cref = str(cell.get("cell_ref") or f"{sname}!{cell['cell']}")
+                        supplied[cref] = {
+                            "sheet": sname,
+                            **deepcopy(cell),
+                            "cell_ref": cref,
+                        }
+    return supplied
+
+
+def tabular_cells_discrepancies(
+    supplied_cells: dict[str, dict], authoritative_cells: dict[str, dict]
+) -> list[dict]:
+    """Return discrepancies between caller-supplied cells and verified disk cells."""
+    diffs: list[dict] = []
+    for cref, scell in supplied_cells.items():
+        acell = authoritative_cells.get(cref)
+        if acell is None:
+            diffs.append({"cell_ref": cref, "reason": "unknown_cell"})
+            continue
+        if "literal" in scell and scell["literal"] != acell.get("literal"):
+            diffs.append(
+                {
+                    "cell_ref": cref,
+                    "field": "literal",
+                    "supplied": scell["literal"],
+                    "actual": acell.get("literal"),
+                }
+            )
+            continue
+        if "literal_value" in scell and scell["literal_value"] != acell.get(
+            "literal_value"
+        ):
+            diffs.append(
+                {
+                    "cell_ref": cref,
+                    "field": "literal_value",
+                    "supplied": scell["literal_value"],
+                    "actual": acell.get("literal_value"),
+                }
+            )
+            continue
+        for field_name in ("formula", "cached_value", "cache_state", "is_blank"):
+            if field_name in scell and scell[field_name] != acell.get(field_name):
+                diffs.append(
+                    {
+                        "cell_ref": cref,
+                        "field": field_name,
+                        "supplied": scell[field_name],
+                        "actual": acell.get(field_name),
+                    }
+                )
+                break
+    return diffs
+
+
+def _verify_tabular_source_files(
+    entry: dict, *, parent_identity: dict | None = None
+) -> None:
     raw_path = entry.get("path")
     expected_sha = str(entry.get("attachment_sha256") or "").casefold()
     if raw_path:
@@ -242,12 +325,54 @@ def _verify_tabular_source_files(entry: dict) -> None:
             raise ProcessingError("source_changed")
     raw_receipt = entry.get("receipt_path")
     expected_receipt_sha = str(entry.get("receipt_sha256") or "").casefold()
-    if raw_receipt and expected_receipt_sha:
+    if raw_receipt:
         receipt_path = _check_tabular_path_safe(Path(raw_receipt))
         if not receipt_path.is_file():
             raise ProcessingError("source_changed")
-        if sha256_file(receipt_path) != expected_receipt_sha:
+        receipt_bytes = receipt_path.read_bytes()
+        if (
+            expected_receipt_sha
+            and hashlib.sha256(receipt_bytes).hexdigest() != expected_receipt_sha
+        ):
             raise ProcessingError("source_changed")
+        try:
+            rec = json.loads(receipt_bytes.decode("utf-8-sig"))
+        except (UnicodeDecodeError, ValueError):
+            raise ProcessingError("source_changed") from None
+        if not isinstance(rec, dict):
+            raise ProcessingError("source_changed")
+        rec_item_sha = str(rec.get("sha256") or "").casefold()
+        if expected_sha and rec_item_sha and rec_item_sha != expected_sha:
+            raise ProcessingError("tabular_source_parent_mismatch")
+        if parent_identity is not None:
+            schema = rec.get("schema")
+            if schema in {
+                "aletheia-nexus/local-attachment/v1",
+                "aletheia-nexus/attachment-source/v1",
+            }:
+                parent = rec.get("parent")
+                parent_pdf_sha = str(parent_identity.get("pdf_sha256") or "").casefold()
+                if (
+                    not isinstance(parent, dict)
+                    or str(parent.get("pdf_sha256") or "").casefold() != parent_pdf_sha
+                    or (
+                        parent.get("article_id") is not None
+                        and parent_identity.get("article_id") is not None
+                        and parent.get("article_id") != parent_identity["article_id"]
+                    )
+                ):
+                    raise ProcessingError("tabular_source_parent_mismatch")
+            elif schema == "aletheia-nexus/standalone-attachment-source/v1":
+                if rec.get("association_status") != "DOI_ONLY":
+                    raise ProcessingError("tabular_source_parent_mismatch")
+                parent_doi = parent_identity.get("doi")
+                rec_doi = rec.get("doi")
+                if (
+                    parent_doi
+                    and rec_doi
+                    and normalize_doi(rec_doi) != normalize_doi(parent_doi)
+                ):
+                    raise ProcessingError("tabular_source_parent_mismatch")
 
 
 def _normalize_tabular_source(
@@ -256,6 +381,8 @@ def _normalize_tabular_source(
     source_id: str,
     base: Path,
     paper_id: str | None = None,
+    parent_identity: dict | None = None,
+    _out_auth_note: list[str] | None = None,
 ) -> dict:
     att_sha = str(
         raw_ts.get("attachment_sha256") or raw_ts.get("sha256") or ""
@@ -309,49 +436,100 @@ def _normalize_tabular_source(
     for flag in ("integrity_error", "sha256_mismatch", "missing"):
         if raw_ts.get(flag) is not None:
             entry[flag] = raw_ts[flag]
-    _verify_tabular_source_files(entry)
+    _verify_tabular_source_files(entry, parent_identity=parent_identity)
 
+    supplied_cell_index = extract_supplied_tabular_cell_index(raw_ts)
     cell_index: dict[str, dict] = {}
-    if isinstance(raw_ts.get("cell_index"), dict):
-        cell_index = deepcopy(raw_ts["cell_index"])
-    elif raw_ts.get("cells"):
-        for cell in raw_ts["cells"]:
-            cell_ref = str(cell.get("cell_ref") or f"{cell['sheet']}!{cell['cell']}")
-            cell_index[cell_ref] = deepcopy(cell)
-    elif entry["sheets"] and any("rows" in s or "cells" in s for s in entry["sheets"]):
-        if any("rows" in s for s in entry["sheets"]):
-            cell_index = build_tabular_cell_index({"sheets": entry["sheets"]})
-        else:
-            for sheet in entry["sheets"]:
-                sname = str(sheet.get("sheet") or "")
-                for cell in sheet.get("cells", []):
-                    cell_ref = str(cell.get("cell_ref") or f"{sname}!{cell['cell']}")
-                    cell_index[cell_ref] = {
-                        "sheet": sname,
-                        **deepcopy(cell),
-                        "cell_ref": cell_ref,
-                    }
 
-    if not cell_index and not entry["sheets"] and resolved_path:
+    if resolved_path:
         att_path = Path(resolved_path)
         suffix = att_path.suffix.lower()
+        selected_sheets: list[str] | None = None
+        if (
+            suffix == ".xlsx"
+            and entry["unselected_sheets"]
+            and entry["sheets"]
+            and all(isinstance(s, dict) and s.get("sheet") for s in entry["sheets"])
+        ):
+            selected_sheets = [str(s["sheet"]) for s in entry["sheets"]]
         try:
             view = (
-                read_native_xlsx(att_path)
+                read_native_xlsx(att_path, sheets=selected_sheets)
                 if suffix == ".xlsx"
                 else read_native_delimited(att_path)
             )
             if att_sha and view.get("source_workbook_sha256") != att_sha:
                 raise ProcessingError("source_changed")
-            entry["sheets"] = summarize_tabular_sheets(view)
+            auth_cell_index = build_tabular_cell_index(view)
+            auth_sheets = summarize_tabular_sheets(view)
+            if supplied_cell_index:
+                diffs = tabular_cells_discrepancies(
+                    supplied_cell_index, auth_cell_index
+                )
+                if diffs:
+                    raise ProcessingError(
+                        "tabular_source_content_mismatch",
+                        {"attachment_id": att_id, "discrepancies": diffs[:5]},
+                    )
+            if entry["sheets"]:
+                auth_by_name = {s["sheet"]: s for s in auth_sheets}
+                for raw_sheet in entry["sheets"]:
+                    if not isinstance(raw_sheet, dict) or not raw_sheet.get("sheet"):
+                        continue
+                    sname = str(raw_sheet["sheet"])
+                    if sname not in auth_by_name:
+                        raise ProcessingError(
+                            "tabular_source_content_mismatch",
+                            {"attachment_id": att_id, "unknown_sheet": sname},
+                        )
+                    if (
+                        raw_sheet.get("source_part_sha256")
+                        and auth_by_name[sname].get("source_part_sha256")
+                        and raw_sheet["source_part_sha256"]
+                        != auth_by_name[sname]["source_part_sha256"]
+                    ):
+                        raise ProcessingError(
+                            "tabular_source_content_mismatch",
+                            {"attachment_id": att_id, "sheet": sname},
+                        )
+            entry["sheets"] = auth_sheets
             entry["unselected_sheets"] = list(view.get("unselected_sheets") or [])
             entry["warnings"] = list(view.get("warnings") or [])
-            entry["populated_cells"] = int(view.get("populated_cells") or 0)
+            entry["populated_cells"] = int(
+                view.get("populated_cells") or len(auth_cell_index)
+            )
             entry["source_format"] = view.get("source_format") or suffix.lstrip(".")
-            cell_index = build_tabular_cell_index(view)
+            cell_index = auth_cell_index
             if view.get("table_notices"):
-                entry["table_notices"].extend(deepcopy(view["table_notices"]))
+                for notice in view["table_notices"]:
+                    if notice not in entry["table_notices"]:
+                        entry["table_notices"].append(deepcopy(notice))
+            if _out_auth_note is not None:
+                try:
+                    _out_auth_note.append(
+                        format_native_table_evidence(
+                            view, filename=att_filename or att_path.name
+                        )
+                    )
+                except NativeTableLimitError as exc:
+                    entry["table_notices"].append(
+                        make_table_notice(
+                            paper_id=entry["paper_id"],
+                            source_id=source_id,
+                            attachment_id=att_id,
+                            filename=att_filename or att_path.name,
+                            attachment_sha256=att_sha or None,
+                            reason=exc.reason or "max_bytes_exceeded",
+                            available_sheets=exc.available_sheets,
+                            detail=str(exc),
+                        )
+                    )
         except NativeTableLimitError as exc:
+            if supplied_cell_index:
+                raise ProcessingError(
+                    "tabular_source_content_mismatch",
+                    {"attachment_id": att_id, "reason": exc.reason or "limit_exceeded"},
+                ) from None
             entry["table_notices"].append(
                 make_table_notice(
                     paper_id=entry["paper_id"],
@@ -364,10 +542,12 @@ def _normalize_tabular_source(
                     detail=str(exc),
                 )
             )
+    else:
+        cell_index = supplied_cell_index
 
     entry["cell_index"] = cell_index
     entry["populated_cells"] = int(
-        raw_ts.get("populated_cells") or len(cell_index) or 0
+        entry.get("populated_cells") or raw_ts.get("populated_cells") or len(cell_index)
     )
     return entry
 
@@ -416,6 +596,9 @@ class Source:
     identity: dict
     artifact: ParsedArtifact | None
     tabular_sources: list[dict] = field(default_factory=list)
+    authoritative_tabular_notes: dict[tuple[str, str], str] = field(
+        default_factory=dict
+    )
 
     def verify(self) -> None:
         if (
@@ -428,7 +611,7 @@ class Source:
             if current.document["artifact_id"] != self.artifact.document["artifact_id"]:
                 raise ProcessingError("parsed_artifact_changed")
         for ts in self.tabular_sources:
-            _verify_tabular_source_files(ts)
+            _verify_tabular_source_files(ts, parent_identity=self.identity)
 
 
 def load_source(config: dict, base: Path, mode: str) -> Source:
@@ -497,16 +680,64 @@ def load_source(config: dict, base: Path, mode: str) -> Source:
         block = blocks.get(correction["block_id"])
         if block is None or block["text"] != correction["original"]:
             raise ValueError("correction must retain the exact original block reading")
-    tabular_sources = [
-        _normalize_tabular_source(
+    raw_tabular_sources = list(config.get("tabular_sources", []))
+    tabular_sources: list[dict] = []
+    auth_notes: dict[tuple[str, str], str] = {}
+    for ts in raw_tabular_sources:
+        captured: list[str] = []
+        norm = _normalize_tabular_source(
             ts,
             source_id=str(config.get("id") or identity.get("article_id") or ""),
             base=base,
             paper_id=config.get("paper_id"),
+            parent_identity=identity,
+            _out_auth_note=captured,
         )
-        for ts in config.get("tabular_sources", [])
-    ]
-    if not tabular_sources:
+        tabular_sources.append(norm)
+        if captured:
+            auth_notes[
+                (
+                    str(norm.get("attachment_sha256") or "").casefold(),
+                    str(norm.get("attachment_filename") or ""),
+                )
+            ] = captured[0]
+    if raw_tabular_sources:
+        for note in config.get("notes", []):
+            if not isinstance(note, str) or not note.startswith(
+                TABULAR_EVIDENCE_PREFIX
+            ):
+                continue
+            parsed_note = parse_tabular_evidence_note(note)
+            if parsed_note is None:
+                raise ProcessingError("tabular_note_content_mismatch")
+            note_sha = str(parsed_note.get("attachment_sha256") or "").casefold()
+            note_fname = str(parsed_note.get("attachment_filename") or "")
+            exact_key = (note_sha, note_fname)
+            if exact_key in auth_notes:
+                if note != auth_notes[exact_key]:
+                    raise ProcessingError("tabular_note_content_mismatch")
+                continue
+            matching_ts = [
+                t
+                for t in tabular_sources
+                if note_sha
+                and str(t.get("attachment_sha256") or "").casefold() == note_sha
+                and (
+                    not note_fname
+                    or not t.get("attachment_filename")
+                    or t.get("attachment_filename") == note_fname
+                )
+            ]
+            if not matching_ts:
+                raise ProcessingError("tabular_note_outside_source_scope")
+            if not any(
+                not tabular_cells_discrepancies(
+                    parsed_note["cell_index"], t.get("cell_index") or {}
+                )
+                for t in matching_ts
+            ):
+                raise ProcessingError("tabular_note_content_mismatch")
+    else:
         tabular_sources = _derive_tabular_sources_from_notes(config, identity)
     return Source(
         deepcopy(config),
@@ -515,6 +746,7 @@ def load_source(config: dict, base: Path, mode: str) -> Source:
         identity,
         artifact,
         tabular_sources=tabular_sources,
+        authoritative_tabular_notes=auth_notes,
     )
 
 
@@ -669,6 +901,9 @@ def _corpus(sources: list[Source]) -> Corpus:
     return Corpus(root, entries, [], [])
 
 
+_NATIVE_XLSX_NOTE_PREFIX = "Native XLSX coordinate evidence"
+
+
 def task_has_si(task: dict, sources: list[Source] | None = None) -> bool:
     """Return True if the task documents or verified sources include SI materials."""
     if sources is not None:
@@ -677,11 +912,17 @@ def task_has_si(task: dict, sources: list[Source] | None = None) -> bool:
                 return True
             if source.tabular_sources:
                 return True
+    if task.get("table_notices"):
+        return True
     for doc in task.get("documents", []):
         if doc.get("tabular_sources") or doc.get("table_notices"):
             return True
         if any(
-            isinstance(note, str) and note.startswith(TABULAR_EVIDENCE_PREFIX)
+            isinstance(note, str)
+            and (
+                note.startswith(TABULAR_EVIDENCE_PREFIX)
+                or note.startswith(_NATIVE_XLSX_NOTE_PREFIX)
+            )
             for note in doc.get("notes", [])
         ):
             return True
@@ -695,15 +936,34 @@ def verify_task_material_boundary(
     include_si: bool | None = None,
     expected_mode: str | None = None,
 ) -> None:
-    """Fail closed if task/sources violate confirmed mode or SI boundary."""
+    """Fail closed if task/sources violate confirmed mode, parent binding, or SI boundary."""
     if expected_mode is not None and task.get("mode") != expected_mode:
         raise ProcessingError("scope_mode_mismatch")
     doc_by_id = {d["id"]: d for d in task.get("documents", [])}
+    article_keys: set[tuple[str, str | None]] = set()
+    article_shas: set[str] = set()
     for source in sources:
         sid = source.config.get("id")
         if sid not in doc_by_id:
             raise ProcessingError("source_outside_task_scope")
         source.verify()
+        if source.identity.get("document_role") == "ARTICLE":
+            pdf_sha = str(source.identity.get("pdf_sha256") or "").casefold()
+            article_shas.add(pdf_sha)
+            article_keys.add((pdf_sha, source.identity.get("article_id")))
+    if article_shas:
+        for source in sources:
+            if source.identity.get("document_role") == "SUPPLEMENT":
+                parent = source.identity.get("parent") or {}
+                parent_sha = str(parent.get("pdf_sha256") or "").casefold()
+                parent_aid = parent.get("article_id")
+                if not parent_sha or parent_sha not in article_shas:
+                    raise ProcessingError("supplement_parent_outside_task_scope")
+                if (
+                    parent_aid is not None
+                    and (parent_sha, parent_aid) not in article_keys
+                ):
+                    raise ProcessingError("supplement_parent_outside_task_scope")
     if include_si is False and task_has_si(task, sources):
         raise ProcessingError("scope_si_excluded_mismatch")
     if task.get("mode") in {"local", "parsed"}:
@@ -861,14 +1121,15 @@ def build_package(
         )
         entry.setdefault("parsed_artifact_id", None)
         entry.setdefault("blocks", [])
+        source_config = source.config
         doc_tabular_sources = deepcopy(source.tabular_sources)
         if not doc_tabular_sources:
             doc_tabular_sources = _derive_tabular_sources_from_notes(
-                config, source.identity
+                source_config, source.identity
             )
         if doc_tabular_sources:
             entry["tabular_sources"] = doc_tabular_sources
-        doc_table_notices = list(deepcopy(config.get("table_notices") or []))
+        doc_table_notices = list(deepcopy(source_config.get("table_notices") or []))
         for ts in doc_tabular_sources:
             for notice in ts.get("table_notices") or []:
                 if notice not in doc_table_notices:

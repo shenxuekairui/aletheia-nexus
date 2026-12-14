@@ -330,6 +330,27 @@ def render_results_page(
                                                 ui.label(
                                                     f"说明：{fobj['context']}"
                                                 ).classes("an-muted text-[11px]")
+                                            for raw_c in cits:
+                                                ec_warn = resolve_validated_citation(
+                                                    raw_c, bundle["raw"]
+                                                )
+                                                if is_tabular_citation(ec_warn) and str(
+                                                    ec_warn.get("reading") or ""
+                                                ) in {
+                                                    "tabular-cell-mismatch",
+                                                    "tabular-value-mismatch",
+                                                }:
+                                                    orig_lit = ec_warn.get(
+                                                        "literal_value"
+                                                    )
+                                                    coord_lbl = tabular_coord_label(
+                                                        ec_warn
+                                                    )
+                                                    ui.label(
+                                                        f"待核对：表格原值冲突（原表 {coord_lbl}={orig_lit if orig_lit is not None else '空'}，点击右侧定位查看原表）"
+                                                    ).classes(
+                                                        "text-[11px] font-semibold text-negative"
+                                                    )
                                         with ui.row().classes(
                                             "gap-1 shrink-0 items-center flex-wrap"
                                         ):
@@ -378,6 +399,7 @@ def render_results_page(
                                                 )
                                                 warn_btn = is_tab and reading in {
                                                     "tabular-cell-mismatch",
+                                                    "tabular-value-mismatch",
                                                     "tabular-cell-unverified",
                                                 }
                                                 btn = (
@@ -483,9 +505,21 @@ def render_results_page(
                                         for ec in enriched_claim_cits[:4]:
                                             csid = str(ec.get("source_id") or "")
                                             cpg = int(ec.get("page") or 1)
+                                            c_is_tab = is_tabular_citation(ec)
+                                            c_reading = str(ec.get("reading") or "")
+                                            c_warn = c_is_tab and c_reading in {
+                                                "tabular-cell-mismatch",
+                                                "tabular-value-mismatch",
+                                                "tabular-cell-unverified",
+                                            }
                                             ui.button(
                                                 format_citation_button_label(
                                                     ec, aliases
+                                                ),
+                                                icon="warning_amber"
+                                                if c_warn
+                                                else (
+                                                    "table_chart" if c_is_tab else None
                                                 ),
                                                 on_click=action_guard(
                                                     lambda s=csid, p=cpg, q=ec.get("quote"), cit_obj=ec: (
@@ -495,7 +529,7 @@ def render_results_page(
                                                     )
                                                 ),
                                             ).props(
-                                                "flat dense size=sm no-caps color=primary"
+                                                f"flat dense size=sm no-caps color={'warning' if c_warn else 'primary'}"
                                             ).classes("an-tabular")
 
                     # Requests & Issues tab

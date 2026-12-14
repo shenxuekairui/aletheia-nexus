@@ -5,12 +5,30 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from aletheia_nexus.processing.results import (
+    _split_tabular_rhs,
+    _tabular_literal_matches,
+)
+
 from .action_guard import json_view
 
 _COORD_RE = re.compile(r"^([A-Z]+)([1-9][0-9]*)$")
 _QUOTE_REF_RE = re.compile(
-    r"(?:^|[\s(:：])(?:[^\s!|]+!)?(?P<sheet>[^!\n|=]+?)!(?P<cell>[A-Z]+[1-9][0-9]*)(?:\s*=|$|\s|\|)"
+    r"(?:^|[\s(:：])(?:[^\s!|]+!)?(?P<sheet>[^!\n|=]+?)!(?P<cell>[A-Z]+[1-9][0-9]*)(?:\s*=\s*(?P<rhs>.+))?"
 )
+
+
+def _extract_quote_claim(
+    quote: str | None,
+) -> tuple[str | None, str | None, str | None, bool]:
+    """Extract (quoted_literal, quoted_formula, quoted_cache, has_rhs) from citation quote."""
+    if not isinstance(quote, str) or not quote.strip():
+        return None, None, None, False
+    matched = _QUOTE_REF_RE.search(quote)
+    if matched is None or matched.group("rhs") is None:
+        return None, None, None, False
+    lit, formula, cache = _split_tabular_rhs(matched.group("rhs"))
+    return lit, formula, cache, True
 
 
 def _col_index(col: str) -> int:
@@ -174,10 +192,77 @@ def build_tabular_inspector_model(
     )
 
     # Determine verification status & explicit 待核对 warning reasons
-    disk_ok = bool(locator_info.get("ok"))
+    disk_file_ok = bool(locator_info.get("disk_ok", locator_info.get("ok")))
+    locator_ok = bool(locator_info.get("ok"))
     verification_status = str(locator_info.get("verification_status") or "missing")
-    citation_reading = str(cit.get("reading") or "")
+    citation_reading = str(
+        locator_info.get("effective_reading") or cit.get("reading") or ""
+    )
     warning_reasons: list[str] = []
+
+    target_cell_ref_str = (
+        f"{target_sheet}!{target_cell}"
+        if target_sheet and target_cell
+        else (cit.get("cell_ref") or target_cell or "-")
+    )
+    quoted_literal, quoted_formula, _, has_quote_rhs = _extract_quote_claim(
+        cit.get("quote")
+    )
+    disk_literal = (
+        target_cell_info.get("literal_value")
+        if target_cell_info is not None
+        else locator_info.get("disk_literal_value")
+    )
+    claimed_literal = (
+        quoted_literal
+        if has_quote_rhs
+        else (
+            locator_info.get("cited_literal_value")
+            if locator_info.get("cited_literal_value") is not None
+            else cit.get("literal_value")
+        )
+    )
+    stored_index = locator_info.get("stored_cell_index")
+    stored_target_lit = None
+    if isinstance(stored_index, dict) and target_cell_ref_str in stored_index:
+        st_entry = stored_index[target_cell_ref_str]
+        if isinstance(st_entry, dict):
+            stored_target_lit = st_entry.get("literal_value", st_entry.get("literal"))
+
+    quote_value_conflict = bool(
+        has_quote_rhs
+        and disk_literal is not None
+        and not _tabular_literal_matches(quoted_literal, disk_literal)
+    )
+    cit_lit_conflict = bool(
+        cit.get("literal_value") is not None
+        and disk_literal is not None
+        and not _tabular_literal_matches(str(cit["literal_value"]), disk_literal)
+    )
+    stored_index_conflict = bool(
+        stored_target_lit is not None
+        and disk_literal is not None
+        and not _tabular_literal_matches(str(stored_target_lit), disk_literal)
+    )
+    formula_conflict = False
+    if target_cell_info is not None and target_cell_info.get("formula") is not None:
+        live_formula = str(target_cell_info["formula"]).lstrip("=")
+        if quoted_formula is not None:
+            formula_conflict |= str(quoted_formula).lstrip("=") != live_formula
+        if cit.get("formula") is not None:
+            formula_conflict |= str(cit["formula"]).lstrip("=") != live_formula
+
+    value_mismatch = (
+        verification_status == "value_mismatch"
+        or quote_value_conflict
+        or cit_lit_conflict
+        or stored_index_conflict
+        or formula_conflict
+    )
+    if value_mismatch:
+        if verification_status == "verified":
+            verification_status = "value_mismatch"
+        citation_reading = "tabular-cell-mismatch"
 
     if verification_status == "sha256_mismatch":
         warning_reasons.append(
@@ -191,12 +276,28 @@ def build_tabular_inspector_model(
         warning_reasons.append(
             "待核对：工作簿或表格超过资源读取上限，未生成完整单元格视图，请直接核对原附件。"
         )
-    elif not disk_ok or verification_status == "missing":
+    elif verification_status == "value_mismatch":
+        if (
+            claimed_literal is not None
+            and disk_literal is not None
+            and str(claimed_literal) != str(disk_literal)
+        ):
+            warning_reasons.append(
+                f"待核对：模型/引用声称值（{claimed_literal}）与不可变原工作簿 {target_cell_ref_str} 原始字面值（{disk_literal}）不一致，禁止标为定位一致。"
+            )
+        else:
+            warning_reasons.append(
+                "待核对：引用摘录或历史索引记录的字面值/公式与不可变原工作簿单元格不一致，禁止标为定位一致。"
+            )
+    elif not disk_file_ok or not locator_ok or verification_status == "missing":
         warning_reasons.append(
             "待核对：未在文库中定位到匹配的不可变表格 SI 原件（可能已删除或未绑定）。"
         )
 
-    if citation_reading == "tabular-cell-mismatch":
+    if (
+        citation_reading in {"tabular-cell-mismatch", "tabular-value-mismatch"}
+        and verification_status != "value_mismatch"
+    ):
         warning_reasons.append(
             "待核对：引用摘录的字面值或公式与不可变表格单元格记录不一致。"
         )
@@ -217,7 +318,7 @@ def build_tabular_inspector_model(
     ):
         warning_reasons.append(f"待核对：工作簿中未找到目标工作表 {target_sheet}。")
     elif (
-        disk_ok
+        disk_file_ok
         and active_sheet == target_sheet
         and target_row
         and target_col
@@ -239,7 +340,10 @@ def build_tabular_inspector_model(
             warning_reasons.append(msg)
 
     locator_matched = (
-        disk_ok
+        locator_ok
+        and disk_file_ok
+        and not value_mismatch
+        and verification_status == "verified"
         and citation_reading in {"", "tabular-cell-located"}
         and not (target_sheet and target_sheet in unselected_names)
         and (target_cell_info is not None or not (target_row and target_col))
@@ -345,7 +449,7 @@ def build_tabular_inspector_model(
         "resolved_via_rename": bool(locator_info.get("resolved_via_rename")),
         "resolved_path": locator_info.get("resolved_path"),
         "verification_status": verification_status,
-        "disk_ok": disk_ok,
+        "disk_ok": disk_file_ok,
         "citation_reading": citation_reading or "tabular-cell-unverified",
         "locator_badge": "定位一致" if locator_matched else "待核对",
         "needs_review": needs_review,
@@ -359,18 +463,17 @@ def build_tabular_inspector_model(
             "科学结论待人工确认：定位一致仅核实不可变表格来源与单元格坐标/字面值，不代表科学结论已核实。"
         ),
         "quote": cit.get("quote"),
+        "cited_literal_value": claimed_literal,
+        "disk_literal_value": disk_literal,
         "available_sheets": available_sheets,
         "unselected_sheets": unselected_sheets,
         "active_sheet": active_sheet,
         "target_sheet": target_sheet,
         "target_cell": target_cell,
-        "target_cell_ref": (
-            f"{target_sheet}!{target_cell}"
-            if target_sheet and target_cell
-            else (cit.get("cell_ref") or target_cell or "-")
-        ),
+        "target_cell_ref": target_cell_ref_str,
         "cell_detail": {
             "literal_value": cell_lit,
+            "cited_literal_value": claimed_literal,
             "formula": cell_formula,
             "cached_value": cell_cached,
             "cache_state": cell_cache_state,
@@ -433,7 +536,7 @@ def render_tabular_reader(
         with ui.row().classes("w-full items-center gap-2 flex-wrap"):
             loc_tone = (
                 "tone-danger"
-                if model["verification_status"] == "sha256_mismatch"
+                if model["verification_status"] in {"sha256_mismatch", "value_mismatch"}
                 else ("tone-warn" if model["needs_review"] else "tone-source")
             )
             with ui.element("span").classes(f"an-status-chip {loc_tone}"):
@@ -476,7 +579,18 @@ def render_tabular_reader(
                 if detail["literal_value"] is not None
                 else "（空 / 无缓存值）"
             )
-            ui.label(f"原始字面值：{lit_disp}").classes("font-medium an-mono")
+            ui.label(f"原始字面值（不可变原表）：{lit_disp}").classes(
+                "font-medium an-mono"
+            )
+            cited_val = model.get("cited_literal_value")
+            if (
+                cited_val is not None
+                and detail["literal_value"] is not None
+                and str(cited_val) != str(detail["literal_value"])
+            ):
+                ui.label(
+                    f"模型回答/引用声称值：{cited_val}（与原工作簿 {detail['literal_value']} 不一致，待人工核对）"
+                ).classes("font-semibold an-mono text-negative")
             if detail["formula_note"]:
                 ui.label(detail["formula_note"]).classes("an-muted text-[11px]")
 

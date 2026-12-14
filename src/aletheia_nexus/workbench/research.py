@@ -46,6 +46,8 @@ from aletheia_nexus.processing.contracts import TASK_SCHEMA, digest, validate_ta
 from aletheia_nexus.processing.engine import write_json
 from aletheia_nexus.processing.materials import (
     TABULAR_EVIDENCE_PREFIX,
+    extract_supplied_tabular_cell_index,
+    tabular_cells_discrepancies,
     verify_task_material_boundary,
 )
 from aletheia_nexus.processing.native_table import (
@@ -53,6 +55,7 @@ from aletheia_nexus.processing.native_table import (
     build_tabular_cell_index,
     format_native_table_evidence,
     make_table_notice,
+    native_table_notes,
     read_native_delimited,
     read_native_xlsx,
     summarize_tabular_sheets,
@@ -61,9 +64,11 @@ from aletheia_nexus.processing.provider import ProcessingError
 from aletheia_nexus.processing.results import (
     _document_tabular_sources,
     _parse_tabular_citation,
+    _tabular_literal_matches,
     export_results,
     revise_result,
     verify_result,
+    verify_tabular_sources_on_disk,
 )
 from aletheia_nexus.research_app import ResearchApplication, _snapshot_paths, read_json
 from aletheia_nexus.research_planner import (
@@ -77,6 +82,11 @@ from .research_live import LiveResearchRuns, material_groups
 _TABULAR_SI_ROLES = frozenset({"SUPPLEMENT", "SI", "DATA", "SOURCE_DATA"})
 _TABULAR_SI_SUFFIXES = frozenset({".xlsx", ".csv", ".tsv"})
 _SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+_NATIVE_XLSX_NOTE_PREFIX = "Native XLSX coordinate evidence"
+_LOCAL_UNVERIFIED_PDF_NOTE = (
+    "本地文件，标题采用文件名；DOI和文献角色未经核实。"
+    "按独立主文登记，不代表已确认其角色；可能的SI未绑定。"
+)
 _TABULAR_CELL_KEYS = frozenset(
     {
         "sheet",
@@ -352,6 +362,571 @@ class WorkbenchResearch:
             raise ProcessingError("supplement_parent_ambiguous_same_pdf_bytes")
         return checked
 
+    def build_allowed_material_manifest(
+        self,
+        basket_ids: list[str] | tuple[str, ...],
+        *,
+        include_si: bool,
+    ) -> dict:
+        """Build the canonical server-side allowed material manifest from verified registry & receipts."""
+        unique_ids = list(dict.fromkeys(str(pid) for pid in basket_ids if pid))
+        if not unique_ids:
+            raise ValueError("请先在选材篮或文献库选定至少一篇论文。")
+        by_id = {r["id"]: r for r in self.library.scan()["items"]}
+        articles: list[dict] = []
+        articles_by_pair: dict[tuple[str, str], dict] = {}
+        pdf_supplements_by_pair: dict[tuple[str, str], dict] = {}
+        authorized_summary: list[dict] = []
+
+        for pid in unique_ids:
+            paper = by_id.get(pid)
+            if not isinstance(paper, dict):
+                raise ValueError(
+                    "选材篮中的文献已缺失或不再有效，请刷新文库后重新生成计划。"
+                )
+            raw_pdf = paper.get("pdf_path")
+            raw_sidecar = paper.get("sidecar_path")
+            if not raw_pdf or not raw_sidecar:
+                raise ValueError("选中文献缺少来源记录，请重新核对选材范围。")
+            try:
+                pdf_path = self.app.path(raw_pdf)
+                sidecar_path = self.app.path(raw_sidecar)
+                source = self.app.check_document(
+                    {"id": pid, "pdf": str(pdf_path), "sidecar": str(sidecar_path)},
+                    "direct",
+                )
+            except (OSError, ValueError, RuntimeError) as exc:
+                raise ValueError(f"选材来源校验失败：{exc}") from None
+            if source.identity.get("document_role") != "ARTICLE":
+                raise ValueError("选材篮主文献角色无效，请刷新文库后重新生成计划。")
+            pdf_sha = str(source.identity["pdf_sha256"]).casefold()
+            sidecar_sha = str(source.identity["acquisition_sidecar_sha256"]).casefold()
+            if re.fullmatch(r"paper_[a-f0-9]{24}", pid):
+                recorded_hash = str(paper.get("pdf_sha256") or pdf_sha).casefold()
+                if recorded_hash != pdf_sha:
+                    raise ValueError("选材篮文献摘要与磁盘不一致，请刷新文库。")
+                expected_pid = (
+                    "paper_"
+                    + hashlib.sha256(
+                        f"{recorded_hash}:{sidecar_sha}".encode()
+                    ).hexdigest()[:24]
+                )
+                if expected_pid != pid:
+                    raise ValueError("选材篮文献身份校验失败，请刷新文库。")
+
+            article_entry: dict = {
+                "paper_id": pid,
+                "article_id": source.identity["article_id"],
+                "title": source.identity.get("title"),
+                "doi": source.identity.get("doi"),
+                "pdf_path": str(pdf_path),
+                "pdf_sha256": pdf_sha,
+                "sidecar_path": str(sidecar_path),
+                "sidecar_sha256": sidecar_sha,
+                "page_count": source.identity["page_count"],
+                "pdf_supplements": [],
+                "tabular_attachments": [],
+                "table_notices": [],
+            }
+
+            if include_si:
+                seen_supp: set[tuple[str, str]] = set()
+                seen_tab: set[tuple[str, str]] = set()
+                for attachment in paper.get("attachments") or []:
+                    att_raw_path = attachment.get("path", attachment.get("pdf_path"))
+                    if not att_raw_path:
+                        continue
+                    suffix = Path(att_raw_path).suffix.lower()
+                    role = str(attachment.get("role") or "SUPPLEMENT")
+                    if suffix == ".pdf" and role in {"SUPPLEMENT", "SI"}:
+                        att_id = str(
+                            attachment.get("id")
+                            or ("si_" + str(attachment.get("sha256", ""))[:16])
+                        )
+                        try:
+                            att_pdf = self.app.path(att_raw_path)
+                            att_sidecar = self.app.path(
+                                attachment.get("sidecar_path")
+                                or str(acquisition_sidecar_path(att_raw_path))
+                            )
+                            att_source = self.app.check_document(
+                                {
+                                    "id": att_id,
+                                    "pdf": str(att_pdf),
+                                    "sidecar": str(att_sidecar),
+                                },
+                                "direct",
+                            )
+                        except (OSError, ValueError, RuntimeError):
+                            continue
+                        parent = att_source.identity.get("parent") or {}
+                        if (
+                            att_source.identity.get("document_role") != "SUPPLEMENT"
+                            or str(parent.get("pdf_sha256") or "").casefold() != pdf_sha
+                            or parent.get("article_id") != source.identity["article_id"]
+                            or attachment.get("parent_id") not in {None, pid}
+                            or (
+                                attachment.get("parent_sha256") is not None
+                                and str(attachment["parent_sha256"]).casefold()
+                                != pdf_sha
+                            )
+                        ):
+                            continue
+                        supp_pdf_sha = str(att_source.identity["pdf_sha256"]).casefold()
+                        supp_sidecar_sha = str(
+                            att_source.identity["acquisition_sidecar_sha256"]
+                        ).casefold()
+                        supp_pair = (supp_pdf_sha, supp_sidecar_sha)
+                        if supp_pair in seen_supp:
+                            continue
+                        seen_supp.add(supp_pair)
+                        supp_entry = {
+                            "paper_id": pid,
+                            "parent_pdf_sha256": pdf_sha,
+                            "parent_article_id": source.identity["article_id"],
+                            "attachment_id": att_id,
+                            "role": role,
+                            "filename": att_pdf.name,
+                            "pdf_path": str(att_pdf),
+                            "pdf_sha256": supp_pdf_sha,
+                            "sidecar_path": str(att_sidecar),
+                            "sidecar_sha256": supp_sidecar_sha,
+                        }
+                        article_entry["pdf_supplements"].append(supp_entry)
+                        pdf_supplements_by_pair[supp_pair] = supp_entry
+                    elif suffix in _TABULAR_SI_SUFFIXES and role in _TABULAR_SI_ROLES:
+                        att_name = Path(att_raw_path).name or "attachment"
+                        try:
+                            validated_tab = self._validate_tabular_attachment(
+                                attachment, pid, source.identity
+                            )
+                        except NativeTableLimitError as exc:
+                            notice = make_table_notice(
+                                paper_id=pid,
+                                source_id=pid,
+                                attachment_id=attachment.get(
+                                    "id",
+                                    "si_" + str(attachment.get("sha256", ""))[:16],
+                                ),
+                                filename=att_name,
+                                attachment_sha256=attachment.get("sha256"),
+                                reason=(
+                                    exc.reason
+                                    if getattr(exc, "reason", None)
+                                    in {"max_cells_exceeded", "max_bytes_exceeded"}
+                                    else (
+                                        "max_cells_exceeded"
+                                        if "max_cells" in str(exc)
+                                        else "max_bytes_exceeded"
+                                    )
+                                ),
+                                available_sheets=exc.available_sheets,
+                                detail=str(exc),
+                            )
+                            article_entry["table_notices"].append(notice)
+                            continue
+                        except (OSError, ValueError, RuntimeError):
+                            continue
+                        tab_key = (
+                            str(validated_tab["att_sha256"]).casefold(),
+                            str(validated_tab["receipt_sha256"]).casefold(),
+                        )
+                        if tab_key in seen_tab:
+                            continue
+                        seen_tab.add(tab_key)
+                        view = validated_tab["view"]
+                        tab_entry = {
+                            "paper_id": pid,
+                            "parent_pdf_sha256": pdf_sha,
+                            "parent_article_id": source.identity["article_id"],
+                            "attachment_id": str(validated_tab["id"]),
+                            "role": str(validated_tab["role"]),
+                            "filename": str(validated_tab["filename"]),
+                            "path": str(validated_tab["att_path"]),
+                            "attachment_sha256": tab_key[0],
+                            "receipt_path": str(validated_tab["receipt_path"]),
+                            "receipt_sha256": tab_key[1],
+                            "source_format": str(
+                                view.get("source_format")
+                                or validated_tab["att_path"].suffix.lower().lstrip(".")
+                            ),
+                            "sheets": summarize_tabular_sheets(view),
+                            "cell_index": build_tabular_cell_index(view),
+                            "note": validated_tab["note"],
+                            "view": view,
+                        }
+                        article_entry["tabular_attachments"].append(tab_entry)
+
+            articles.append(article_entry)
+            articles_by_pair[(pdf_sha, sidecar_sha)] = article_entry
+            authorized_summary.append(
+                {
+                    "paper_id": pid,
+                    "pdf_sha256": pdf_sha,
+                    "sidecar_sha256": sidecar_sha,
+                    "attachments": sorted(
+                        [
+                            {
+                                "parent_id": pid,
+                                "parent_pdf_sha256": pdf_sha,
+                                "attachment_id": s["attachment_id"],
+                                "role": s["role"],
+                                "attachment_sha256": s["pdf_sha256"],
+                                "receipt_sha256": s["sidecar_sha256"],
+                            }
+                            for s in article_entry["pdf_supplements"]
+                        ]
+                        + [
+                            {
+                                "parent_id": pid,
+                                "parent_pdf_sha256": pdf_sha,
+                                "attachment_id": t["attachment_id"],
+                                "role": t["role"],
+                                "attachment_sha256": t["attachment_sha256"],
+                                "receipt_sha256": t["receipt_sha256"],
+                            }
+                            for t in article_entry["tabular_attachments"]
+                        ],
+                        key=lambda a: (
+                            a["attachment_id"],
+                            a["attachment_sha256"],
+                            a["receipt_sha256"],
+                        ),
+                    ),
+                }
+            )
+        authorized_summary.sort(key=lambda item: item["paper_id"])
+        return {
+            "basket_ids": unique_ids,
+            "include_si": bool(include_si),
+            "articles": articles,
+            "articles_by_pair": articles_by_pair,
+            "pdf_supplements_by_pair": pdf_supplements_by_pair,
+            "authorized_materials": authorized_summary,
+        }
+
+    def validate_task_against_manifest(
+        self,
+        checked: dict,
+        *,
+        basket_ids: list[str] | tuple[str, ...],
+        include_si: bool,
+        manifest: dict | None = None,
+    ) -> dict:
+        """Enforce server-side allowed-material manifest across every doc, SI, table, cell, note, and notice."""
+        allowed = manifest or self.build_allowed_material_manifest(
+            basket_ids, include_si=include_si
+        )
+        task = checked["task"]
+        task_docs = task.get("documents") or []
+        checked_docs = checked.get("documents") or []
+        if not task_docs or len(task_docs) != len(checked_docs):
+            raise ValueError("研究计划文档列表无效，请重新生成研究计划。")
+        if not include_si and task.get("table_notices"):
+            raise ValueError(
+                "编辑后的计划 JSON 仍包含 SI 文献或表格 SI 内容，与当前未勾选 SI 的范围冲突。"
+            )
+
+        seen_article_pairs: set[tuple[str, str]] = set()
+        article_doc_count = 0
+
+        for task_doc, checked_doc in zip(task_docs, checked_docs):
+            role = checked_doc.get("document_role")
+            pair = (
+                str(checked_doc.get("pdf_sha256") or "").casefold(),
+                str(checked_doc.get("acquisition_sidecar_sha256") or "").casefold(),
+            )
+            if role == "ARTICLE":
+                article_doc_count += 1
+                article_entry = allowed["articles_by_pair"].get(pair)
+                if article_entry is None:
+                    raise ValueError(
+                        "研究计划中的论文范围与当前选材篮不一致，请重新生成研究计划。"
+                    )
+                seen_article_pairs.add(pair)
+                if not include_si:
+                    if task_doc.get("tabular_sources") or task_doc.get("table_notices"):
+                        raise ValueError(
+                            "编辑后的计划 JSON 仍包含 SI 文献或表格 SI 内容，与当前未勾选 SI 的范围冲突。"
+                        )
+                    for note in task_doc.get("notes") or []:
+                        if note != _LOCAL_UNVERIFIED_PDF_NOTE:
+                            raise ValueError(
+                                "编辑后的计划 JSON 仍包含 SI 文献、表格文本或未授权备注，与当前未勾选 SI 的范围冲突。"
+                            )
+                else:
+                    auth_tabs = article_entry["tabular_attachments"]
+                    for raw_ts in task_doc.get("tabular_sources") or []:
+                        if not isinstance(raw_ts, dict):
+                            raise ValueError("计划包含无效的表格 SI 描述，已拒绝。")
+                        if raw_ts.get("paper_id") not in {
+                            None,
+                            article_entry["paper_id"],
+                        } or raw_ts.get("source_id") not in {None, task_doc["id"]}:
+                            raise ValueError(
+                                "计划包含跨论文或未授权的表格 SI 附件，已拒绝保存或执行。"
+                            )
+                        req_att_id = str(raw_ts.get("attachment_id") or "")
+                        req_fname = str(raw_ts.get("attachment_filename") or "")
+                        req_sha = str(raw_ts.get("attachment_sha256") or "").casefold()
+                        req_rsha = str(raw_ts.get("receipt_sha256") or "").casefold()
+                        if not req_rsha:
+                            raise ValueError(
+                                "表格 SI 附件缺少不可变登记回执摘要，已拒绝保存或执行。"
+                            )
+                        matched_tab = None
+                        for cand in auth_tabs:
+                            if (
+                                cand["attachment_id"] == req_att_id
+                                and cand["filename"] == req_fname
+                                and cand["attachment_sha256"] == req_sha
+                                and cand["receipt_sha256"] == req_rsha
+                            ):
+                                matched_tab = cand
+                                break
+                        if matched_tab is None:
+                            raise ValueError(
+                                "计划包含未授权或跨论文的表格 SI 附件，已拒绝保存或执行。"
+                            )
+                        if raw_ts.get("path"):
+                            try:
+                                resolved_ts_path = self._check_tabular_library_path(
+                                    raw_ts["path"]
+                                )
+                            except (OSError, ValueError, RuntimeError):
+                                raise ValueError(
+                                    "表格 SI 路径校验失败或指向非授权位置，已拒绝。"
+                                ) from None
+                            if resolved_ts_path != Path(matched_tab["path"]):
+                                raise ValueError(
+                                    "计划包含未授权或跨论文的表格 SI 路径，已拒绝保存或执行。"
+                                )
+                        if raw_ts.get("receipt_path"):
+                            try:
+                                resolved_rc_path = self._check_tabular_library_path(
+                                    raw_ts["receipt_path"]
+                                )
+                            except (OSError, ValueError, RuntimeError):
+                                raise ValueError(
+                                    "表格 SI 回执路径校验失败或指向非授权位置，已拒绝。"
+                                ) from None
+                            if resolved_rc_path != Path(matched_tab["receipt_path"]):
+                                raise ValueError(
+                                    "计划包含未授权或跨论文的表格 SI 回执，已拒绝保存或执行。"
+                                )
+                        supplied_cells = extract_supplied_tabular_cell_index(raw_ts)
+                        if supplied_cells:
+                            diffs = tabular_cells_discrepancies(
+                                supplied_cells, matched_tab["cell_index"]
+                            )
+                            if diffs:
+                                raise ValueError(
+                                    "表格 SI 单元格内容与不可变原工作簿不一致，已拒绝保存或执行。"
+                                )
+                        if raw_ts.get("sheets"):
+                            auth_sheets_by_name = {
+                                s["sheet"]: s for s in matched_tab["sheets"]
+                            }
+                            for raw_sheet in raw_ts["sheets"]:
+                                if not isinstance(raw_sheet, dict) or not raw_sheet.get(
+                                    "sheet"
+                                ):
+                                    continue
+                                sname = str(raw_sheet["sheet"])
+                                if sname not in auth_sheets_by_name:
+                                    raise ValueError(
+                                        f"表格 SI 工作表 {sname} 不属于已授权原工作簿，已拒绝。"
+                                    )
+                                if (
+                                    raw_sheet.get("source_part_sha256")
+                                    and auth_sheets_by_name[sname].get(
+                                        "source_part_sha256"
+                                    )
+                                    and raw_sheet["source_part_sha256"]
+                                    != auth_sheets_by_name[sname]["source_part_sha256"]
+                                ):
+                                    raise ValueError(
+                                        f"表格 SI 工作表 {sname} 摘要与原工作簿不一致，已拒绝。"
+                                    )
+
+                    allowed_notes = {
+                        _LOCAL_UNVERIFIED_PDF_NOTE,
+                        *(t["note"] for t in auth_tabs),
+                    }
+                    for note in task_doc.get("notes") or []:
+                        if not isinstance(note, str):
+                            raise ValueError("计划文档 notes 字段格式无效。")
+                        if note in allowed_notes:
+                            continue
+                        if note.startswith(_NATIVE_XLSX_NOTE_PREFIX):
+                            matched_native = False
+                            for t in auth_tabs:
+                                try:
+                                    if note == native_table_notes(t["view"]):
+                                        matched_native = True
+                                        break
+                                except (NativeTableLimitError, ValueError, KeyError):
+                                    continue
+                            if matched_native:
+                                continue
+                        raise ValueError(
+                            "计划文档包含未授权、跨论文或被篡改的表格证据/备注文本，已拒绝保存或执行。"
+                        )
+
+                    auth_notices = article_entry["table_notices"]
+                    for notice in task_doc.get("table_notices") or []:
+                        if not isinstance(notice, dict):
+                            raise ValueError("计划包含无效的表格提示条目，已拒绝。")
+                        if notice.get("paper_id") not in {
+                            None,
+                            article_entry["paper_id"],
+                        }:
+                            raise ValueError(
+                                "计划包含跨论文的表格超限提示，已拒绝保存或执行。"
+                            )
+                        matched_notice = any(
+                            n.get("filename") == notice.get("filename")
+                            and n.get("reason") == notice.get("reason")
+                            and str(n.get("attachment_sha256") or "").casefold()
+                            == str(notice.get("attachment_sha256") or "").casefold()
+                            and list(n.get("available_sheets") or [])
+                            == list(notice.get("available_sheets") or [])
+                            and (
+                                not notice.get("attachment_id")
+                                or n.get("attachment_id") == notice.get("attachment_id")
+                            )
+                            for n in auth_notices
+                        )
+                        if not matched_notice:
+                            raise ValueError(
+                                "计划包含未授权或跨论文的表格超限提示，已拒绝保存或执行。"
+                            )
+            else:
+                if not include_si:
+                    raise ValueError(
+                        "编辑后的计划 JSON 仍包含 SI 文献或表格 SI 内容，与当前未勾选 SI 的范围冲突。"
+                    )
+                supp_entry = allowed["pdf_supplements_by_pair"].get(pair)
+                if supp_entry is None:
+                    raise ValueError(
+                        "计划包含未授权或不属于当前选材篮论文的 PDF 补充材料 (SI)，已拒绝保存或执行。"
+                    )
+                parent = checked_doc.get("parent") or {}
+                if str(parent.get("pdf_sha256") or "").casefold() != supp_entry[
+                    "parent_pdf_sha256"
+                ] or (
+                    parent.get("article_id") is not None
+                    and parent.get("article_id") != supp_entry["parent_article_id"]
+                ):
+                    raise ValueError(
+                        "PDF 补充材料 (SI) 的父文献绑定与当前选材篮不一致，已拒绝保存或执行。"
+                    )
+                if task_doc.get("tabular_sources") or task_doc.get("table_notices"):
+                    raise ValueError(
+                        "PDF 补充材料文档不得携带未授权的表格 SI 或表格提示，已拒绝。"
+                    )
+                for note in task_doc.get("notes") or []:
+                    if note != _LOCAL_UNVERIFIED_PDF_NOTE:
+                        raise ValueError(
+                            "PDF 补充材料文档包含未授权的备注内容，已拒绝。"
+                        )
+
+        if seen_article_pairs != set(
+            allowed["articles_by_pair"].keys()
+        ) or article_doc_count != len(allowed["articles"]):
+            raise ValueError(
+                "研究计划中的论文范围与当前选材篮不一致，请重新生成研究计划。"
+            )
+        return allowed
+
+    def verify_task_materials(
+        self, checked: dict, *, include_si: bool | None = None
+    ) -> None:
+        """Validate task material boundaries & on-disk tabular truth even without scope_binding."""
+        task = checked["task"]
+        sources = [self.app.check_document(d, task["mode"]) for d in task["documents"]]
+        verify_task_material_boundary(
+            task,
+            sources,
+            include_si=include_si,
+            expected_mode=task["mode"],
+        )
+        source_map: dict[tuple[str, str], str] | None = None
+        for task_doc, checked_doc, source in zip(
+            task["documents"], checked["documents"], sources
+        ):
+            role = checked_doc.get("document_role")
+            if role != "ARTICLE":
+                if task_doc.get("tabular_sources") or task_doc.get("table_notices"):
+                    raise ProcessingError("tabular_source_parent_mismatch")
+                if any(
+                    isinstance(n, str)
+                    and (
+                        n.startswith(TABULAR_EVIDENCE_PREFIX)
+                        or n.startswith(_NATIVE_XLSX_NOTE_PREFIX)
+                    )
+                    for n in (task_doc.get("notes") or [])
+                ):
+                    raise ProcessingError("tabular_note_outside_source_scope")
+                continue
+            notes = task_doc.get("notes") or []
+            has_tab_notes = any(
+                isinstance(n, str)
+                and (
+                    n.startswith(TABULAR_EVIDENCE_PREFIX)
+                    or n.startswith(_NATIVE_XLSX_NOTE_PREFIX)
+                )
+                for n in notes
+            )
+            if has_tab_notes and not task_doc.get("tabular_sources"):
+                if source_map is None:
+                    source_map = self.library_source_map()
+                pair = (
+                    str(checked_doc["pdf_sha256"]).casefold(),
+                    str(checked_doc["acquisition_sidecar_sha256"]).casefold(),
+                )
+                paper_id = source_map.get(pair)
+                if paper_id is not None:
+                    manifest = self.build_allowed_material_manifest(
+                        [paper_id], include_si=True
+                    )
+                    article_entry = manifest["articles"][0]
+                    auth_tabs = article_entry["tabular_attachments"]
+                    allowed_notes = {
+                        _LOCAL_UNVERIFIED_PDF_NOTE,
+                        *(t["note"] for t in auth_tabs),
+                    }
+                    for note in notes:
+                        if not isinstance(note, str) or note in allowed_notes:
+                            continue
+                        if note.startswith(_NATIVE_XLSX_NOTE_PREFIX) and any(
+                            note == native_table_notes(t["view"]) for t in auth_tabs
+                        ):
+                            continue
+                        raise ProcessingError("tabular_note_outside_source_scope")
+            if task_doc.get("table_notices"):
+                if source_map is None:
+                    source_map = self.library_source_map()
+                pair = (
+                    str(checked_doc["pdf_sha256"]).casefold(),
+                    str(checked_doc["acquisition_sidecar_sha256"]).casefold(),
+                )
+                paper_id = source_map.get(pair)
+                if paper_id is not None:
+                    manifest = self.build_allowed_material_manifest(
+                        [paper_id], include_si=True
+                    )
+                    auth_notices = manifest["articles"][0]["table_notices"]
+                    for notice in task_doc["table_notices"]:
+                        if not any(
+                            n.get("filename") == notice.get("filename")
+                            and n.get("reason") == notice.get("reason")
+                            and str(n.get("attachment_sha256") or "").casefold()
+                            == str(notice.get("attachment_sha256") or "").casefold()
+                            for n in auth_notices
+                        ):
+                            raise ProcessingError("tabular_notice_outside_source_scope")
+
     def _source_digests_for_checked(self, checked: dict) -> list[dict]:
         task_docs = checked["task"].get("documents") or []
         checked_docs = checked.get("documents") or []
@@ -360,22 +935,83 @@ class WorkbenchResearch:
             tabular_notes = [
                 n
                 for n in (task_doc.get("notes") or [])
-                if isinstance(n, str) and n.startswith(TABULAR_EVIDENCE_PREFIX)
+                if isinstance(n, str)
+                and (
+                    n.startswith(TABULAR_EVIDENCE_PREFIX)
+                    or n.startswith(_NATIVE_XLSX_NOTE_PREFIX)
+                )
             ]
-            digests_out.append(
-                {
-                    "id": checked_doc["id"],
-                    "document_role": checked_doc.get("document_role"),
-                    "pdf_sha256": checked_doc.get("pdf_sha256"),
-                    "acquisition_sidecar_sha256": checked_doc.get(
-                        "acquisition_sidecar_sha256"
-                    ),
-                    "parsed_artifact_id": checked_doc.get("parsed_artifact_id"),
-                    "pages": list(task_doc.get("pages") or []),
-                    "image_pages": list(task_doc.get("image_pages") or []),
-                    "tabular_notes_sha256": canonical_digest(tabular_notes),
-                }
+            tabular_attachments = sorted(
+                [
+                    {
+                        "paper_id": str(ts.get("paper_id") or ""),
+                        "attachment_id": str(ts.get("attachment_id") or ""),
+                        "role": str(ts.get("role") or "SUPPLEMENT"),
+                        "attachment_sha256": str(
+                            ts.get("attachment_sha256") or ""
+                        ).casefold(),
+                        "receipt_sha256": (
+                            str(ts["receipt_sha256"]).casefold()
+                            if ts.get("receipt_sha256")
+                            else None
+                        ),
+                        "sheets": sorted(
+                            str(s.get("sheet") or "")
+                            for s in (ts.get("sheets") or [])
+                            if isinstance(s, dict) and s.get("sheet")
+                        ),
+                    }
+                    for ts in (task_doc.get("tabular_sources") or [])
+                    if isinstance(ts, dict)
+                ],
+                key=lambda item: (
+                    item["attachment_id"],
+                    item["attachment_sha256"],
+                    item["receipt_sha256"] or "",
+                ),
             )
+            table_notices = sorted(
+                [
+                    {
+                        "attachment_id": n.get("attachment_id"),
+                        "attachment_sha256": (
+                            str(n["attachment_sha256"]).casefold()
+                            if n.get("attachment_sha256")
+                            else None
+                        ),
+                        "filename": str(n.get("filename") or ""),
+                        "reason": str(n.get("reason") or ""),
+                    }
+                    for n in (task_doc.get("table_notices") or [])
+                    if isinstance(n, dict)
+                ],
+                key=lambda item: (
+                    item["filename"],
+                    item["attachment_sha256"] or "",
+                    item["reason"],
+                ),
+            )
+            parent_info = checked_doc.get("parent")
+            entry = {
+                "id": checked_doc["id"],
+                "document_role": checked_doc.get("document_role"),
+                "pdf_sha256": checked_doc.get("pdf_sha256"),
+                "acquisition_sidecar_sha256": checked_doc.get(
+                    "acquisition_sidecar_sha256"
+                ),
+                "parsed_artifact_id": checked_doc.get("parsed_artifact_id"),
+                "pages": list(task_doc.get("pages") or []),
+                "image_pages": list(task_doc.get("image_pages") or []),
+                "tabular_notes_sha256": canonical_digest(tabular_notes),
+                "tabular_attachments": tabular_attachments,
+                "table_notices": table_notices,
+            }
+            if isinstance(parent_info, dict) and parent_info.get("pdf_sha256"):
+                entry["parent"] = {
+                    "pdf_sha256": str(parent_info.get("pdf_sha256")).casefold(),
+                    "article_id": parent_info.get("article_id"),
+                }
+            digests_out.append(entry)
         return digests_out
 
     def _verify_scope_binding(self, checked: dict, scope_binding: dict) -> None:
@@ -429,7 +1065,32 @@ class WorkbenchResearch:
             and scope_binding["source_digests"] != live_source_digests
         ):
             raise ProcessingError("authorization_expired_or_changed")
-        if "include_si" in scope_binding:
+        if "basket_ids" in scope_binding:
+            basket_ids = list(
+                dict.fromkeys(str(x) for x in (scope_binding["basket_ids"] or []))
+            )
+            if not basket_ids:
+                raise ProcessingError("authorization_expired_or_changed")
+            eff_si = (
+                bool(scope_binding["include_si"])
+                if "include_si" in scope_binding
+                else True
+            )
+            try:
+                manifest = self.validate_task_against_manifest(
+                    checked,
+                    basket_ids=basket_ids,
+                    include_si=eff_si,
+                )
+            except (ValueError, ProcessingError):
+                raise ProcessingError("authorization_expired_or_changed") from None
+            if (
+                "authorized_materials" in scope_binding
+                and scope_binding["authorized_materials"]
+                != manifest["authorized_materials"]
+            ):
+                raise ProcessingError("authorization_expired_or_changed")
+        elif "include_si" in scope_binding:
             sources = [
                 self.app.check_document(d, task["mode"]) for d in task["documents"]
             ]
@@ -442,35 +1103,6 @@ class WorkbenchResearch:
                 )
             except ProcessingError:
                 raise ProcessingError("authorization_expired_or_changed") from None
-        if "basket_ids" in scope_binding:
-            basket_ids = list(
-                dict.fromkeys(str(x) for x in (scope_binding["basket_ids"] or []))
-            )
-            if not basket_ids:
-                raise ProcessingError("authorization_expired_or_changed")
-            expected_pairs: set[tuple[str, str]] = set()
-            for pid in basket_ids:
-                paper = self.library.get(pid)
-                if not paper:
-                    raise ProcessingError("authorization_expired_or_changed")
-                pdf_sha = (
-                    paper.get("pdf_sha256")
-                    or sha256_file(self.app.path(paper["pdf_path"]))
-                ).casefold()
-                sidecar_sha = sha256_file(
-                    self.app.path(paper["sidecar_path"])
-                ).casefold()
-                expected_pairs.add((pdf_sha, sidecar_sha))
-            task_article_pairs = {
-                (
-                    d["pdf_sha256"].casefold(),
-                    d["acquisition_sidecar_sha256"].casefold(),
-                )
-                for d in checked["documents"]
-                if d.get("document_role") == "ARTICLE"
-            }
-            if task_article_pairs != expected_pairs:
-                raise ProcessingError("authorization_expired_or_changed")
         if "scope_digest" in scope_binding:
             live_meta = {
                 "basket_ids": scope_binding.get("basket_ids") or [],
@@ -2319,6 +2951,14 @@ class WorkbenchResearch:
         task = checked["task"]
         if scope_binding is not None:
             self._verify_scope_binding(checked, scope_binding)
+        self.verify_task_materials(
+            checked,
+            include_si=(
+                bool(scope_binding["include_si"])
+                if isinstance(scope_binding, dict) and "include_si" in scope_binding
+                else None
+            ),
+        )
         if task["mode"] == "local" and task.get("allow_remote"):
             raise ProcessingError("authorization_expired_or_changed")
         owners = material_groups(checked["documents"])
@@ -2617,6 +3257,23 @@ class WorkbenchResearch:
                 return False, "sha256_mismatch", cand_att, checked_receipt, via_rename
             if att_sha and str(rec_data.get("sha256") or "").casefold() != att_sha:
                 return False, "sha256_mismatch", cand_att, checked_receipt, via_rename
+            if parent_pdf_sha256 and rec_data.get("schema") in {
+                "aletheia-nexus/local-attachment/v1",
+                "aletheia-nexus/attachment-source/v1",
+            }:
+                rec_parent = rec_data.get("parent")
+                if (
+                    not isinstance(rec_parent, dict)
+                    or str(rec_parent.get("pdf_sha256") or "").casefold()
+                    != parent_pdf_sha256.casefold()
+                ):
+                    return (
+                        False,
+                        "sha256_mismatch",
+                        cand_att,
+                        checked_receipt,
+                        via_rename,
+                    )
             standalone_origin = rec_data.get("standalone_origin")
             if isinstance(standalone_origin, dict) and standalone_origin.get(
                 "source_record"
@@ -2928,6 +3585,86 @@ class WorkbenchResearch:
             notices = list(selected_ts.get("table_notices") or [])
             if oversized_notice and oversized_notice not in notices:
                 notices.append(oversized_notice)
+            stored_cell_index = dict(selected_ts.get("cell_index") or {})
+            live_cell_index = (
+                build_tabular_cell_index(view) if isinstance(view, dict) else None
+            )
+            effective_cell_index = (
+                live_cell_index if live_cell_index is not None else stored_cell_index
+            )
+            disk_file_ok = bool(ok)
+            disk_literal_value = None
+            cited_literal_value = citation.get("literal_value")
+            effective_reading = citation.get("reading")
+            if ok and live_cell_index is not None:
+                live_ts = {
+                    **selected_ts,
+                    "cell_index": live_cell_index,
+                    "sheets": summarize_tabular_sheets(view),
+                }
+                parsed_cit = _parse_tabular_citation(citation, entry, [live_ts]) or {}
+                t_sheet = citation.get("sheet") or parsed_cit.get("sheet")
+                t_cell = citation.get("cell") or parsed_cit.get("cell")
+                t_ref = citation.get("cell_ref") or (
+                    f"{t_sheet}!{str(t_cell).upper()}" if t_sheet and t_cell else None
+                )
+                live_cell = live_cell_index.get(t_ref) if t_ref else None
+                if live_cell is not None:
+                    disk_literal_value = live_cell.get("literal_value")
+                if parsed_cit.get("has_rhs"):
+                    cited_literal_value = parsed_cit.get("quoted_literal")
+                quote_mismatch = bool(
+                    parsed_cit.get("has_rhs")
+                    and live_cell is not None
+                    and not _tabular_literal_matches(
+                        parsed_cit.get("quoted_literal"),
+                        live_cell.get("literal_value"),
+                    )
+                )
+                cit_lit_mismatch = bool(
+                    citation.get("literal_value") is not None
+                    and live_cell is not None
+                    and not _tabular_literal_matches(
+                        str(citation["literal_value"]),
+                        live_cell.get("literal_value"),
+                    )
+                )
+                formula_mismatch = False
+                if live_cell is not None and live_cell.get("formula") is not None:
+                    live_formula = str(live_cell["formula"]).lstrip("=")
+                    if parsed_cit.get("quoted_formula") is not None:
+                        formula_mismatch |= (
+                            str(parsed_cit["quoted_formula"]).lstrip("=")
+                            != live_formula
+                        )
+                    if citation.get("formula") is not None:
+                        formula_mismatch |= (
+                            str(citation["formula"]).lstrip("=") != live_formula
+                        )
+                stored_index_mismatch = bool(
+                    stored_cell_index
+                    and (
+                        (
+                            t_ref
+                            and t_ref in stored_cell_index
+                            and tabular_cells_discrepancies(
+                                {t_ref: stored_cell_index[t_ref]}, live_cell_index
+                            )
+                        )
+                        or tabular_cells_discrepancies(
+                            stored_cell_index, live_cell_index
+                        )
+                    )
+                )
+                if (
+                    quote_mismatch
+                    or cit_lit_mismatch
+                    or formula_mismatch
+                    or stored_index_mismatch
+                ):
+                    status = "value_mismatch"
+                    ok = False
+                    effective_reading = "tabular-cell-mismatch"
             return {
                 "locator_kind": "tabular_cell",
                 "source_id": source_id,
@@ -2943,8 +3680,13 @@ class WorkbenchResearch:
                 "resolved_via_rename": via_rename,
                 "verification_status": status,
                 "ok": ok,
+                "disk_ok": disk_file_ok,
                 "view": view,
-                "cell_index": dict(selected_ts.get("cell_index") or {}),
+                "cell_index": effective_cell_index,
+                "stored_cell_index": stored_cell_index,
+                "disk_literal_value": disk_literal_value,
+                "cited_literal_value": cited_literal_value,
+                "effective_reading": effective_reading,
                 "sheets": list(
                     summarize_tabular_sheets(view)
                     if view
@@ -3023,8 +3765,27 @@ class WorkbenchResearch:
             raise ProcessingError("explicit_human_revision_required")
         parent_path = self.app.path(result_path)
         parent = read_json(parent_path)
+        resolved_tabular_paths: dict[tuple[str, str], dict] = {}
         for d in parent["package"]["documents"]:
             self.citation_document(result_path, d["id"], verify_tabular=True)
+            parent_pdf_sha = str((d.get("source") or {}).get("pdf_sha256") or "")
+            for ts in _document_tabular_sources(d):
+                ok_t, _, res_att, res_rec, _ = self._resolve_tabular_attachment_on_disk(
+                    ts, parent_pdf_sha
+                )
+                if ok_t and res_att is not None:
+                    override = {
+                        "path": str(res_att),
+                        "receipt_path": str(res_rec) if res_rec else None,
+                    }
+                    if ts.get("attachment_id"):
+                        resolved_tabular_paths[(d["id"], str(ts["attachment_id"]))] = (
+                            override
+                        )
+                    if ts.get("attachment_sha256"):
+                        resolved_tabular_paths[
+                            (d["id"], str(ts["attachment_sha256"]).casefold())
+                        ] = override
         child = revise_result(
             parent,
             {
@@ -3036,6 +3797,7 @@ class WorkbenchResearch:
                 "authority": "human",
                 "confirm": confirm,
             },
+            resolved_tabular_paths=resolved_tabular_paths or None,
         )
         directory = self.workspace / "revisions" / uuid4().hex
         path = directory / "result.json"
@@ -3083,6 +3845,39 @@ class WorkbenchResearch:
             original = self.app.path(selected)
             value = read_json(original)
             verify_result(value)
+            export_resolved_tab: dict[tuple[str, str], dict] = {}
+            for doc in value.get("package", {}).get("documents", []):
+                p_sha = str((doc.get("source") or {}).get("pdf_sha256") or "")
+                for ts in _document_tabular_sources(doc):
+                    ok_t, _, res_att, res_rec, _ = (
+                        self._resolve_tabular_attachment_on_disk(ts, p_sha)
+                    )
+                    if ok_t and res_att is not None:
+                        ov = {
+                            "path": str(res_att),
+                            "receipt_path": str(res_rec) if res_rec else None,
+                        }
+                        if ts.get("attachment_id"):
+                            export_resolved_tab[
+                                (doc["id"], str(ts["attachment_id"]))
+                            ] = ov
+                        if ts.get("attachment_sha256"):
+                            export_resolved_tab[
+                                (doc["id"], str(ts["attachment_sha256"]).casefold())
+                            ] = ov
+            tab_disk_report = verify_tabular_sources_on_disk(
+                value, resolved_tabular_paths=export_resolved_tab or None
+            )
+            has_tab_mismatch = any(
+                c.get("source_kind") == "tabular_cell"
+                and c.get("reading")
+                in {"tabular-cell-mismatch", "tabular-value-mismatch"}
+                for c in (value.get("validation") or {}).get("citations", [])
+            )
+            if has_tab_mismatch or not tab_disk_report["ok"]:
+                warnings.append(
+                    f"结果 {value['artifact_id']} 存在表格 SI 定位冲突或待核对条目，导出保留原答并标记待人工复核。"
+                )
             target = directory / "native" / f"result-{index:03d}"
             native = self.app._copy_source_file(original, target / "result.json")
             record_file(native)

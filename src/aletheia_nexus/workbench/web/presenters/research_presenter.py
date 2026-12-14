@@ -22,6 +22,7 @@ from aletheia_nexus.processing.materials import (
     TABULAR_EVIDENCE_PREFIX,
     verify_task_material_boundary,
 )
+from aletheia_nexus.processing.provider import ProcessingError
 from aletheia_nexus.workbench.jobs import TERMINAL
 from aletheia_nexus.workbench.research_defaults import research_defaults
 from aletheia_nexus.workbench.web.drafts import (
@@ -85,11 +86,19 @@ def task_requires_extra_pages_consent(task: dict[str, Any] | None) -> bool:
 
 
 def _task_has_tabular_si_notes(task: dict[str, Any]) -> bool:
+    if task.get("table_notices"):
+        return True
     for doc in task.get("documents") or []:
         if not isinstance(doc, dict):
             continue
+        if doc.get("tabular_sources") or doc.get("table_notices"):
+            return True
         if any(
-            isinstance(note, str) and note.startswith(TABULAR_EVIDENCE_PREFIX)
+            isinstance(note, str)
+            and (
+                note.startswith(TABULAR_EVIDENCE_PREFIX)
+                or note.startswith("Native XLSX coordinate evidence")
+            )
             for note in (doc.get("notes") or [])
         ):
             return True
@@ -179,6 +188,9 @@ class ResearchPresenter:
     def _source_digests_from_checked(
         self, checked: dict[str, Any]
     ) -> list[dict[str, Any]]:
+        helper = getattr(self.ctx.research, "_source_digests_for_checked", None)
+        if callable(helper):
+            return list(helper(checked))
         task_docs = checked["task"].get("documents") or []
         checked_docs = checked.get("documents") or []
         digests_out: list[dict[str, Any]] = []
@@ -204,6 +216,14 @@ class ResearchPresenter:
             )
         return digests_out
 
+    def _validate_plan_checked(self, task: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return self.ctx.research.validate_plan(task)
+        except ProcessingError as exc:
+            raise ValueError(
+                f"研究计划材料校验失败（{exc.code}），可能包含篡改、跨论文或失效来源，已拒绝。"
+            ) from exc
+
     def build_scope_snapshot(
         self,
         task: dict[str, Any],
@@ -213,29 +233,48 @@ class ResearchPresenter:
         scope_epoch: int | None = None,
         scope_unconfirmed: bool = False,
     ) -> dict[str, Any]:
-        """Validate task against confirmed controls & basket and return canonical scope metadata."""
-        checked = self.ctx.research.validate_plan(task)
+        """Validate task against confirmed controls & server-side manifest and return canonical scope metadata."""
+        checked = self._validate_plan_checked(task)
         checked_task = checked["task"]
         mode = normalize_research_mode(checked_task.get("mode"))
         unique_ids = list(dict.fromkeys(str(pid) for pid in basket_ids if pid))
-        expected_pairs = set(self._resolve_basket_pairs(unique_ids))
-        article_pairs = {
-            (
-                str(d.get("pdf_sha256") or "").casefold(),
-                str(d.get("acquisition_sidecar_sha256") or "").casefold(),
-            )
-            for d in checked["documents"]
-            if d.get("document_role") == "ARTICLE"
-        }
-        if article_pairs != expected_pairs:
-            raise ValueError(
-                "研究计划中的论文范围与当前选材篮不一致，请重新生成研究计划。"
-            )
-        sources = [
-            self.ctx.research.app.check_document(d, checked_task["mode"])
-            for d in checked_task["documents"]
-        ]
+        if not unique_ids:
+            raise ValueError("请先在选材篮或文献库选定至少一篇论文。")
+        validate_manifest = getattr(
+            self.ctx.research, "validate_task_against_manifest", None
+        )
+        authorized_materials: list[dict[str, Any]] | None = None
+        if callable(validate_manifest):
+            try:
+                manifest = validate_manifest(
+                    checked,
+                    basket_ids=unique_ids,
+                    include_si=bool(include_si),
+                )
+            except ProcessingError as exc:
+                raise ValueError(
+                    f"研究计划材料归属校验失败（{exc.code}），请重新生成研究计划。"
+                ) from exc
+            authorized_materials = list(manifest.get("authorized_materials") or [])
+        else:
+            expected_pairs = set(self._resolve_basket_pairs(unique_ids))
+            article_pairs = {
+                (
+                    str(d.get("pdf_sha256") or "").casefold(),
+                    str(d.get("acquisition_sidecar_sha256") or "").casefold(),
+                )
+                for d in checked["documents"]
+                if d.get("document_role") == "ARTICLE"
+            }
+            if article_pairs != expected_pairs:
+                raise ValueError(
+                    "研究计划中的论文范围与当前选材篮不一致，请重新生成研究计划。"
+                )
         try:
+            sources = [
+                self.ctx.research.app.check_document(d, checked_task["mode"])
+                for d in checked_task["documents"]
+            ]
             verify_task_material_boundary(
                 checked_task,
                 sources,
@@ -267,6 +306,8 @@ class ResearchPresenter:
             "task_digest": checked["task_fingerprint"],
             "scope_unconfirmed": bool(scope_unconfirmed),
         }
+        if authorized_materials is not None:
+            meta["authorized_materials"] = authorized_materials
         meta["scope_digest"] = compute_scope_digest(meta)
         return meta
 
@@ -289,7 +330,7 @@ class ResearchPresenter:
         scope_snapshot: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
         """Verify frozen task aligns with confirmed scope metadata and live controls."""
-        checked = self.ctx.research.validate_plan(task)
+        checked = self._validate_plan_checked(task)
         checked_task = checked["task"]
         snapshot = (
             scope_snapshot if scope_snapshot is not None else self.confirmed_scope
@@ -423,19 +464,27 @@ class ResearchPresenter:
                 raise ValueError("研究范围与已确认快照不一致，请重新生成研究计划。")
             return rebuilt_snapshot
         if eff_ids is not None:
-            expected_pairs = set(self._resolve_basket_pairs(eff_ids))
-            article_pairs = {
-                (
-                    str(d.get("pdf_sha256") or "").casefold(),
-                    str(d.get("acquisition_sidecar_sha256") or "").casefold(),
-                )
-                for d in checked["documents"]
-                if d.get("document_role") == "ARTICLE"
-            }
-            if article_pairs != expected_pairs:
-                raise ValueError(
-                    "研究计划中的论文范围与当前选材篮不一致，请重新生成研究计划。"
-                )
+            resolved_si = (
+                eff_si
+                if eff_si is not None
+                else bool(self.infer_task_include_si(checked_task))
+            )
+            self.build_scope_snapshot(
+                checked_task,
+                basket_ids=eff_ids,
+                include_si=resolved_si,
+                scope_epoch=self.scope_epoch,
+                scope_unconfirmed=False,
+            )
+        else:
+            verify_materials = getattr(self.ctx.research, "verify_task_materials", None)
+            if callable(verify_materials):
+                try:
+                    verify_materials(checked, include_si=eff_si)
+                except ProcessingError as exc:
+                    raise ValueError(
+                        f"研究计划材料校验失败（{exc.code}），请重新生成研究计划。"
+                    ) from exc
         return deepcopy(snapshot) if isinstance(snapshot, dict) else None
 
     def _draft_scope_consistent(
@@ -909,20 +958,6 @@ class ResearchPresenter:
                 )
             task_copy["mode"] = task_mode
             task_copy["allow_remote"] = task_mode != "local"
-        if rules is not None:
-            task_copy["rules"] = []
-        configured = self.ctx.research.configure_plan(
-            task_copy,
-            {
-                "extraction_strategy": strat,
-                "context_pages": int(context_pages),
-                "query": query or "",
-                **({"rules": list(rules)} if rules is not None else {}),
-            },
-            previous=None,
-        )
-        updated_task = configured["task"]
-        self.ctx.research.validate_plan(updated_task)
         eff_si = (
             bool(include_si)
             if include_si is not None
@@ -930,9 +965,65 @@ class ResearchPresenter:
                 bool(self.confirmed_scope["include_si"])
                 if isinstance(self.confirmed_scope, dict)
                 and "include_si" in self.confirmed_scope
-                else bool(self.infer_task_include_si(updated_task))
+                else bool(self.infer_task_include_si(task_copy))
             )
         )
+        eff_ids = (
+            list(dict.fromkeys(str(pid) for pid in basket_ids if pid))
+            if basket_ids is not None
+            else (
+                list(self.confirmed_scope["basket_ids"])
+                if isinstance(self.confirmed_scope, dict)
+                and "basket_ids" in self.confirmed_scope
+                else None
+            )
+        )
+        # Validate materials against authoritative server-side manifest BEFORE saving any plan artifact.
+        pre_checked = self._validate_plan_checked(task_copy)
+        if eff_ids:
+            validate_manifest = getattr(
+                self.ctx.research, "validate_task_against_manifest", None
+            )
+            if callable(validate_manifest):
+                try:
+                    validate_manifest(
+                        pre_checked,
+                        basket_ids=eff_ids,
+                        include_si=eff_si,
+                    )
+                except ProcessingError as exc:
+                    raise ValueError(
+                        f"编辑后的计划 JSON 包含未授权或篡改的材料（{exc.code}），已拒绝。"
+                    ) from exc
+        else:
+            verify_materials = getattr(self.ctx.research, "verify_task_materials", None)
+            if callable(verify_materials):
+                try:
+                    verify_materials(pre_checked, include_si=eff_si)
+                except ProcessingError as exc:
+                    raise ValueError(
+                        f"编辑后的计划 JSON 材料校验失败（{exc.code}），已拒绝。"
+                    ) from exc
+
+        if rules is not None:
+            task_copy["rules"] = []
+        try:
+            configured = self.ctx.research.configure_plan(
+                task_copy,
+                {
+                    "extraction_strategy": strat,
+                    "context_pages": int(context_pages),
+                    "query": query or "",
+                    **({"rules": list(rules)} if rules is not None else {}),
+                },
+                previous=None,
+            )
+        except ProcessingError as exc:
+            raise ValueError(
+                f"编辑后的计划 JSON 校验失败（{exc.code}），已拒绝。"
+            ) from exc
+        updated_task = configured["task"]
+        updated_checked = self._validate_plan_checked(updated_task)
         if include_si is False:
             sources = [
                 self.ctx.research.app.check_document(d, updated_task["mode"])
@@ -949,6 +1040,28 @@ class ResearchPresenter:
                 raise ValueError(
                     "编辑后的计划 JSON 仍包含 SI 文献或表格 SI 内容，与当前未勾选 SI 的范围冲突。"
                 ) from exc
+        new_epoch = self.scope_epoch + 1
+        new_snapshot: dict[str, Any] | None = None
+        if eff_ids:
+            new_snapshot = self.build_scope_snapshot(
+                updated_task,
+                basket_ids=eff_ids,
+                include_si=eff_si,
+                scope_epoch=new_epoch,
+                scope_unconfirmed=False,
+            )
+        else:
+            verify_materials = getattr(self.ctx.research, "verify_task_materials", None)
+            if callable(verify_materials):
+                try:
+                    verify_materials(updated_checked, include_si=eff_si)
+                except ProcessingError as exc:
+                    raise ValueError(
+                        f"编辑后的计划 JSON 材料校验失败（{exc.code}），已拒绝。"
+                    ) from exc
+        self.scope_epoch = new_epoch
+        if new_snapshot is not None:
+            self.confirmed_scope = new_snapshot
         if not eff_si:
             self.last_table_notices = []
         elif "table_notices" in configured:
@@ -956,25 +1069,6 @@ class ResearchPresenter:
         else:
             self.last_table_notices = list(
                 getattr(self.ctx.research, "last_table_notices", []) or []
-            )
-        eff_ids = (
-            list(dict.fromkeys(str(pid) for pid in basket_ids if pid))
-            if basket_ids is not None
-            else (
-                list(self.confirmed_scope["basket_ids"])
-                if isinstance(self.confirmed_scope, dict)
-                and "basket_ids" in self.confirmed_scope
-                else None
-            )
-        )
-        self.scope_epoch += 1
-        if eff_ids:
-            self.confirmed_scope = self.build_scope_snapshot(
-                updated_task,
-                basket_ids=eff_ids,
-                include_si=eff_si,
-                scope_epoch=self.scope_epoch,
-                scope_unconfirmed=False,
             )
         return updated_task
 
