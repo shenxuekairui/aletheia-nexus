@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import uuid
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +20,7 @@ from aletheia_nexus.workbench.web.components.action_guard import (
     action_guard,
     json_view,
     read_upload_event,
+    stage_upload_bytes,
 )
 from aletheia_nexus.workbench.web.components.browser_diagnostic_card import (
     render_browser_diagnostic_cards,
@@ -347,16 +347,20 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                                 ui.label("输入论文清单").classes("an-section-title")
                             with ui.row().classes("gap-2 items-center"):
                                 text_box: Any
-                                ui.upload(
-                                    label="上传 TXT / CSV / JSON",
-                                    auto_upload=True,
-                                    max_file_size=MAX_LIST_UPLOAD_BYTES,
-                                    on_upload=action_guard(
-                                        lambda e: _on_list_upload(e)
-                                    ),
-                                ).props(
-                                    "accept='.txt,.csv,.json' flat bordered no-thumbnails hide-upload-btn"
-                                ).classes("an-upload-compact")
+                                list_uploader = (
+                                    ui.upload(
+                                        label="上传 TXT / CSV / JSON",
+                                        auto_upload=True,
+                                        max_file_size=MAX_LIST_UPLOAD_BYTES,
+                                        on_upload=action_guard(
+                                            lambda e: _on_list_upload(e)
+                                        ),
+                                    )
+                                    .props(
+                                        "accept='.txt,.csv,.json' flat bordered no-thumbnails hide-upload-btn"
+                                    )
+                                    .classes("an-upload-compact")
+                                )
                                 ui.button(
                                     "AI 智能整理清单",
                                     icon="auto_fix_high",
@@ -1086,23 +1090,14 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                     )
 
                     async def on_pdf_upload(e):
-                        staging = Path(ctx.workspace) / "uploads" / uuid.uuid4().hex
-                        staging.mkdir(parents=True, exist_ok=True)
-                        try:
-                            name, raw_bytes = await read_upload_event(
-                                e,
-                                default_name="document.pdf",
-                                max_bytes=MAX_PDF_UPLOAD_BYTES,
-                            )
-                            dest = staging / name
-                            dest.write_bytes(raw_bytes)
-                        except Exception:
-                            cleanup_staged_uploads(ctx.workspace, [str(staging / "x")])
-                            if staging.exists():
-                                import shutil as _shutil
-
-                                _shutil.rmtree(staging, ignore_errors=True)
-                            raise
+                        name, raw_bytes = await read_upload_event(
+                            e,
+                            default_name="document.pdf",
+                            max_bytes=MAX_PDF_UPLOAD_BYTES,
+                        )
+                        _staging, dest = stage_upload_bytes(
+                            ctx.workspace, name, raw_bytes
+                        )
                         state["uploaded_pdfs"].append(str(dest))
                         upload_list_label.set_text(
                             f"已暂存 {len(state['uploaded_pdfs'])} 份 PDF："
@@ -1111,13 +1106,17 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                             )
                         )
 
-                    ui.upload(
-                        label="选择或拖拽本地 PDF（支持多选）",
-                        multiple=True,
-                        auto_upload=True,
-                        max_file_size=MAX_PDF_UPLOAD_BYTES,
-                        on_upload=action_guard(on_pdf_upload),
-                    ).props("accept='.pdf'").classes("an-upload-dropzone w-full")
+                    pdf_uploader = (
+                        ui.upload(
+                            label="选择或拖拽本地 PDF（支持多选）",
+                            multiple=True,
+                            auto_upload=True,
+                            max_file_size=MAX_PDF_UPLOAD_BYTES,
+                            on_upload=action_guard(on_pdf_upload),
+                        )
+                        .props("accept='.pdf'")
+                        .classes("an-upload-dropzone w-full")
+                    )
 
                     with ui.row().classes("w-full justify-end gap-2"):
                         ui.button(
@@ -1128,6 +1127,7 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                                         ctx.workspace, list(state["uploaded_pdfs"])
                                     ),
                                     state["uploaded_pdfs"].clear(),
+                                    pdf_uploader.reset(),
                                     upload_list_label.set_text(
                                         "尚未添加待导入 PDF 文件。"
                                     ),
@@ -1145,6 +1145,7 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                                         tags=imp_tags.value or "",
                                     ),
                                     state["uploaded_pdfs"].clear(),
+                                    pdf_uploader.reset(),
                                     upload_list_label.set_text(
                                         "已提交导入任务，请在下方查看进度。"
                                     ),
@@ -1265,26 +1266,34 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
             _reset_translation_consent()
 
     async def _on_list_upload(e):
-        safe_name, raw_bytes = await read_upload_event(
-            e,
-            default_name="manifest.txt",
-            max_bytes=MAX_LIST_UPLOAD_BYTES,
-        )
-        content = raw_bytes.decode("utf-8-sig")
-        fmt = Path(safe_name).suffix.lower().lstrip(".") or None
-        _reset_translation_consent()
-        text_box.set_value(content)
-        state["text"] = content
-        state["dirty"] = False
-        app_ctx.drafts.save(
-            "acquire_input",
-            {
-                "text": content,
-                "default_folder": state["default_folder"],
-                "default_tags": state["default_tags"],
-            },
-        )
-        run_preview(fmt=fmt, reset_consent=True)
+        try:
+            safe_name, raw_bytes = await read_upload_event(
+                e,
+                default_name="manifest.txt",
+                max_bytes=MAX_LIST_UPLOAD_BYTES,
+            )
+            try:
+                content = raw_bytes.decode("utf-8-sig")
+            except UnicodeDecodeError as exc:
+                raise ValueError(
+                    "清单文件编码无法识别：请上传 UTF-8 编码的 TXT、CSV 或 JSON 文件。"
+                ) from exc
+            fmt = Path(safe_name).suffix.lower().lstrip(".") or None
+            _reset_translation_consent()
+            text_box.set_value(content)
+            state["text"] = content
+            state["dirty"] = False
+            app_ctx.drafts.save(
+                "acquire_input",
+                {
+                    "text": content,
+                    "default_folder": state["default_folder"],
+                    "default_tags": state["default_tags"],
+                },
+            )
+            run_preview(fmt=fmt, reset_consent=True)
+        finally:
+            list_uploader.reset()
 
     def refresh_decorated_rows():
         if not state["rows"]:

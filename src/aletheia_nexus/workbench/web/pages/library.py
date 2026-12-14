@@ -3,16 +3,16 @@
 from __future__ import annotations
 
 import json
-import shutil
-import uuid
 from pathlib import Path
 from urllib.parse import quote
 
 from aletheia_nexus.workbench.defaults import resolve_browser_profile_selector
-from aletheia_nexus.workbench.file_delivery import is_reparse_point, split_tags
+from aletheia_nexus.workbench.file_delivery import split_tags
 from aletheia_nexus.workbench.web.components.action_guard import (
     action_guard,
     read_upload_event,
+    remove_staged_dir_safely,
+    stage_upload_bytes,
 )
 from aletheia_nexus.workbench.web.components.ag_table import (
     SELECTION_COLUMN,
@@ -333,19 +333,16 @@ def render_library_page(app_ctx, query_params=None) -> None:
                 )
 
                 async def on_att_upload(e):
-                    uploads_root = (
-                        Path(app_ctx.raw_context.workspace).resolve() / "uploads"
-                    )
-                    staging = uploads_root / uuid.uuid4().hex
-                    staging.mkdir(parents=True, exist_ok=True)
+                    staging: Path | None = None
                     try:
                         safe_name, raw_bytes = await read_upload_event(
                             e,
                             default_name="supplement.bin",
                             max_bytes=MAX_ATTACHMENT_UPLOAD_BYTES,
                         )
-                        dest = staging / safe_name
-                        dest.write_bytes(raw_bytes)
+                        staging, dest = stage_upload_bytes(
+                            app_ctx.raw_context.workspace, safe_name, raw_bytes
+                        )
                         app_ctx.lease.library.import_attachment(
                             paper_id,
                             dest,
@@ -360,17 +357,13 @@ def render_library_page(app_ctx, query_params=None) -> None:
                             once=True,
                         )
                     finally:
-                        try:
-                            if (
-                                staging.exists()
-                                and not is_reparse_point(staging)
-                                and staging.resolve().is_relative_to(uploads_root)
-                            ):
-                                shutil.rmtree(staging, ignore_errors=True)
-                        except OSError:
-                            pass
+                        if staging is not None:
+                            remove_staged_dir_safely(
+                                app_ctx.raw_context.workspace, staging
+                            )
+                        att_uploader.reset()
 
-                ui.upload(
+                att_uploader = ui.upload(
                     label="选择附件（支持 .pdf/.zip/.tar.gz/.csv 等）",
                     auto_upload=True,
                     max_file_size=MAX_ATTACHMENT_UPLOAD_BYTES,
