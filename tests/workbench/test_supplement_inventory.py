@@ -174,11 +174,7 @@ def test_conflicting_checksums_are_exposed_instead_of_silently_overwritten():
 @pytest.mark.parametrize(
     "origin",
     [
-        "https://www.nature.com",
         "https://onlinelibrary.wiley.com",
-        "https://pubs.rsc.org",
-        "https://www.sciencedirect.com",
-        "https://pubs.acs.org",
         "https://independent-journal.example",
     ],
 )

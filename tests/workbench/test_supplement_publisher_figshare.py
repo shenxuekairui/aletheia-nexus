@@ -15,11 +15,9 @@ from aletheia_nexus.workbench.library import LibraryService
 from aletheia_nexus.workbench.standalone_supplements import StandaloneSupplementService
 
 
-@pytest.fixture(params=["AIP", "Royal_Society", "Taylor_Francis"])
-def portal(request, monkeypatch):
+def _build_portal(publisher, monkeypatch):
     from an_testkit.pdf import pdf_bytes
 
-    publisher = request.param
     prefix, host, _ = module.PUBLISHERS[publisher]
     doi, title = prefix + "fixture.01234", "Independent publisher fixture"
     supplement = (
@@ -65,6 +63,11 @@ def portal(request, monkeypatch):
 
     monkeypatch.setattr(supplements, "retrieve_page", unavailable_article)
     return state
+
+
+@pytest.fixture(params=["AIP", "Royal_Society", "Taylor_Francis"])
+def portal(request, monkeypatch):
+    return _build_portal(request.param, monkeypatch)
 
 
 def discover(portal):
@@ -164,22 +167,30 @@ def test_browser_file_dispatch_requires_exact_manifest_and_parent_without_articl
 
 
 @pytest.mark.parametrize(
-    "field,value",
+    "publisher,field,value",
     [
-        ("resource_doi", "10.1063/wrong"),
-        ("resource_title", "A different article"),
-        ("url_public_html", "https://figshare.com/articles/SI/123"),
-        ("doi", "10.6084/m9.figshare.124.v1"),
-        ("is_public", False),
-        ("is_embargoed", True),
+        ("AIP", "resource_doi", "10.1063/wrong"),
+        ("AIP", "resource_title", "A different article"),
+        ("AIP", "is_public", False),
+        ("AIP", "is_embargoed", True),
+        ("AIP", "doi", "10.6084/m9.figshare.124.v1"),
+        ("Royal_Society", "doi", "10.6084/m9.figshare.124.v1"),
+        ("AIP", "url_public_html", "https://figshare.com/articles/SI/123"),
+        ("Royal_Society", "url_public_html", "https://figshare.com/articles/SI/123"),
+        ("Taylor_Francis", "url_public_html", "https://figshare.com/articles/SI/123"),
     ],
 )
-def test_publisher_conflicts_do_not_authorize_files(portal, field, value):
+def test_publisher_conflicts_do_not_authorize_files(
+    monkeypatch, publisher, field, value
+):
+    portal_state = _build_portal(publisher, monkeypatch)
     if field == "resource_title":
-        result = module.discover_publisher_attachments(doi=portal["doi"], title=value)
+        result = module.discover_publisher_attachments(
+            doi=portal_state["doi"], title=value
+        )
     else:
-        portal["record"][field] = value
-        result = discover(portal)
+        portal_state["record"][field] = value
+        result = discover(portal_state)
     assert not result["items"] and result["errors"]
 
 

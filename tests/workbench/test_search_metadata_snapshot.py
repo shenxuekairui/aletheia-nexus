@@ -3,12 +3,12 @@
 import hashlib
 import json
 import os
-import runpy
 from collections import Counter
 from pathlib import Path
 from threading import Lock
 
 import pytest
+from an_testkit.pdf import write_pdf
 
 from aletheia_nexus.content.local import register_local_pdf
 from aletheia_nexus.content.parser import ParserConfig
@@ -19,15 +19,11 @@ from aletheia_nexus.workbench.library import LibraryService
 from aletheia_nexus.workbench.research import WorkbenchResearch
 
 
-@pytest.fixture
-def workspace(tmp_path):
-    writer = runpy.run_path(
-        str(Path(__file__).resolve().parents[2] / "benchmarks/generate_v07_fixtures.py")
-    )["_write_pdf"]
+def _build_workspace(tmp_path: Path, count: int):
     root = tmp_path / "library"
-    for number in range(4):
+    for number in range(count):
         incoming = tmp_path / f"fixture-{number}.pdf"
-        writer(
+        write_pdf(
             incoming,
             [
                 [
@@ -45,6 +41,19 @@ def workspace(tmp_path):
     service = WorkbenchResearch(library, tmp_path / "workspace")
     parsed = service.parse(ids)
     assert all(item["status"] == "PARSED" for item in parsed["items"])
+    return service, ids, parsed
+
+
+@pytest.fixture
+def workspace(tmp_path):
+    service, ids, parsed = _build_workspace(tmp_path, 4)
+    yield service, ids, parsed
+    service.close()
+
+
+@pytest.fixture
+def workspace_single(tmp_path):
+    service, ids, parsed = _build_workspace(tmp_path, 1)
     yield service, ids, parsed
     service.close()
 
@@ -112,11 +121,11 @@ def test_next_search_sees_new_active_version_not_previous_request_snapshot(works
 
 @pytest.mark.parametrize("changed", ["pdf", "sidecar", "artifact", "artifact_bytes"])
 def test_concurrent_source_or_artifact_mutation_still_fails_final_verification(
-    workspace, monkeypatch, changed
+    workspace_single, monkeypatch, changed
 ):
     from aletheia_nexus.workbench import research as module
 
-    service, ids, parsed = workspace
+    service, ids, parsed = workspace_single
     document = parsed["items"][0]["document"]
     original = module.search_corpus
 
@@ -187,11 +196,11 @@ def test_reply_mutation_does_not_alias_retained_corpus_and_new_keywords_reuse_it
     ["library_pdf", "library_sidecar", "snapshot_pdf", "snapshot_sidecar", "artifact"],
 )
 def test_cached_page_hashes_all_original_and_snapshot_files_even_if_stat_is_unchanged(
-    workspace, changed
+    workspace_single, changed
 ):
     import os
 
-    service, ids, parsed = workspace
+    service, ids, parsed = workspace_single
     first = service.search("needle", ids)
     assert first["hits"] and service._search_session is not None
     paper = service.library.get(ids[0])
@@ -272,16 +281,13 @@ def test_version_snapshot_cannot_select_b_and_publish_it_under_a_signature(
 
 @pytest.mark.parametrize("existing_invalid", [False, True])
 def test_cached_negative_scope_discovers_new_or_repaired_external_cli_artifact(
-    workspace, existing_invalid
+    workspace_single, existing_invalid
 ):
     import os
 
-    service, ids, _ = workspace
-    writer = runpy.run_path(
-        str(Path(__file__).resolve().parents[2] / "benchmarks/generate_v07_fixtures.py")
-    )["_write_pdf"]
+    service, ids, _ = workspace_single
     incoming = service.library.root.parent / "external.pdf"
-    writer(
+    write_pdf(
         incoming,
         [[(50, 730, 14, "An external needle sample")]],
         title="External sample",
@@ -367,11 +373,8 @@ def test_warm_library_row_cannot_lend_its_native_id_to_another_valid_source_pair
 
 def test_supplement_parent_must_match_the_actually_gated_selected_main(workspace):
     service, ids, _ = workspace
-    writer = runpy.run_path(
-        str(Path(__file__).resolve().parents[2] / "benchmarks/generate_v07_fixtures.py")
-    )["_write_pdf"]
     incoming = service.library.root.parent / "wrong-parent-si.pdf"
-    writer(incoming, [[(50, 730, 14, "Synthetic supplemental needle")]], title="SI")
+    write_pdf(incoming, [[(50, 730, 14, "Synthetic supplemental needle")]], title="SI")
     attachment = service.library.import_attachment(ids[0], incoming)
     frozen_rows = {row["id"]: row for row in service.library.scan()["items"]}
     other = frozen_rows[ids[1]]
@@ -391,11 +394,11 @@ def test_supplement_parent_must_match_the_actually_gated_selected_main(workspace
 
 @pytest.mark.parametrize("changed", ["locator", "memory", "scope"])
 def test_locator_memory_snapshot_or_authorized_scope_cannot_change_during_search(
-    workspace, monkeypatch, changed
+    workspace_single, monkeypatch, changed
 ):
     from aletheia_nexus.workbench import research as module
 
-    service, ids, parsed = workspace
+    service, ids, parsed = workspace_single
     artifact = Path(parsed["items"][0]["document"]["artifact"])
     original = module.search_corpus
 
@@ -442,13 +445,10 @@ def test_legacy_discovery_does_not_replace_parser_configuration_for_later_new_ma
     workspace,
 ):
     service, _, _ = workspace
-    writer = runpy.run_path(
-        str(Path(__file__).resolve().parents[2] / "benchmarks/generate_v07_fixtures.py")
-    )["_write_pdf"]
     pdfs = []
     for name in ("legacy", "new"):
         incoming = service.library.root.parent / f"{name}.pdf"
-        writer(incoming, [[(50, 730, 14, f"A {name} needle sample")]], title=name)
+        write_pdf(incoming, [[(50, 730, 14, f"A {name} needle sample")]], title=name)
         pdfs.append(
             register_local_pdf(incoming, output_dir=service.library.root, title=name)
         )

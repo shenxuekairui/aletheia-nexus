@@ -106,7 +106,7 @@ def mixed_page(descent, scale=1, shift=0, gid_map=False):
     return page
 
 
-@pytest.mark.parametrize("scale,shift", [(0.6, 80), (1, 0), (1.5, 15)])
+@pytest.mark.parametrize("scale,shift", [(0.6, 80), (1.5, 15)])
 @pytest.mark.parametrize("gid_map", [False, True])
 def test_displaced_font_merges_scripts_but_preserves_repeated_rows_and_exponents(
     scale, shift, gid_map

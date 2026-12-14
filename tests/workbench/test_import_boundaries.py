@@ -241,15 +241,26 @@ sys.modules["nicegui"] = None
 
 import aletheia_nexus.browser_awake_cli as browser_awake_cli
 import aletheia_nexus.cli as cli
+import aletheia_nexus.content.export
+import aletheia_nexus.core.atomic
+import aletheia_nexus.core.diagnostics
+import aletheia_nexus.core.logging_utils
 import aletheia_nexus.mcp_server as mcp_server
+import aletheia_nexus.processing.engine
 import aletheia_nexus.processing_cli as processing_cli
 import aletheia_nexus.research_acquisition as research_acquisition
 import aletheia_nexus.research_ask as research_ask
 import aletheia_nexus.services as services
+import aletheia_nexus.services.input_normalization
 import aletheia_nexus.si_cli as si_cli
 import aletheia_nexus.storage_paths as storage_paths
 import aletheia_nexus.ui_cli as ui_cli
 import aletheia_nexus.workbench as workbench
+import aletheia_nexus.workbench.acquisition_workflow
+import aletheia_nexus.workbench.defaults
+import aletheia_nexus.workbench.jobs
+import aletheia_nexus.workbench.normalization_api
+import aletheia_nexus.workbench.settings
 from aletheia_nexus.research_app import ResearchApplication
 from aletheia_nexus.services.acquisition_input import normalize_request
 from aletheia_nexus.services.input_normalization import InputNormalizationService
@@ -353,15 +364,26 @@ sys.meta_path.insert(0, BlockNiceGUI())
 
 import aletheia_nexus.browser_awake_cli
 import aletheia_nexus.cli
+import aletheia_nexus.content.export
+import aletheia_nexus.core.atomic
+import aletheia_nexus.core.diagnostics
+import aletheia_nexus.core.logging_utils
 import aletheia_nexus.mcp_server
+import aletheia_nexus.processing.engine
 import aletheia_nexus.processing_cli
 import aletheia_nexus.research_acquisition
 import aletheia_nexus.research_ask
 import aletheia_nexus.services as services
+import aletheia_nexus.services.input_normalization
 import aletheia_nexus.si_cli
 import aletheia_nexus.storage_paths
 import aletheia_nexus.ui_cli
 import aletheia_nexus.workbench as workbench
+import aletheia_nexus.workbench.acquisition_workflow
+import aletheia_nexus.workbench.defaults
+import aletheia_nexus.workbench.jobs
+import aletheia_nexus.workbench.normalization_api
+import aletheia_nexus.workbench.settings
 
 for mod_name in services.__all__:
     svc = importlib.import_module(f"aletheia_nexus.services.{mod_name}")
@@ -370,6 +392,7 @@ for mod_name in services.__all__:
         assert wb is svc, mod_name
         assert sys.modules[f"aletheia_nexus.workbench.{mod_name}"] is svc
 
+assert "fastapi" not in sys.modules
 assert attempts == [], f"Unexpected lazy import attempts: {attempts}"
 """
     result = subprocess.run(

@@ -51,15 +51,16 @@ jobs:
       - name: Check dependencies, style, types and syntax
         run: |
           python -m pip check
-          python -m ruff format --check src tests benchmarks
-          python -m ruff check src tests benchmarks
+          python -m ruff format --check src tests benchmarks scripts
+          python -m ruff check src tests benchmarks scripts
           python -m mypy
-          python -m compileall -q src benchmarks
+          python -m compileall -q src benchmarks scripts
           python benchmarks/verify_frozen_benchmark.py
       - name: Run schema compatibility and suite hygiene gates
         run: |
           python -m pytest tests/test_schema_compatibility.py -v
           python -m pytest -q tests/test_suite_hygiene.py
+          python scripts/run_tests.py fast --check-only
       - name: Run frozen parser qualification
         run: python benchmarks/evaluate_v07_parser.py --output parser-evaluation.json
       - name: Upload parser qualification evidence
@@ -70,7 +71,7 @@ jobs:
           if-no-files-found: error
           retention-days: 30
       - name: Run deterministic suite
-        run: python -m pytest -q --durations=25
+        run: python -m pytest -q --durations=25 --ignore=tests/test_schema_compatibility.py --ignore=tests/test_suite_hygiene.py
 
   compatibility:
     name: test (${{ matrix.python-version }})
@@ -213,6 +214,10 @@ jobs:
                               f'--user-data-dir={profile}', '--dump-dom', 'about:blank'],
                              check=True, timeout=30)
           PY
+      - name: Install source-page renderer for visual export browser test
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y poppler-utils
       - name: Run local real-Chromium integration tests
         env:
           AN_RUN_BROWSER_SMOKE: "1"
@@ -251,7 +256,24 @@ jobs:
           python -m pip check
           pdftoppm -v
           tesseract --version
-          python -m pytest -q tests/content
+          python -m pytest -q \
+            tests/content/test_accuracy.py \
+            tests/content/test_font_encoding.py \
+            tests/content/test_general_pdf_evidence.py \
+            tests/content/test_image_axis_bounds.py \
+            tests/content/test_image_completion.py \
+            tests/content/test_image_tiles.py \
+            tests/content/test_numeric_bars.py \
+            tests/content/test_ocr.py \
+            tests/content/test_ocr_integration.py \
+            tests/content/test_panel_gutters.py \
+            tests/content/test_rapid_vectors.py \
+            tests/content/test_release_layouts.py \
+            tests/content/test_superscripts.py \
+            tests/content/test_vertical_crop_retention.py \
+            tests/processing/test_page_region.py \
+            tests/processing/test_engine_budget_and_repair.py::test_page_tiles_have_real_overlapping_crops_and_enforce_image_budget \
+            tests/processing/test_engine_local_and_direct.py::test_direct_page_images_need_no_parsed_artifact
 
   windows:
     name: windows (3.11 + Chromium)

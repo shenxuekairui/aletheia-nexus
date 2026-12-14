@@ -23,20 +23,8 @@ from aletheia_nexus.services import standalone_supplements as ss_mod
 from aletheia_nexus.workbench import defaults
 from aletheia_nexus.workbench import supplements as sup_mod
 from aletheia_nexus.workbench.translation import TranslationService
-from aletheia_nexus.workbench.web.pages import acquire as acquire_page
-from aletheia_nexus.workbench.web.pages.acquire import (
-    render_acquire_page,
-    resolve_browser_profile_selector,
-)
+from aletheia_nexus.workbench.web.pages.acquire import render_acquire_page
 from aletheia_nexus.workbench.web.presenters.acquire_presenter import AcquirePresenter
-
-POLICY_MATRIX: list[tuple[dict[str, bool], bool]] = [
-    ({}, False),
-    ({"public_only": True, "browser_enabled": False}, False),
-    ({"public_only": True, "browser_enabled": True}, False),
-    ({"public_only": False, "browser_enabled": False}, False),
-    ({"public_only": False, "browser_enabled": True}, True),
-]
 
 
 def _seed_profile(root: Path, name: str) -> Path:
@@ -166,64 +154,17 @@ def _make_oa_si_hooks(doi: str):
 # ==================== ITEM 06: BROWSER POLICY IN /acquire UI & PRESENTER ====================
 
 
-def test_r1_06_acquire_resolve_browser_profile_delegates_and_never_falls_back(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    profile_root = tmp_path / "profiles"
-    _seed_profile(profile_root, "default")
-    _seed_profile(profile_root, "linked-prof")
-
-    assert (
-        resolve_browser_profile_selector(
-            {
-                "public_only": True,
-                "browser_enabled": True,
-                "browser": {
-                    "profile_root": str(profile_root),
-                    "profile_name": "default",
-                },
-            }
-        )["selected"]
-        is None
-    )
-
-    bad = resolve_browser_profile_selector(
-        {
-            "public_only": False,
-            "browser_enabled": True,
-            "browser": {
-                "profile_root": str(profile_root),
-                "profile_name": "../outside",
-            },
-        }
-    )
-    assert bad["selected"] is None
-    assert bad["valid"] is False
-    assert bad["warnings"]
-
-    linked = profile_root / "linked-prof"
-    monkeypatch.setattr(defaults, "is_reparse_point", lambda p: Path(p) == linked)
-    linked_info = resolve_browser_profile_selector(
-        {
-            "public_only": False,
-            "browser_enabled": True,
-            "browser": {
-                "profile_root": str(profile_root),
-                "profile_name": "linked-prof",
-            },
-        }
-    )
-    assert linked_info["selected"] is None
-    assert linked_info["valid"] is False
-    assert linked_info["warnings"]
-    assert (
-        acquire_page._DEFAULT_BROWSER_PROFILE_CHOICES
-        is defaults.browser_profile_choices
-    )
-
-
-@pytest.mark.parametrize("base_policy,expected_allowed", POLICY_MATRIX)
-@pytest.mark.parametrize("has_historical", [False, True])
+@pytest.mark.parametrize(
+    "base_policy,expected_allowed,has_historical",
+    [
+        ({"public_only": True, "browser_enabled": False}, False, False),
+        ({"public_only": True, "browser_enabled": True}, False, True),
+        ({"public_only": False, "browser_enabled": False}, False, False),
+        ({"public_only": False, "browser_enabled": False}, False, True),
+        ({"public_only": False, "browser_enabled": True}, True, False),
+        ({"public_only": False, "browser_enabled": True}, True, True),
+    ],
+)
 def test_r1_06_acquire_tab1_and_tab2_ui_policy_matrix(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -249,9 +190,6 @@ def test_r1_06_acquire_tab1_and_tab2_ui_policy_matrix(
                     _seed_profile(profile_root, "isolated-acq")
 
                 acq_cfg: dict[str, Any] = dict(base_policy)
-                if not base_policy:
-                    # Explicit restricted baseline when acquisition settings are empty.
-                    acq_cfg = {"public_only": False, "browser_enabled": False}
                 if has_historical:
                     acq_cfg["browser"] = {
                         "profile_root": str(profile_root),
@@ -380,6 +318,8 @@ def test_r1_06_acquire_tab1_and_tab2_ui_policy_matrix(
                     assert tab2_sel.value is None
                     assert tab1_sel.enabled is False
                     assert tab2_sel.enabled is False
+                    assert tab1_sel.options == {}
+                    assert tab2_sel.options == {}
                     assert any(
                         "仅使用公开来源" in t or "未开启「允许使用 AN 受控浏览器」" in t
                         for t in labels

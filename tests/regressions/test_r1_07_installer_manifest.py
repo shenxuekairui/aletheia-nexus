@@ -231,6 +231,7 @@ def test_07_tesseract_manifest_schema_and_tamper_detection(tmp_path: Path) -> No
         lr.verify_tesseract_dir(tess_dir, synth_manifest, chi_sim_path=chi_sim)
 
 
+@pytest.mark.slow
 def test_07_host_tesseract_matches_manifest_when_installed() -> None:
     """When C:\\Program Files\\Tesseract-OCR is present, every binary/DLL/tessdata matches tesseract_manifest.json."""
     host_tess = Path(r"C:\Program Files\Tesseract-OCR")

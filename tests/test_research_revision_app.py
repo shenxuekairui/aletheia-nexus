@@ -16,9 +16,8 @@ from aletheia_nexus.research_app import ResearchApplication, read_json
 pytestmark = pytest.mark.mcp
 
 
-@pytest.fixture
-def saved(tmp_path):
-    papers = tmp_path / "papers"
+def _build_saved(root: Path):
+    papers = root / "papers"
     papers.mkdir()
     pdf = papers / "source.pdf"
     write_pdf(
@@ -26,8 +25,23 @@ def saved(tmp_path):
         [[(50, 650, 12, "A sample was measured at 25 C for 2 h.")]],
         title="Self-authored method",
     )
-    service = ResearchApplication([papers], tmp_path / "workspace")
+    service = ResearchApplication([papers], root / "workspace")
     path, result = save_fixture_result(service, pdf)
+    return service, pdf, path, result
+
+
+@pytest.fixture
+def saved(tmp_path):
+    service, pdf, path, result = _build_saved(tmp_path)
+    yield service, pdf, path, result
+    service.close()
+
+
+@pytest.fixture(scope="module")
+def saved_readonly(tmp_path_factory):
+    service, pdf, path, result = _build_saved(
+        tmp_path_factory.mktemp("research_revision_ro")
+    )
     yield service, pdf, path, result
     service.close()
 
@@ -118,8 +132,8 @@ def test_claim_revision_reuses_validation_and_remains_unconfirmed(saved):
         {"record_id": "new-record"},
     ],
 )
-def test_client_cannot_confirm_spoof_history_or_add_targets(saved, extra):
-    service, _, path, parent = saved
+def test_client_cannot_confirm_spoof_history_or_add_targets(saved_readonly, extra):
+    service, _, path, parent = saved_readonly
     revision = {
         "record_id": "r1",
         "replacement": deepcopy(parent["response"]["records"][0]),

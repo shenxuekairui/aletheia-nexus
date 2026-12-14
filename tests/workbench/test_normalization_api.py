@@ -3,7 +3,6 @@
 import asyncio
 import importlib.util
 import json
-import subprocess
 import sys
 from copy import deepcopy
 from threading import Event
@@ -376,20 +375,6 @@ def test_install_normalization_api_requires_explicit_app_without_nicegui_fallbac
     with pytest.raises(TypeError, match="explicit FastAPI app"):
         install_normalization_api(SimpleNamespace(), app=None)
     assert attempts == []
-
-
-def test_core_import_does_not_load_nicegui_or_fastapi():
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "import sys; import aletheia_nexus.workbench.normalization_api; assert 'nicegui' not in sys.modules; assert 'fastapi' not in sys.modules",
-        ],
-        capture_output=True,
-        text=True,
-        timeout=15,
-    )
-    assert result.returncode == 0, result.stderr
 
 
 def test_model_options_use_real_shared_validator():

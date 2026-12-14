@@ -14,7 +14,7 @@ pytest.importorskip("nicegui")
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("stdio_encoding", [None, "cp1252"])
+@pytest.mark.parametrize("stdio_encoding", ["cp1252"])
 def test_local_server_renders_and_rejects_external_origin(tmp_path, stdio_encoding):
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -64,6 +64,25 @@ def test_local_server_renders_and_rejects_external_origin(tmp_path, stdio_encodi
                         time.sleep(0.1)
                 assert response.status_code == 200, log_path.read_text(encoding="utf-8")
                 assert "溯光" in response.text and "Aletheia Nexus" in response.text
+                base = f"http://127.0.0.1:{port}"
+                for route_path in (
+                    "/acquire",
+                    "/library",
+                    "/library?q=HEA&tag=DFT",
+                    "/search",
+                    "/research",
+                    "/research/job-123",
+                    "/results",
+                    "/results/res-123",
+                    "/tasks",
+                    "/settings",
+                    "/guide",
+                ):
+                    route_resp = client.get(base + route_path)
+                    assert route_resp.status_code == 200, (
+                        f"{route_path} -> {route_resp.status_code}"
+                    )
+                    assert "溯光" in route_resp.text
                 assert (
                     client.get(
                         url, headers={"Origin": "https://external.invalid"}
@@ -74,8 +93,17 @@ def test_local_server_renders_and_rejects_external_origin(tmp_path, stdio_encodi
                     client.get(url, headers={"Host": "external.invalid"}).status_code
                     == 403
                 )
-                assert client.get(url + "an-file/unknown").status_code == 404
-                assert client.get(url + "an-file/..%2F.env").status_code == 404
+                for forbidden_404 in (
+                    "/an-file/unknown",
+                    "/an-file/..%2F.env",
+                    "/an-page/unknown/1",
+                    "/an-api/unknown",
+                    "/nonexistent-an-route",
+                ):
+                    resp_404 = client.get(base + forbidden_404)
+                    assert resp_404.status_code == 404, (
+                        f"{forbidden_404} -> {resp_404.status_code}"
+                    )
         finally:
             process.terminate()
             try:

@@ -30,6 +30,7 @@ from aletheia_nexus.library import scan_library
         "_unverified",
         "_UNVERIFIED",
         "a\x00b",
+        "a" * 81,
     ],
 )
 def test_unsafe_folders_are_rejected(folder):

@@ -83,6 +83,12 @@ def test_external_cdp_context_installs_ssrf_and_file_guard(monkeypatch, tmp_path
     from an_testkit.browser_fakes import _AttachedBrowser
 
     from aletheia_nexus.acquire.access import browser_route
+    from aletheia_nexus.acquire.access.browser_engine import cdp_relay
+
+    monkeypatch.setattr(cdp_relay, "existing_browser_relay", lambda *a, **kw: None)
+    monkeypatch.setattr(
+        browser.BrowserSession, "_start_popup_guard", lambda self, *a, **kw: None
+    )
 
     routed_callbacks = []
 
@@ -270,7 +276,13 @@ def test_cdp_session_never_hijacks_unrelated_tabs_and_uses_background_page(
         _Page,
     )
 
+    from aletheia_nexus.acquire.access.browser_engine import cdp_relay
     from aletheia_nexus.acquire.access.browser_engine import pages as engine_pages
+
+    monkeypatch.setattr(cdp_relay, "existing_browser_relay", lambda *a, **kw: None)
+    monkeypatch.setattr(
+        browser.BrowserSession, "_start_popup_guard", lambda self, *a, **kw: None
+    )
     from aletheia_nexus.acquire.access.models import (
         BrowserAccessAttempt,
         BrowserAttemptStatus,

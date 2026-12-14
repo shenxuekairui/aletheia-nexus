@@ -17,6 +17,7 @@ from mcp import Client, StdioServerParameters
 pytestmark = pytest.mark.mcp
 
 
+@pytest.mark.slow
 def test_sdk_title_candidates_and_explicit_selected_doi(tmp_path, monkeypatch, capsys):
     papers, workspace = tmp_path / "论文", tmp_path / "结果"
     papers.mkdir()

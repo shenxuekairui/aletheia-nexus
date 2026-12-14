@@ -6,7 +6,6 @@ import asyncio
 import inspect
 import json
 import os
-import re
 import socket
 import subprocess
 import sys
@@ -243,6 +242,7 @@ def test_r1_01_ui_si_off_reload_blocks_stale_then_rebuild_executes_cleanly(
                     library=ctx.library,
                     include_oversized=True,
                     include_excluded=True,
+                    include_unbound=False,
                 )
                 paper_a = fx["paper_a"]["row"]
                 paper_b = fx["paper_b"]["row"]
@@ -274,6 +274,7 @@ def test_r1_01_ui_si_off_reload_blocks_stale_then_rebuild_executes_cleanly(
                     mode="parsed",
                     extraction_strategy="direct",
                 )
+                assert any(m in str(si_task) for m in a_si_markers)
                 rp.save_draft(
                     {
                         "goal": fx["paper_a"]["objective"],
@@ -312,6 +313,12 @@ def test_r1_01_ui_si_off_reload_blocks_stale_then_rebuild_executes_cleanly(
                     render_research_page(app_ctx)
                     elems2 = list(c2.descendants())
                 assert _find_research_si_cb(elems2).value is False
+                labels2 = [
+                    el.text
+                    for el in elems2
+                    if isinstance(el, ui.label) and getattr(el, "text", None)
+                ]
+                assert any("仅论文正文" in t for t in labels2)
                 content_cb2 = _find_cb(elems2, "我明确授权将已选定材料")
                 content_cb2.set_value(True)
                 await _click_btn(_find_btn(elems2, "执行研究任务"))
@@ -391,6 +398,7 @@ def test_r1_01_ui_local_mode_hybrid_json_edit_a_to_b_and_async_races(
                     library=ctx.library,
                     include_oversized=True,
                     include_excluded=False,
+                    include_unbound=False,
                 )
                 paper_a = fx["paper_a"]["row"]
                 paper_b = fx["paper_b"]["row"]
@@ -710,7 +718,11 @@ def test_r1_01_ui_results_clone_legacy_unconfirmed_and_trigger_supplement(
             with root_layout, workbench_app_context(tmp_path) as app_ctx:
                 ctx = app_ctx.lease
                 fx = build_r1_paper_pair(
-                    tmp_path / "fx", library=ctx.library, include_excluded=False
+                    tmp_path / "fx",
+                    library=ctx.library,
+                    include_excluded=False,
+                    include_paper_b=False,
+                    include_unbound=False,
                 )
                 paper_a = fx["paper_a"]["row"]
                 ctx.library.set_selection([paper_a["id"]], mode="replace")
@@ -816,6 +828,43 @@ def test_r1_01_ui_results_clone_legacy_unconfirmed_and_trigger_supplement(
                     assert sup_draft.get("query") == "Alpha"
                     assert sup_draft.get("rules_text") == "Rule one"
                     assert "content_consent" not in sup_draft
+
+                # 3) Clone include_si=True result -> draft persists include_si=True and /research renders SI checked
+                before_result_ids = {r["id"] for r in ctx.research.results()}
+                si_task = rp.build_local_plan(
+                    fx["paper_a"]["objective"],
+                    [paper_a["id"]],
+                    include_si=True,
+                    mode="parsed",
+                    extraction_strategy="direct",
+                )
+                receipt_si = ctx.research.execute(
+                    si_task, consent=True, provider=SeedProvider()
+                )
+                assert receipt_si["status"] in {"COMPLETED", "PARTIAL"}, (
+                    f"Unexpected SI receipt: {receipt_si}"
+                )
+                si_artifact_id = next(
+                    r["id"]
+                    for r in ctx.research.results()
+                    if r["id"] not in before_result_ids
+                )
+
+                with ui.column() as c_res_si:
+                    containers.append(c_res_si)
+                    render_results_page(app_ctx, artifact_id=si_artifact_id)
+                    await _click_btn(
+                        _find_btn(c_res_si.descendants(), "基于此范围创建新任务")
+                    )
+                si_cloned_draft = rp.load_draft()
+                assert si_cloned_draft.get("include_si") is True, (
+                    f"Cloned SI result failed to persist include_si=True: {si_cloned_draft!r}"
+                )
+                with ui.column() as c_research_si:
+                    containers.append(c_research_si)
+                    render_research_page(app_ctx)
+                    elems_research_si = list(c_research_si.descendants())
+                assert _find_research_si_cb(elems_research_si).value is True
         finally:
             for c in containers:
                 try:
@@ -943,7 +992,11 @@ def test_r1_02_ui_translation_dialog_single_use_and_drift(
             with root_layout, workbench_app_context(tmp_path) as app_ctx:
                 ctx = app_ctx.lease
                 fx = build_r1_paper_pair(
-                    tmp_path / "fx", library=ctx.library, include_excluded=False
+                    tmp_path / "fx",
+                    library=ctx.library,
+                    include_excluded=False,
+                    include_paper_b=False,
+                    include_unbound=False,
                 )
                 paper_a = fx["paper_a"]["row"]
                 calls: list[dict] = []
@@ -1006,26 +1059,6 @@ def test_r1_02_ui_translation_dialog_single_use_and_drift(
     asyncio.run(scenario())
 
 
-def test_r1_01_02_ui_token_hygiene_no_inline_colors() -> None:
-    """AN v10 design token hygiene: owned UI files introduce 0 inline #hex or rgb()/rgba() colors."""
-    repo_root = Path(__file__).resolve().parents[2]
-    owned = [
-        repo_root / "src/aletheia_nexus/workbench/web/pages/research.py",
-        repo_root
-        / "src/aletheia_nexus/workbench/web/components/normalization_dialog.py",
-        repo_root / "src/aletheia_nexus/workbench/web/components/translation_dialog.py",
-    ]
-    hex_re = re.compile(r"(?<![A-Za-z0-9_])#[0-9a-fA-F]{3,8}\b")
-    rgb_re = re.compile(r"\brgba?\s*\(", re.IGNORECASE)
-    violations: list[str] = []
-    for path in owned:
-        text = path.read_text(encoding="utf-8")
-        for idx, line in enumerate(text.splitlines(), 1):
-            if hex_re.search(line) or rgb_re.search(line):
-                violations.append(f"{path.name}:{idx}: {line.strip()}")
-    assert violations == [], f"Inline hardcoded colors found: {violations}"
-
-
 @pytest.mark.browser_live
 @pytest.mark.slow
 def test_r1_01_playwright_research_si_toggle_reload_local_smoke(tmp_path: Path) -> None:
@@ -1035,7 +1068,11 @@ def test_r1_01_playwright_research_si_toggle_reload_local_smoke(tmp_path: Path) 
     with workbench_app_context(tmp_path) as app_ctx:
         ctx = app_ctx.lease
         fx = build_r1_paper_pair(
-            tmp_path / "fx", library=ctx.library, include_excluded=False
+            tmp_path / "fx",
+            library=ctx.library,
+            include_excluded=False,
+            include_paper_b=False,
+            include_unbound=False,
         )
         paper_a = fx["paper_a"]["row"]
         ctx.library.set_selection([paper_a["id"]], mode="replace")

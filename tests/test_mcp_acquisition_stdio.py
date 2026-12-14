@@ -17,6 +17,7 @@ from mcp import Client, StdioServerParameters
 pytestmark = pytest.mark.mcp
 
 
+@pytest.mark.slow
 def test_sdk_public_acquisition_authorization_and_resume(tmp_path, capsys, monkeypatch):
     papers, workspace = tmp_path / "论文", tmp_path / "结果"
     papers.mkdir()

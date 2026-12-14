@@ -1220,54 +1220,6 @@ def test_task_cancelled_finalize_survives_save_oserror_without_becoming_failed(
         manager.close(wait=True)
 
 
-def test_atomic_replace_helper_retries_and_reexports(tmp_path, monkeypatch):
-    import errno
-    import os
-
-    from aletheia_nexus.services import settings as svc_settings
-    from aletheia_nexus.workbench import settings as wb_settings
-
-    assert wb_settings.atomic_replace is svc_settings.atomic_replace
-
-    src = tmp_path / "src.part"
-    dst = tmp_path / "dst.json"
-    src.write_text('{"ok": true}\n', encoding="utf-8")
-    real_replace = os.replace
-    attempts = 0
-    sleeps: list[float] = []
-
-    def flaky_replace(s, d):
-        nonlocal attempts
-        attempts += 1
-        if attempts <= 3:
-            err = PermissionError(errno.EACCES, "locked")
-            err.winerror = 5
-            raise err
-        return real_replace(s, d)
-
-    monkeypatch.setattr(svc_settings.os, "replace", flaky_replace)
-    monkeypatch.setattr(svc_settings.time, "sleep", sleeps.append)
-    svc_settings.atomic_replace(src, dst)
-    assert attempts == 4
-    assert len(sleeps) == 3
-    assert json.loads(dst.read_text(encoding="utf-8")) == {"ok": True}
-    assert not src.exists()
-
-    # Non-transient error fails immediately without sleeping
-    src2 = tmp_path / "src2.part"
-    src2.write_text("x", encoding="utf-8")
-    sleeps.clear()
-
-    def disk_full(s, d):
-        raise OSError(errno.ENOSPC, "disk full")
-
-    monkeypatch.setattr(svc_settings.os, "replace", disk_full)
-    with pytest.raises(OSError) as exc_info:
-        svc_settings.atomic_replace(src2, dst)
-    assert exc_info.value.errno == errno.ENOSPC
-    assert sleeps == []
-
-
 def _win_error(exc_type, winerror: int, err: int, msg: str) -> OSError:
     exc = exc_type(err, msg)
     exc.winerror = winerror

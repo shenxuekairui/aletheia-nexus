@@ -236,6 +236,8 @@ def build_r1_paper_pair(
     run_token: str | None = None,
     include_oversized: bool = False,
     include_excluded: bool = True,
+    include_paper_b: bool = True,
+    include_unbound: bool = True,
 ) -> dict[str, Any]:
     """Create isolated Paper A & Paper B synthetic fixtures with unique per-run markers."""
     token = run_token or f"R1_{secrets.token_hex(5).upper()}"
@@ -355,114 +357,169 @@ def build_r1_paper_pair(
         )
 
     # Paper B
-    b_doi = "10.5555/an.r1.paper.b"
-    b_title = "Synthetic Photocatalyst Study Beta"
-    b_obj = f"Extract quantum yield and stability metrics for Beta catalyst ({token})"
-    b_pdf_marker = f"AN_PDF_B_{token}"
-    paper_b = _register_verified_pdf(
-        lib,
-        doi=b_doi,
-        title=b_title,
-        filename="paper_b.pdf",
-        pdf_bytes_data=make_r1_pdf_bytes(
-            b_title,
-            b_doi,
-            [
-                f"Main Article Marker: {b_pdf_marker}",
-                "Beta catalyst hydrogen evolution benchmark.",
-            ],
-            pages=2,
-        ),
-    )
-    b_csv = _attach_bytes(
-        lib,
-        paper_b,
-        filename="paper_b_metrics.csv",
-        role="SOURCE_DATA",
-        content=(
-            f"catalyst,aqy_percent,stability_hr,marker\n"
-            f"Beta_CdS,41.80,120,AN_CSV_B_{token}\n"
-        ).encode("utf-8"),
-    )
-    b_tsv = _attach_bytes(
-        lib,
-        paper_b,
-        filename="paper_b_kinetics.tsv",
-        role="SOURCE_DATA",
-        content=(
-            f"wavelength_nm\th2_umol_h\tmarker\n420\t812.93\tAN_TSV_B_{token}\n"
-        ).encode("utf-8"),
-    )
-    b_xlsx = _attach_bytes(
-        lib,
-        paper_b,
-        filename="paper_b_workbook.xlsx",
-        role="SOURCE_DATA",
-        content=make_r1_xlsx_bytes(
-            [
-                (
-                    "Measurements",
-                    [
-                        ["Sample", "Rate_umol_h", "Marker"],
-                        ["Beta_Core", 812.93, f"AN_XLSX_B_B2_{token}"],
-                        ["Beta_Doped", 905.11, f"AN_XLSX_B_B3_{token}"],
-                    ],
-                ),
-            ]
-        ),
-    )
-    b_si_pdf = _attach_bytes(
-        lib,
-        paper_b,
-        filename="paper_b_si.pdf",
-        role="SUPPLEMENT",
-        content=make_r1_pdf_bytes(
-            f"{b_title} - Supporting Information",
-            b_doi,
-            [f"Supporting Info PDF Marker: AN_PDFSI_B_{token}"],
-            pages=1,
-        ),
-    )
-    b_shared = _attach_bytes(
-        lib,
-        paper_b,
-        filename="shared_calibration.csv",
-        role="SOURCE_DATA",
-        content=shared_csv,
-    )
-    b_excluded = None
-    if include_excluded:
-        b_excluded = _attach_bytes(
+    paper_b_bundle: dict[str, Any] | None = None
+    expected_bindings: list[dict[str, Any]] = [
+        {
+            "paper_key": "paper_a",
+            "paper_id": paper_a["id"],
+            "attachment_sha256": a_xlsx["sha256"],
+            "sheet": "Measurements",
+            "cell": "B2",
+            "literal_value": "245.17",
+        },
+    ]
+    if include_paper_b:
+        b_doi = "10.5555/an.r1.paper.b"
+        b_title = "Synthetic Photocatalyst Study Beta"
+        b_obj = (
+            f"Extract quantum yield and stability metrics for Beta catalyst ({token})"
+        )
+        b_pdf_marker = f"AN_PDF_B_{token}"
+        paper_b = _register_verified_pdf(
+            lib,
+            doi=b_doi,
+            title=b_title,
+            filename="paper_b.pdf",
+            pdf_bytes_data=make_r1_pdf_bytes(
+                b_title,
+                b_doi,
+                [
+                    f"Main Article Marker: {b_pdf_marker}",
+                    "Beta catalyst hydrogen evolution benchmark.",
+                ],
+                pages=2,
+            ),
+        )
+        b_csv = _attach_bytes(
             lib,
             paper_b,
-            filename="paper_b_reporting_summary.pdf",
-            role="REPORTING_SUMMARY",
+            filename="paper_b_metrics.csv",
+            role="SOURCE_DATA",
+            content=(
+                f"catalyst,aqy_percent,stability_hr,marker\n"
+                f"Beta_CdS,41.80,120,AN_CSV_B_{token}\n"
+            ).encode("utf-8"),
+        )
+        b_tsv = _attach_bytes(
+            lib,
+            paper_b,
+            filename="paper_b_kinetics.tsv",
+            role="SOURCE_DATA",
+            content=(
+                f"wavelength_nm\th2_umol_h\tmarker\n420\t812.93\tAN_TSV_B_{token}\n"
+            ).encode("utf-8"),
+        )
+        b_xlsx = _attach_bytes(
+            lib,
+            paper_b,
+            filename="paper_b_workbook.xlsx",
+            role="SOURCE_DATA",
+            content=make_r1_xlsx_bytes(
+                [
+                    (
+                        "Measurements",
+                        [
+                            ["Sample", "Rate_umol_h", "Marker"],
+                            ["Beta_Core", 812.93, f"AN_XLSX_B_B2_{token}"],
+                            ["Beta_Doped", 905.11, f"AN_XLSX_B_B3_{token}"],
+                        ],
+                    ),
+                ]
+            ),
+        )
+        b_si_pdf = _attach_bytes(
+            lib,
+            paper_b,
+            filename="paper_b_si.pdf",
+            role="SUPPLEMENT",
             content=make_r1_pdf_bytes(
-                f"{b_title} - Reporting Summary",
+                f"{b_title} - Supporting Information",
                 b_doi,
-                [f"Excluded Role Marker: AN_EXCLUDED_ROLE_B_{token}"],
+                [f"Supporting Info PDF Marker: AN_PDFSI_B_{token}"],
                 pages=1,
             ),
         )
+        b_shared = _attach_bytes(
+            lib,
+            paper_b,
+            filename="shared_calibration.csv",
+            role="SOURCE_DATA",
+            content=shared_csv,
+        )
+        b_excluded = None
+        if include_excluded:
+            b_excluded = _attach_bytes(
+                lib,
+                paper_b,
+                filename="paper_b_reporting_summary.pdf",
+                role="REPORTING_SUMMARY",
+                content=make_r1_pdf_bytes(
+                    f"{b_title} - Reporting Summary",
+                    b_doi,
+                    [f"Excluded Role Marker: AN_EXCLUDED_ROLE_B_{token}"],
+                    pages=1,
+                ),
+            )
+        paper_b_bundle = {
+            "row": lib.get(paper_b["id"]),
+            "objective": b_obj,
+            "markers": {
+                "pdf_only": b_pdf_marker,
+                "csv": f"AN_CSV_B_{token}",
+                "tsv": f"AN_TSV_B_{token}",
+                "xlsx_b2": f"AN_XLSX_B_B2_{token}",
+                "pdf_si": f"AN_PDFSI_B_{token}",
+                "shared_csv": f"AN_SHARED_{token}",
+                "excluded_role": f"AN_EXCLUDED_ROLE_B_{token}",
+            },
+            "attachments": {
+                "csv": b_csv,
+                "tsv": b_tsv,
+                "xlsx": b_xlsx,
+                "si_pdf": b_si_pdf,
+                "shared_csv": b_shared,
+                "excluded": b_excluded,
+            },
+        }
+        expected_bindings.append(
+            {
+                "paper_key": "paper_b",
+                "paper_id": paper_b["id"],
+                "attachment_sha256": b_xlsx["sha256"],
+                "sheet": "Measurements",
+                "cell": "B2",
+                "literal_value": "812.93",
+            }
+        )
 
     # Unbound SI files (not imported/attached to Paper A or Paper B)
-    unbound_dir = Path(base_dir) / "unbound_si"
-    unbound_dir.mkdir(parents=True, exist_ok=True)
-    unbound_pdf = unbound_dir / "unbound_si_orphan.pdf"
-    unbound_pdf.write_bytes(
-        make_r1_pdf_bytes(
-            "Unbound Standalone Supporting Information",
-            "10.5555/an.r1.unbound.si",
-            [f"Unbound SI Marker: AN_UNBOUND_SI_{token}"],
-            pages=1,
+    unbound_si: dict[str, Any] = {}
+    if include_unbound:
+        unbound_dir = Path(base_dir) / "unbound_si"
+        unbound_dir.mkdir(parents=True, exist_ok=True)
+        unbound_pdf = unbound_dir / "unbound_si_orphan.pdf"
+        unbound_pdf.write_bytes(
+            make_r1_pdf_bytes(
+                "Unbound Standalone Supporting Information",
+                "10.5555/an.r1.unbound.si",
+                [f"Unbound SI Marker: AN_UNBOUND_SI_{token}"],
+                pages=1,
+            )
         )
-    )
-    unbound_csv = unbound_dir / "unbound_si_orphan.csv"
-    unbound_csv.write_bytes(
-        f"orphan_key,orphan_val,marker\nunbound_row,777.0,AN_UNBOUND_CSV_{token}\n".encode(
-            "utf-8"
+        unbound_csv = unbound_dir / "unbound_si_orphan.csv"
+        unbound_csv.write_bytes(
+            f"orphan_key,orphan_val,marker\nunbound_row,777.0,AN_UNBOUND_CSV_{token}\n".encode(
+                "utf-8"
+            )
         )
-    )
+        unbound_si = {
+            "pdf": unbound_pdf,
+            "csv": unbound_csv,
+            "markers": {
+                "pdf": f"AN_UNBOUND_SI_{token}",
+                "csv": f"AN_UNBOUND_CSV_{token}",
+            },
+        }
 
     return {
         "run_token": token,
@@ -490,52 +547,8 @@ def build_r1_paper_pair(
                 "excluded": a_excluded,
             },
         },
-        "paper_b": {
-            "row": lib.get(paper_b["id"]),
-            "objective": b_obj,
-            "markers": {
-                "pdf_only": b_pdf_marker,
-                "csv": f"AN_CSV_B_{token}",
-                "tsv": f"AN_TSV_B_{token}",
-                "xlsx_b2": f"AN_XLSX_B_B2_{token}",
-                "pdf_si": f"AN_PDFSI_B_{token}",
-                "shared_csv": f"AN_SHARED_{token}",
-                "excluded_role": f"AN_EXCLUDED_ROLE_B_{token}",
-            },
-            "attachments": {
-                "csv": b_csv,
-                "tsv": b_tsv,
-                "xlsx": b_xlsx,
-                "si_pdf": b_si_pdf,
-                "shared_csv": b_shared,
-                "excluded": b_excluded,
-            },
-        },
-        "unbound_si": {
-            "pdf": unbound_pdf,
-            "csv": unbound_csv,
-            "markers": {
-                "pdf": f"AN_UNBOUND_SI_{token}",
-                "csv": f"AN_UNBOUND_CSV_{token}",
-            },
-        },
+        "paper_b": paper_b_bundle,
+        "unbound_si": unbound_si,
         "shared_csv_sha256": hashlib.sha256(shared_csv).hexdigest(),
-        "expected_bindings": [
-            {
-                "paper_key": "paper_a",
-                "paper_id": paper_a["id"],
-                "attachment_sha256": a_xlsx["sha256"],
-                "sheet": "Measurements",
-                "cell": "B2",
-                "literal_value": "245.17",
-            },
-            {
-                "paper_key": "paper_b",
-                "paper_id": paper_b["id"],
-                "attachment_sha256": b_xlsx["sha256"],
-                "sheet": "Measurements",
-                "cell": "B2",
-                "literal_value": "812.93",
-            },
-        ],
+        "expected_bindings": expected_bindings,
     }

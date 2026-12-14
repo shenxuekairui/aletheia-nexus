@@ -48,17 +48,22 @@ def celsius(letter="C"):
     )
 
 
-@pytest.mark.parametrize("factor", [0.5, 1, 2.4])
 @pytest.mark.parametrize(
-    "ops,expected",
+    ("factor", "ops", "expected"),
     [
-        (lower_m(), "m"),
-        (lower_m(95), "m"),
-        (celsius(), "℃"),
-        (celsius("O"), None),
-        (CAPITAL, None),
-        (MU, None),
-        (polygon([(0, 0), (500, 0), (500, 60), (70, 60), (70, 600), (0, 600)]), None),
+        (0.5, lower_m(), "m"),
+        (2.4, lower_m(), "m"),
+        (1, lower_m(95), "m"),
+        (0.5, celsius(), "℃"),
+        (2.4, celsius(), "℃"),
+        (1, celsius("O"), None),
+        (0.5, CAPITAL, None),
+        (1, MU, None),
+        (
+            2.4,
+            polygon([(0, 0), (500, 0), (500, 60), (70, 60), (70, 600), (0, 600)]),
+            None,
+        ),
     ],
 )
 def test_unit_shape_scales_without_using_a_mapping_label(factor, ops, expected):

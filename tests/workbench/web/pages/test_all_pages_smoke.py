@@ -62,7 +62,7 @@ def test_web_python_sources_have_no_hardcoded_colors_or_retired_deepseek_mode():
     import re
 
     web_root = Path("src/aletheia_nexus/workbench/web")
-    hex_or_rgb = re.compile(r"(?:#[0-9a-fA-F]{3,8}\b|\brgba?\s*\()")
+    hex_or_rgb = re.compile(r"(?:#[0-9a-fA-F]{3,8}\b|\brgba?\s*\()", re.IGNORECASE)
     checked_files = (
         "__init__.py",
         "selection.py",
@@ -148,17 +148,41 @@ def test_resolve_browser_profile_selector_lists_real_options_and_updates_browser
 
 
 def test_resolve_browser_profile_selector_refuses_silent_fallback_on_invalid_saved_value(
-    tmp_path,
+    tmp_path, monkeypatch
 ):
     """Invalid saved profile values must warn explicitly and never fall back to 'default'."""
     import aletheia_nexus.workbench.web.pages.acquire as acquire_page
+    from aletheia_nexus.workbench import defaults
     from aletheia_nexus.workbench.web.pages.acquire import (
         resolve_browser_profile_selector,
+    )
+
+    assert (
+        acquire_page._DEFAULT_BROWSER_PROFILE_CHOICES
+        is defaults.browser_profile_choices
     )
 
     profiles_dir = tmp_path / "profiles"
     profiles_dir.mkdir()
     (profiles_dir / "default").mkdir()
+    linked = profiles_dir / "linked-prof"
+    linked.mkdir()
+    (linked / "Preferences").write_text('{"historical": true}', encoding="utf-8")
+
+    monkeypatch.setattr(defaults, "is_reparse_point", lambda p: Path(p) == linked)
+    linked_info = resolve_browser_profile_selector(
+        {
+            "public_only": False,
+            "browser_enabled": True,
+            "browser": {
+                "profile_root": str(profiles_dir),
+                "profile_name": "linked-prof",
+            },
+        }
+    )
+    assert linked_info["selected"] is None
+    assert linked_info["valid"] is False
+    assert linked_info["warnings"]
 
     def fake_choices(_cfg=None):
         return {
@@ -239,48 +263,6 @@ def test_render_acquire_page_renders_browser_profile_select_with_options(
                 "human-handoff": "human-handoff",
             }
             assert sel.value == "default"
-
-
-@pytest.mark.parametrize(
-    "public_only,browser_enabled",
-    [(True, False), (True, True), (False, False)],
-)
-def test_render_acquire_page_disables_browser_profile_select_when_restricted(
-    tmp_path, public_only: bool, browser_enabled: bool
-):
-    pytest.importorskip("nicegui")
-    from nicegui import ui
-
-    from aletheia_nexus.workbench.web.pages.acquire import render_acquire_page
-
-    profiles_dir = tmp_path / "profiles"
-    profiles_dir.mkdir()
-    for name in ("default", "human-handoff"):
-        (profiles_dir / name).mkdir()
-
-    with workbench_app_context(tmp_path) as app_ctx:
-        saved_acq = dict(app_ctx.lease.settings.get("acquisition") or {})
-        saved_acq["public_only"] = public_only
-        saved_acq["browser_enabled"] = browser_enabled
-        saved_acq["browser"] = {
-            **dict(saved_acq.get("browser") or {}),
-            "profile_root": str(profiles_dir),
-            "profile_name": "default",
-        }
-        app_ctx.lease.settings.set("acquisition", saved_acq)
-
-        with ui.column() as root:
-            render_acquire_page(app_ctx)
-
-        selects = [el for el in root.descendants() if isinstance(el, ui.select)]
-        browser_selects = [
-            s for s in selects if "浏览器会话" in str(s._props.get("label") or "")
-        ]
-        assert len(browser_selects) == 2
-        for sel in browser_selects:
-            assert sel.value is None
-            assert sel.options == {}
-            assert sel.enabled is False
 
 
 def test_shell_brand_subtitle_displays_v09():

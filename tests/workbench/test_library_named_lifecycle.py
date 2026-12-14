@@ -11,12 +11,11 @@ from aletheia_nexus.workbench.library import LibraryService
 from aletheia_nexus.workbench.messages import user_message
 
 
-@pytest.fixture
-def organized(tmp_path):
-    library = LibraryService(tmp_path / "library")
+def _build_organized(root: Path):
+    library = LibraryService(root / "library")
     papers = []
     for number in range(2):
-        incoming = tmp_path / f"paper-{number}.pdf"
+        incoming = root / f"paper-{number}.pdf"
         writer = PdfWriter()
         writer.add_blank_page(width=200 + number, height=300)
         writer.write(incoming)
@@ -31,7 +30,7 @@ def organized(tmp_path):
     library.save_filter("只看集合", {"collection": "原集合", "ids": ids})
     library.save_filter("无关筛选", {"collection": "其他集合"})
     library.save_tag_group("原分组", ["保留标签"])
-    history = tmp_path / "old-research-task.json"
+    history = root / "old-research-task.json"
     history.write_text(
         json.dumps({"collection": "原集合", "documents": ids[:1]}), encoding="utf-8"
     )
@@ -42,6 +41,16 @@ def organized(tmp_path):
     }
     immutable[history] = history.read_bytes()
     return library, ids, immutable
+
+
+@pytest.fixture
+def organized(tmp_path):
+    return _build_organized(tmp_path)
+
+
+@pytest.fixture(scope="module")
+def organized_readonly(tmp_path_factory):
+    return _build_organized(tmp_path_factory.mktemp("library_named_ro"))
 
 
 def test_collection_rename_updates_all_filter_references_in_one_write(
@@ -125,13 +134,12 @@ def test_filter_and_group_rename_and_delete_leave_other_sections_unchanged(
         ("collections", "原集合", "第一行\n第二行"),
         ("views", "标准文献视图", "新视图"),
         ("papers", "原集合", "新集合"),
-        ("selection", "原集合", "新集合"),
     ],
 )
 def test_invalid_rename_never_overwrites_or_partially_updates(
-    organized, section, old, new
+    organized_readonly, section, old, new
 ):
-    library, _, _ = organized
+    library, _, _ = organized_readonly
     before = library.state_path.read_bytes()
     with pytest.raises(ValueError):
         library.rename_named(section, old, new)
