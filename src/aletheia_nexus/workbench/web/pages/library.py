@@ -10,7 +10,10 @@ from urllib.parse import quote
 
 from aletheia_nexus.workbench.defaults import resolve_browser_profile_selector
 from aletheia_nexus.workbench.file_delivery import is_reparse_point, split_tags
-from aletheia_nexus.workbench.web.components.action_guard import action_guard
+from aletheia_nexus.workbench.web.components.action_guard import (
+    action_guard,
+    read_upload_event,
+)
 from aletheia_nexus.workbench.web.components.ag_table import (
     SELECTION_COLUMN,
     create_ag_table,
@@ -36,6 +39,8 @@ from aletheia_nexus.workbench.web.presenters.library_presenter import (
     resolve_selected_member_ids,
     resolve_selected_rows,
 )
+
+MAX_ATTACHMENT_UPLOAD_BYTES = 200 * 1024 * 1024
 
 
 def resolve_library_reacquire_si_policy(acq_params: dict | None) -> dict:
@@ -327,16 +332,20 @@ def render_library_page(app_ctx, query_params=None) -> None:
                     .classes("w-full")
                 )
 
-                def on_att_upload(e):
+                async def on_att_upload(e):
                     uploads_root = (
                         Path(app_ctx.raw_context.workspace).resolve() / "uploads"
                     )
                     staging = uploads_root / uuid.uuid4().hex
                     staging.mkdir(parents=True, exist_ok=True)
                     try:
-                        dest = staging / (Path(e.name).name or "supplement.bin")
-                        e.content.seek(0)
-                        dest.write_bytes(e.content.read())
+                        safe_name, raw_bytes = await read_upload_event(
+                            e,
+                            default_name="supplement.bin",
+                            max_bytes=MAX_ATTACHMENT_UPLOAD_BYTES,
+                        )
+                        dest = staging / safe_name
+                        dest.write_bytes(raw_bytes)
                         app_ctx.lease.library.import_attachment(
                             paper_id,
                             dest,
@@ -364,6 +373,7 @@ def render_library_page(app_ctx, query_params=None) -> None:
                 ui.upload(
                     label="选择附件（支持 .pdf/.zip/.tar.gz/.csv 等）",
                     auto_upload=True,
+                    max_file_size=MAX_ATTACHMENT_UPLOAD_BYTES,
                     on_upload=action_guard(on_att_upload),
                 ).classes("w-full")
 

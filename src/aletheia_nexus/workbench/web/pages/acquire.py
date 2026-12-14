@@ -17,7 +17,11 @@ from aletheia_nexus.workbench.defaults import (
 from aletheia_nexus.workbench.file_delivery import split_tags
 from aletheia_nexus.workbench.standalone_supplements import StandaloneSupplementService
 from aletheia_nexus.workbench.task_view import task_rows
-from aletheia_nexus.workbench.web.components.action_guard import action_guard, json_view
+from aletheia_nexus.workbench.web.components.action_guard import (
+    action_guard,
+    json_view,
+    read_upload_event,
+)
 from aletheia_nexus.workbench.web.components.browser_diagnostic_card import (
     render_browser_diagnostic_cards,
 )
@@ -1081,13 +1085,24 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                         "an-muted text-xs"
                     )
 
-                    def on_pdf_upload(e):
+                    async def on_pdf_upload(e):
                         staging = Path(ctx.workspace) / "uploads" / uuid.uuid4().hex
                         staging.mkdir(parents=True, exist_ok=True)
-                        name = Path(e.name).name or "document.pdf"
-                        dest = staging / name
-                        e.content.seek(0)
-                        dest.write_bytes(e.content.read())
+                        try:
+                            name, raw_bytes = await read_upload_event(
+                                e,
+                                default_name="document.pdf",
+                                max_bytes=MAX_PDF_UPLOAD_BYTES,
+                            )
+                            dest = staging / name
+                            dest.write_bytes(raw_bytes)
+                        except Exception:
+                            cleanup_staged_uploads(ctx.workspace, [str(staging / "x")])
+                            if staging.exists():
+                                import shutil as _shutil
+
+                                _shutil.rmtree(staging, ignore_errors=True)
+                            raise
                         state["uploaded_pdfs"].append(str(dest))
                         upload_list_label.set_text(
                             f"已暂存 {len(state['uploaded_pdfs'])} 份 PDF："
@@ -1250,9 +1265,13 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
             _reset_translation_consent()
 
     async def _on_list_upload(e):
-        raw_bytes = e.content.read()
+        safe_name, raw_bytes = await read_upload_event(
+            e,
+            default_name="manifest.txt",
+            max_bytes=MAX_LIST_UPLOAD_BYTES,
+        )
         content = raw_bytes.decode("utf-8-sig")
-        fmt = Path(e.name).suffix.lower().lstrip(".") or None
+        fmt = Path(safe_name).suffix.lower().lstrip(".") or None
         _reset_translation_consent()
         text_box.set_value(content)
         state["text"] = content

@@ -4,6 +4,72 @@ from __future__ import annotations
 
 import inspect
 import json
+from pathlib import Path
+from typing import Any
+
+
+def sanitize_upload_filename(raw_name: str | None, *, default: str) -> str:
+    """Return a single safe filename component stripped of any directory traversal."""
+    cleaned = str(raw_name or "").replace("\\", "/").rsplit("/", 1)[-1].strip()
+    name = Path(cleaned).name if cleaned else ""
+    if not name or name in {".", ".."}:
+        return default
+    return name
+
+
+async def read_upload_event(
+    event: Any,
+    *,
+    default_name: str = "upload.bin",
+    max_bytes: int | None = None,
+) -> tuple[str, bytes]:
+    """Read `(safe_filename, raw_bytes)` from NiceGUI 3.x ``UploadEventArguments``.
+
+    Supports NiceGUI 3.x ``event.file`` (``FileUpload.name`` / ``await event.file.read()``)
+    as well as legacy 2.x/mock event objects exposing ``event.name`` and ``event.content``.
+    """
+    file_obj = getattr(event, "file", None)
+    if file_obj is not None:
+        raw_name = getattr(file_obj, "name", "")
+        size_fn = getattr(file_obj, "size", None)
+        if max_bytes is not None and callable(size_fn):
+            try:
+                declared = int(size_fn())
+            except (TypeError, ValueError):
+                declared = None
+            if declared is not None and declared > max_bytes:
+                raise ValueError(
+                    f"上传文件超出大小限制（最大允许 {max_bytes // (1024 * 1024)} MiB）。"
+                )
+        raw_data = file_obj.read()
+        if inspect.isawaitable(raw_data):
+            raw_data = await raw_data
+    elif hasattr(event, "content"):
+        raw_name = getattr(event, "name", "")
+        stream = event.content
+        seek_fn = getattr(stream, "seek", None)
+        if callable(seek_fn):
+            seek_fn(0)
+        raw_data = stream.read()
+        if inspect.isawaitable(raw_data):
+            raw_data = await raw_data
+    else:
+        raise TypeError(f"Unsupported upload event object: {type(event).__name__}")
+
+    if isinstance(raw_data, str):
+        raw_bytes = raw_data.encode("utf-8")
+    elif isinstance(raw_data, (bytes, bytearray, memoryview)):
+        raw_bytes = bytes(raw_data)
+    else:
+        raise TypeError(
+            f"Upload stream returned unsupported type: {type(raw_data).__name__}"
+        )
+
+    if max_bytes is not None and len(raw_bytes) > max_bytes:
+        raise ValueError(
+            f"上传文件超出大小限制（最大允许 {max_bytes // (1024 * 1024)} MiB）。"
+        )
+    return sanitize_upload_filename(raw_name, default=default_name), raw_bytes
 
 
 def json_text(value) -> str:

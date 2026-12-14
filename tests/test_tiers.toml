@@ -34,6 +34,7 @@ targets = [
   "tests/regressions/test_r2_migration_and_mcp_bind.py",
   "tests/regressions/test_r2_auth_recovery_a1_a5.py",
   "tests/regressions/test_r3_evidence_export_integrity.py",
+  "tests/regressions/test_r3_nicegui_upload_handlers.py",
 ]
 
 [fast.required_groups]
@@ -318,6 +319,7 @@ targets = [
   "tests/regressions/test_r2_migration_and_mcp_bind.py",
   "tests/regressions/test_r2_auth_recovery_a1_a5.py",
   "tests/regressions/test_r3_evidence_export_integrity.py",
+  "tests/regressions/test_r3_nicegui_upload_handlers.py",
 ]
 optional_globs = ["tests/regressions/test_r3_*.py"]
 
