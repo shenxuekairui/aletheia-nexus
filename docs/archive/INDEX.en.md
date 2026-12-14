@@ -3,6 +3,8 @@
 [中文](INDEX.md) · [Documentation Home](../README.en.md) · [Release History](../RELEASE_HISTORY.en.md) · [CHANGELOG](../../CHANGELOG.md)
 
 > This directory archives 122 phase designs, audits, test snapshots, and milestone acceptance reports from v0.4–v0.8.2. They preserve their historical dates and snapshots and do not supersede the [User Manual](../USER_MANUAL.en.md), [Workbench Manual](../WORKBENCH_USER_GUIDE.en.md), or the [AN v10 Design Package](../design/v10_release_package/README.md).
+>
+> **Historical Path Migration Mapping (original archived text preserved verbatim)**: Relative links inside archived snapshots retain their pre-archive paths so historical evidence stays immutable. Map legacy references as follows: `docs/<archived-report>.md` → `docs/archive/<archived-report>.md`; `scripts/<benchmark-script>.py` → `benchmarks/<benchmark-script>.py`; active docs live under `docs/README.en.md` and root `README.en.md`.
 
 ## Release Notes & Readiness (13)
 

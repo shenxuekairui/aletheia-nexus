@@ -3,6 +3,8 @@
 [English](INDEX.en.md) · [返回文档导航](../README.md) · [版本记录](../RELEASE_HISTORY.md) · [CHANGELOG](../../CHANGELOG.md)
 
 > 本目录归档了 v0.4–v0.8.2 期间的阶段设计、审计、测试快照与专项验收报告（共 122 份）。它们保留历史发布时的原始上下文与日期口径，不替代[使用手册](../USER_MANUAL.md)、[工作台手册](../WORKBENCH_USER_GUIDE.md)及[AN v10 前端设计规范](../design/v10_release_package/README.md)。
+>
+> **历史路径迁移映射说明（保留原始归档文本不变）**：归档文件内部的相对链接保留了迁移前的历史路径，以便维持原始证据不可变性。查阅时按以下映射定位：`docs/<历史报告>.md` → `docs/archive/<历史报告>.md`；`scripts/<评测脚本>.py` → `benchmarks/<评测脚本>.py`；活跃文档见 `docs/README.md` 与根目录 `README.md`。
 
 ## 发布说明与准备记录 (Release Notes & Readiness)（13 份）
 

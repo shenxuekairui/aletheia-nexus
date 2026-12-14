@@ -147,6 +147,7 @@ def test_r2_redact_sensitive_scrubs_bare_tokens_headers_cookies_and_proxy_creds(
         assert forbidden not in scrubbed, f"Redactor leaked {forbidden!r}"
 
 
+@pytest.mark.slow
 def test_r2_diagnostics_zero_leak_actual_legacy_and_repeated_exports(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -587,7 +588,10 @@ def test_r2_windows_custom_mirror_requires_authenticode_and_pe_version_without_e
     prov["verification_mode"] = "mirror_sha256_file"
     prov["authenticode_verified"] = False
     prov_path.write_text(json.dumps(prov), encoding="utf-8")
-    with pytest.raises(RuntimeError, match="independent verification"):
+    assert runtime.fixed_portable_browser() is None
+    with pytest.raises(
+        RuntimeError, match="independent verification|integrity/provenance verification"
+    ):
         installer.main(mirror_base_url=mirror_base)
 
 

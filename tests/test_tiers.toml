@@ -29,6 +29,10 @@ targets = [
   "tests/regressions/test_r1_08_browser_integrity.py",
   "tests/regressions/test_r1_09_atomic_writes.py",
   "tests/regressions/test_r1_t10_core.py",
+  "tests/regressions/test_r2_scope_and_tabular_authority.py",
+  "tests/regressions/test_r2_diagnostics_and_mirror_trust.py",
+  "tests/regressions/test_r2_migration_and_mcp_bind.py",
+  "tests/regressions/test_r2_auth_recovery_a1_a5.py",
 ]
 
 [fast.required_groups]
@@ -90,11 +94,16 @@ targets = [
   "tests/test_api_endpoints.py",
   "tests/regressions/test_r1_05_diagnostics.py",
   "tests/regressions/test_r1_09_atomic_writes.py",
+  "tests/regressions/test_r2_diagnostics_and_mirror_trust.py",
 ]
 
 [[changed.rules]]
 prefix = "src/aletheia_nexus/acquire/access/"
-targets = ["tests/acquire/access"]
+targets = [
+  "tests/acquire/access",
+  "tests/regressions/test_r2_diagnostics_and_mirror_trust.py",
+  "tests/regressions/test_r2_auth_recovery_a1_a5.py",
+]
 
 [[changed.rules]]
 prefix = "src/aletheia_nexus/acquire/fulltext/"
@@ -126,6 +135,7 @@ targets = [
   "tests/test_native_table_entrypoints.py",
   "tests/regressions/test_r1_04_evidence_core.py",
   "tests/regressions/test_r1_t10_core.py",
+  "tests/regressions/test_r2_scope_and_tabular_authority.py",
 ]
 
 [[changed.rules]]
@@ -138,6 +148,7 @@ targets = [
   "tests/workbench/test_supplement_inventory.py",
   "tests/workbench/test_supplement_formats.py",
   "tests/workbench/test_standalone_supplements.py",
+  "tests/regressions/test_r2_auth_recovery_a1_a5.py",
   "tests/test_library.py",
   "tests/test_storage_paths.py",
 ]
@@ -205,6 +216,7 @@ targets = [
   "tests/test_mcp_stdio.py",
   "tests/test_mcp_acquisition_stdio.py",
   "tests/test_mcp_title_discovery_stdio.py",
+  "tests/regressions/test_r2_migration_and_mcp_bind.py",
 ]
 
 [[changed.rules]]
@@ -254,6 +266,7 @@ targets = [
   "tests/test_storage_paths.py",
   "tests/workbench/test_storage.py",
   "tests/workbench/test_storage_startup.py",
+  "tests/regressions/test_r2_migration_and_mcp_bind.py",
 ]
 
 [[changed.rules]]
