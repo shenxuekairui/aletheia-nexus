@@ -68,14 +68,18 @@ def _make_html(doi: str, links: list[tuple[str, str]]) -> str:
     )
 
 
-def _setup_bound_main(tmp_path: Path, doi: str = DOI_BOUND) -> tuple[LibraryService, Path]:
+def _setup_bound_main(
+    tmp_path: Path, doi: str = DOI_BOUND
+) -> tuple[LibraryService, Path]:
     lib = LibraryService(tmp_path / "library", reference_roots=[tmp_path / "workspace"])
     main_pdf = tmp_path / "incoming.pdf"
     write_pdf(main_pdf, title="F3 Fixture")
     dest = lib.root / "分类" / "main.pdf"
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_bytes(main_pdf.read_bytes())
-    registered = register_local_pdf(dest, output_dir=dest.parent, title="F3 Fixture", doi=doi)
+    registered = register_local_pdf(
+        dest, output_dir=dest.parent, title="F3 Fixture", doi=doi
+    )
     # Upgrade to acquisition_verified sidecar so recovery / acquisition service treats it as verified
     sidecar = acquisition_sidecar_path(registered)
     sidecar.write_text(
@@ -87,7 +91,11 @@ def _setup_bound_main(tmp_path: Path, doi: str = DOI_BOUND) -> tuple[LibraryServ
                 "retrieval": {"sha256": sha256_file(registered)},
                 "pdf_validation": {"valid_pdf": True, "page_count": 1},
                 "identity_validation": {"status": "MATCH", "document_role": "ARTICLE"},
-                "candidate": {"host_type": "publisher", "url": ARTICLE_URL, "url_type": "landing_page"},
+                "candidate": {
+                    "host_type": "publisher",
+                    "url": ARTICLE_URL,
+                    "url_type": "landing_page",
+                },
             }
         ),
         encoding="utf-8",
@@ -104,7 +112,12 @@ def _stub_offline_repo_discovery(monkeypatch):
     monkeypatch.setattr(
         supplement_figshare,
         "discover_publisher_attachments",
-        lambda **_k: {"status": "NOT_FOUND", "items": [], "errors": [], "diagnostics": []},
+        lambda **_k: {
+            "status": "NOT_FOUND",
+            "items": [],
+            "errors": [],
+            "diagnostics": [],
+        },
     )
 
 
@@ -112,7 +125,9 @@ def _find_inventories(root: Path) -> list[Path]:
     return sorted(root.rglob("*.si-inventory.json"))
 
 
-def _stage_file(output_dir: Path, name: str, body: bytes, final_url: str) -> SimpleNamespace:
+def _stage_file(
+    output_dir: Path, name: str, body: bytes, final_url: str
+) -> SimpleNamespace:
     out = Path(output_dir) / f".probe-{name}"
     out.write_bytes(body)
     return SimpleNamespace(
@@ -128,7 +143,15 @@ def _stage_file(output_dir: Path, name: str, body: bytes, final_url: str) -> Sim
 
 
 @pytest.mark.parametrize("mode", ["bound", "standalone"])
-@pytest.mark.parametrize("scenario", ["cancel_before_first", "cancel_on_second", "exception_on_second", "crash_after_first"])
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "cancel_before_first",
+        "cancel_on_second",
+        "exception_on_second",
+        "crash_after_first",
+    ],
+)
 def test_f3_si_inventory_persisted_at_discovery_per_file_and_cancel_exception_boundaries(
     tmp_path, monkeypatch, mode, scenario
 ):
@@ -145,7 +168,9 @@ def test_f3_si_inventory_persisted_at_discovery_per_file_and_cancel_exception_bo
         lib, main_pdf = _setup_bound_main(tmp_path, doi)
         inv_search_root = main_pdf.parent / "SI"
     else:
-        lib = LibraryService(tmp_path / "library", reference_roots=[tmp_path / "workspace"])
+        lib = LibraryService(
+            tmp_path / "library", reference_roots=[tmp_path / "workspace"]
+        )
         inv_search_root = lib.root / "SI" / "independent"
 
     snapshots: list[dict] = []
@@ -157,7 +182,9 @@ def test_f3_si_inventory_persisted_at_discovery_per_file_and_cancel_exception_bo
 
     def file_fetch(url, output_dir, **_k):
         # Capture any inventory already persisted on disk before each download!
-        existing_invs = _find_inventories(inv_search_root) if inv_search_root.exists() else []
+        existing_invs = (
+            _find_inventories(inv_search_root) if inv_search_root.exists() else []
+        )
         if existing_invs:
             snapshots.append(json.loads(existing_invs[0].read_text(encoding="utf-8")))
         calls.append(url)
@@ -219,7 +246,9 @@ def test_f3_si_inventory_persisted_at_discovery_per_file_and_cancel_exception_bo
     by_url = {e["source_url"]: e["delivery"]["status"] for e in inv["entries"]}
 
     if scenario == "cancel_before_first":
-        assert len(snapshots) >= 1, "Inventory must be written at discovery before 1st file"
+        assert len(snapshots) >= 1, (
+            "Inventory must be written at discovery before 1st file"
+        )
         assert inv["delivery"]["stop_reason"] == "CANCELLED"
         assert inv["delivery"]["cancelled"] is True
         assert inv["delivery"]["status"] == "CANCELLED"
@@ -228,7 +257,9 @@ def test_f3_si_inventory_persisted_at_discovery_per_file_and_cancel_exception_bo
         assert by_url["https://www.nature.com/files/s3.csv"] == "NOT_ATTEMPTED"
     elif scenario == "cancel_on_second":
         # Must have persisted at discovery AND after 1st file AND on cancel
-        assert len(snapshots) >= 2, "Inventory must be updated per-file before 2nd download"
+        assert len(snapshots) >= 2, (
+            "Inventory must be updated per-file before 2nd download"
+        )
         assert snapshots[1]["counts"]["by_status"].get("SAVED") == 1
         assert inv["delivery"]["stop_reason"] == "CANCELLED"
         assert inv["delivery"]["cancelled"] is True
@@ -246,7 +277,10 @@ def test_f3_si_inventory_persisted_at_discovery_per_file_and_cancel_exception_bo
     elif scenario == "crash_after_first":
         assert len(snapshots) >= 2
         assert by_url["https://www.nature.com/files/s1.csv"] == "SAVED"
-        assert by_url["https://www.nature.com/files/s2.csv"] in {"FAILED", "NOT_ATTEMPTED"}
+        assert by_url["https://www.nature.com/files/s2.csv"] in {
+            "FAILED",
+            "NOT_ATTEMPTED",
+        }
 
 
 def test_f3_inventory_tracks_saved_reused_failed_not_attempted_interaction_required_and_cancelled(
@@ -262,6 +296,7 @@ def test_f3_inventory_tracks_saved_reused_failed_not_attempted_interaction_requi
         ("/files/s5.csv", "Supplementary Data 5"),
     ]
     html = _make_html(DOI_BOUND, links)
+
     def page_fetch(*_a, **_k):
         return SimpleNamespace(text=html, final_url=ARTICLE_URL, body_truncated=False)
 
@@ -275,7 +310,13 @@ def test_f3_inventory_tracks_saved_reused_failed_not_attempted_interaction_requi
         raise SIWaitStopped(TaskCancelled("stop"))
 
     with pytest.raises(TaskCancelled):
-        acquire_supplements(main_pdf, library=lib, page_urls=[ARTICLE_URL], page_fetch=page_fetch, file_fetch=fetch_r1)
+        acquire_supplements(
+            main_pdf,
+            library=lib,
+            page_urls=[ARTICLE_URL],
+            page_fetch=page_fetch,
+            file_fetch=fetch_r1,
+        )
 
     # Run 2: s1 -> REUSED, s2 -> SAVED, s3 -> FAILED, s4 -> INTERACTION_REQUIRED, s5 -> CANCELLED
     def fetch_r2(url, output_dir, **_k):
@@ -290,12 +331,20 @@ def test_f3_inventory_tracks_saved_reused_failed_not_attempted_interaction_requi
         raise SIWaitStopped(TaskCancelled("cancel_s5"))
 
     with pytest.raises(TaskCancelled):
-        acquire_supplements(main_pdf, library=lib, page_urls=[ARTICLE_URL], page_fetch=page_fetch, file_fetch=fetch_r2)
+        acquire_supplements(
+            main_pdf,
+            library=lib,
+            page_urls=[ARTICLE_URL],
+            page_fetch=page_fetch,
+            file_fetch=fetch_r2,
+        )
 
     inv_files = _find_inventories(main_pdf.parent / "SI")
     assert len(inv_files) == 1
     inv = json.loads(inv_files[0].read_text(encoding="utf-8"))
-    statuses = {Path(e["source_url"]).name: e["delivery"]["status"] for e in inv["entries"]}
+    statuses = {
+        Path(e["source_url"]).name: e["delivery"]["status"] for e in inv["entries"]
+    }
     assert statuses == {
         "s1.csv": "REUSED",
         "s2.csv": "SAVED",
@@ -320,8 +369,12 @@ def test_f3_inventory_write_oserror_never_masks_task_cancelled(tmp_path, monkeyp
             main_pdf,
             library=lib,
             page_urls=[ARTICLE_URL],
-            page_fetch=lambda *_a, **_k: SimpleNamespace(text=html, final_url=ARTICLE_URL, body_truncated=False),
-            file_fetch=lambda *_a, **_k: (_ for _ in ()).throw(SIWaitStopped(TaskCancelled("original_cancel"))),
+            page_fetch=lambda *_a, **_k: SimpleNamespace(
+                text=html, final_url=ARTICLE_URL, body_truncated=False
+            ),
+            file_fetch=lambda *_a, **_k: (_ for _ in ()).throw(
+                SIWaitStopped(TaskCancelled("original_cancel"))
+            ),
         )
 
 
@@ -337,6 +390,7 @@ def test_f3_resume_after_partial_cancel_reuses_si01_and_does_not_renumber_cross_
             ("/files/guide.pdf", "Supplementary Information"),
         ],
     )
+
     def page_fetch(*_a, **_k):
         return SimpleNamespace(text=html, final_url=ARTICLE_URL, body_truncated=False)
 
@@ -350,7 +404,13 @@ def test_f3_resume_after_partial_cancel_reuses_si01_and_does_not_renumber_cross_
         raise SIWaitStopped(TaskCancelled("cancel_before_pdf"))
 
     with pytest.raises(TaskCancelled):
-        acquire_supplements(main_pdf, library=lib, page_urls=[ARTICLE_URL], page_fetch=page_fetch, file_fetch=fetch_1)
+        acquire_supplements(
+            main_pdf,
+            library=lib,
+            page_urls=[ARTICLE_URL],
+            page_fetch=page_fetch,
+            file_fetch=fetch_1,
+        )
 
     si_dir = main_pdf.parent / "SI"
     si01_csv = si_dir / f"{main_pdf.stem}__SI-01.csv"
@@ -369,7 +429,13 @@ def test_f3_resume_after_partial_cancel_reuses_si01_and_does_not_renumber_cross_
             pytest.fail("SI-01.csv must be reused without re-downloading")
         return _stage_file(output_dir, "guide.pdf", pdf_bytes(title="SI 2"), url)
 
-    res = acquire_supplements(main_pdf, library=lib, page_urls=[ARTICLE_URL], page_fetch=page_fetch, file_fetch=fetch_2)
+    res = acquire_supplements(
+        main_pdf,
+        library=lib,
+        page_urls=[ARTICLE_URL],
+        page_fetch=page_fetch,
+        file_fetch=fetch_2,
+    )
     assert res["status"] == "COMPLETED"
     assert calls_2 == ["https://www.nature.com/files/guide.pdf"]
     si02_pdf = si_dir / f"{main_pdf.stem}__SI-02.pdf"
@@ -393,7 +459,9 @@ def test_f3_cancelled_task_receipts_project_partial_inventory_and_preserve_main_
         pdf = lib_dir / "分类" / "f3-bound-si.pdf"
         pdf.parent.mkdir(parents=True, exist_ok=True)
         write_pdf(pdf, title="F3 Fixture")
-        register_local_pdf(pdf, output_dir=pdf.parent, title="F3 Fixture", doi=DOI_BOUND)
+        register_local_pdf(
+            pdf, output_dir=pdf.parent, title="F3 Fixture", doi=DOI_BOUND
+        )
         sidecar = acquisition_sidecar_path(pdf)
         sidecar.write_text(
             json.dumps(
@@ -403,8 +471,15 @@ def test_f3_cancelled_task_receipts_project_partial_inventory_and_preserve_main_
                     "target": {"doi": DOI_BOUND, "expected_title": "F3 Fixture"},
                     "retrieval": {"sha256": sha256_file(pdf)},
                     "pdf_validation": {"valid_pdf": True, "page_count": 1},
-                    "identity_validation": {"status": "MATCH", "document_role": "ARTICLE"},
-                    "candidate": {"host_type": "publisher", "url": ARTICLE_URL, "url_type": "landing_page"},
+                    "identity_validation": {
+                        "status": "MATCH",
+                        "document_role": "ARTICLE",
+                    },
+                    "candidate": {
+                        "host_type": "publisher",
+                        "url": ARTICLE_URL,
+                        "url_type": "landing_page",
+                    },
                 }
             ),
             encoding="utf-8",
@@ -434,7 +509,9 @@ def test_f3_cancelled_task_receipts_project_partial_inventory_and_preserve_main_
         monkeypatch.setattr(
             supplements,
             "retrieve_page",
-            lambda *_a, **_k: SimpleNamespace(text=html, final_url=ARTICLE_URL, body_truncated=False),
+            lambda *_a, **_k: SimpleNamespace(
+                text=html, final_url=ARTICLE_URL, body_truncated=False
+            ),
         )
 
         # 1. Acquisition job cancelled during 2nd SI attachment
@@ -454,10 +531,19 @@ def test_f3_cancelled_task_receipts_project_partial_inventory_and_preserve_main_
             [asdict(req)],
             lambda task: ctx.acquisition.run(
                 [req],
-                {"include_si": True, "public_only": True, "browser_enabled": False, "bulk_interval": 0},
+                {
+                    "include_si": True,
+                    "public_only": True,
+                    "browser_enabled": False,
+                    "bulk_interval": 0,
+                },
                 context=task,
             ),
-            parameters={"library": str(ctx.root), "requests": [asdict(req)], "include_si": True},
+            parameters={
+                "library": str(ctx.root),
+                "requests": [asdict(req)],
+                "include_si": True,
+            },
         )
         acq_receipt = wait_job(ctx.jobs, acq_job["id"])
         assert acq_receipt["status"] == "CANCELLED"
@@ -489,7 +575,9 @@ def test_f3_cancelled_task_receipts_project_partial_inventory_and_preserve_main_
             "si_acquisition",
             "Reacquire cancel SI",
             [{"id": paper_row["id"]}],
-            lambda task: reacquire_supplements_for_papers(ctx, [paper_row["id"]], context=task),
+            lambda task: reacquire_supplements_for_papers(
+                ctx, [paper_row["id"]], context=task
+            ),
         )
         si_receipt = wait_job(ctx.jobs, si_job["id"])
         assert si_receipt["status"] == "CANCELLED"
@@ -584,7 +672,9 @@ def _start_local_si_server(state: dict):
     return server, server.server_address[1]
 
 
-def test_nature02_local_stalled_http_server_prompt_cancel_and_cleanup(tmp_path, monkeypatch):
+def test_nature02_local_stalled_http_server_prompt_cancel_and_cleanup(
+    tmp_path, monkeypatch
+):
     _stub_offline_repo_discovery(monkeypatch)
     monkeypatch.setattr(transport, "validate_safe_url", lambda url, **_k: url)
     from aletheia_nexus.acquire.fulltext.resolution import transport as res_transport
@@ -605,7 +695,9 @@ def test_nature02_local_stalled_http_server_prompt_cancel_and_cleanup(tmp_path, 
         pdf = ctx.library.root / "分类" / "nature-stall.pdf"
         pdf.parent.mkdir(parents=True, exist_ok=True)
         write_pdf(pdf, title="F3 Fixture")
-        register_local_pdf(pdf, output_dir=pdf.parent, title="F3 Fixture", doi=DOI_BOUND)
+        register_local_pdf(
+            pdf, output_dir=pdf.parent, title="F3 Fixture", doi=DOI_BOUND
+        )
         sidecar = acquisition_sidecar_path(pdf)
         sidecar.write_text(
             json.dumps(
@@ -615,8 +707,15 @@ def test_nature02_local_stalled_http_server_prompt_cancel_and_cleanup(tmp_path, 
                     "target": {"doi": DOI_BOUND, "expected_title": "F3 Fixture"},
                     "retrieval": {"sha256": sha256_file(pdf)},
                     "pdf_validation": {"valid_pdf": True, "page_count": 1},
-                    "identity_validation": {"status": "MATCH", "document_role": "ARTICLE"},
-                    "candidate": {"host_type": "publisher", "url": article_url, "url_type": "landing_page"},
+                    "identity_validation": {
+                        "status": "MATCH",
+                        "document_role": "ARTICLE",
+                    },
+                    "candidate": {
+                        "host_type": "publisher",
+                        "url": article_url,
+                        "url_type": "landing_page",
+                    },
                 }
             ),
             encoding="utf-8",
@@ -640,7 +739,9 @@ def test_nature02_local_stalled_http_server_prompt_cancel_and_cleanup(tmp_path, 
 
         receipt = wait_job(ctx.jobs, job["id"], timeout=4.0)
         elapsed = time.monotonic() - cancel_t0
-        assert elapsed < 3.5, f"Cancel took too long ({elapsed:.2f}s); blocked in HTTP read"
+        assert elapsed < 3.5, (
+            f"Cancel took too long ({elapsed:.2f}s); blocked in HTTP read"
+        )
         assert receipt["status"] == "CANCELLED"
         assert receipt["finished_at"] is not None
 
@@ -746,7 +847,9 @@ def test_nature02_retrieve_to_temp_file_timeout_stall_min_speed_and_fast_small_t
         server.server_close()
 
 
-def test_nature02_browser_native_cancel_cleans_crdownload_and_listeners_safely(tmp_path, monkeypatch):
+def test_nature02_browser_native_cancel_cleans_crdownload_and_listeners_safely(
+    tmp_path, monkeypatch
+):
     si_dir = tmp_path / "SI"
     si_dir.mkdir()
     delivered_si = si_dir / "paper__SI-01.pdf"
@@ -769,7 +872,9 @@ def test_nature02_browser_native_cancel_cleans_crdownload_and_listeners_safely(t
 
         def __init__(self, _context, _directory):
             self.handlers = {}
-            self.session = SimpleNamespace(on=self.handlers.__setitem__, send=lambda *_: None)
+            self.session = SimpleNamespace(
+                on=self.handlers.__setitem__, send=lambda *_: None
+            )
             self.staging_dir = staging
 
         def has_unclaimed_downloads(self, *_a, **_k):
@@ -947,7 +1052,9 @@ def test_f3_standalone_acquire_many_cancelled_receipt_projects_partial_inventory
         svc = StandaloneSupplementService(ctx.library)
 
         def fake_page_fetch(*_a, **_k):
-            return SimpleNamespace(text=html, final_url=ARTICLE_URL, body_truncated=False)
+            return SimpleNamespace(
+                text=html, final_url=ARTICLE_URL, body_truncated=False
+            )
 
         seen_urls = []
 

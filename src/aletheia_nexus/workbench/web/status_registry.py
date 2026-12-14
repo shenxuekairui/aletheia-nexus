@@ -175,7 +175,13 @@ for _code, _label, _tone, _icon, _exp in (
         "部分文献或后处理阶段未完成，可查看明细或选择重试",
     ),
     ("FAILED", "失败", "danger", "error", "执行失败，未伪造成功结果"),
-    ("NEEDS_REVIEW", "需要重新核对", "warn", "rate_review", "正文来源、文件字节、哈希或位置已发生变化，需要重新核对；未自动重新下载正文"),
+    (
+        "NEEDS_REVIEW",
+        "需要重新核对",
+        "warn",
+        "rate_review",
+        "正文来源、文件字节、哈希或位置已发生变化，需要重新核对；未自动重新下载正文",
+    ),
     ("PREPARED", "材料已准备", "acquisition", "inventory", "任务输入与材料范围已就绪"),
     ("RESTORED", "已恢复原路径", "acquisition", "restore", "文件已恢复到原位置"),
     ("MOVED", "已移动", "acquisition", "drive_file_move", "文件已按事务移动"),
@@ -543,6 +549,20 @@ for _code, _label, _tone, _icon, _exp in (
         "human",
         "pan_tool",
         "SI 获取遇到登录或验证码，需人工完成",
+    ),
+    (
+        "MISSING_ON_DISK",
+        "磁盘文件缺失",
+        "danger",
+        "broken_image",
+        "历史清单记录已交付的附件当前在磁盘缺失，未计为有效交付",
+    ),
+    (
+        "TAMPERED_ON_DISK",
+        "磁盘校验不符",
+        "danger",
+        "gpp_bad",
+        "历史清单记录已交付的附件当前 SHA-256 或结构校验不符，未计为有效交付",
     ),
 ):
     _reg("supplement", _code, _label, _tone, _icon, _exp)

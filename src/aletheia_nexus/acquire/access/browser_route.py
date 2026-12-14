@@ -843,9 +843,7 @@ def _resolve_page_challenge(
                 cdp = None
                 try:
                     cdp = page_ctx.new_cdp_session(page)
-                    cdp.send(
-                        "Emulation.setFocusEmulationEnabled", {"enabled": False}
-                    )
+                    cdp.send("Emulation.setFocusEmulationEnabled", {"enabled": False})
                 except Exception:
                     pass
                 finally:
@@ -1351,7 +1349,10 @@ def _browser_response_to_file_attempt(
         if not safe_source_page_url.lower().startswith(("http://", "https://")):
             safe_source_page_url = (
                 candidate.url
-                if str(candidate.url or "").strip().lower().startswith(("http://", "https://"))
+                if str(candidate.url or "")
+                .strip()
+                .lower()
+                .startswith(("http://", "https://"))
                 else parent.url
             )
         return BrowserFileAttempt(
@@ -2611,8 +2612,7 @@ def _response_is_pdf_candidate(response) -> bool:
             return False
         headers = response.headers
         if any(
-            str(k).lower() == "cf-mitigated" and bool(v)
-            for k, v in headers.items()
+            str(k).lower() == "cf-mitigated" and bool(v) for k, v in headers.items()
         ):
             return False
         content_type = (headers.get("content-type") or "").lower()
@@ -2971,7 +2971,7 @@ def _attempt_browser_route(
             ),
             None,
         )
-        viewer_kwargs = {"diagnostics": viewer_diagnostics}
+        viewer_kwargs: dict[str, Any] = {"diagnostics": viewer_diagnostics}
         if active_inline_capture is not None:
             viewer_kwargs["native_capture"] = active_inline_capture
 
@@ -3014,6 +3014,7 @@ def _attempt_browser_route(
             # merely because the local viewer had no supported save control.
             if viewer_diagnostics and (
                 is_pdf_document_url(str(viewer_page.url or ""))
+                or "NativePdfViewerUnsupportedInHeadlessShell" in viewer_diagnostics
                 or any(
                     "NativePdfViewerPlaceholder" in (attempt.error or "")
                     for attempt in file_attempts
@@ -3389,7 +3390,10 @@ def _attempt_browser_route(
                     _LocalBrowserDownload(path, url or source.url),
                     parent=source,
                     source_page_url=_safe_http_page_url(
-                        getattr(page, "url", None), url, _navigation_referrer, source.url
+                        getattr(page, "url", None),
+                        url,
+                        _navigation_referrer,
+                        source.url,
                     ),
                     output_dir=output_dir,
                     expected_title=expected_title,
@@ -3769,9 +3773,7 @@ def _attempt_browser_route(
                         final_url=download_url or safe_source_url,
                         evidence=("Captured a completed native Chromium download",),
                     )
-            if not getattr(
-                native_download, "supports_native_viewer_save", True
-            ) and (
+            if not getattr(native_download, "supports_native_viewer_save", True) and (
                 getattr(native_download, "inline_pdf_started", False)
                 or getattr(native_download, "inline_pdf_in_progress", False)
             ):

@@ -255,10 +255,13 @@ def parse_warning_info(warning: dict) -> dict:
     category = classify_parse_warning(warning)
     meta = PARSE_WARNING_CATALOG.get(code)
     raw_page = warning.get("page")
-    has_page = (
-        isinstance(raw_page, int) and not isinstance(raw_page, bool) and raw_page >= 1
+    page = (
+        int(raw_page)
+        if isinstance(raw_page, int)
+        and not isinstance(raw_page, bool)
+        and raw_page >= 1
+        else None
     )
-    page = int(raw_page) if has_page else None
     page_label = f"第 {page} 页" if page is not None else UNRECORDED_PAGE_LABEL
     return {
         "code": code,
@@ -1124,7 +1127,15 @@ def task_rows(job: dict) -> list[dict]:
                 entry.get("status") == "REFERENCE_ONLY"
                 for entry in item.get("items", [])
             )
-            reason = f"已保存或复用 {saved} 份附件；正文未请求。" + (reason or "")
+            extra_reason = (reason or "").strip()
+            reason = (
+                f"已保存或复用 {saved} 份附件；正文未请求。{extra_reason}"
+                if extra_reason
+                else f"已保存或复用 {saved} 份附件；正文未请求。"
+            )
+            next_step = sanitize_ordinary_text(item.get("next_step"), allow_empty=True)
+            if next_step and next_step not in reason:
+                reason = f"{reason} 下一步：{next_step}"
             if oversized:
                 reason += f" {oversized} 份文件过大，未下载；可调高单文件上限后重试。"
             if state == "SI_NOT_FOUND":
@@ -1272,7 +1283,9 @@ def attachment_rows(job: dict) -> list[dict]:
             raw_native = event.get("native")
             native: dict = raw_native if isinstance(raw_native, dict) else {}
             raw_nested_res = event.get("result")
-            nested_res: dict = raw_nested_res if isinstance(raw_nested_res, dict) else {}
+            nested_res: dict = (
+                raw_nested_res if isinstance(raw_nested_res, dict) else {}
+            )
             merged = {**nested_res, **event, **native}
             key = event.get("item_id", f"__idx_{idx}")
             latest[key] = merged
@@ -1529,7 +1542,13 @@ def state_color(state):
         return "teal-7"
     if state in {"FAILED", "ROLLBACK_REQUIRED"}:
         return "red-7"
-    if state in {"PARTIAL", "INTERACTION_REQUIRED", "AUTH_REQUIRED", "INTERRUPTED", "NEEDS_REVIEW"}:
+    if state in {
+        "PARTIAL",
+        "INTERACTION_REQUIRED",
+        "AUTH_REQUIRED",
+        "INTERRUPTED",
+        "NEEDS_REVIEW",
+    }:
         return "orange-8"
     return "blue-grey-6"
 
@@ -1601,6 +1620,7 @@ _RECOVERY_SCOPE_LABELS = {
     "main_failed": "仅重试失败正文",
     "selected_subset": "所选子集恢复",
     "all": "全部可重试项",
+    "standalone_si": "独立 SI 恢复（正文未请求）",
 }
 
 

@@ -13,6 +13,7 @@ import json
 import re
 import shutil
 import zipfile
+from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -43,8 +44,12 @@ from aletheia_nexus.core.urls import redact_url_for_record
 from .settings import atomic_json
 from .supplement_interaction import SIInteraction, SIWaitStopped
 from .supplement_inventory import (
+    SCHEMA as INVENTORY_SCHEMA,
+)
+from .supplement_inventory import (
     candidate_id,
     incomplete_discovery_errors,
+    preserve_verified_inventory_on_cancel,
     reconcile_delivery,
     reconcile_inventory,
     record_delivery,
@@ -1153,8 +1158,7 @@ def _call_checkpoint(context, pump=None):
         try:
             sig = inspect.signature(fn)
             accepts_pump = "pump" in sig.parameters or any(
-                p.kind == inspect.Parameter.VAR_KEYWORD
-                for p in sig.parameters.values()
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
             )
         except (TypeError, ValueError):
             accepts_pump = True
@@ -1758,11 +1762,11 @@ def acquire_supplements(
         if context is not None and hasattr(context, "cancelled")
         else None
     )
-    cancel_event = getattr(context, "cancel_event", None) if context is not None else None
+    cancel_event = (
+        getattr(context, "cancel_event", None) if context is not None else None
+    )
     register_cancel_hook = (
-        getattr(context, "register_cancel_hook", None)
-        if context is not None
-        else None
+        getattr(context, "register_cancel_hook", None) if context is not None else None
     )
     browser = None
     interaction = (
@@ -1831,6 +1835,355 @@ def acquire_supplements(
     return result
 
 
+def _is_reparse(path: Path) -> bool:
+    return bool(
+        path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction())
+    )
+
+
+def _load_existing_inventory(path: Path, *, expected_doi: str) -> dict[str, Any] | None:
+    if not path.is_file() or _is_reparse(path):
+        return None
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    if payload.get("schema") != INVENTORY_SCHEMA:
+        return None
+    raw_doi = payload.get("doi")
+    if not isinstance(raw_doi, str):
+        return None
+    try:
+        if normalize_doi(raw_doi) != normalize_doi(expected_doi):
+            return None
+    except ValueError:
+        return None
+    if not isinstance(payload.get("entries"), list):
+        return None
+    return payload
+
+
+def _live_library_attachments_for_main(main, library=None) -> list[dict[str, Any]]:
+    if library is None or not hasattr(library, "scan"):
+        return []
+    found: list[dict[str, Any]] = []
+    try:
+        papers = (library.scan() or {}).get("items") or []
+    except Exception:
+        return []
+    for paper in papers:
+        if not isinstance(paper, dict) or paper.get("pdf_sha256") != main.pdf_sha256:
+            continue
+        for att in paper.get("attachments") or []:
+            if isinstance(att, dict):
+                found.append(att)
+    return found
+
+
+def _verify_bound_inventory_entry_on_disk(
+    main,
+    directory: Path,
+    entry: dict[str, Any],
+    *,
+    library=None,
+    live_attachments: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Re-verify one previously delivered bound-SI entry against current disk bytes."""
+    delivery = dict(entry.get("delivery") or {})
+    prev_status = str(delivery.get("status") or "SAVED")
+    expected_sha = delivery.get("sha256")
+    role = str(entry.get("role") or "")
+    if not isinstance(expected_sha, str) or not expected_sha:
+        return {
+            "status": "TAMPERED_ON_DISK",
+            "reason": "DELIVERED_FILE_HASH_MISSING",
+            "previous_status": prev_status,
+        }
+
+    allowed_roots = [directory.resolve()]
+    if library is not None and hasattr(library, "root"):
+        try:
+            allowed_roots.append(Path(library.root).resolve())
+        except OSError:
+            pass
+
+    candidates: list[Path] = []
+    for key in ("current_path", "path"):
+        raw = delivery.get(key)
+        if isinstance(raw, str) and raw.strip():
+            candidates.append(Path(raw))
+
+    if live_attachments is None:
+        live_attachments = _live_library_attachments_for_main(main, library)
+    for att in live_attachments:
+        if att.get("sha256") == expected_sha and (not role or att.get("role") == role):
+            raw_att = att.get("path")
+            if isinstance(raw_att, str) and raw_att.strip():
+                p = Path(raw_att)
+                if p not in candidates:
+                    candidates.append(p)
+
+    # Fallback: scan verified .attachment.json receipts in SI/json by sha256
+    records_dir = directory / "json"
+    if records_dir.is_dir() and not _is_reparse(records_dir):
+        for receipt_path in records_dir.glob("*.attachment.json"):
+            if _is_reparse(receipt_path):
+                continue
+            try:
+                receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+            except (OSError, UnicodeError, json.JSONDecodeError):
+                continue
+            if (
+                isinstance(receipt, dict)
+                and receipt.get("schema") == _SCHEMA
+                and receipt.get("sha256") == expected_sha
+                and (not role or receipt.get("role") == role)
+                and (receipt.get("parent") or {}).get("pdf_sha256") == main.pdf_sha256
+            ):
+                p = directory / receipt_path.name.removesuffix(".attachment.json")
+                if p not in candidates:
+                    candidates.append(p)
+
+    saw_existing = False
+    for cand in candidates:
+        if _is_reparse(cand):
+            continue
+        try:
+            resolved = cand.resolve()
+            if not any(resolved.is_relative_to(root) for root in allowed_roots):
+                continue
+            if not cand.is_file():
+                continue
+            saw_existing = True
+            actual_sha = sha256_file(cand)
+            if actual_sha != expected_sha:
+                continue
+            suffix = cand.suffix.lower()
+            if suffix not in _SUFFIXES:
+                continue
+            validation_meta = _validate_attachment(cand, suffix)
+        except (OSError, ValueError, KeyError, zipfile.BadZipFile):
+            continue
+        updated = dict(delivery)
+        updated["status"] = (
+            prev_status if prev_status in {"SAVED", "REUSED"} else "REUSED"
+        )
+        if str(cand) != str(delivery.get("path") or ""):
+            updated["current_path"] = str(cand)
+        updated["parseable"] = bool(validation_meta.get("parseable"))
+        if "unparseable_reason" in validation_meta:
+            updated["unparseable_reason"] = validation_meta["unparseable_reason"]
+        if "integrity_depth" in validation_meta:
+            updated["integrity_depth"] = validation_meta["integrity_depth"]
+        return updated
+
+    if saw_existing:
+        return {
+            "status": "TAMPERED_ON_DISK",
+            "reason": "DELIVERED_FILE_HASH_MISMATCH",
+            "previous_status": prev_status,
+            "expected_sha256": expected_sha,
+        }
+    return {
+        "status": "MISSING_ON_DISK",
+        "reason": "DELIVERED_FILE_MISSING",
+        "previous_status": prev_status,
+        "sha256": expected_sha,
+    }
+
+
+def rebuild_supplement_inventory(
+    main_pdf: str | Path,
+    *,
+    library=None,
+    include_peer_review: bool = False,
+    persist: bool = True,
+) -> dict[str, Any]:
+    """Reconstruct a paper's .si-inventory.json from verified on-disk files and receipts without network."""
+    if type(include_peer_review) is not bool:
+        raise ValueError("include_peer_review must be boolean")
+    if type(persist) is not bool:
+        raise ValueError("persist must be boolean")
+    main: Any = (
+        main_pdf
+        if hasattr(main_pdf, "pdf_path") and hasattr(main_pdf, "pdf_sha256")
+        else validate_parser_input(Path(main_pdf))
+    )
+    if main.document_role != "ARTICLE":
+        raise ValueError("attachments require a main article")
+    if not main.doi:
+        raise ValueError("rebuilding SI inventory requires a DOI-bound main article")
+
+    directory = main.pdf_path.parent / "SI"
+    if _is_reparse(directory) or not directory.resolve().is_relative_to(
+        main.pdf_path.parent.resolve()
+    ):
+        raise ValueError("unsafe_SI_directory")
+    records = directory / "json"
+    if _is_reparse(records) or not records.resolve().is_relative_to(
+        directory.resolve()
+    ):
+        raise ValueError("unsafe_SI_record_directory")
+
+    receipt_pairs: list[tuple[Path, Path]] = []
+    if records.is_dir():
+        for receipt_path in sorted(records.glob("*.attachment.json")):
+            receipt_pairs.append(
+                (
+                    receipt_path,
+                    directory / receipt_path.name.removesuffix(".attachment.json"),
+                )
+            )
+    if library is not None and hasattr(library, "scan"):
+        for att in _live_library_attachments_for_main(main, library):
+            source = att.get("source")
+            raw_path = att.get("path")
+            if isinstance(source, str) and isinstance(raw_path, str):
+                try:
+                    receipt_pairs.append(
+                        (
+                            library.path(source, existing=True),
+                            library.path(raw_path, existing=True),
+                        )
+                    )
+                except (OSError, ValueError):
+                    continue
+
+    seen_keys: set[tuple[str, str]] = set()
+    candidates: list[dict[str, Any]] = []
+    deliveries: list[dict[str, Any]] = []
+    diagnostics: list[dict[str, Any]] = []
+    skipped_invalid = 0
+
+    for receipt_path, candidate in receipt_pairs:
+        try:
+            if _is_reparse(receipt_path) or _is_reparse(candidate):
+                skipped_invalid += 1
+                continue
+            if not receipt_path.is_file():
+                continue
+            receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+            if not isinstance(receipt, dict) or receipt.get("schema") != _SCHEMA:
+                continue
+            parent = receipt.get("parent")
+            if not isinstance(parent, dict):
+                continue
+            if (
+                parent.get("pdf_sha256") != main.pdf_sha256
+                or parent.get("article_id") != main.article_id
+                or parent.get("sidecar_sha256") != main.sidecar_sha256
+            ):
+                continue
+            role = str(receipt.get("role") or "")
+            if not role:
+                skipped_invalid += 1
+                continue
+            if not candidate.is_file():
+                skipped_invalid += 1
+                diagnostics.append(
+                    {
+                        "status": "REBUILD_ATTACHMENT_MISSING",
+                        "source_record": str(receipt_path),
+                    }
+                )
+                continue
+            actual_sha = sha256_file(candidate)
+            if actual_sha != receipt.get("sha256"):
+                skipped_invalid += 1
+                diagnostics.append(
+                    {
+                        "status": "REBUILD_ATTACHMENT_HASH_MISMATCH",
+                        "source_record": str(receipt_path),
+                    }
+                )
+                continue
+            suffix = candidate.suffix.lower()
+            if suffix not in _SUFFIXES:
+                skipped_invalid += 1
+                continue
+            validation_meta = _validate_attachment(candidate, suffix)
+            url = str(
+                receipt.get("source_url")
+                or receipt.get("final_url")
+                or f"urn:an-attachment:{receipt.get('source_url_sha256') or actual_sha}"
+            )
+            dedup_key = (role, actual_sha)
+            if dedup_key in seen_keys:
+                continue
+            seen_keys.add(dedup_key)
+            cand_entry = {
+                "role": role,
+                "url": url,
+                "label": receipt.get("link_label") or candidate.name,
+            }
+            candidates.append(cand_entry)
+            delivery_item: dict[str, Any] = {
+                "status": "REUSED",
+                "path": str(candidate),
+                "role": role,
+                "sha256": actual_sha,
+                "source_record": str(receipt_path),
+                "parseable": bool(validation_meta.get("parseable")),
+            }
+            if "unparseable_reason" in validation_meta:
+                delivery_item["unparseable_reason"] = validation_meta[
+                    "unparseable_reason"
+                ]
+            if "integrity_depth" in validation_meta:
+                delivery_item["integrity_depth"] = validation_meta["integrity_depth"]
+            record_delivery(deliveries, cand_entry, delivery_item)
+        except (OSError, ValueError, KeyError, zipfile.BadZipFile) as exc:
+            skipped_invalid += 1
+            diagnostics.append(
+                {
+                    "status": "REBUILD_RECEIPT_INVALID",
+                    "source_record": str(receipt_path),
+                    "error": type(exc).__name__,
+                }
+            )
+
+    sources: list[dict[str, Any]] = []
+    record_source(
+        sources,
+        "local_receipts",
+        "local_receipt_rebuild",
+        {
+            "status": "DISCOVERED" if candidates else "NOT_FOUND",
+            "items": candidates,
+        },
+        transport="local",
+    )
+    base_inv = reconcile_inventory(main.doi, sources, candidates)
+    rebuilt = reconcile_delivery(
+        base_inv,
+        deliveries,
+        excluded_roles=() if include_peer_review else ("PEER_REVIEW",),
+    )
+    rebuilt["delivery"]["rebuilt_from_receipts"] = True
+    rebuilt["delivery"]["inventory_reconciled"] = True
+
+    inv_path: Path | None = None
+    if persist:
+        candidate_inv = records / f"{main.pdf_path.stem}.si-inventory.json"
+        if not candidate_inv.resolve().is_relative_to(records.resolve()):
+            raise ValueError("unsafe_SI_inventory_path")
+        atomic_json(candidate_inv, rebuilt)
+        inv_path = candidate_inv
+
+    return {
+        "status": "COMPLETED" if candidates else "SI_NOT_FOUND",
+        "rebuilt": True,
+        "verified_count": len(candidates),
+        "skipped_invalid": skipped_invalid,
+        "inventory": rebuilt,
+        "inventory_path": str(inv_path) if inv_path is not None else None,
+        "inventory_reconciled": True,
+        "diagnostics": diagnostics,
+    }
+
+
 def _acquire_supplements(
     main,
     *,
@@ -1884,11 +2237,44 @@ def _acquire_supplements(
     discovery_state: dict[str, Any] = {}
     reconciled_inventory: dict[str, Any] | None = None
     inv_path: Path | None = None
+    inventory_write_failures = 0
+    inventory_reconciled = True
+    candidate_inv_path = records / f"{main.pdf_path.stem}.si-inventory.json"
+    if not candidate_inv_path.resolve().is_relative_to(records.resolve()):
+        raise ValueError("unsafe_SI_inventory_path")
+    excluded_roles = () if include_peer_review else ("PEER_REVIEW",)
 
-    def _build_cancelled_inventory() -> dict[str, Any]:
+    def _build_cancelled_inventory() -> tuple[dict[str, Any], bool]:
         existing = discovery_state.get("discovery")
         if isinstance(existing, dict) and isinstance(existing.get("inventory"), dict):
-            return existing["inventory"]
+            return existing["inventory"], False
+        prev_inv = _load_existing_inventory(candidate_inv_path, expected_doi=main.doi)
+        if prev_inv is None:
+            # Even if a previous run failed writing .si-inventory.json, never erase
+            # verified on-disk deliveries + receipts during a rediscovery cancel.
+            rebuilt_info = rebuild_supplement_inventory(
+                main,
+                library=library,
+                include_peer_review=include_peer_review,
+                persist=False,
+            )
+            if rebuilt_info["verified_count"] > 0:
+                prev_inv = rebuilt_info["inventory"]
+        if prev_inv is not None and prev_inv.get("entries"):
+            live_atts = _live_library_attachments_for_main(main, library)
+            preserved = preserve_verified_inventory_on_cancel(
+                prev_inv,
+                verify_entry=lambda e: _verify_bound_inventory_entry_on_disk(
+                    main,
+                    directory,
+                    e,
+                    library=library,
+                    live_attachments=live_atts,
+                ),
+                excluded_roles=excluded_roles,
+                stop_reason="CANCELLED",
+            )
+            return preserved, True
         fallback_sources: list[dict[str, Any]] = []
         record_source(
             fallback_sources,
@@ -1896,41 +2282,54 @@ def _acquire_supplements(
             "official_article",
             {"status": "CANCELLED", "reason": "CANCELLED"},
         )
-        return reconcile_inventory(main.doi, fallback_sources, [])
+        return reconcile_inventory(main.doi, fallback_sources, []), False
 
     def _persist_inventory(
         stop_reason: str | None = None,
         *,
         inventory_override: dict[str, Any] | None = None,
+        preserve_direct: bool = False,
     ):
-        base_inventory = (
-            inventory_override
-            if inventory_override is not None
-            else discovery_state["discovery"]["inventory"]
-        )
-        reconciled = reconcile_delivery(
-            base_inventory,
-            deliveries,
-            excluded_roles=() if include_peer_review else ("PEER_REVIEW",),
-            max_files=max_files,
-            stop_reason=stop_reason,
-        )
+        nonlocal inventory_write_failures, inventory_reconciled
+        if preserve_direct and inventory_override is not None:
+            reconciled = deepcopy(inventory_override)
+        else:
+            base_inventory = (
+                inventory_override
+                if inventory_override is not None
+                else discovery_state["discovery"]["inventory"]
+            )
+            reconciled = reconcile_delivery(
+                base_inventory,
+                deliveries,
+                excluded_roles=excluded_roles,
+                max_files=max_files,
+                stop_reason=stop_reason,
+            )
         discovery_executed = any(
             source.get("status") != "NOT_CHECKED"
             for source in reconciled.get("sources", ())
         )
         if (
-            not (discoveries or items or deliveries or discovery_executed)
+            not preserve_direct
+            and not (discoveries or items or deliveries or discovery_executed)
             and stop_reason != "CANCELLED"
         ):
             return reconciled, None
-        candidate_inv = records / f"{main.pdf_path.stem}.si-inventory.json"
-        if not candidate_inv.resolve().is_relative_to(records.resolve()):
-            raise ValueError("unsafe_SI_inventory_path")
         try:
-            atomic_json(candidate_inv, reconciled)
-            return reconciled, candidate_inv
+            atomic_json(candidate_inv_path, reconciled)
+            if inventory_write_failures > 0:
+                diagnostics.append(
+                    {
+                        "status": "SI_INVENTORY_WRITE_RECOVERED",
+                        "prior_failures": inventory_write_failures,
+                    }
+                )
+            inventory_reconciled = True
+            return reconciled, candidate_inv_path
         except Exception as inv_exc:
+            inventory_write_failures += 1
+            inventory_reconciled = False
             diagnostics.append(
                 {
                     "status": "SI_INVENTORY_WRITE_FAILED",
@@ -1969,9 +2368,11 @@ def _acquire_supplements(
         inner_err = exc.error if isinstance(exc, SIWaitStopped) else exc
         if isinstance(inner_err, (TaskCancelled, AcquisitionCancelledError)):
             try:
+                cancel_inv, preserve_direct = _build_cancelled_inventory()
                 _persist_inventory(
                     stop_reason="CANCELLED",
-                    inventory_override=_build_cancelled_inventory(),
+                    inventory_override=cancel_inv,
+                    preserve_direct=preserve_direct,
                 )
             except Exception:
                 pass
@@ -1981,9 +2382,9 @@ def _acquire_supplements(
                 raise TaskCancelled(str(inner_err)) from exc
             raise
         raise
-    discoveries, errors, diagnostics = (
-        discovery[k] for k in ("items", "errors", "diagnostics")
-    )
+    discoveries = discovery["items"]
+    errors = discovery["errors"]
+    diagnostics = [*diagnostics, *discovery["diagnostics"]]
     candidates = [
         item
         for item in discoveries
@@ -1998,9 +2399,7 @@ def _acquire_supplements(
         )
     discovery_truncated = discovery["truncated"]
     repository_provenance = discovery["repository_provenance"]
-    by_content = _seed_known_content(
-        main, directory, library, diagnostics=diagnostics
-    )
+    by_content = _seed_known_content(main, directory, library, diagnostics=diagnostics)
 
     # Boundary 1: persist initial discovery inventory
     reconciled_inventory, inv_path = _persist_inventory()
@@ -2090,9 +2489,9 @@ def _acquire_supplements(
                             if cancel_event is not None:
                                 extra_official["cancel_event"] = cancel_event
                             if register_cancel_hook is not None:
-                                extra_official[
-                                    "register_cancel_hook"
-                                ] = register_cancel_hook
+                                extra_official["register_cancel_hook"] = (
+                                    register_cancel_hook
+                                )
                             resource = _retrieve_official_file(
                                 attachment["url"],
                                 source_page=attachment["page"],
@@ -2204,9 +2603,10 @@ def _acquire_supplements(
                             # no successful attachment can be overwritten.
                             if temporary is None:
                                 raise ValueError("missing_temporary_attachment")
-                            with target.open("xb") as output, temporary.open(
-                                "rb"
-                            ) as source:
+                            with (
+                                target.open("xb") as output,
+                                temporary.open("rb") as source,
+                            ):
                                 created = True
                                 shutil.copyfileobj(source, output)
                             break
@@ -2371,9 +2771,7 @@ def _acquire_supplements(
         from aletheia_nexus.workbench.jobs import TaskCancelled
 
         inner_err = exc.error if isinstance(exc, SIWaitStopped) else exc
-        is_cancel = isinstance(
-            inner_err, (TaskCancelled, AcquisitionCancelledError)
-        )
+        is_cancel = isinstance(inner_err, (TaskCancelled, AcquisitionCancelledError))
         if is_cancel:
             stop_reason = "CANCELLED"
             if current_attachment is not None and not current_recorded:
@@ -2411,19 +2809,62 @@ def _acquire_supplements(
         ):
             stop_reason = "INTERACTION_SKIPPED"
         try:
-            reconciled_inventory, inv_path = _persist_inventory(
-                stop_reason=stop_reason
-            )
+            reconciled_inventory, inv_path = _persist_inventory(stop_reason=stop_reason)
         except Exception:
             pass
 
     truncated = discovery_truncated or len(candidates) > max_files
-    return {
-        "status": supplement_outcome(items, errors, truncated=truncated),
+    if len(candidates) > max_files:
+        reused_within_limit = sum(1 for item in items if item.get("status") == "REUSED")
+        blocked_count = len(candidates) - max_files
+        suggested_limit = min(len(candidates), 100)
+        diagnostics.append(
+            {
+                "status": "SI_FILE_LIMIT_REACHED",
+                "max_files": max_files,
+                "discovered_candidates": len(candidates),
+                "blocked_candidates": blocked_count,
+                "reused_within_limit": reused_within_limit,
+                "limit_scope": "per_paper_total",
+                "suggested_min_max_files": suggested_limit,
+                "hint": (
+                    f"当前单篇 SI 总量上限为 {max_files} 份"
+                    f"（含 {reused_within_limit} 份已交付复用附件），"
+                    f"另有 {blocked_count} 份候选受 FILE_LIMIT 未下载；"
+                    f"如需补齐剩余附件，请将单篇 SI 上限提高至至少 {suggested_limit} 后重试。"
+                ),
+            }
+        )
+    base_status = supplement_outcome(items, errors, truncated=truncated)
+    persistent_write_failure = (not inventory_reconciled) or (
+        inventory_write_failures > 0 and inv_path is None
+    )
+    final_status = base_status
+    if persistent_write_failure:
+        if final_status in {"COMPLETED", "SI_NOT_FOUND"}:
+            final_status = "PARTIAL"
+        if isinstance(reconciled_inventory, dict) and isinstance(
+            reconciled_inventory.get("delivery"), dict
+        ):
+            reconciled_inventory["delivery"]["inventory_reconciled"] = False
+            reconciled_inventory["delivery"]["inventory_write_failed"] = True
+    elif isinstance(reconciled_inventory, dict) and isinstance(
+        reconciled_inventory.get("delivery"), dict
+    ):
+        reconciled_inventory["delivery"]["inventory_reconciled"] = True
+        if inventory_write_failures > 0:
+            reconciled_inventory["delivery"]["inventory_write_recovered"] = True
+    result_payload: dict[str, Any] = {
+        "status": final_status,
         "items": items,
         "discovered": len(candidates),
         "inventory": reconciled_inventory,
         "inventory_path": str(inv_path) if inv_path is not None else None,
+        "inventory_reconciled": not persistent_write_failure,
+        "inventory_write_failed": persistent_write_failure,
+        "inventory_write_recovered": bool(
+            not persistent_write_failure and inventory_write_failures > 0
+        ),
         "truncated": truncated,
         "errors": errors,
         "diagnostics": diagnostics
@@ -2434,6 +2875,13 @@ def _acquire_supplements(
         "si_directory": str(directory) if directory.exists() else None,
         "main_status_unchanged": True,
     }
+    if persistent_write_failure:
+        result_payload["reason_code"] = "si_inventory_write_failed"
+        result_payload["reason"] = (
+            "附件文件与单件回执已保留在磁盘，但 .si-inventory.json 对账清单持续写入失败；"
+            "对账状态未完成，已降级为 PARTIAL，请检查磁盘权限并执行清单重建（无需重新下载附件）。"
+        )
+    return result_payload
 
 
 __all__ = [
@@ -2443,4 +2891,5 @@ __all__ = [
     "validate_downloaded_attachment",
     "discover_supplement_candidates",
     "acquire_supplements",
+    "rebuild_supplement_inventory",
 ]

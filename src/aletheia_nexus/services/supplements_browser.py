@@ -1527,11 +1527,7 @@ class SupplementBrowserTransport:
                 max_bytes=max_bytes,
                 timeout=timeout,
                 attachment=attachment,
-                **(
-                    {"cancel_check": cancel_check}
-                    if cancel_check is not None
-                    else {}
-                ),
+                **({"cancel_check": cancel_check} if cancel_check is not None else {}),
             )
             if resource is not None:
                 return resource
@@ -1542,11 +1538,7 @@ class SupplementBrowserTransport:
             max_bytes=max_bytes,
             timeout=timeout,
             attachment=attachment,
-            **(
-                {"cancel_check": cancel_check}
-                if cancel_check is not None
-                else {}
-            ),
+            **({"cancel_check": cancel_check} if cancel_check is not None else {}),
         )
 
     def _origin_media_fetch(
@@ -2803,9 +2795,8 @@ class SupplementBrowserTransport:
                             if isinstance(t_guid, str):
                                 cleanup_guids.add(t_guid)
                             t_path = getattr(transfer, "path", None)
-                            if (
-                                t_guid not in unconfirmed_cancel_guids
-                                and isinstance(t_path, Path)
+                            if t_guid not in unconfirmed_cancel_guids and isinstance(
+                                t_path, Path
                             ):
                                 try:
                                     if t_path.resolve().is_relative_to(

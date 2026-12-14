@@ -28,7 +28,9 @@ from aletheia_nexus.acquire.discovery.models import (
 )
 
 
-def _valid_pdf_bytes(*, min_bytes: int = 0, title: str = "AIP Remediation PDF") -> bytes:
+def _valid_pdf_bytes(
+    *, min_bytes: int = 0, title: str = "AIP Remediation PDF"
+) -> bytes:
     buf = BytesIO()
     writer = PdfWriter()
     writer.add_blank_page(width=612, height=792)
@@ -165,7 +167,9 @@ def test_register_controlled_page_skips_redundant_page_route_with_cdp_and_falls_
             if method == "Target.getTargetInfo":
                 return {"targetInfo": {"targetId": self.target_id}}
             if method == "Page.getFrameTree":
-                return {"frameTree": {"frame": {"id": self.target_id}, "childFrames": []}}
+                return {
+                    "frameTree": {"frame": {"id": self.target_id}, "childFrames": []}
+                }
             return {}
 
         def detach(self) -> None:
@@ -214,9 +218,7 @@ def test_register_controlled_page_skips_redundant_page_route_with_cdp_and_falls_
 
     session._register_controlled_page(page_with_cdp)
     assert id(page_with_cdp) in session._page_fetch_sessions
-    assert any(
-        m == "Fetch.enable" for m, _ in ctx.sessions[id(page_with_cdp)].sent
-    )
+    assert any(m == "Fetch.enable" for m, _ in ctx.sessions[id(page_with_cdp)].sent)
     # Redundant page.route("**/*") must NOT be installed when CDP Fetch is armed
     assert page_with_cdp.routes == []
 
@@ -301,7 +303,10 @@ def test_resolve_page_challenge_disables_focus_emulation_on_interactive_handoff(
     )
     assert used is True
     assert final_report.kind == ChallengeKind.NONE
-    assert ("Emulation.setFocusEmulationEnabled", {"enabled": False}) in callback_observed_calls
+    assert (
+        "Emulation.setFocusEmulationEnabled",
+        {"enabled": False},
+    ) in callback_observed_calls
 
 
 # ---------------------------------------------------------------------------
@@ -352,7 +357,9 @@ def _make_mock_playwright_page_and_session(target_id: str = "main-target"):
 def test_cdp_download_capture_fetch_response_patterns_exclude_subframe_and_wildcard(
     tmp_path,
 ):
-    page, fetch_session, fetch_calls, _handlers = _make_mock_playwright_page_and_session()
+    page, fetch_session, fetch_calls, _handlers = (
+        _make_mock_playwright_page_and_session()
+    )
     ctx = SimpleNamespace(
         _impl_obj=SimpleNamespace(_options={"acceptDownloads": "deny"}),
         pages=[page],
@@ -385,10 +392,14 @@ def test_cdp_download_capture_ws_session_streams_5mib_inline_pdf_off_callback(
     expected_sha256 = hashlib.sha256(pdf_bytes).hexdigest()
 
     chunk_size = len(pdf_bytes) // 25
-    chunks = [pdf_bytes[i : i + chunk_size] for i in range(0, len(pdf_bytes), chunk_size)]
+    chunks = [
+        pdf_bytes[i : i + chunk_size] for i in range(0, len(pdf_bytes), chunk_size)
+    ]
     assert len(chunks) >= 25
 
-    pdf_url = "https://pubs.aip.org/aip/adv/article-pdf/doi/10.1063/5.0345451/085043.pdf"
+    pdf_url = (
+        "https://pubs.aip.org/aip/adv/article-pdf/doi/10.1063/5.0345451/085043.pdf"
+    )
     ws_fetch_enable_patterns: list[list[dict]] = []
     ws_stream_started = threading.Event()
     ws_allow_finish = threading.Event()
@@ -413,14 +424,19 @@ def test_cdp_download_capture_ws_session_streams_5mib_inline_pdf_off_callback(
             elif method == "Target.attachToTarget":
                 new_sid = "ws-main-sid"
                 ws_sessions.append(new_sid)
-                websocket.send(json.dumps({"id": msg_id, "result": {"sessionId": new_sid}}))
+                websocket.send(
+                    json.dumps({"id": msg_id, "result": {"sessionId": new_sid}})
+                )
                 websocket.send(
                     json.dumps(
                         {
                             "method": "Target.attachedToTarget",
                             "params": {
                                 "sessionId": new_sid,
-                                "targetInfo": {"targetId": params.get("targetId", "main-target"), "type": "page"},
+                                "targetInfo": {
+                                    "targetId": params.get("targetId", "main-target"),
+                                    "type": "page",
+                                },
                                 "waitingForDebugger": False,
                             },
                         }
@@ -441,15 +457,23 @@ def test_cdp_download_capture_ws_session_streams_5mib_inline_pdf_off_callback(
                                 "resourceType": "Document",
                                 "responseStatusCode": 200,
                                 "responseHeaders": [
-                                    {"name": "Content-Type", "value": "application/pdf"},
-                                    {"name": "Content-Length", "value": str(len(pdf_bytes))},
+                                    {
+                                        "name": "Content-Type",
+                                        "value": "application/pdf",
+                                    },
+                                    {
+                                        "name": "Content-Length",
+                                        "value": str(len(pdf_bytes)),
+                                    },
                                 ],
                             },
                         }
                     )
                 )
             elif method == "Fetch.takeResponseBodyAsStream":
-                websocket.send(json.dumps({"id": msg_id, "result": {"stream": "stream-5mib"}}))
+                websocket.send(
+                    json.dumps({"id": msg_id, "result": {"stream": "stream-5mib"}})
+                )
             elif method == "IO.read":
                 with ws_lock:
                     idx = read_idx["idx"]
@@ -464,14 +488,25 @@ def test_cdp_download_capture_ws_session_streams_5mib_inline_pdf_off_callback(
                         json.dumps(
                             {
                                 "id": msg_id,
-                                "result": {"data": payload, "base64Encoded": True, "eof": eof},
+                                "result": {
+                                    "data": payload,
+                                    "base64Encoded": True,
+                                    "eof": eof,
+                                },
                             }
                         )
                     )
                 else:
                     websocket.send(
                         json.dumps(
-                            {"id": msg_id, "result": {"data": "", "base64Encoded": False, "eof": True}}
+                            {
+                                "id": msg_id,
+                                "result": {
+                                    "data": "",
+                                    "base64Encoded": False,
+                                    "eof": True,
+                                },
+                            }
                         )
                     )
             else:
@@ -482,8 +517,8 @@ def test_cdp_download_capture_ws_session_streams_5mib_inline_pdf_off_callback(
         srv_thread = threading.Thread(target=server.serve_forever, daemon=True)
         srv_thread.start()
         try:
-            page, fetch_session, fetch_calls, _handlers = _make_mock_playwright_page_and_session(
-                "main-target"
+            page, fetch_session, fetch_calls, _handlers = (
+                _make_mock_playwright_page_and_session("main-target")
             )
             ctx = SimpleNamespace(
                 _impl_obj=SimpleNamespace(_options={"acceptDownloads": "deny"}),
@@ -530,13 +565,17 @@ def test_cdp_download_capture_ws_session_streams_5mib_inline_pdf_off_callback(
             server.shutdown()
 
 
-def test_check_verified_delivery_waits_for_inline_pdf_in_progress(monkeypatch, tmp_path):
+def test_check_verified_delivery_waits_for_inline_pdf_in_progress(
+    monkeypatch, tmp_path
+):
     pdf_bytes = _valid_pdf_bytes(title="Delayed Inline PDF")
     staging_dir = tmp_path / "_browser-downloads" / "staged"
     staging_dir.mkdir(parents=True)
     staged_pdf = staging_dir / "inline-1.pdf"
     staged_pdf.write_bytes(pdf_bytes)
-    pdf_url = "https://pubs.aip.org/aip/adv/article-pdf/doi/10.1063/5.0345451/085043.pdf"
+    pdf_url = (
+        "https://pubs.aip.org/aip/adv/article-pdf/doi/10.1063/5.0345451/085043.pdf"
+    )
 
     class StreamingInlineCapture:
         active = True
@@ -590,7 +629,9 @@ def test_check_verified_delivery_waits_for_inline_pdf_in_progress(monkeypatch, t
             time.sleep(ms / 1000.0)
 
         def goto(self, _url: str, **_kwargs):
-            return SimpleNamespace(status=200, url=_url, headers={"content-type": "text/html"})
+            return SimpleNamespace(
+                status=200, url=_url, headers={"content-type": "text/html"}
+            )
 
     page = FakePage()
     page.context.pages = [page]
@@ -681,7 +722,10 @@ def test_pdf_response_filters_reject_403_challenge_html_and_307_redirect(tmp_pat
     redirect_307 = make_resp(
         pdf_url,
         307,
-        {"content-type": "text/html", "location": "https://watermark02.silverchair.com/x.pdf"},
+        {
+            "content-type": "text/html",
+            "location": "https://watermark02.silverchair.com/x.pdf",
+        },
         b"",
     )
     ok_pdf = make_resp(
@@ -860,7 +904,9 @@ def test_attempt_browser_route_failure_and_response_normalizes_chrome_error_url(
     monkeypatch, tmp_path
 ):
     article_url = "https://pubs.aip.org/aip/adv/article/10.1063/5.0345451"
-    pdf_url = "https://pubs.aip.org/aip/adv/article-pdf/doi/10.1063/5.0345451/085043.pdf"
+    pdf_url = (
+        "https://pubs.aip.org/aip/adv/article-pdf/doi/10.1063/5.0345451/085043.pdf"
+    )
     referrer_url = "https://pubs.aip.org/aip/adv/issue/1"
     source = FullTextCandidate(
         doi="10.1063/5.0345451",
@@ -1008,13 +1054,25 @@ def test_attempt_browser_route_failure_and_response_normalizes_chrome_error_url(
         "_report_for_page",
         lambda _p: ChallengeReport(kind=ChallengeKind.NONE),
     )
-    monkeypatch.setattr(browser_route, "_wait_for_ieee_article_controls", lambda _p: None)
-    monkeypatch.setattr(browser_route, "_resolve_page_challenge", fake_resolve_page_challenge)
-    monkeypatch.setattr(browser_route, "_trigger_embedded_pdf_frame_fetch", lambda *_a, **_k: None)
-    monkeypatch.setattr(browser_route, "_trigger_pdf_viewer_same_origin_fetch", lambda *_a, **_k: None)
-    monkeypatch.setattr(browser_route, "_trigger_pdf_viewer_save", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        browser_route, "_wait_for_ieee_article_controls", lambda _p: None
+    )
+    monkeypatch.setattr(
+        browser_route, "_resolve_page_challenge", fake_resolve_page_challenge
+    )
+    monkeypatch.setattr(
+        browser_route, "_trigger_embedded_pdf_frame_fetch", lambda *_a, **_k: None
+    )
+    monkeypatch.setattr(
+        browser_route, "_trigger_pdf_viewer_same_origin_fetch", lambda *_a, **_k: None
+    )
+    monkeypatch.setattr(
+        browser_route, "_trigger_pdf_viewer_save", lambda *_a, **_k: None
+    )
     monkeypatch.setattr(browser_route, "_click_semantic_pdf_control", lambda _p: True)
-    monkeypatch.setattr(browser_route, "_observe_pdf_popups", lambda *_a, **_k: ([], [], False))
+    monkeypatch.setattr(
+        browser_route, "_observe_pdf_popups", lambda *_a, **_k: ([], [], False)
+    )
     monkeypatch.setattr(browser_route, "native_pdf_url", lambda *_a, **_k: None)
 
     click_attempt = browser_route.attempt_browser_route(
@@ -1113,7 +1171,9 @@ def test_attempt_browser_route_failure_and_response_normalizes_chrome_error_url(
             "viewer save blocked", url=pdf_url
         )
 
-    monkeypatch.setattr(browser_route, "_resolve_page_challenge", resolve_setting_chrome_error)
+    monkeypatch.setattr(
+        browser_route, "_resolve_page_challenge", resolve_setting_chrome_error
+    )
     monkeypatch.setattr(browser_route, "_trigger_pdf_viewer_save", fail_viewer_save)
     monkeypatch.setattr(
         browser_route, "_create_download_capture", lambda *_a, **_k: FailingCapture()
@@ -1136,7 +1196,9 @@ def test_attempt_browser_route_failure_and_response_normalizes_chrome_error_url(
     assert recorded_referers == [referrer_url]
     assert viewer_attempt.final_url == referrer_url
     assert not str(viewer_attempt.final_url or "").startswith("chrome-error://")
-    assert any(fa.method == "browser_viewer_save" for fa in viewer_attempt.file_attempts)
+    assert any(
+        fa.method == "browser_viewer_save" for fa in viewer_attempt.file_attempts
+    )
     assert all(
         not str(fa.source_page_url or "").startswith("chrome-error://")
         for fa in viewer_attempt.file_attempts

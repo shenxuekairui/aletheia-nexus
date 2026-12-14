@@ -75,11 +75,34 @@ def compute_job_progress(job: dict[str, Any]) -> dict[str, Any]:
         pct = 100
     else:
         pct = max(0, min(100, round(100 * current / total)))
+
+    summary_label = f"进度 {current}/{total}（{pct}%）"
+    if status in {"FAILED", "PARTIAL", "CANCELLED", "INTERRUPTED"} and total > 0:
+        res = job.get("result")
+        res_items = res.get("items") if isinstance(res, dict) else None
+        if isinstance(res_items, list) and res_items:
+            ok_statuses = {
+                "VERIFIED",
+                "COMPLETED",
+                "PARSED",
+                "REGISTERED",
+                "TRANSLATED",
+                "CACHED",
+                "SI_NOT_FOUND",
+            }
+            succeeded = sum(
+                1
+                for item in res_items
+                if isinstance(item, dict)
+                and str(item.get("status") or "") in ok_statuses
+            )
+            summary_label = f"已处理 {current}/{total}（成功 {succeeded}/{total}）"
     return {
         "current": current,
         "total": total,
         "pct": pct,
         "text": f"{current}/{total}",
+        "summary_label": summary_label,
     }
 
 
@@ -183,7 +206,9 @@ def extract_job_inventories(job: dict[str, Any]) -> list[dict[str, Any]]:
         if not isinstance(inv, dict) or not inv:
             return
         raw_delivery = inv.get("delivery")
-        delivery: dict[str, Any] = raw_delivery if isinstance(raw_delivery, dict) else {}
+        delivery: dict[str, Any] = (
+            raw_delivery if isinstance(raw_delivery, dict) else {}
+        )
         raw_counts = inv.get("counts")
         counts: dict[str, Any] = raw_counts if isinstance(raw_counts, dict) else {}
         raw_entries = inv.get("entries")
@@ -209,7 +234,9 @@ def extract_job_inventories(job: dict[str, Any]) -> list[dict[str, Any]]:
 
     _add(job.get("inventory"))
     result = job.get("result")
-    has_result_items = isinstance(result, dict) and isinstance(result.get("items"), list)
+    has_result_items = isinstance(result, dict) and isinstance(
+        result.get("items"), list
+    )
     if isinstance(result, dict):
         _add(result.get("inventory"))
         for item in result.get("items") or []:

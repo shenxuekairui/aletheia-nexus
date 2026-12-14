@@ -866,7 +866,9 @@ class AcquisitionService:
                     "仅补取 SI（si_only）必须启用补充材料获取（include_si=True）；当前参数已关闭 SI，已拒绝空操作提交。"
                 )
             if refresh:
-                raise ValueError("仅补取 SI（si_only）不能与强制刷新（refresh=True）同时使用。")
+                raise ValueError(
+                    "仅补取 SI（si_only）不能与强制刷新（refresh=True）同时使用。"
+                )
         if recovery_scope in {"all", "selected_subset"} and main_bindings:
             if not options["include_si"]:
                 raise ValueError(
@@ -1125,9 +1127,7 @@ class AcquisitionService:
                 from aletheia_nexus.workbench.supplements import acquire_supplements
 
                 try:
-                    row.update(
-                        si_status="RUNNING", phase="正文已验证，正在获取附件"
-                    )
+                    row.update(si_status="RUNNING", phase="正文已验证，正在获取附件")
                     if context:
                         context.progress(
                             paper_index - 1,
@@ -1146,11 +1146,7 @@ class AcquisitionService:
                         context=pumped_context,
                         auto_resume_interaction=automatic_wait,
                         interaction_timeout=options["interaction_timeout"],
-                        **(
-                            {"allow_fake_ip": True}
-                            if options["allow_fake_ip"]
-                            else {}
-                        ),
+                        **({"allow_fake_ip": True} if options["allow_fake_ip"] else {}),
                     )
                     row.update(si_status=si["status"], supplements=si)
                 except Exception as exc:
@@ -1177,9 +1173,9 @@ class AcquisitionService:
                             )
                         raise
                     row.update(si_status="FAILED", si_error=type(exc).__name__)
-                if (
-                    bound_si_only or recovery_scope == "si_only"
-                ) and row.get("si_status") in {"NOT_REQUESTED", "NOT_ATTEMPTED"}:
+                if (bound_si_only or recovery_scope == "si_only") and row.get(
+                    "si_status"
+                ) in {"NOT_REQUESTED", "NOT_ATTEMPTED"}:
                     row["status"] = "FAILED"
                     row["reason_code"] = (
                         row.get("reason_code") or "si_only_not_executed"

@@ -21,6 +21,10 @@ from aletheia_nexus.core.consent import (
     issue_consent_grant,
     strip_consent_fields,
 )
+from aletheia_nexus.services.standalone_supplements import (
+    StandaloneSupplementService,
+    normalize_requested_si_title,
+)
 from aletheia_nexus.workbench.acquisition import normalize_request
 from aletheia_nexus.workbench.acquisition_batch import apply_assignment, build_requests
 from aletheia_nexus.workbench.acquisition_recovery import (
@@ -54,7 +58,6 @@ from aletheia_nexus.workbench.file_delivery import (
 from aletheia_nexus.workbench.input_normalization import InputNormalizationService
 from aletheia_nexus.workbench.jobs import TERMINAL
 from aletheia_nexus.workbench.scientific_text import scientific_filename_text
-from aletheia_nexus.workbench.standalone_supplements import StandaloneSupplementService
 from aletheia_nexus.workbench.translation import (
     TranslationService,
     translation_options,
@@ -773,8 +776,67 @@ class AcquirePresenter:
             doi = str(req.get("doi") or "").strip()
             if not doi:
                 raise ValueError("独立 SI 获取需要每条输入都包含有效的 DOI。")
-            requests.append({"doi": doi, "title": str(req.get("title") or doi)})
+            raw_title = str(req.get("title") or "").strip() or None
+            clean_title = normalize_requested_si_title(raw_title, doi)
+            requests.append({"doi": doi, "title": clean_title})
         if not requests:
+            raise ValueError("独立 SI 获取需要每条输入都包含有效的 DOI。")
+
+        return self._submit_standalone_si_requests(
+            requests,
+            max_files=max_files,
+            max_size_mib=max_size_mib,
+            include_peer_review=include_peer_review,
+            browser_session=clean_profile,
+            public_only=public_only,
+            browser_enabled=browser_enabled,
+            interaction_timeout=interaction_timeout,
+            auto_resume_interaction=auto_resume_interaction,
+            label=f"独立 SI 获取（{len(requests)} 篇）",
+        )
+
+    def _submit_standalone_si_requests(
+        self,
+        requests: list[dict[str, Any]],
+        *,
+        max_files: int = 20,
+        max_size_mib: int = 100,
+        max_bytes: int | None = None,
+        include_peer_review: bool = False,
+        browser_session: str | None = None,
+        public_only: bool | None = None,
+        browser_enabled: bool | None = None,
+        interaction_timeout: int = 0,
+        auto_resume_interaction: bool = False,
+        label: str | None = None,
+        resume_of: str | None = None,
+        lineage_root_id: str | None = None,
+        recovery_scope: str | None = None,
+    ) -> dict[str, Any]:
+        if not 1 <= int(max_files) <= 100:
+            raise ValueError("单篇 SI 数量上限须在 1 到 100 之间。")
+        eff_max_bytes = (
+            int(max_bytes) if max_bytes is not None else int(max_size_mib) * 1024 * 1024
+        )
+        if not 1 <= eff_max_bytes <= 2048 * 1024 * 1024:
+            raise ValueError("单文件大小上限须在 1 到 2048 MiB 之间。")
+        clean_profile: str | None = None
+        if browser_session is not None:
+            if not isinstance(browser_session, str) or not browser_session.strip():
+                raise ValueError("浏览器会话名称必须为非空字符串或 None。")
+            stripped = browser_session.strip()
+            browser_profile_dir(BrowserAccessConfig(profile_name=stripped))
+            clean_profile = stripped
+
+        sanitized_requests: list[dict[str, Any]] = []
+        for req in requests:
+            doi = str(req.get("doi") or "").strip()
+            if not doi:
+                raise ValueError("独立 SI 获取需要每条输入都包含有效的 DOI。")
+            raw_title = str(req.get("title") or "").strip() or None
+            clean_title = normalize_requested_si_title(raw_title, doi)
+            sanitized_requests.append({"doi": doi, "title": clean_title})
+        if not sanitized_requests:
             raise ValueError("独立 SI 获取需要每条输入都包含有效的 DOI。")
 
         acq_settings = self.ctx.settings.get("acquisition") or {}
@@ -791,12 +853,13 @@ class AcquirePresenter:
             else bool(acq_settings.get("browser_enabled", False))
         )
         browser_allowed = bool(eff_browser_enabled and not eff_public_only)
+        eff_auto_resume = bool(auto_resume_interaction) if browser_allowed else False
+        eff_interaction_timeout = int(interaction_timeout) if browser_allowed else 0
         browser_cfg: BrowserAccessConfig | None = None
         if browser_allowed:
-            raw_browser = (
-                acq_settings.get("browser")
-                if isinstance(acq_settings.get("browser"), dict)
-                else {}
+            raw_browser_val = acq_settings.get("browser")
+            raw_browser: dict[str, Any] = (
+                raw_browser_val if isinstance(raw_browser_val, dict) else {}
             )
             profile_root = raw_browser.get("profile_root")
             target_profile = (
@@ -827,6 +890,12 @@ class AcquirePresenter:
             }
             if clean_profile is not None:
                 browser_opts["profile_name"] = clean_profile
+            browser_opts["interaction_timeout"] = (
+                float(eff_interaction_timeout) if eff_interaction_timeout else 180.0
+            )
+            browser_opts["wait_for_interaction"] = bool(
+                eff_auto_resume and eff_interaction_timeout == 0
+            )
             if browser_opts.get("executable_path"):
                 browser_opts["executable_path"] = validate_custom_browser_executable(
                     browser_opts["executable_path"]
@@ -845,36 +914,47 @@ class AcquirePresenter:
         svc = StandaloneSupplementService(self.ctx.library)
         call_options: dict[str, Any] = {
             "max_files": int(max_files),
-            "max_bytes": int(max_size_mib) * 1024 * 1024,
+            "max_bytes": eff_max_bytes,
             "include_peer_review": bool(include_peer_review),
             "public_only": eff_public_only,
             "browser_enabled": eff_browser_enabled,
-            "interaction_timeout": int(interaction_timeout),
-            "auto_resume_interaction": bool(auto_resume_interaction),
+            "interaction_timeout": eff_interaction_timeout,
+            "auto_resume_interaction": eff_auto_resume,
         }
         if browser_cfg is not None:
             call_options["browser_config"] = browser_cfg
         else:
             call_options["browser_profile"] = effective_profile
             call_options["browser_session"] = effective_profile
-        param_options = {
+        param_options: dict[str, Any] = {
+            "library": str(self.ctx.library.root),
             "max_files": int(max_files),
-            "max_bytes": int(max_size_mib) * 1024 * 1024,
+            "max_bytes": eff_max_bytes,
             "include_peer_review": bool(include_peer_review),
             "public_only": eff_public_only,
             "browser_enabled": eff_browser_enabled,
             "browser_profile": effective_profile,
             "browser_session": effective_profile,
-            "interaction_timeout": int(interaction_timeout),
-            "auto_resume_interaction": bool(auto_resume_interaction),
+            "interaction_timeout": eff_interaction_timeout,
+            "auto_resume_interaction": eff_auto_resume,
             "browser_allowed": browser_allowed,
+            "browser_handoff_active": browser_allowed,
         }
+        if resume_of:
+            param_options["source_job_id"] = resume_of
+        if lineage_root_id:
+            param_options["lineage_root_id"] = lineage_root_id
+        if recovery_scope:
+            param_options["recovery_scope"] = recovery_scope
         return self.ctx.jobs.submit(
             "si_acquisition",
-            f"独立 SI 获取（{len(requests)} 篇）",
-            requests,
-            lambda _ctx: svc.acquire_many(requests, context=_ctx, **call_options),
-            parameters={"requests": requests, **param_options},
+            label or f"独立 SI 获取（{len(sanitized_requests)} 篇）",
+            sanitized_requests,
+            lambda _ctx: svc.acquire_many(
+                sanitized_requests, context=_ctx, **call_options
+            ),
+            parameters={"requests": sanitized_requests, **param_options},
+            resume_of=resume_of,
         )
 
     def submit_local_import(
@@ -970,6 +1050,104 @@ class AcquirePresenter:
         workflow: dict[str, Any],
         recovery_scope: str | None = None,
     ) -> dict[str, Any]:
+        if preview.get("kind") == "si_acquisition":
+            if recovery_scope == "main_failed":
+                raise ValueError(
+                    "独立 SI 恢复任务不能转为正文获取（main_failed）；正文必须保持未请求。"
+                )
+            reqs = recovery_requests(preview, selected_ids)
+            saved_opts = preview.get("options") or {}
+            incoming = parameters if isinstance(parameters, dict) else {}
+            cur_acq = self.ctx.settings.get("acquisition") or {}
+            if not isinstance(cur_acq, dict):
+                cur_acq = {}
+            max_files = int(
+                incoming.get("max_files")
+                or incoming.get("max_si_files")
+                or saved_opts.get("max_files")
+                or 20
+            )
+            max_bytes = int(
+                incoming.get("max_bytes")
+                or incoming.get("si_max_bytes")
+                or saved_opts.get("max_bytes")
+                or 100 * 1024 * 1024
+            )
+            include_peer_review = bool(
+                incoming["include_peer_review"]
+                if "include_peer_review" in incoming
+                else saved_opts.get("include_peer_review", False)
+            )
+            if "public_only" in incoming and incoming["public_only"] is not None:
+                eff_public_only = bool(incoming["public_only"])
+            elif saved_opts.get("public_only") is not None:
+                eff_public_only = bool(saved_opts["public_only"])
+            else:
+                eff_public_only = bool(cur_acq.get("public_only", False))
+            if (
+                "browser_enabled" in incoming
+                and incoming["browser_enabled"] is not None
+            ):
+                eff_browser_enabled = bool(incoming["browser_enabled"])
+            elif saved_opts.get("browser_enabled") is not None:
+                eff_browser_enabled = bool(saved_opts["browser_enabled"])
+            else:
+                eff_browser_enabled = bool(cur_acq.get("browser_enabled", False))
+            browser_allowed = bool(eff_browser_enabled and not eff_public_only)
+            chosen_profile: str | None = None
+            if browser_allowed:
+                raw_browser_in_val = incoming.get("browser")
+                raw_browser_in: dict[str, Any] = (
+                    raw_browser_in_val if isinstance(raw_browser_in_val, dict) else {}
+                )
+                chosen_profile = (
+                    incoming.get("browser_profile")
+                    or incoming.get("browser_session")
+                    or raw_browser_in.get("profile_name")
+                    or saved_opts.get("browser_profile")
+                )
+                if isinstance(chosen_profile, str):
+                    chosen_profile = chosen_profile.strip() or None
+            interaction_timeout = int(
+                incoming["interaction_timeout"]
+                if "interaction_timeout" in incoming
+                and incoming["interaction_timeout"] is not None
+                else saved_opts.get("interaction_timeout") or 0
+            )
+            auto_resume_interaction = bool(
+                incoming["auto_resume_interaction"]
+                if "auto_resume_interaction" in incoming
+                else saved_opts.get("auto_resume_interaction", False)
+            )
+            parent_id = preview.get("source_job_id")
+            parent_id = str(parent_id) if parent_id else None
+            parent_job = self._lookup_job(parent_id) if parent_id else None
+            lineage_root_id = (
+                (
+                    _resolve_lineage_root_id(parent_job, job_lookup=self._lookup_job)
+                    if parent_job is not None
+                    else None
+                )
+                or preview.get("lineage_root_id")
+                or parent_id
+            )
+            with self._submit_lock:
+                return self._submit_standalone_si_requests(
+                    reqs,
+                    max_files=max_files,
+                    max_bytes=max_bytes,
+                    include_peer_review=include_peer_review,
+                    browser_session=chosen_profile,
+                    public_only=eff_public_only,
+                    browser_enabled=eff_browser_enabled,
+                    interaction_timeout=interaction_timeout,
+                    auto_resume_interaction=auto_resume_interaction,
+                    label=f"恢复独立 SI 获取（{len(reqs)} 篇）",
+                    resume_of=parent_id,
+                    lineage_root_id=str(lineage_root_id) if lineage_root_id else None,
+                    recovery_scope="standalone_si",
+                )
+
         explicit_scope = (
             validate_recovery_scope(recovery_scope)
             if recovery_scope is not None
@@ -991,8 +1169,7 @@ class AcquirePresenter:
             ):
                 effective_scope = "si_only"
             elif chosen_rows and all(
-                r.get("category") in {"MAIN_FAILED", "NOT_STARTED"}
-                for r in chosen_rows
+                r.get("category") in {"MAIN_FAILED", "NOT_STARTED"} for r in chosen_rows
             ):
                 effective_scope = "main_failed"
             elif retryable_rows and len(chosen_rows) == len(retryable_rows):
@@ -1009,7 +1186,9 @@ class AcquirePresenter:
         if effective_scope == "si_only":
             for row in chosen_rows:
                 cat = row.get("category")
-                allowed_complete_recheck = cat == "COMPLETE" and bool(row.get("can_retry"))
+                allowed_complete_recheck = cat == "COMPLETE" and bool(
+                    row.get("can_retry")
+                )
                 if row.get("main_verified") is not True or (
                     cat != "SI_INCOMPLETE" and not allowed_complete_recheck
                 ):
@@ -1017,7 +1196,9 @@ class AcquirePresenter:
                         "仅补取 SI（si_only）只能选择正文已核验且仅缺 SI（或强制重查 SI）的论文，不能包含正文失败、未开始或需重新核对项。"
                     )
             if isinstance(parameters, dict) and parameters.get("refresh") is True:
-                raise ValueError("si_only recovery cannot be combined with refresh=True")
+                raise ValueError(
+                    "si_only recovery cannot be combined with refresh=True"
+                )
         elif effective_scope == "main_failed":
             for row in chosen_rows:
                 if (

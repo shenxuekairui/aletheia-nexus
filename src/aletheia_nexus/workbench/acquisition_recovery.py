@@ -14,13 +14,28 @@ from uuid import uuid4
 from aletheia_nexus.content.gate import ParserInput, sha256_file, validate_parser_input
 from aletheia_nexus.core.artifact_paths import acquisition_sidecar_path
 from aletheia_nexus.core.identifiers.doi import normalize_doi
-from aletheia_nexus.services.supplements import _SUFFIXES, _validate_attachment
+from aletheia_nexus.services.standalone_supplements import (
+    ROOT as STANDALONE_SI_ROOT,
+)
+from aletheia_nexus.services.standalone_supplements import (
+    StandaloneSupplementService,
+    is_doi_pseudo_title,
+    normalize_requested_si_title,
+)
+from aletheia_nexus.services.supplement_inventory import DELIVERED as SI_DELIVERED
+from aletheia_nexus.services.supplements import (
+    _SUFFIXES,
+    _load_existing_inventory,
+    _validate_attachment,
+)
 
 from .acquisition import _options, get_acquisition_defaults, normalize_request
 from .settings import atomic_json
 
 CHECKPOINT_SCHEMA = "aletheia-nexus/access-batch-checkpoint/v1"
-VALID_RECOVERY_SCOPES = frozenset({"si_only", "main_failed", "all", "selected_subset"})
+VALID_RECOVERY_SCOPES = frozenset(
+    {"si_only", "main_failed", "all", "selected_subset", "standalone_si"}
+)
 
 
 def validate_recovery_scope(recovery_scope: str | None) -> str | None:
@@ -41,8 +56,7 @@ def validate_recovery_scope(recovery_scope: str | None) -> str | None:
 
 def _is_symlink_or_junction(path: Path) -> bool:
     return bool(
-        path.is_symlink()
-        or (hasattr(path, "is_junction") and path.is_junction())
+        path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction())
     )
 
 
@@ -73,7 +87,9 @@ def _ensure_regular_contained_path(
         for part in resolved.relative_to(root).parts:
             walk = walk / part
             if _is_symlink_or_junction(walk):
-                raise ValueError(f"绑定路径（{label}）不能使用符号链接或目录联接：{walk}")
+                raise ValueError(
+                    f"绑定路径（{label}）不能使用符号链接或目录联接：{walk}"
+                )
     if not raw_path.is_file() or not resolved.is_file():
         raise ValueError(f"绑定文件（{label}）在原绑定位置已缺失：{resolved}")
     return resolved
@@ -90,7 +106,13 @@ def validate_bound_main_source(
     """Re-verify a bound main PDF, sidecar, SHA-256, identity, checkpoint, and library index."""
     if not isinstance(binding, dict) or not binding:
         raise ValueError("缺少正文绑定信息（main_binding），需要重新核对。")
-    for field in ("pdf_path", "sidecar_path", "pdf_sha256", "sidecar_sha256", "library_root"):
+    for field in (
+        "pdf_path",
+        "sidecar_path",
+        "pdf_sha256",
+        "sidecar_sha256",
+        "library_root",
+    ):
         value = binding.get(field)
         if not isinstance(value, str) or not value.strip():
             raise ValueError(f"正文绑定信息缺少必填字段：{field}。")
@@ -106,15 +128,15 @@ def validate_bound_main_source(
 
     service_root = Path(service.root).resolve()
     library = getattr(service, "library", None)
-    library_root = (
-        Path(library.root).resolve() if library is not None else service_root
-    )
+    library_root = Path(library.root).resolve() if library is not None else service_root
     bound_library_root = Path(binding["library_root"]).resolve()
     if bound_library_root != library_root:
         raise ValueError("正文绑定信息中的文库根目录与当前文库不一致。")
 
     containment_roots = (
-        (library_root, service_root) if library_root != service_root else (library_root,)
+        (library_root, service_root)
+        if library_root != service_root
+        else (library_root,)
     )
     resolved_pdf = _ensure_regular_contained_path(
         Path(binding["pdf_path"]),
@@ -133,7 +155,9 @@ def validate_bound_main_source(
             request.batch_key if request is not None else None
         )
 
-        def _verify_checkpoint(raw_ckpt: str | Path, *, expected_sha256: str | None) -> None:
+        def _verify_checkpoint(
+            raw_ckpt: str | Path, *, expected_sha256: str | None
+        ) -> None:
             ckpt_resolved = _ensure_regular_contained_path(
                 Path(raw_ckpt),
                 roots=(state_dir,),
@@ -177,7 +201,9 @@ def validate_bound_main_source(
                 if rec.get("sha256") != binding["pdf_sha256"]:
                     raise ValueError("绑定的检查点正文 SHA-256 校验值不匹配。")
                 if rec.get("sidecar_sha256") != binding["sidecar_sha256"]:
-                    raise ValueError("绑定的检查点来源记录（sidecar）SHA-256 校验值不匹配。")
+                    raise ValueError(
+                        "绑定的检查点来源记录（sidecar）SHA-256 校验值不匹配。"
+                    )
 
         bound_ckpt = binding.get("checkpoint_path")
         if checkpoint_path is not None:
@@ -191,7 +217,9 @@ def validate_bound_main_source(
                 if not bound_ckpt_resolved.is_relative_to(state_dir):
                     raise ValueError("绑定的检查点不在当前获取工作区目录内。")
                 if bound_ckpt_resolved != exec_ckpt_resolved:
-                    if bound_ckpt_resolved.exists() or _is_symlink_or_junction(bound_ckpt_path):
+                    if bound_ckpt_resolved.exists() or _is_symlink_or_junction(
+                        bound_ckpt_path
+                    ):
                         _verify_checkpoint(
                             bound_ckpt_path,
                             expected_sha256=binding.get("checkpoint_sha256"),
@@ -232,7 +260,10 @@ def validate_bound_main_source(
     if request is not None and getattr(request, "doi", None):
         if _doi_key(checked.doi) != _doi_key(request.doi):
             raise ValueError("绑定的正文 DOI 与当前请求 DOI 不一致。")
-    if binding.get("title") and (checked.title or "").strip() != str(binding.get("title") or "").strip():
+    if (
+        binding.get("title")
+        and (checked.title or "").strip() != str(binding.get("title") or "").strip()
+    ):
         raise ValueError("绑定的正文标题与来源记录不一致。")
 
     if library is not None and hasattr(library, "scan"):
@@ -254,48 +285,74 @@ def validate_bound_main_source(
             and Path(lib_row["sidecar_path"]).resolve() != resolved_sidecar
         ):
             raise ValueError("文库索引记录的来源文件路径与绑定不一致。")
-        if bound_article_id is not None and lib_row.get("article_id") != bound_article_id:
+        if (
+            bound_article_id is not None
+            and lib_row.get("article_id") != bound_article_id
+        ):
             raise ValueError("文库索引记录的论文标识（article_id）与绑定不一致。")
 
     return checked
 
 
-def _valid_saved_si_item(item: dict, root: Path) -> bool:
+def _valid_saved_si_item(
+    item: dict,
+    root: Path,
+    *,
+    live_attachments: list[dict] | None = None,
+) -> bool:
     if not isinstance(item, dict) or item.get("status") not in {"SAVED", "REUSED"}:
         return False
-    raw_path = item.get("path")
-    if not isinstance(raw_path, str):
-        return False
-    path = Path(raw_path)
-    if path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction()):
-        return False
-    try:
-        resolved = path.resolve()
-        if not resolved.is_relative_to(root):
-            return False
-        if path.is_relative_to(root):
-            cur = root
-            for part in path.relative_to(root).parts[:-1]:
-                cur = cur / part
-                if cur.is_symlink() or (
-                    hasattr(cur, "is_junction") and cur.is_junction()
-                ):
-                    return False
-        elif path.parent.is_symlink() or (
-            hasattr(path.parent, "is_junction") and path.parent.is_junction()
-        ):
-            return False
-        if not path.is_file():
-            return False
-        if sha256_file(path) != item.get("sha256"):
-            return False
-        suffix = path.suffix.lower()
-        if suffix not in _SUFFIXES:
-            return False
-        _validate_attachment(path, suffix)
-    except (OSError, ValueError, KeyError, zipfile.BadZipFile):
-        return False
-    return True
+    expected_sha = item.get("sha256")
+    role = item.get("role")
+    candidate_paths: list[Path] = []
+    for key in ("current_path", "path"):
+        raw = item.get(key)
+        if isinstance(raw, str) and raw.strip():
+            candidate_paths.append(Path(raw))
+    if live_attachments and isinstance(expected_sha, str) and expected_sha:
+        for att in live_attachments:
+            if not isinstance(att, dict):
+                continue
+            if att.get("sha256") != expected_sha:
+                continue
+            if role and att.get("role") and att.get("role") != role:
+                continue
+            raw_att = att.get("path")
+            if isinstance(raw_att, str) and raw_att.strip():
+                p = Path(raw_att)
+                if p not in candidate_paths:
+                    candidate_paths.append(p)
+    for path in candidate_paths:
+        if path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction()):
+            continue
+        try:
+            resolved = path.resolve()
+            if not resolved.is_relative_to(root):
+                continue
+            if path.is_relative_to(root):
+                cur = root
+                for part in path.relative_to(root).parts[:-1]:
+                    cur = cur / part
+                    if cur.is_symlink() or (
+                        hasattr(cur, "is_junction") and cur.is_junction()
+                    ):
+                        raise ValueError("unsafe_reparse_parent")
+            elif path.parent.is_symlink() or (
+                hasattr(path.parent, "is_junction") and path.parent.is_junction()
+            ):
+                continue
+            if not path.is_file():
+                continue
+            if sha256_file(path) != expected_sha:
+                continue
+            suffix = path.suffix.lower()
+            if suffix not in _SUFFIXES:
+                continue
+            _validate_attachment(path, suffix)
+            return True
+        except (OSError, ValueError, KeyError, zipfile.BadZipFile):
+            continue
+    return False
 
 
 def _doi_key(value: str | None) -> str | None:
@@ -341,6 +398,238 @@ def _resolve_lineage_root_id(job: dict, *, job_lookup=None) -> str | None:
     return last_id
 
 
+def standalone_si_recovery_preview(
+    job,
+    service,
+    *,
+    force_recheck_si: bool = False,
+    job_lookup=None,
+):
+    """Build disk-verified recovery preview for a standalone si_acquisition task.
+
+    Never converts standalone SI into main-article acquisition: main_status stays NOT_REQUESTED.
+    """
+    if type(force_recheck_si) is not bool:
+        raise ValueError("force_recheck_si must be boolean")
+    if job.get("kind") != "si_acquisition":
+        raise ValueError("此预览仅适用于独立 SI 获取任务。")
+    if job.get("status") not in {
+        "COMPLETED",
+        "PARTIAL",
+        "FAILED",
+        "CANCELLED",
+        "INTERRUPTED",
+    }:
+        raise ValueError(
+            "原独立 SI 任务尚未结束，请先等待完成或在安全边界取消，避免重复调度。"
+        )
+    parameters = job.get("parameters") or {}
+    root = service.root.resolve()
+    library = getattr(service, "library", None)
+    if parameters.get("library") and Path(parameters["library"]).resolve() != root:
+        raise ValueError("原独立 SI 任务属于另一文库，请切回原文库后重试。")
+
+    raw_requests = parameters.get("requests") or []
+    if not isinstance(raw_requests, list) or not raw_requests:
+        raise ValueError(
+            "此独立 SI 任务缺少可恢复的原始 DOI 请求列表，请从独立 SI 页新建任务。"
+        )
+
+    result = job.get("result") or {}
+    delivered_by_doi: dict[str, dict] = {}
+    for entry in job.get("records") or []:
+        if not isinstance(entry, dict):
+            continue
+        raw_inner = entry.get("result")
+        inner: dict = raw_inner if isinstance(raw_inner, dict) else entry
+        raw_d = inner.get("doi") or entry.get("doi") or entry.get("item_id")
+        if isinstance(raw_d, str) and raw_d.strip():
+            try:
+                delivered_by_doi[normalize_doi(raw_d)] = inner
+            except ValueError:
+                pass
+    for entry in result.get("items") or []:
+        if not isinstance(entry, dict):
+            continue
+        raw_d = entry.get("doi")
+        if isinstance(raw_d, str) and raw_d.strip():
+            try:
+                delivered_by_doi[normalize_doi(raw_d)] = entry
+            except ValueError:
+                pass
+
+    svc = StandaloneSupplementService(library) if library is not None else None
+    warnings: list[str] = []
+    rows: list[dict] = []
+    seen_dois: set[str] = set()
+    stripped_legacy_pseudo_titles = 0
+
+    for raw_req in raw_requests:
+        req_model = normalize_request(raw_req)
+        if not req_model.doi:
+            raise ValueError("独立 SI 任务包含缺少有效 DOI 的条目，请重新核对输入。")
+        norm_doi = normalize_doi(req_model.doi)
+        if norm_doi in seen_dois:
+            continue
+        seen_dois.add(norm_doi)
+
+        raw_title = req_model.title
+        had_pseudo_title = is_doi_pseudo_title(raw_title, norm_doi)
+        if had_pseudo_title:
+            stripped_legacy_pseudo_titles += 1
+        clean_title = normalize_requested_si_title(raw_title, norm_doi)
+
+        pool_entries: list[dict] = []
+        pool_warnings: list[dict] = []
+        inv_data: dict | None = None
+        if svc is not None:
+            pool_entries, pool_warnings = svc._verified_doi_cache(norm_doi)
+            doi_hash = sha256(norm_doi.encode()).hexdigest()[:16]
+            inv_path = svc.library.path(
+                STANDALONE_SI_ROOT / doi_hash / "json" / f"{doi_hash}.si-inventory.json"
+            )
+            inv_data = _load_existing_inventory(inv_path, expected_doi=norm_doi)
+        if pool_warnings:
+            warnings.append(
+                f"DOI {norm_doi} 独立池中有 {len(pool_warnings)} 份历史回执未通过校验，不会作为有效附件复用。"
+            )
+
+        last_item = delivered_by_doi.get(norm_doi) or {}
+        last_status = str(last_item.get("status") or "NOT_ATTEMPTED")
+        saved_count = len(pool_entries)
+        pool_shas = {(e.get("role"), e.get("sha256")) for e in pool_entries}
+
+        inv_delivery = inv_data.get("delivery") if isinstance(inv_data, dict) else None
+        inv_delivery = inv_delivery if isinstance(inv_delivery, dict) else {}
+        inv_entries = inv_data.get("entries") if isinstance(inv_data, dict) else None
+        inv_entries = inv_entries if isinstance(inv_entries, list) else []
+        inv_complete_verified = False
+        if (
+            inv_delivery.get("status") == "COMPLETED"
+            and inv_delivery.get("all_selected_candidates_delivered") is True
+            and not inv_delivery.get("cancelled")
+            and inv_delivery.get("inventory_reconciled", True) is not False
+            and saved_count > 0
+        ):
+            delivered_entries = [
+                e
+                for e in inv_entries
+                if isinstance(e, dict)
+                and (e.get("delivery") or {}).get("status") in SI_DELIVERED
+            ]
+            if delivered_entries and all(
+                (e.get("role"), (e.get("delivery") or {}).get("sha256")) in pool_shas
+                for e in delivered_entries
+            ):
+                inv_complete_verified = True
+
+        inv_discovery_status = (
+            ((inv_data or {}).get("discovery") or {}).get("status")
+            if isinstance(inv_data, dict)
+            else None
+        )
+        checked_zero_si = (
+            last_status == "SI_NOT_FOUND"
+            and inv_discovery_status == "CHECKED"
+            and not last_item.get("truncated")
+            and not last_item.get("errors")
+        )
+
+        if inv_complete_verified:
+            category = "COMPLETE"
+            can_retry = False
+            selected = False
+            si_status = "COMPLETED"
+            reason = f"独立 SI 池已有 {saved_count} 份已验证附件且清单已完整对账；正文保持未请求。"
+        elif checked_zero_si:
+            category = "COMPLETE"
+            can_retry = force_recheck_si
+            selected = False
+            si_status = "SI_NOT_FOUND"
+            reason = (
+                "已完成可访问来源检查（未发现 SI，正文未请求）；已启用手动强制重查。"
+                if force_recheck_si
+                else "已完成可访问来源检查（未发现 SI，正文未请求），默认不重复调度。"
+            )
+        else:
+            category = "SI_INCOMPLETE"
+            can_retry = True
+            selected = True
+            si_status = (
+                last_status
+                if last_status not in {"COMPLETED", "NOT_ATTEMPTED"}
+                else ("PARTIAL" if saved_count else last_status)
+            )
+            reason_parts = [
+                f"独立 SI 恢复（正文保持未请求）：池中已有 {saved_count} 份已验证附件将自动复用，仅补抓缺失或失败条目。"
+            ]
+            if had_pseudo_title:
+                reason_parts.append("已自动清理历史任务误填入题名的 DOI 字符串。")
+            if last_item.get("reason"):
+                reason_parts.append(f"上次结果：{last_item['reason']}")
+            reason = " ".join(reason_parts)
+
+        req_payload = {"doi": norm_doi, "title": clean_title}
+        rows.append(
+            {
+                "id": f"doi:{norm_doi}",
+                "request": req_payload,
+                "doi": norm_doi,
+                "title": clean_title or norm_doi,
+                "category": category,
+                "main_status": "NOT_REQUESTED",
+                "main_verified": False,
+                "main_binding": None,
+                "si_status": si_status,
+                "saved_pool_count": saved_count,
+                "folder": "",
+                "tags": [],
+                "pdf": None,
+                "can_retry": can_retry,
+                "selected": selected,
+                "reason": reason,
+            }
+        )
+
+    if stripped_legacy_pseudo_titles:
+        warnings.append(
+            f"检测到 {stripped_legacy_pseudo_titles} 条历史独立 SI 请求误将 DOI 填入了题名字段，本次恢复预览已自动清空伪标题（保留用户真实填写的题名）。"
+        )
+
+    raw_max_files = parameters.get("max_files", 20)
+    raw_max_bytes = parameters.get("max_bytes", 100 * 1024 * 1024)
+    saved_options = {
+        "max_files": int(raw_max_files) if isinstance(raw_max_files, int) else 20,
+        "max_bytes": int(raw_max_bytes)
+        if isinstance(raw_max_bytes, int)
+        else 100 * 1024 * 1024,
+        "include_peer_review": bool(parameters.get("include_peer_review", False)),
+        "public_only": parameters.get("public_only"),
+        "browser_enabled": parameters.get("browser_enabled"),
+        "browser_profile": parameters.get("browser_profile")
+        or parameters.get("browser_session"),
+        "interaction_timeout": int(parameters.get("interaction_timeout") or 0),
+        "auto_resume_interaction": bool(
+            parameters.get("auto_resume_interaction", False)
+        ),
+        "include_si": True,
+    }
+
+    return {
+        "kind": "si_acquisition",
+        "recovery_scope": "standalone_si",
+        "rows": rows,
+        "options": saved_options,
+        "checkpoint": None,
+        "checkpoint_sha256": None,
+        "checkpoint_source": None,
+        "source_job_id": job.get("id"),
+        "lineage_root_id": _resolve_lineage_root_id(job, job_lookup=job_lookup),
+        "warnings": warnings,
+        "library": str(root),
+    }
+
+
 def recovery_preview(
     job,
     service,
@@ -351,6 +640,13 @@ def recovery_preview(
     """Read current bytes, never trust a previous VERIFIED display by itself."""
     if type(force_recheck_si) is not bool:
         raise ValueError("force_recheck_si must be boolean")
+    if job.get("kind") == "si_acquisition":
+        return standalone_si_recovery_preview(
+            job,
+            service,
+            force_recheck_si=force_recheck_si,
+            job_lookup=job_lookup,
+        )
     if job.get("kind") not in {"acquisition", "acquire"}:
         raise ValueError("此入口只重试论文获取任务。")
     if job.get("status") not in {
@@ -507,15 +803,71 @@ def recovery_preview(
                 continue
         return matched[0] if len(matched) == 1 else None
 
+    job_recovery_scope = parameters.get("recovery_scope")
+    job_main_bindings = parameters.get("main_bindings")
+    if not isinstance(job_main_bindings, dict):
+        job_main_bindings = {}
+
+    def _source_from_binding(request, binding: dict):
+        if not isinstance(binding, dict):
+            return None
+        try:
+            return validate_bound_main_source(
+                binding,
+                service,
+                request=request,
+                check_checkpoint=False,
+            )
+        except (OSError, ValueError):
+            return None
+
+    def _live_attachments_for_source(source) -> list[dict]:
+        nonlocal catalog
+        if getattr(service, "library", None) is None:
+            return []
+        if catalog is None:
+            catalog = service.library.scan()["items"]
+        out: list[dict] = []
+        for row in catalog:
+            if row.get("pdf_sha256") == source.pdf_sha256:
+                for att in row.get("attachments") or []:
+                    if isinstance(att, dict):
+                        out.append(att)
+        return out
+
     rows = []
     for request in requests:
         item = delivered.get(request.key, {})
         record = records.get(request.batch_key, {})
         if not isinstance(record, dict):
             raise ValueError("检查点包含无效逐篇记录，请先核对原任务。")
+        saved_binding = job_main_bindings.get(
+            request.batch_key
+        ) or job_main_bindings.get(request.key)
+        has_job_binding = isinstance(saved_binding, dict) and bool(saved_binding)
+        has_verified_checkpoint = record.get("status") == "VERIFIED"
         source = current_source(request, record)
+        if (
+            source is None
+            and isinstance(saved_binding, dict)
+            and saved_binding
+            and not has_verified_checkpoint
+        ):
+            source = _source_from_binding(request, saved_binding)
         main_status = item.get("main_status") or item.get("status") or "NOT_ATTEMPTED"
         si_status = item.get("si_status") or "NOT_ATTEMPTED"
+        prior_needs_review = (
+            main_status == "NEEDS_REVIEW"
+            or item.get("status") == "NEEDS_REVIEW"
+            or bool(item.get("needs_review"))
+        )
+        was_bound_main = (
+            main_status == "VERIFIED"
+            or job_recovery_scope == "si_only"
+            or has_job_binding
+            or has_verified_checkpoint
+            or prior_needs_review
+        )
         if source:
             supplements_data = item.get("supplements") or {}
             discovery_status = (
@@ -531,8 +883,10 @@ def recovery_preview(
             )
             if complete_si and options["include_si"]:
                 saved = supplements_data.get("items") or []
+                live_atts = _live_attachments_for_source(source)
                 complete_si = bool(saved) and all(
-                    _valid_saved_si_item(a, root) for a in saved
+                    _valid_saved_si_item(a, root, live_attachments=live_atts)
+                    for a in saved
                 )
             if complete_si:
                 category = "COMPLETE"
@@ -555,10 +909,14 @@ def recovery_preview(
                 reason = "复用已验证正文，仅继续发现或获取未完整取得的 SI；已有附件仍由原服务检查后复用。"
             folder = source.pdf_path.parent.relative_to(root).as_posix()
             main_status = "VERIFIED"
-        elif main_status == "VERIFIED":
+        elif was_bound_main:
             category, can_retry = "NEEDS_REVIEW", False
             selected = False
-            reason = "旧记录称正文成功，但当前缺少唯一、有效的检查点与来源绑定；请先检查文件和原任务，避免重复下载。"
+            main_status = "NEEDS_REVIEW"
+            reason = (
+                "该条目原为已验证正文或仅补 SI 绑定项，但当前正文 PDF、来源记录、哈希或保存位置已发生变化，需要重新核对；"
+                "已阻断自动恢复与默认重试正文。请先恢复原正文与来源文件后重新核对以继续仅补 SI，或通过独立操作明确重新获取正文。"
+            )
             folder = request.folder or ""
         else:
             category = (

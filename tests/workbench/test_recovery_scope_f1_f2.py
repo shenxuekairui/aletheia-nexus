@@ -33,7 +33,9 @@ from aletheia_nexus.workbench.web.presenters.tasks_presenter import TasksPresent
 from aletheia_nexus.workbench.web.status_registry import status_spec
 
 
-def _make_verified_main(service: AcquisitionService, request: PaperRequest, *, filename: str | None = None):
+def _make_verified_main(
+    service: AcquisitionService, request: PaperRequest, *, filename: str | None = None
+):
     folder_dir = service.root / (request.folder or "")
     folder_dir.mkdir(parents=True, exist_ok=True)
     name = filename or (request.doi.rsplit("/", 1)[1] + ".pdf")
@@ -115,7 +117,9 @@ def _seed_parent_job(
     return wait_job(ctx.jobs, job["id"]), ckpt
 
 
-def _save_real_dummy_si(source_pdf: Path, *, filename: str = "SI-01.csv", body: bytes = b"a,b\n1,2\n") -> dict:
+def _save_real_dummy_si(
+    source_pdf: Path, *, filename: str = "SI-01.csv", body: bytes = b"a,b\n1,2\n"
+) -> dict:
     si_dir = Path(source_pdf).parent / "SI"
     si_dir.mkdir(parents=True, exist_ok=True)
     dest = si_dir / filename
@@ -137,7 +141,9 @@ def _save_real_dummy_si(source_pdf: Path, *, filename: str = "SI-01.csv", body: 
     }
 
 
-def _fake_acquire_item_factory(fetched_dois: list[str], *, fail_dois: set[str] | None = None):
+def _fake_acquire_item_factory(
+    fetched_dois: list[str], *, fail_dois: set[str] | None = None
+):
     fail_dois = fail_dois or set()
 
     def _fake_acquire_item(value, *, output_dir, **kwargs):
@@ -169,7 +175,10 @@ def _fake_acquire_item_factory(fetched_dois: list[str], *, fail_dois: set[str] |
                     "target": {"doi": req.doi, "expected_title": req.title or slug},
                     "retrieval": {"sha256": sha256_file(pdf_path)},
                     "pdf_validation": {"valid_pdf": True, "page_count": 1},
-                    "identity_validation": {"status": "MATCH", "document_role": "ARTICLE"},
+                    "identity_validation": {
+                        "status": "MATCH",
+                        "document_role": "ARTICLE",
+                    },
                 }
             ),
             encoding="utf-8",
@@ -193,16 +202,28 @@ def _fake_acquire_item_factory(fetched_dois: list[str], *, fail_dois: set[str] |
 # ---------------------------------------------------------------------------
 
 
-def test_f1_si_only_rejects_include_si_false_and_refresh_true_at_all_layers(tmp_path, monkeypatch):
+def test_f1_si_only_rejects_include_si_false_and_refresh_true_at_all_layers(
+    tmp_path, monkeypatch
+):
     with workbench_app_context(tmp_path) as app_ctx:
         ctx = app_ctx.raw_context
-        req = PaperRequest(doi="10.1000/f1-reject", title="F1 Reject Paper", folder="分类")
+        req = PaperRequest(
+            doi="10.1000/f1-reject", title="F1 Reject Paper", folder="分类"
+        )
         pdf, _sidecar, record = _make_verified_main(ctx.acquisition, req)
         parent, ckpt = _seed_parent_job(
             ctx,
             [req],
             {req.batch_key: record},
-            [{"request": asdict(req), "status": "VERIFIED", "main_status": "VERIFIED", "si_status": "FAILED", "pdf": str(pdf)}],
+            [
+                {
+                    "request": asdict(req),
+                    "status": "VERIFIED",
+                    "main_status": "VERIFIED",
+                    "si_status": "FAILED",
+                    "pdf": str(pdf),
+                }
+            ],
             include_si=True,
         )
         presenter = AcquirePresenter(app_ctx.lease)
@@ -211,8 +232,18 @@ def test_f1_si_only_rejects_include_si_false_and_refresh_true_at_all_layers(tmp_
         assert preview["rows"][0]["category"] == "SI_INCOMPLETE"
 
         wf = {**presenter.default_workflow(), "auto_parse": False}
-        params_si_off = {**presenter.default_parameters(), "include_si": False, "public_only": True, "browser_enabled": False}
-        params_si_on = {**presenter.default_parameters(), "include_si": True, "public_only": True, "browser_enabled": False}
+        params_si_off = {
+            **presenter.default_parameters(),
+            "include_si": False,
+            "public_only": True,
+            "browser_enabled": False,
+        }
+        params_si_on = {
+            **presenter.default_parameters(),
+            "include_si": True,
+            "public_only": True,
+            "browser_enabled": False,
+        }
 
         jobs_before = len(ctx.jobs.list())
 
@@ -296,12 +327,19 @@ def test_f1_si_only_never_marks_completed_when_si_status_not_requested_or_not_at
 ):
     with workbench_app_context(tmp_path) as app_ctx:
         ctx = app_ctx.raw_context
-        req = PaperRequest(doi="10.1000/f1-no-noop", title="No Noop Completed", folder="分类")
+        req = PaperRequest(
+            doi="10.1000/f1-no-noop", title="No Noop Completed", folder="分类"
+        )
         pdf, _sidecar, record = _make_verified_main(ctx.acquisition, req)
         ckpt = ctx.acquisition.state_dir / "checkpoints" / "direct-noop.checkpoint.json"
         ckpt.parent.mkdir(parents=True, exist_ok=True)
         ckpt.write_text(
-            json.dumps({"schema": "aletheia-nexus/access-batch-checkpoint/v1", "records": {req.batch_key: record}}),
+            json.dumps(
+                {
+                    "schema": "aletheia-nexus/access-batch-checkpoint/v1",
+                    "records": {req.batch_key: record},
+                }
+            ),
             encoding="utf-8",
         )
 
@@ -318,7 +356,12 @@ def test_f1_si_only_never_marks_completed_when_si_status_not_requested_or_not_at
             )
             report = ctx.acquisition.run(
                 [req],
-                {"include_si": True, "public_only": True, "browser_enabled": False, "bulk_interval": 0},
+                {
+                    "include_si": True,
+                    "public_only": True,
+                    "browser_enabled": False,
+                    "bulk_interval": 0,
+                },
                 checkpoint_path=ckpt,
                 recovery_scope="si_only",
             )
@@ -326,33 +369,56 @@ def test_f1_si_only_never_marks_completed_when_si_status_not_requested_or_not_at
             assert report["items"][0]["status"] != "VERIFIED"
 
 
-def test_f1_direct_service_run_si_only_with_main_bindings_none_uses_checkpoint(tmp_path, monkeypatch):
+def test_f1_direct_service_run_si_only_with_main_bindings_none_uses_checkpoint(
+    tmp_path, monkeypatch
+):
     with workbench_app_context(tmp_path) as app_ctx:
         ctx = app_ctx.raw_context
-        req = PaperRequest(doi="10.1000/f1-direct", title="Direct SI Only", folder="分类")
-        pdf, sidecar, record = _make_verified_main(ctx.acquisition, req, filename="CustomDirectName.pdf")
+        req = PaperRequest(
+            doi="10.1000/f1-direct", title="Direct SI Only", folder="分类"
+        )
+        pdf, sidecar, record = _make_verified_main(
+            ctx.acquisition, req, filename="CustomDirectName.pdf"
+        )
         before_pdf = pdf.read_bytes()
         before_sidecar = sidecar.read_bytes()
 
-        ckpt = ctx.acquisition.state_dir / "checkpoints" / "direct-valid.checkpoint.json"
+        ckpt = (
+            ctx.acquisition.state_dir / "checkpoints" / "direct-valid.checkpoint.json"
+        )
         ckpt.parent.mkdir(parents=True, exist_ok=True)
         ckpt.write_text(
-            json.dumps({"schema": "aletheia-nexus/access-batch-checkpoint/v1", "records": {req.batch_key: record}}),
+            json.dumps(
+                {
+                    "schema": "aletheia-nexus/access-batch-checkpoint/v1",
+                    "records": {req.batch_key: record},
+                }
+            ),
             encoding="utf-8",
         )
 
         main_calls = []
         si_calls = []
-        monkeypatch.setattr(batch, "_acquire_item", lambda *a, **k: main_calls.append(a))
+        monkeypatch.setattr(
+            batch, "_acquire_item", lambda *a, **k: main_calls.append(a)
+        )
         monkeypatch.setattr(
             supplements,
             "acquire_supplements",
-            lambda src, *a, **k: (si_calls.append(Path(src)), _save_real_dummy_si(Path(src)))[1],
+            lambda src, *a, **k: (
+                si_calls.append(Path(src)),
+                _save_real_dummy_si(Path(src)),
+            )[1],
         )
 
         report = ctx.acquisition.run(
             [req],
-            {"include_si": True, "public_only": True, "browser_enabled": False, "bulk_interval": 0},
+            {
+                "include_si": True,
+                "public_only": True,
+                "browser_enabled": False,
+                "bulk_interval": 0,
+            },
             checkpoint_path=ckpt,
             recovery_scope="si_only",
         )
@@ -366,15 +432,24 @@ def test_f1_direct_service_run_si_only_with_main_bindings_none_uses_checkpoint(t
         assert sidecar.read_bytes() == before_sidecar
 
         # Missing checkpoint record in direct si_only must fail closed as NEEDS_REVIEW (not main fetch)
-        empty_ckpt = ctx.acquisition.state_dir / "checkpoints" / "direct-empty.checkpoint.json"
+        empty_ckpt = (
+            ctx.acquisition.state_dir / "checkpoints" / "direct-empty.checkpoint.json"
+        )
         empty_ckpt.write_text(
-            json.dumps({"schema": "aletheia-nexus/access-batch-checkpoint/v1", "records": {}}),
+            json.dumps(
+                {"schema": "aletheia-nexus/access-batch-checkpoint/v1", "records": {}}
+            ),
             encoding="utf-8",
         )
         si_calls.clear()
         missing_report = ctx.acquisition.run(
             [req],
-            {"include_si": True, "public_only": True, "browser_enabled": False, "bulk_interval": 0},
+            {
+                "include_si": True,
+                "public_only": True,
+                "browser_enabled": False,
+                "bulk_interval": 0,
+            },
             checkpoint_path=empty_ckpt,
             recovery_scope="si_only",
         )
@@ -393,8 +468,12 @@ def test_f1_option_matrix_single_and_multi_paper_scopes(
 ):
     with workbench_app_context(tmp_path) as app_ctx:
         ctx = app_ctx.raw_context
-        si_req = PaperRequest(doi="10.1000/matrix-si", title="Matrix SI Paper", folder="分类")
-        fail_req = PaperRequest(doi="10.1000/matrix-main", title="Matrix Main Fail", folder="分类")
+        si_req = PaperRequest(
+            doi="10.1000/matrix-si", title="Matrix SI Paper", folder="分类"
+        )
+        fail_req = PaperRequest(
+            doi="10.1000/matrix-main", title="Matrix Main Fail", folder="分类"
+        )
         pdf_si, _sc_si, rec_si = _make_verified_main(ctx.acquisition, si_req)
 
         # Note: if orig_include_si=False, recovery_preview marks verified main with COMPLETE unless si_status/options indicate SI needed;
@@ -404,11 +483,26 @@ def test_f1_option_matrix_single_and_multi_paper_scopes(
             [si_req, fail_req],
             {
                 si_req.batch_key: rec_si,
-                fail_req.batch_key: {"status": "EXHAUSTED", "doi": fail_req.doi, "attempts": 1},
+                fail_req.batch_key: {
+                    "status": "EXHAUSTED",
+                    "doi": fail_req.doi,
+                    "attempts": 1,
+                },
             },
             [
-                {"request": asdict(si_req), "status": "VERIFIED", "main_status": "VERIFIED", "si_status": "FAILED" if orig_include_si else "NOT_REQUESTED", "pdf": str(pdf_si)},
-                {"request": asdict(fail_req), "status": "EXHAUSTED", "main_status": "EXHAUSTED", "si_status": "NOT_ATTEMPTED"},
+                {
+                    "request": asdict(si_req),
+                    "status": "VERIFIED",
+                    "main_status": "VERIFIED",
+                    "si_status": "FAILED" if orig_include_si else "NOT_REQUESTED",
+                    "pdf": str(pdf_si),
+                },
+                {
+                    "request": asdict(fail_req),
+                    "status": "EXHAUSTED",
+                    "main_status": "EXHAUSTED",
+                    "si_status": "NOT_ATTEMPTED",
+                },
             ],
             include_si=orig_include_si,
         )
@@ -428,11 +522,16 @@ def test_f1_option_matrix_single_and_multi_paper_scopes(
 
         main_fetched: list[str] = []
         si_fetched: list[str] = []
-        monkeypatch.setattr(batch, "_acquire_item", _fake_acquire_item_factory(main_fetched))
+        monkeypatch.setattr(
+            batch, "_acquire_item", _fake_acquire_item_factory(main_fetched)
+        )
         monkeypatch.setattr(
             supplements,
             "acquire_supplements",
-            lambda src, *a, **k: (si_fetched.append(Path(src).name), _save_real_dummy_si(Path(src)))[1],
+            lambda src, *a, **k: (
+                si_fetched.append(Path(src).name),
+                _save_real_dummy_si(Path(src)),
+            )[1],
         )
 
         if scope == "si_only":
@@ -461,7 +560,13 @@ def test_f1_option_matrix_single_and_multi_paper_scopes(
         )
         if expect_reject:
             with pytest.raises(ValueError):
-                presenter.submit_retry(preview, selected_ids, parameters=params, workflow=wf, recovery_scope=scope)
+                presenter.submit_retry(
+                    preview,
+                    selected_ids,
+                    parameters=params,
+                    workflow=wf,
+                    recovery_scope=scope,
+                )
             assert main_fetched == []
             assert si_fetched == []
             return
@@ -469,10 +574,22 @@ def test_f1_option_matrix_single_and_multi_paper_scopes(
         # Cross-scope mismatch must also be rejected (e.g., passing main_failed with SI_INCOMPLETE)
         if scope == "si_only" and rows[si_req.doi]["category"] == "SI_INCOMPLETE":
             with pytest.raises(ValueError):
-                presenter.submit_retry(preview, [rows[fail_req.doi]["id"]], parameters=params, workflow=wf, recovery_scope="si_only")
+                presenter.submit_retry(
+                    preview,
+                    [rows[fail_req.doi]["id"]],
+                    parameters=params,
+                    workflow=wf,
+                    recovery_scope="si_only",
+                )
         if scope == "main_failed" and rows[si_req.doi]["category"] == "SI_INCOMPLETE":
             with pytest.raises(ValueError):
-                presenter.submit_retry(preview, [rows[si_req.doi]["id"]], parameters=params, workflow=wf, recovery_scope="main_failed")
+                presenter.submit_retry(
+                    preview,
+                    [rows[si_req.doi]["id"]],
+                    parameters=params,
+                    workflow=wf,
+                    recovery_scope="main_failed",
+                )
 
         child = presenter.submit_retry(
             preview,
@@ -492,7 +609,9 @@ def test_f1_option_matrix_single_and_multi_paper_scopes(
             assert len(si_fetched) == (1 if current_include_si else 0)
         elif scope == "all":
             assert main_fetched == [fail_req.doi]
-            expected_si = (1 if rows[si_req.doi]["can_retry"] else 0) + (1 if current_include_si else 0)
+            expected_si = (1 if rows[si_req.doi]["can_retry"] else 0) + (
+                1 if current_include_si else 0
+            )
             assert len(si_fetched) == expected_si
 
 
@@ -503,20 +622,38 @@ def test_f1_option_matrix_single_and_multi_paper_scopes(
 
 @pytest.mark.parametrize(
     "mutation",
-    ["pdf_modified", "sidecar_modified", "pdf_deleted", "sidecar_deleted", "moved_renamed"],
+    [
+        "pdf_modified",
+        "sidecar_modified",
+        "pdf_deleted",
+        "sidecar_deleted",
+        "moved_renamed",
+    ],
 )
 def test_f2_post_preview_mutation_stops_submit_retry_without_main_or_si_fetch(
     tmp_path, monkeypatch, mutation
 ):
     with workbench_app_context(tmp_path) as app_ctx:
         ctx = app_ctx.raw_context
-        req = PaperRequest(doi=f"10.1000/f2-post-{mutation}", title="F2 Post Preview", folder="原分类")
-        pdf, sidecar, record = _make_verified_main(ctx.acquisition, req, filename="OriginalMain.pdf")
+        req = PaperRequest(
+            doi=f"10.1000/f2-post-{mutation}", title="F2 Post Preview", folder="原分类"
+        )
+        pdf, sidecar, record = _make_verified_main(
+            ctx.acquisition, req, filename="OriginalMain.pdf"
+        )
         parent, _ckpt = _seed_parent_job(
             ctx,
             [req],
             {req.batch_key: record},
-            [{"request": asdict(req), "status": "VERIFIED", "main_status": "VERIFIED", "si_status": "FAILED", "pdf": str(pdf)}],
+            [
+                {
+                    "request": asdict(req),
+                    "status": "VERIFIED",
+                    "main_status": "VERIFIED",
+                    "si_status": "FAILED",
+                    "pdf": str(pdf),
+                }
+            ],
             include_si=True,
         )
         presenter = AcquirePresenter(app_ctx.lease)
@@ -525,8 +662,12 @@ def test_f2_post_preview_mutation_stops_submit_retry_without_main_or_si_fetch(
 
         main_calls = []
         si_calls = []
-        monkeypatch.setattr(batch, "_acquire_item", lambda *a, **k: main_calls.append(a))
-        monkeypatch.setattr(supplements, "acquire_supplements", lambda *a, **k: si_calls.append(a))
+        monkeypatch.setattr(
+            batch, "_acquire_item", lambda *a, **k: main_calls.append(a)
+        )
+        monkeypatch.setattr(
+            supplements, "acquire_supplements", lambda *a, **k: si_calls.append(a)
+        )
 
         if mutation == "pdf_modified":
             pdf.write_bytes(pdf.read_bytes() + b"\n%tamper")
@@ -540,11 +681,18 @@ def test_f2_post_preview_mutation_stops_submit_retry_without_main_or_si_fetch(
             sidecar.unlink()
         elif mutation == "moved_renamed":
             lib_item = ctx.library.scan()["items"][0]
-            ren_prev = ctx.library.preview_rename([lib_item["id"]], "RenamedAfterPreview", folder="新分类")
+            ren_prev = ctx.library.preview_rename(
+                [lib_item["id"]], "RenamedAfterPreview", folder="新分类"
+            )
             ctx.library.execute_rename(ren_prev)
 
         wf = {**presenter.default_workflow(), "auto_parse": False}
-        params = {**presenter.default_parameters(), "include_si": True, "public_only": True, "browser_enabled": False}
+        params = {
+            **presenter.default_parameters(),
+            "include_si": True,
+            "public_only": True,
+            "browser_enabled": False,
+        }
         jobs_before = len(ctx.jobs.list())
         with pytest.raises(ValueError, match="核对|变化|停止"):
             presenter.submit_retry(
@@ -561,20 +709,40 @@ def test_f2_post_preview_mutation_stops_submit_retry_without_main_or_si_fetch(
 
 @pytest.mark.parametrize(
     "queue_mutation",
-    ["pdf_modified", "sidecar_modified", "pdf_deleted", "sidecar_deleted", "moved_renamed"],
+    [
+        "pdf_modified",
+        "sidecar_modified",
+        "pdf_deleted",
+        "sidecar_deleted",
+        "moved_renamed",
+    ],
 )
 def test_f2_queue_time_mutation_behind_materials_lock_stops_as_needs_review(
     tmp_path, monkeypatch, queue_mutation
 ):
     with workbench_app_context(tmp_path) as app_ctx:
         ctx = app_ctx.raw_context
-        req = PaperRequest(doi=f"10.1000/f2-queue-{queue_mutation}", title="Queue Mutation", folder="分类")
-        pdf, sidecar, record = _make_verified_main(ctx.acquisition, req, filename="QueueBound.pdf")
+        req = PaperRequest(
+            doi=f"10.1000/f2-queue-{queue_mutation}",
+            title="Queue Mutation",
+            folder="分类",
+        )
+        pdf, sidecar, record = _make_verified_main(
+            ctx.acquisition, req, filename="QueueBound.pdf"
+        )
         parent, _ckpt = _seed_parent_job(
             ctx,
             [req],
             {req.batch_key: record},
-            [{"request": asdict(req), "status": "VERIFIED", "main_status": "VERIFIED", "si_status": "FAILED", "pdf": str(pdf)}],
+            [
+                {
+                    "request": asdict(req),
+                    "status": "VERIFIED",
+                    "main_status": "VERIFIED",
+                    "si_status": "FAILED",
+                    "pdf": str(pdf),
+                }
+            ],
             include_si=True,
         )
         presenter = AcquirePresenter(app_ctx.lease)
@@ -582,8 +750,12 @@ def test_f2_queue_time_mutation_behind_materials_lock_stops_as_needs_review(
 
         main_calls = []
         si_calls = []
-        monkeypatch.setattr(batch, "_acquire_item", lambda *a, **k: main_calls.append(a))
-        monkeypatch.setattr(supplements, "acquire_supplements", lambda *a, **k: si_calls.append(a))
+        monkeypatch.setattr(
+            batch, "_acquire_item", lambda *a, **k: main_calls.append(a)
+        )
+        monkeypatch.setattr(
+            supplements, "acquire_supplements", lambda *a, **k: si_calls.append(a)
+        )
 
         entered_blocker = threading.Event()
         release_blocker = threading.Event()
@@ -598,7 +770,12 @@ def test_f2_queue_time_mutation_behind_materials_lock_stops_as_needs_review(
 
         try:
             wf = {**presenter.default_workflow(), "auto_parse": False}
-            params = {**presenter.default_parameters(), "include_si": True, "public_only": True, "browser_enabled": False}
+            params = {
+                **presenter.default_parameters(),
+                "include_si": True,
+                "public_only": True,
+                "browser_enabled": False,
+            }
             child = presenter.submit_retry(
                 preview,
                 [preview["rows"][0]["id"]],
@@ -621,7 +798,9 @@ def test_f2_queue_time_mutation_behind_materials_lock_stops_as_needs_review(
                 sidecar.unlink()
             elif queue_mutation == "moved_renamed":
                 lib_item = ctx.library.scan()["items"][0]
-                ren_prev = ctx.library.preview_rename([lib_item["id"]], "RenamedInQueue", folder="新分类")
+                ren_prev = ctx.library.preview_rename(
+                    [lib_item["id"]], "RenamedInQueue", folder="新分类"
+                )
                 ctx.library.execute_rename(ren_prev)
         finally:
             release_blocker.set()
@@ -649,13 +828,23 @@ def test_f2_queue_time_mutation_behind_materials_lock_stops_as_needs_review(
         assert task_counts(details["rows"])["failed"] == 1
 
 
-def test_f2_multipaper_si_only_partial_when_one_succeeds_and_second_mutates_in_queue(tmp_path, monkeypatch):
+def test_f2_multipaper_si_only_partial_when_one_succeeds_and_second_mutates_in_queue(
+    tmp_path, monkeypatch
+):
     with workbench_app_context(tmp_path) as app_ctx:
         ctx = app_ctx.raw_context
-        req1 = PaperRequest(doi="10.1000/f2-multi-1", title="Valid Paper 1", folder="分类1")
-        req2 = PaperRequest(doi="10.1000/f2-multi-2", title="Mutating Paper 2", folder="分类2")
-        pdf1, sc1, rec1 = _make_verified_main(ctx.acquisition, req1, filename="Paper1.pdf")
-        pdf2, sc2, rec2 = _make_verified_main(ctx.acquisition, req2, filename="Paper2.pdf")
+        req1 = PaperRequest(
+            doi="10.1000/f2-multi-1", title="Valid Paper 1", folder="分类1"
+        )
+        req2 = PaperRequest(
+            doi="10.1000/f2-multi-2", title="Mutating Paper 2", folder="分类2"
+        )
+        pdf1, sc1, rec1 = _make_verified_main(
+            ctx.acquisition, req1, filename="Paper1.pdf"
+        )
+        pdf2, sc2, rec2 = _make_verified_main(
+            ctx.acquisition, req2, filename="Paper2.pdf"
+        )
         before1 = (pdf1.read_bytes(), sc1.read_bytes())
 
         parent, _ckpt = _seed_parent_job(
@@ -663,8 +852,20 @@ def test_f2_multipaper_si_only_partial_when_one_succeeds_and_second_mutates_in_q
             [req1, req2],
             {req1.batch_key: rec1, req2.batch_key: rec2},
             [
-                {"request": asdict(req1), "status": "VERIFIED", "main_status": "VERIFIED", "si_status": "FAILED", "pdf": str(pdf1)},
-                {"request": asdict(req2), "status": "VERIFIED", "main_status": "VERIFIED", "si_status": "FAILED", "pdf": str(pdf2)},
+                {
+                    "request": asdict(req1),
+                    "status": "VERIFIED",
+                    "main_status": "VERIFIED",
+                    "si_status": "FAILED",
+                    "pdf": str(pdf1),
+                },
+                {
+                    "request": asdict(req2),
+                    "status": "VERIFIED",
+                    "main_status": "VERIFIED",
+                    "si_status": "FAILED",
+                    "pdf": str(pdf2),
+                },
             ],
             include_si=True,
         )
@@ -673,11 +874,16 @@ def test_f2_multipaper_si_only_partial_when_one_succeeds_and_second_mutates_in_q
 
         main_calls = []
         si_calls = []
-        monkeypatch.setattr(batch, "_acquire_item", lambda *a, **k: main_calls.append(a))
+        monkeypatch.setattr(
+            batch, "_acquire_item", lambda *a, **k: main_calls.append(a)
+        )
         monkeypatch.setattr(
             supplements,
             "acquire_supplements",
-            lambda src, *a, **k: (si_calls.append(Path(src)), _save_real_dummy_si(Path(src)))[1],
+            lambda src, *a, **k: (
+                si_calls.append(Path(src)),
+                _save_real_dummy_si(Path(src)),
+            )[1],
         )
 
         entered_blocker = threading.Event()
@@ -692,7 +898,12 @@ def test_f2_multipaper_si_only_partial_when_one_succeeds_and_second_mutates_in_q
         assert entered_blocker.wait(timeout=5.0)
         try:
             wf = {**presenter.default_workflow(), "auto_parse": False}
-            params = {**presenter.default_parameters(), "include_si": True, "public_only": True, "browser_enabled": False}
+            params = {
+                **presenter.default_parameters(),
+                "include_si": True,
+                "public_only": True,
+                "browser_enabled": False,
+            }
             child = presenter.submit_retry(
                 preview,
                 [r["id"] for r in preview["rows"]],
@@ -722,11 +933,17 @@ def test_f2_multipaper_si_only_partial_when_one_succeeds_and_second_mutates_in_q
         assert by_doi[req2.doi]["si_status"] == "NOT_ATTEMPTED"
 
 
-def test_f2_valid_main_runs_only_si_and_preserves_custom_filename_and_bytes(tmp_path, monkeypatch):
+def test_f2_valid_main_runs_only_si_and_preserves_custom_filename_and_bytes(
+    tmp_path, monkeypatch
+):
     with workbench_app_context(tmp_path) as app_ctx:
         ctx = app_ctx.raw_context
-        req = PaperRequest(doi="10.1000/f2-preserve", title="Preserve Bytes Paper", folder="自定义目录")
-        pdf, sidecar, record = _make_verified_main(ctx.acquisition, req, filename="人工自定义命名正文.pdf")
+        req = PaperRequest(
+            doi="10.1000/f2-preserve", title="Preserve Bytes Paper", folder="自定义目录"
+        )
+        pdf, sidecar, record = _make_verified_main(
+            ctx.acquisition, req, filename="人工自定义命名正文.pdf"
+        )
         before_pdf = pdf.read_bytes()
         before_sidecar = sidecar.read_bytes()
 
@@ -734,7 +951,15 @@ def test_f2_valid_main_runs_only_si_and_preserves_custom_filename_and_bytes(tmp_
             ctx,
             [req],
             {req.batch_key: record},
-            [{"request": asdict(req), "status": "VERIFIED", "main_status": "VERIFIED", "si_status": "FAILED", "pdf": str(pdf)}],
+            [
+                {
+                    "request": asdict(req),
+                    "status": "VERIFIED",
+                    "main_status": "VERIFIED",
+                    "si_status": "FAILED",
+                    "pdf": str(pdf),
+                }
+            ],
             include_si=True,
         )
         presenter = AcquirePresenter(app_ctx.lease)
@@ -742,15 +967,29 @@ def test_f2_valid_main_runs_only_si_and_preserves_custom_filename_and_bytes(tmp_
 
         main_calls = []
         si_calls = []
-        monkeypatch.setattr(batch, "_acquire_item", lambda *a, **k: main_calls.append(a))
+        monkeypatch.setattr(
+            batch, "_acquire_item", lambda *a, **k: main_calls.append(a)
+        )
         monkeypatch.setattr(
             supplements,
             "acquire_supplements",
-            lambda src, *a, **k: (si_calls.append(Path(src)), _save_real_dummy_si(Path(src)))[1],
+            lambda src, *a, **k: (
+                si_calls.append(Path(src)),
+                _save_real_dummy_si(Path(src)),
+            )[1],
         )
 
-        wf = {**presenter.default_workflow(), "auto_parse": False, "template": "{title_original}-MUST_NOT_RENAME"}
-        params = {**presenter.default_parameters(), "include_si": True, "public_only": True, "browser_enabled": False}
+        wf = {
+            **presenter.default_workflow(),
+            "auto_parse": False,
+            "template": "{title_original}-MUST_NOT_RENAME",
+        }
+        params = {
+            **presenter.default_parameters(),
+            "include_si": True,
+            "public_only": True,
+            "browser_enabled": False,
+        }
         child = presenter.submit_retry(
             preview,
             [preview["rows"][0]["id"]],

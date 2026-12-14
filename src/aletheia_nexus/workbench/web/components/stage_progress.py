@@ -265,8 +265,15 @@ def compute_task_stages(job: dict[str, Any]) -> list[dict[str, Any]]:
                 "tone": "warn",
             }
     elif status in _TERMINAL_WARN_STATES:
-        if items and all((it.get("main_status") or it.get("status")) == "VERIFIED" for it in items):
-            main_stage = {"name": "正文", "pct": 100, "state": "已核验", "tone": "primary"}
+        if items and all(
+            (it.get("main_status") or it.get("status")) == "VERIFIED" for it in items
+        ):
+            main_stage = {
+                "name": "正文",
+                "pct": 100,
+                "state": "已核验",
+                "tone": "primary",
+            }
         else:
             main_stage = {
                 "name": "正文",

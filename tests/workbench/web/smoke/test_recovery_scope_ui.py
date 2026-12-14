@@ -331,13 +331,17 @@ ui.run(host="127.0.0.1", port={port}, reload=False, show=False, storage_secret="
                     )
 
                     # 1. Open /acquire?retry=<mixed_id> where default include_si=False
-                    page.goto(f"{base}/acquire?retry={mixed_id}", wait_until="networkidle")
+                    page.goto(
+                        f"{base}/acquire?retry={mixed_id}", wait_until="networkidle"
+                    )
                     dialog = page.get_by_role("dialog")
                     dialog.wait_for(timeout=15000)
                     assert "部分失败重试" in dialog.inner_text()
 
                     # Switch to "仅选正文失败" -> include_si=False is compatible, NO SI override banner!
-                    dialog.get_by_role("button", name="仅选正文失败", exact=True).click()
+                    dialog.get_by_role(
+                        "button", name="仅选正文失败", exact=True
+                    ).click()
                     page.wait_for_timeout(300)
                     main_failed_txt = dialog.inner_text()
                     assert "强制启用 SI 获取" not in main_failed_txt
@@ -346,17 +350,32 @@ ui.run(host="127.0.0.1", port={port}, reload=False, show=False, storage_secret="
                     dialog.get_by_role("button", name="仅选缺失 SI", exact=True).click()
                     page.wait_for_timeout(300)
                     si_only_txt = dialog.inner_text()
-                    assert "同步获取补充材料 (SI)" in si_only_txt and "强制启用 SI 获取" in si_only_txt
+                    assert (
+                        "同步获取补充材料 (SI)" in si_only_txt
+                        and "强制启用 SI 获取" in si_only_txt
+                    )
 
                     # Submit si_only recovery
-                    dialog.get_by_role("button", name="提交所选恢复任务", exact=True).click()
+                    dialog.get_by_role(
+                        "button", name="提交所选恢复任务", exact=True
+                    ).click()
 
                     child_receipt = None
                     tasks_dir = Path(seed["workspace"]) / "tasks"
                     for _ in range(100):
-                        all_jobs = [json.loads(p.read_text("utf-8")) for p in tasks_dir.glob("*.json")]
-                        children = [j for j in all_jobs if j.get("resume_of") == mixed_id]
-                        if children and children[0]["status"] in {"COMPLETED", "PARTIAL", "FAILED", "CANCELLED"}:
+                        all_jobs = [
+                            json.loads(p.read_text("utf-8"))
+                            for p in tasks_dir.glob("*.json")
+                        ]
+                        children = [
+                            j for j in all_jobs if j.get("resume_of") == mixed_id
+                        ]
+                        if children and children[0]["status"] in {
+                            "COMPLETED",
+                            "PARTIAL",
+                            "FAILED",
+                            "CANCELLED",
+                        }:
                             child_receipt = children[0]
                             break
                         page.wait_for_timeout(100)
@@ -364,23 +383,32 @@ ui.run(host="127.0.0.1", port={port}, reload=False, show=False, storage_secret="
                     assert child_receipt["parameters"]["recovery_scope"] == "si_only"
                     assert child_receipt["parameters"]["include_si"] is True
                     assert child_receipt["status"] == "COMPLETED"
-                    assert child_receipt["result"]["items"][0]["si_status"] == "COMPLETED"
+                    assert (
+                        child_receipt["result"]["items"][0]["si_status"] == "COMPLETED"
+                    )
 
                     # Verify /tasks view of that si_only child never shows "SI · 未请求" with "已完成"
-                    page.goto(f"{base}/tasks?job={child_receipt['id']}", wait_until="networkidle")
+                    page.goto(
+                        f"{base}/tasks?job={child_receipt['id']}",
+                        wait_until="networkidle",
+                    )
                     page.wait_for_selector("text=恢复范围：仅补取 SI", timeout=15000)
                     child_body = page.locator("body").inner_text()
                     assert "仅补取 SI" in child_body
                     assert "SI · 未请求" not in child_body
 
                     # 2. Verify /tasks displays partial SI inventory on CANCELLED job and navigates to /acquire?retry=
-                    page.goto(f"{base}/tasks?job={cancelled_id}", wait_until="networkidle")
+                    page.goto(
+                        f"{base}/tasks?job={cancelled_id}", wait_until="networkidle"
+                    )
                     page.wait_for_selector("text=SI 来源清单对账", timeout=15000)
                     cancelled_body = page.locator("body").inner_text()
                     assert "10.1000/ui-cancelled" in cancelled_body
                     assert "SI-01.csv" in cancelled_body
 
-                    page.get_by_role("button", name="前往获取页恢复重试 / 补 SI").click()
+                    page.get_by_role(
+                        "button", name="前往获取页恢复重试 / 补 SI"
+                    ).click()
                     page.wait_for_url(f"**/acquire?retry={cancelled_id}", timeout=15000)
                     retry_dialog = page.get_by_role("dialog")
                     retry_dialog.wait_for(timeout=15000)
@@ -388,7 +416,9 @@ ui.run(host="127.0.0.1", port={port}, reload=False, show=False, storage_secret="
                     retry_dialog.get_by_role("button", name="取消", exact=True).click()
 
                     # 3. Verify /tasks displays "需要重新核对", "仅补取 SI", and parent-child lineage
-                    page.goto(f"{base}/tasks?job={needs_review_id}", wait_until="networkidle")
+                    page.goto(
+                        f"{base}/tasks?job={needs_review_id}", wait_until="networkidle"
+                    )
                     page.wait_for_selector("text=需要重新核对", timeout=15000)
                     nr_body = page.locator("body").inner_text()
                     assert "需要重新核对" in nr_body

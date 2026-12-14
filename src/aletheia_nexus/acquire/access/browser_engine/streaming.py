@@ -91,6 +91,7 @@ def stream_browser_file(
     playback ranges: request the full response and require EOF and known length.
     Browser credentials stay inside the browser; never export cookies/headers.
     """
+
     def _check_cancelled() -> None:
         if callable(cancel_check) and cancel_check():
             from aletheia_nexus.workbench.jobs import TaskCancelled

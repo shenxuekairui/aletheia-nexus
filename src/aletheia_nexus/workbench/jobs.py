@@ -149,9 +149,7 @@ def _project_cancelled_partial_result(receipt: dict) -> dict | None:
     for rec in latest.values():
         if independent_si:
             raw_nested = rec.get("result")
-            nested: dict[str, Any] = (
-                raw_nested if isinstance(raw_nested, dict) else {}
-            )
+            nested: dict[str, Any] = raw_nested if isinstance(raw_nested, dict) else {}
             entry = {
                 **deepcopy(nested),
                 **{
@@ -186,7 +184,11 @@ def _project_cancelled_partial_result(receipt: dict) -> dict | None:
                     "status": rec.get("si_status") or "CANCELLED",
                     "inventory": inv,
                 }
-            if isinstance(supp, dict) and not supp.get("items") and isinstance(inv, dict):
+            if (
+                isinstance(supp, dict)
+                and not supp.get("items")
+                and isinstance(inv, dict)
+            ):
                 supp["items"] = _items_from_inventory_entries(inv)
             entry = {
                 k: deepcopy(v)
@@ -970,9 +972,7 @@ class TaskManager:
             for ev in self._cancel_events.values():
                 ev.set()
             hooks_to_run = [
-                hook
-                for hooks in self._cancel_hooks.values()
-                for hook in hooks.values()
+                hook for hooks in self._cancel_hooks.values() for hook in hooks.values()
             ]
             self._condition.notify_all()
         for hook in hooks_to_run:

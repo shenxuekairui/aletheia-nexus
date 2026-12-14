@@ -542,7 +542,8 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                                             )
                                             ui.label(f"#{jid[:8]}")
                                         ui.label(
-                                            f"进度 {details['progress']['text']}（{details['progress']['pct']}%）"
+                                            details["progress"].get("summary_label")
+                                            or f"进度 {details['progress']['text']}（{details['progress']['pct']}%）"
                                         ).classes("an-count-pill an-tabular")
                                         ui.label(details["stage_text"]).classes(
                                             "an-muted text-xs"

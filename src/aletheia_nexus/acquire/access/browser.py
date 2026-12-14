@@ -32,6 +32,7 @@ from aletheia_nexus.acquire.access.browser_engine.runtime import (
     affected_download_version,
     fixed_installed_browser,
     fixed_portable_browser,
+    resolve_managed_browser_launch,
     safe_installed_browser,
 )
 from aletheia_nexus.acquire.access.browser_engine.viewer import is_pdf_document_url
@@ -919,6 +920,16 @@ class BrowserSession:
         self._context_listeners: list[tuple[str, object]] = []
         self._page_listeners: dict[int, tuple[object, list[tuple[str, object]]]] = {}
         self._guard_handler = None
+        self._runtime_selection: dict[str, Any] | None = None
+
+    @property
+    def runtime_selection(self) -> dict[str, Any] | None:
+        """Selected managed browser runtime and PDF viewer capability metadata."""
+        return (
+            deepcopy(self._runtime_selection)
+            if self._runtime_selection is not None
+            else None
+        )
 
     @property
     def connection_recovery(self):
@@ -1923,7 +1934,10 @@ class BrowserSession:
                     if self._normal_lease is not None:
                         self._normal_lease.close()
                         self._normal_lease = None
-                if isinstance(exc, BrowserCapabilityUnavailable) or failure_diagnostic is None:
+                if (
+                    isinstance(exc, BrowserCapabilityUnavailable)
+                    or failure_diagnostic is None
+                ):
                     raise
                 self._connection_failure = (
                     failure_diagnostic["message"],
@@ -1940,24 +1954,23 @@ class BrowserSession:
             self._attached_external = True
             return context
 
+        selected_launch, selection_meta = resolve_managed_browser_launch(
+            playwright.chromium,
+            headless=self.config.headless,
+            channel=self.config.channel,
+            executable_path=self.config.executable_path,
+            default_channel_fn=_default_browser_channel,
+            portable_browser_fn=fixed_portable_browser,
+        )
+        self._runtime_selection = selection_meta
         launch_kwargs: dict[str, object] = {
-            "headless": self.config.headless,
+            **selected_launch,
             "accept_downloads": True,
             "service_workers": "allow",
             # Follow the OS by default; freeze the selected mode for this
             # session, including reconnects. Never modify the OS proxy settings.
             "args": [] if self._use_system_proxy else ["--no-proxy-server"],
         }
-        channel = self.config.channel or (
-            None if self.config.headless else _default_browser_channel()
-        )
-        executable = self.config.executable_path or (
-            None if channel else fixed_portable_browser()
-        )
-        if executable:
-            launch_kwargs["executable_path"] = str(executable)
-        elif channel:
-            launch_kwargs["channel"] = channel
 
         try:
             context = playwright.chromium.launch_persistent_context(

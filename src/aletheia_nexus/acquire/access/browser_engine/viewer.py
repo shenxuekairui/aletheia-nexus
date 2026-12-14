@@ -9,6 +9,7 @@ import time
 from difflib import SequenceMatcher
 from html.parser import HTMLParser
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlsplit
 
 from .downloads import CdpDownloadCapture, create_download_capture
@@ -23,6 +24,38 @@ class NativeViewerDownloadError(RuntimeError):
     def __init__(self, reason: str, url: str | None = None):
         super().__init__(reason)
         self.url = url
+
+
+def detect_native_pdf_viewer_capability(cdp_session) -> dict[str, object]:
+    """Inspect Browser.getVersion to distinguish full Chromium from headless shell.
+
+    ``chromium_headless_shell`` reports product ``HeadlessChrome/...`` and omits
+    Chromium's built-in PDF viewer extension (``mhjfbmdgcfjbbpaeojofohoefgiehjai``).
+    Full Chromium (``--headless=new`` / ``channel='chromium'``), Chrome, and Edge
+    report ``Chrome/...`` or ``Edg/...`` and support the built-in PDF viewer.
+    """
+    if cdp_session is None or not callable(getattr(cdp_session, "send", None)):
+        return {"supported": True, "product": "", "reason": None}
+    try:
+        info = cdp_session.send("Browser.getVersion") or {}
+    except Exception:
+        return {"supported": True, "product": "", "reason": None}
+    if not isinstance(info, dict):
+        return {"supported": True, "product": "", "reason": None}
+    product = str(info.get("product") or "")
+    if product.startswith("HeadlessChrome/"):
+        return {
+            "supported": False,
+            "product": product,
+            "reason": "NativePdfViewerUnsupportedInHeadlessShell",
+            "hint": (
+                "Current headless browser is chromium_headless_shell (HeadlessChrome), "
+                "which does not include Chromium's built-in PDF viewer extension. "
+                "Use full Chromium (channel='chromium' / --headless=new), Edge/Chrome, "
+                "or a verified AN runtime."
+            ),
+        }
+    return {"supported": True, "product": product, "reason": None}
 
 
 def is_native_pdf_placeholder(body: bytes) -> bool:
@@ -683,7 +716,7 @@ def trigger_pdf_viewer_save(
     target_session: str | None = None
     receive_target = None
     keep_staging = False
-    operation_deadline = time.monotonic() + timeout if scoped else None
+    operation_deadline: float = time.monotonic() + timeout
     try:
         if scoped:
             owner = context.new_cdp_session(page)
@@ -708,11 +741,43 @@ def trigger_pdf_viewer_save(
                     break
                 page.wait_for_timeout(100)
             if not info.get("targetId") or len(candidates) != 1:
-                return unavailable(
-                    "NativePdfViewerTargetAmbiguous"
-                    if len(candidates) > 1
-                    else "NativePdfViewerOwnedTargetNotFound"
-                )
+                if len(candidates) > 1:
+                    return unavailable("NativePdfViewerTargetAmbiguous")
+                capability = detect_native_pdf_viewer_capability(session)
+                if not capability.get("supported", True):
+                    # In chromium_headless_shell, navigating to an inline PDF triggers
+                    # a browser download instead of loading the PDF viewer extension.
+                    # If capture already observed a valid owned download or inline PDF,
+                    # deliver it before reporting the capability mismatch.
+                    fallback_wait = getattr(capture, "wait", None)
+                    if (
+                        not owned_page_only
+                        and callable(fallback_wait)
+                        and getattr(capture, "started", False)
+                    ):
+                        fallback_saved = fallback_wait(
+                            page,
+                            min(
+                                1.0,
+                                max(0.0, operation_deadline - time.monotonic()),
+                            ),
+                            wait_for_start=False,
+                            expected_frame_ids=owned_frame_ids or None,
+                        )
+                        if fallback_saved is not None:
+                            saved_fb, _ = fallback_saved
+                            if saved_fb.stat().st_size > max_bytes:
+                                return unavailable("NativePdfViewerDownloadSizeLimit")
+                            with saved_fb.open("rb") as fb_handle:
+                                if fb_handle.read(5) == b"%PDF-":
+                                    keep_staging = True
+                                    if diagnostics is not None:
+                                        diagnostics.append(
+                                            "NativePdfViewerHeadlessShellDownloadFallback"
+                                        )
+                                    return saved_fb, staging_dir
+                    return unavailable("NativePdfViewerUnsupportedInHeadlessShell")
+                return unavailable("NativePdfViewerOwnedTargetNotFound")
             target = candidates[0]
         else:
             try:
@@ -806,7 +871,7 @@ def trigger_pdf_viewer_save(
             return unavailable("NativePdfViewerSaveDeadlineExceeded")
 
         runtime_done = threading.Event()
-        runtime_result: dict[str, object] = {}
+        runtime_result: dict[str, Any] = {}
 
         def receive_target(event) -> None:
             if event.get("sessionId") != target_session:

@@ -167,6 +167,7 @@ def retrieve_to_temp(
     if cancel_event is not None or (
         cancel_check is not None and register_cancel_hook is None
     ):
+
         def _watch_cancel() -> None:
             while not done_event.is_set():
                 if _is_cancelled():

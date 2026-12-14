@@ -343,6 +343,119 @@ def safe_installed_browser() -> tuple[str, Path] | None:
     return None
 
 
+def is_headless_shell_executable(path: str | Path | None) -> bool:
+    """Return True when a binary path points to Chromium's headless shell (no PDF viewer)."""
+    if path is None:
+        return False
+    text = str(path).casefold()
+    return "headless_shell" in text or "headless-shell" in text
+
+
+def resolve_managed_browser_launch(
+    playwright_chromium: Any = None,
+    *,
+    headless: bool = True,
+    channel: str | None = None,
+    executable_path: str | Path | None = None,
+    default_channel_fn: Callable[[], str | None] | None = None,
+    portable_browser_fn: Callable[[], Path | None] | None = None,
+) -> tuple[dict[str, object], dict[str, Any]]:
+    """Select a managed Playwright Chromium launch target with native PDF viewer awareness.
+
+    In Playwright >= 1.49, bare ``headless=True`` defaults to ``chromium_headless_shell``,
+    which lacks Chromium's built-in PDF viewer extension. When full Playwright Chromium is
+    installed locally, prefer ``channel='chromium'`` (new headless full Chromium) so inline
+    PDF viewing and native viewer save controls work reliably without switching engines.
+    """
+    launch_kwargs: dict[str, object] = {"headless": bool(headless)}
+    if executable_path:
+        exe_str = str(executable_path)
+        shell_only = is_headless_shell_executable(exe_str)
+        launch_kwargs["executable_path"] = exe_str
+        return launch_kwargs, {
+            "source": "explicit_executable_path",
+            "executable_path": exe_str,
+            "channel": None,
+            "pdf_viewer_capable": not shell_only,
+            "reason": (
+                "headless_shell_lacks_native_pdf_viewer"
+                if shell_only
+                else "explicit_executable_selected"
+            ),
+        }
+
+    if channel:
+        launch_kwargs["channel"] = channel
+        return launch_kwargs, {
+            "source": "explicit_channel",
+            "executable_path": None,
+            "channel": channel,
+            "pdf_viewer_capable": True,
+            "reason": "explicit_channel_selected",
+        }
+
+    get_default_channel = default_channel_fn
+    if get_default_channel is None:
+
+        def get_default_channel() -> str | None:
+            selected = fixed_installed_browser() or safe_installed_browser()
+            return selected[0] if selected else None
+
+    get_portable = portable_browser_fn or fixed_portable_browser
+
+    auto_channel = None if headless else get_default_channel()
+    portable = None if auto_channel else get_portable()
+    if portable:
+        exe_str = str(portable)
+        launch_kwargs["executable_path"] = exe_str
+        return launch_kwargs, {
+            "source": "fixed_portable_browser",
+            "executable_path": exe_str,
+            "channel": None,
+            "pdf_viewer_capable": not is_headless_shell_executable(exe_str),
+            "reason": "verified_portable_runtime_selected",
+        }
+
+    if auto_channel:
+        launch_kwargs["channel"] = auto_channel
+        return launch_kwargs, {
+            "source": "safe_installed_channel",
+            "executable_path": None,
+            "channel": auto_channel,
+            "pdf_viewer_capable": True,
+            "reason": "safe_installed_browser_channel_selected",
+        }
+
+    if headless and playwright_chromium is not None:
+        pw_exe = getattr(playwright_chromium, "executable_path", None)
+        if (
+            isinstance(pw_exe, str)
+            and pw_exe.strip()
+            and not is_headless_shell_executable(pw_exe)
+            and Path(pw_exe).is_file()
+        ):
+            launch_kwargs["channel"] = "chromium"
+            return launch_kwargs, {
+                "source": "playwright_full_chromium",
+                "executable_path": pw_exe,
+                "channel": "chromium",
+                "pdf_viewer_capable": True,
+                "reason": "full_chromium_headless_new_for_pdf_viewer_support",
+            }
+
+    return launch_kwargs, {
+        "source": "playwright_default",
+        "executable_path": None,
+        "channel": None,
+        "pdf_viewer_capable": not headless,
+        "reason": (
+            "headless_default_may_lack_native_pdf_viewer"
+            if headless
+            else "playwright_headed_default"
+        ),
+    }
+
+
 def fixed_portable_browser() -> Path | None:
     """Use only an already-provisioned, integrity-verified AN Chrome for Testing runtime."""
     if os.name == "nt":

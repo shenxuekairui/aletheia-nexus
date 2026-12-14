@@ -81,7 +81,9 @@ def read_pmc_evidence(browser, prefix, url, _directory, maximum, timeout):
     except Exception as exc:
         from aletheia_nexus.workbench.jobs import TaskCancelled
 
-        if isinstance(exc, (TaskCancelled, AcquisitionCancelledError, ValueError, RuntimeError)):
+        if isinstance(
+            exc, (TaskCancelled, AcquisitionCancelledError, ValueError, RuntimeError)
+        ):
             raise
         raise RuntimeError("PMC 浏览器身份材料读取失败：" + type(exc).__name__) from exc
     finally:

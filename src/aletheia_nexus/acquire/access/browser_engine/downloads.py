@@ -970,7 +970,9 @@ class CdpDownloadCapture:
                                     {
                                         "sessionId": sid,
                                         "method": "Fetch.enable",
-                                        "params": {"patterns": _DOWNLOAD_FETCH_PATTERNS},
+                                        "params": {
+                                            "patterns": _DOWNLOAD_FETCH_PATTERNS
+                                        },
                                     }
                                 )
                                 if waiting:

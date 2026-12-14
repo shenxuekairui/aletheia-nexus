@@ -298,8 +298,9 @@ def acquisition_worker(
         raise ValueError("browser_enabled must be boolean")
     browser_allowed = bool(raw_browser_enabled and not raw_public_only)
     if browser_allowed:
-        raw_browser = (
-            options.get("browser") if isinstance(options.get("browser"), dict) else {}
+        raw_browser_opt = options.get("browser")
+        raw_browser: dict[str, Any] = (
+            raw_browser_opt if isinstance(raw_browser_opt, dict) else {}
         )
         if "profile_name" in raw_browser or "profile_root" in raw_browser:
             target_profile = (
@@ -359,7 +360,11 @@ def acquisition_worker(
 
         if context is not None:
             context = _AcquisitionProgressContext(context, len(requests))
-        reports: dict[str, list[dict]] = {"translation": [], "organization": [], "parsing": []}
+        reports: dict[str, list[dict]] = {
+            "translation": [],
+            "organization": [],
+            "parsing": [],
+        }
         budget, budget_path = None, None
         warnings = []
         partial = False
@@ -387,20 +392,53 @@ def acquisition_worker(
             attachments = {
                 (a["sha256"], a["role"]): a for a in current.get("attachments", [])
             }
-            supplements = row.get("supplements") or {}
-            for attachment in supplements.get("items", []):
-                attached = attachments.get(
-                    (attachment.get("sha256"), attachment.get("role"))
-                )
-                if attached:
-                    attachment.setdefault(
-                        "original_retrieval_path", attachment.get("path")
+            supplements = row.get("supplements")
+            if isinstance(supplements, dict):
+                for attachment in supplements.get("items", []):
+                    attached = attachments.get(
+                        (attachment.get("sha256"), attachment.get("role"))
                     )
-                    attachment["path"] = attached["path"]
-            if current.get("attachments"):
-                supplements["si_directory"] = str(
-                    Path(current["pdf_path"]).parent / "SI"
-                )
+                    if attached:
+                        attachment.setdefault(
+                            "original_retrieval_path", attachment.get("path")
+                        )
+                        attachment["path"] = attached["path"]
+                        attachment["current_path"] = attached["path"]
+                new_pdf_path = Path(current["pdf_path"])
+                new_si_dir = new_pdf_path.parent / "SI"
+                if current.get("attachments") or new_si_dir.is_dir():
+                    supplements["si_directory"] = str(new_si_dir)
+                old_inv_raw = supplements.get("inventory_path")
+                if isinstance(old_inv_raw, str) and old_inv_raw.strip():
+                    old_inv = Path(old_inv_raw)
+                    new_inv = (
+                        new_si_dir / "json" / f"{new_pdf_path.stem}.si-inventory.json"
+                    )
+                    if not old_inv.is_file() and new_inv.is_file():
+                        supplements.setdefault("original_inventory_path", old_inv_raw)
+                        supplements["inventory_path"] = str(new_inv)
+                        supplements["current_inventory_path"] = str(new_inv)
+                    elif old_inv.is_file() and old_inv != new_inv:
+                        # Preserve the historical inventory file without mutating immutable
+                        # .attachment.json receipts, and mirror updated live locators if possible.
+                        supplements.setdefault("original_inventory_path", old_inv_raw)
+                        supplements["current_inventory_path"] = str(old_inv)
+                inv_dict = supplements.get("inventory")
+                if isinstance(inv_dict, dict) and isinstance(
+                    inv_dict.get("entries"), list
+                ):
+                    for inv_entry in inv_dict["entries"]:
+                        if not isinstance(inv_entry, dict):
+                            continue
+                        delivery = inv_entry.get("delivery")
+                        if not isinstance(delivery, dict):
+                            continue
+                        attached = attachments.get(
+                            (delivery.get("sha256"), inv_entry.get("role"))
+                        )
+                        if attached:
+                            delivery.setdefault("original_path", delivery.get("path"))
+                            delivery["current_path"] = attached["path"]
 
         def process_item(row, *, item_context=None):
             nonlocal budget, budget_path, partial
@@ -527,8 +565,7 @@ def acquisition_worker(
                 preserve_candidates.add(str(paper_id))
             current_paper = paper
             skip_rename_for_si_only = recovery_scope == "si_only" or bool(
-                frozen_bindings
-                and (preserve_candidates & set(frozen_bindings.keys()))
+                frozen_bindings and (preserve_candidates & set(frozen_bindings.keys()))
             )
             if (
                 not skip_rename_for_si_only
@@ -678,10 +715,9 @@ def acquisition_worker(
         if not browser_allowed:
             report.setdefault("browser_profile", None)
         else:
-            raw_browser_out = (
-                options.get("browser")
-                if isinstance(options.get("browser"), dict)
-                else {}
+            raw_browser_out_val = options.get("browser")
+            raw_browser_out: dict[str, Any] = (
+                raw_browser_out_val if isinstance(raw_browser_out_val, dict) else {}
             )
             report.setdefault(
                 "browser_profile",
@@ -1012,7 +1048,9 @@ def reacquire_supplements_for_papers(
         or not math.isfinite(timeout)
         or timeout <= 0
     ):
-        raise ValueError("补充材料（SI）获取超时时间（timeout）必须为大于零的有限数值。")
+        raise ValueError(
+            "补充材料（SI）获取超时时间（timeout）必须为大于零的有限数值。"
+        )
     if (
         isinstance(interaction_timeout, bool)
         or not isinstance(interaction_timeout, (int, float))
@@ -1037,7 +1075,11 @@ def reacquire_supplements_for_papers(
 
     settings_store = getattr(ctx, "settings", None)
     has_settings = settings_store is not None and hasattr(settings_store, "get")
-    settings_acq = settings_store.get("acquisition") if has_settings else None
+    settings_acq = (
+        settings_store.get("acquisition")
+        if settings_store is not None and hasattr(settings_store, "get")
+        else None
+    )
     if settings_acq is None:
         acq_obj = getattr(ctx, "acquisition", None)
         acq_defaults = getattr(acq_obj, "defaults", None)
