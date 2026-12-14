@@ -2546,48 +2546,68 @@ def test_chain_a_cdp_fake_ip_carsi_revisit_capture_no_resume_and_incremental_rep
 
     # Assert external CDP attach used no_defaults=True, never installed a
     # global context.route guard, left pre-existing user tab unguarded, and
-    # installed per-owned-page guard(allow_fake_ip=True) blocking SSRF/HTTP fake-IP
-    # while permitting HTTPS fake-IP (https://198.18.0.5/...).
+    # used per-owned-page CDP Fetch.enable(Request) (skipping redundant
+    # page.route("**/*", ...)) blocking SSRF/HTTP fake-IP while permitting
+    # HTTPS fake-IP (https://198.18.0.5/...).
     assert fake_context.route_guard is None
     assert fake_context.pages[0].installed_route_guards == []
+    assert not any(
+        m == "Fetch.enable" for m, _ in fake_context.pages[0].cdp_session.commands
+    )
     owned_page = fake_context.p1_page
-    assert owned_page is not None and len(owned_page.installed_route_guards) >= 1
-    assert owned_page.installed_route_guards[0] in owned_page.unrouted_guards
-    page_guard = owned_page.installed_route_guards[0]
+    assert owned_page is not None
+    assert owned_page.installed_route_guards == []
+    owned_cdp = owned_page.cdp_session
+    assert any(
+        m == "Fetch.enable"
+        and any(
+            pat.get("requestStage") == "Request"
+            for pat in (params or {}).get("patterns", ())
+        )
+        for m, params in owned_cdp.commands
+    )
+    assert ("Fetch.disable", {}) in owned_cdp.commands
+    assert owned_cdp.detached is True
+
     guard_decisions = {}
-    for test_url in (
-        "file:///etc/passwd",
-        "http://127.0.0.1:8080/admin",
-        "http://169.254.169.254/latest/meta-data",
-        "http://198.18.0.5/plain",
-        "https://198.18.0.5/article.pdf",
+    for idx, test_url in enumerate(
+        (
+            "file:///etc/passwd",
+            "http://127.0.0.1:8080/admin",
+            "http://169.254.169.254/latest/meta-data",
+            "http://198.18.0.5/plain",
+            "https://198.18.0.5/article.pdf",
+        )
     ):
-        decision = []
-
-        class _GuardProbe:
-            request = SimpleNamespace(url=test_url)
-
-            @staticmethod
-            def continue_():
-                decision.append("continue")
-
-            @staticmethod
-            def abort(reason=None):
-                decision.append(("abort", reason))
-
-        page_guard(_GuardProbe())
-        guard_decisions[test_url] = decision[0]
-    assert guard_decisions["file:///etc/passwd"] == ("abort", "blockedbyclient")
+        before_len = len(owned_cdp.commands)
+        req_id = f"guard-probe-{idx}"
+        owned_cdp.emit(
+            "Fetch.requestPaused",
+            {"requestId": req_id, "request": {"url": test_url}},
+        )
+        emitted = owned_cdp.commands[before_len:]
+        assert emitted, f"No CDP Fetch decision recorded for {test_url}"
+        guard_decisions[test_url] = emitted[-1]
+    assert guard_decisions["file:///etc/passwd"] == (
+        "Fetch.failRequest",
+        {"requestId": "guard-probe-0", "errorReason": "BlockedByClient"},
+    )
     assert guard_decisions["http://127.0.0.1:8080/admin"] == (
-        "abort",
-        "blockedbyclient",
+        "Fetch.failRequest",
+        {"requestId": "guard-probe-1", "errorReason": "BlockedByClient"},
     )
     assert guard_decisions["http://169.254.169.254/latest/meta-data"] == (
-        "abort",
-        "blockedbyclient",
+        "Fetch.failRequest",
+        {"requestId": "guard-probe-2", "errorReason": "BlockedByClient"},
     )
-    assert guard_decisions["http://198.18.0.5/plain"] == ("abort", "blockedbyclient")
-    assert guard_decisions["https://198.18.0.5/article.pdf"] == "continue"
+    assert guard_decisions["http://198.18.0.5/plain"] == (
+        "Fetch.failRequest",
+        {"requestId": "guard-probe-3", "errorReason": "BlockedByClient"},
+    )
+    assert guard_decisions["https://198.18.0.5/article.pdf"] == (
+        "Fetch.continueRequest",
+        {"requestId": "guard-probe-4"},
+    )
 
     # Assert Paper 1 was attempted once initially and revisited exactly once (no loop).
     assert acquire_calls == [doi_p1, doi_p2, doi_p1]

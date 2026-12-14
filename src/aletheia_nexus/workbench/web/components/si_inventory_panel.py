@@ -29,7 +29,29 @@ def render_si_inventory_panel(inventory: dict[str, Any] | None) -> None:
             with ui.row().classes("gap-1.5 flex-wrap"):
                 status_chip("supplement", summary["discovery_spec"].code)
                 status_chip("supplement", summary["delivery_spec"].code)
+                if (
+                    summary.get("cancelled")
+                    and summary["delivery_spec"].code != "CANCELLED"
+                ):
+                    status_chip("supplement", "CANCELLED")
                 status_chip("supplement", summary["completeness_spec"].code)
+
+        if summary.get("inventory_write_failed"):
+            ui.label(
+                "对账清单（.si-inventory.json）写入失败：已落盘附件与单件回执已保留，但对账持久化未完成；请检查磁盘权限并执行清单重建（无需重新下载）。"
+            ).classes("an-warn-banner w-full text-xs")
+        if summary.get("cancelled"):
+            ui.label(
+                f"任务已取消（CANCELLED）：已在安全边界停止，已保存的 {summary['unique_delivered_files']} 份附件与回执保持完整。"
+            ).classes("an-warn-banner w-full text-xs")
+        elif summary.get("stop_reason"):
+            ui.label(
+                f"停止原因：{summary['stop_reason_label'] or summary['stop_reason']}"
+            ).classes("an-warn-banner w-full text-xs")
+        if summary.get("file_limit_hint"):
+            ui.label(str(summary["file_limit_hint"])).classes(
+                "an-warn-banner w-full text-xs"
+            )
 
         with ui.row().classes("w-full items-center gap-1.5 text-xs an-muted"):
             ui.icon("info", size="14px").props("aria-hidden=true")
@@ -74,6 +96,18 @@ def render_si_inventory_panel(inventory: dict[str, Any] | None) -> None:
                         "an-metric-val"
                     ).tooltip(
                         "仅包含外部链接或说明的压缩包/条目，不含实际可交付 SI 文件"
+                    )
+            if summary.get("cancelled_count"):
+                with ui.element("div").classes("an-metric-cell"):
+                    ui.label("取消中断").classes("an-metric-label")
+                    ui.label(f"{summary['cancelled_count']} 项").classes(
+                        "an-metric-val text-[var(--an-tone-warn-fg)]"
+                    )
+            if summary.get("not_attempted_count"):
+                with ui.element("div").classes("an-metric-cell"):
+                    ui.label("未尝试").classes("an-metric-label")
+                    ui.label(f"{summary['not_attempted_count']} 项").classes(
+                        "an-metric-val"
                     )
 
         if summary["incomplete_errors"]:

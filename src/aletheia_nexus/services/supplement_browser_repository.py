@@ -15,6 +15,7 @@ import httpx
 
 from aletheia_nexus.acquire.access.browser_engine.observation import bounded_read
 from aletheia_nexus.acquire.access.security import validate_browser_network_url
+from aletheia_nexus.acquire.fulltext.exceptions import AcquisitionCancelledError
 from aletheia_nexus.core.identifiers.doi import normalize_doi
 from aletheia_nexus.core.urls import redact_url_for_record
 
@@ -42,8 +43,17 @@ def read_pmc_evidence(browser, prefix, url, _directory, maximum, timeout):
         raise ValueError("figshare_browser_metadata_scope_mismatch")
     from .supplements_browser import SupplementBrowserTransport
 
+    cancel_check = getattr(browser, "cancel_check", None)
+    if callable(cancel_check) and cancel_check():
+        from aletheia_nexus.workbench.jobs import TaskCancelled
+
+        raise TaskCancelled("cancelled_during_pmc_browser_evidence")
     browser.session._ensure_started()
-    transport = SupplementBrowserTransport(browser.session, doi=browser.doi)
+    transport = SupplementBrowserTransport(
+        browser.session,
+        doi=browser.doi,
+        **({"cancel_check": cancel_check} if cancel_check is not None else {}),
+    )
     resource = None
     try:
         resource = transport._native_file(
@@ -69,7 +79,11 @@ def read_pmc_evidence(browser, prefix, url, _directory, maximum, timeout):
         browser.diagnostics.append({"status": "BROWSER_PUBLIC_MANIFEST", **evidence})
         return data, evidence
     except Exception as exc:
-        if isinstance(exc, (ValueError, RuntimeError)):
+        from aletheia_nexus.workbench.jobs import TaskCancelled
+
+        if isinstance(
+            exc, (TaskCancelled, AcquisitionCancelledError, ValueError, RuntimeError)
+        ):
             raise
         raise RuntimeError("PMC 浏览器身份材料读取失败：" + type(exc).__name__) from exc
     finally:
@@ -92,6 +106,11 @@ def read_public_manifest(browser, url, *, timeout, search=None):
         url = API + "?" + urlencode(search)
     elif not re.fullmatch(re.escape(API) + r"/[1-9]\d*", url):
         raise ValueError("figshare_browser_metadata_scope_mismatch")
+    cancel_check = getattr(browser, "cancel_check", None)
+    if callable(cancel_check) and cancel_check():
+        from aletheia_nexus.workbench.jobs import TaskCancelled
+
+        raise TaskCancelled("cancelled_during_browser_manifest")
     url = str(httpx.URL(validate_browser_network_url(url)))
     context = browser.session._ensure_started()
     factory = getattr(browser.session, "new_background_page", context.new_page)
@@ -114,6 +133,10 @@ def read_public_manifest(browser, url, *, timeout, search=None):
     try:
         page.route("**/*", guard)
         response = page.goto(url, wait_until="domcontentloaded", timeout=timeout * 1000)
+        if callable(cancel_check) and cancel_check():
+            from aletheia_nexus.workbench.jobs import TaskCancelled
+
+            raise TaskCancelled("cancelled_during_browser_manifest")
         if blocked or str(httpx.URL(page.url)) != url:
             raise ValueError("figshare_browser_metadata_scope_mismatch")
         mime = (
@@ -152,6 +175,12 @@ def read_public_manifest(browser, url, *, timeout, search=None):
         )
         return data, hashlib.sha256(body).hexdigest()
     finally:
+        unroute = getattr(page, "unroute", None)
+        if callable(unroute):
+            try:
+                unroute("**/*", guard)
+            except Exception:
+                pass
         if not page.is_closed():
             page.close()
 

@@ -134,6 +134,16 @@ def test_normal_runtime_selection_is_explicit_or_safe_default(
     )
     monkeypatch.setattr(
         launcher,
+        "safe_installed_browser",
+        lambda *args, **kwargs: (
+            ("chrome", paths["installed"])
+            if source in {"explicit", "installed"}
+            else None
+        ),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        launcher,
         "fixed_portable_browser",
         lambda: paths["portable"] if source == "portable" else None,
     )

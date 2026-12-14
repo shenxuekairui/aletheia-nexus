@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import sys
 from collections.abc import Callable
 from datetime import datetime, timezone
@@ -230,6 +231,16 @@ def verify_portable_runtime_dir(
     verification_mode = provenance.get("verification_mode")
     if verification_mode not in _ALLOWED_VERIFICATION_MODES:
         return None
+    source_type = provenance.get("source_type")
+    if source_type not in {"official", "mirror"}:
+        return None
+    if source_type == "mirror":
+        mirror_authenticode_ok = (
+            target_platform == "win64"
+            and provenance.get("authenticode_verified") is True
+        )
+        if verification_mode != "explicit_sha256" and not mirror_authenticode_ok:
+            return None
     if verification_mode == "windows_authenticode_and_pe_version":
         if (
             target_platform != "win64"
@@ -295,6 +306,154 @@ def fixed_installed_browser() -> tuple[str, Path] | None:
             if major is not None and major >= 155:
                 return channel, path
     return None
+
+
+def safe_installed_browser() -> tuple[str, Path] | None:
+    """Return an installed Edge/Chrome binary outside the affected 152-154 range."""
+    fixed = fixed_installed_browser()
+    if fixed is not None:
+        return fixed
+    if os.name == "nt":
+        for channel, path in installed_browser_candidates():
+            major = windows_browser_major(path)
+            if major is not None and major not in _AFFECTED_DOWNLOAD_MAJORS:
+                return channel, path
+        return None
+    if sys.platform == "darwin":
+        for channel, product, binary in (
+            ("msedge", "Microsoft Edge.app", "Microsoft Edge"),
+            ("chrome", "Google Chrome.app", "Google Chrome"),
+        ):
+            candidate = Path("/Applications") / product / "Contents/MacOS" / binary
+            if candidate.is_file():
+                return channel, candidate
+        return None
+    if sys.platform.startswith("linux"):
+        for channel, binary in (
+            ("msedge", "microsoft-edge"),
+            ("msedge", "microsoft-edge-stable"),
+            ("chrome", "google-chrome"),
+            ("chrome", "google-chrome-stable"),
+        ):
+            found = shutil.which(binary)
+            if found:
+                candidate = Path(found)
+                if candidate.is_file():
+                    return channel, candidate
+    return None
+
+
+def is_headless_shell_executable(path: str | Path | None) -> bool:
+    """Return True when a binary path points to Chromium's headless shell (no PDF viewer)."""
+    if path is None:
+        return False
+    text = str(path).casefold()
+    return "headless_shell" in text or "headless-shell" in text
+
+
+def resolve_managed_browser_launch(
+    playwright_chromium: Any = None,
+    *,
+    headless: bool = True,
+    channel: str | None = None,
+    executable_path: str | Path | None = None,
+    default_channel_fn: Callable[[], str | None] | None = None,
+    portable_browser_fn: Callable[[], Path | None] | None = None,
+) -> tuple[dict[str, object], dict[str, Any]]:
+    """Select a managed Playwright Chromium launch target with native PDF viewer awareness.
+
+    In Playwright >= 1.49, bare ``headless=True`` defaults to ``chromium_headless_shell``,
+    which lacks Chromium's built-in PDF viewer extension. When full Playwright Chromium is
+    installed locally, prefer ``channel='chromium'`` (new headless full Chromium) so inline
+    PDF viewing and native viewer save controls work reliably without switching engines.
+    """
+    launch_kwargs: dict[str, object] = {"headless": bool(headless)}
+    if executable_path:
+        exe_str = str(executable_path)
+        shell_only = is_headless_shell_executable(exe_str)
+        launch_kwargs["executable_path"] = exe_str
+        return launch_kwargs, {
+            "source": "explicit_executable_path",
+            "executable_path": exe_str,
+            "channel": None,
+            "pdf_viewer_capable": not shell_only,
+            "reason": (
+                "headless_shell_lacks_native_pdf_viewer"
+                if shell_only
+                else "explicit_executable_selected"
+            ),
+        }
+
+    if channel:
+        launch_kwargs["channel"] = channel
+        return launch_kwargs, {
+            "source": "explicit_channel",
+            "executable_path": None,
+            "channel": channel,
+            "pdf_viewer_capable": True,
+            "reason": "explicit_channel_selected",
+        }
+
+    get_default_channel = default_channel_fn
+    if get_default_channel is None:
+
+        def get_default_channel() -> str | None:
+            selected = fixed_installed_browser() or safe_installed_browser()
+            return selected[0] if selected else None
+
+    get_portable = portable_browser_fn or fixed_portable_browser
+
+    auto_channel = None if headless else get_default_channel()
+    portable = None if auto_channel else get_portable()
+    if portable:
+        exe_str = str(portable)
+        launch_kwargs["executable_path"] = exe_str
+        return launch_kwargs, {
+            "source": "fixed_portable_browser",
+            "executable_path": exe_str,
+            "channel": None,
+            "pdf_viewer_capable": not is_headless_shell_executable(exe_str),
+            "reason": "verified_portable_runtime_selected",
+        }
+
+    if auto_channel:
+        launch_kwargs["channel"] = auto_channel
+        return launch_kwargs, {
+            "source": "safe_installed_channel",
+            "executable_path": None,
+            "channel": auto_channel,
+            "pdf_viewer_capable": True,
+            "reason": "safe_installed_browser_channel_selected",
+        }
+
+    if headless and playwright_chromium is not None:
+        pw_exe = getattr(playwright_chromium, "executable_path", None)
+        if (
+            isinstance(pw_exe, str)
+            and pw_exe.strip()
+            and not is_headless_shell_executable(pw_exe)
+            and Path(pw_exe).is_file()
+        ):
+            launch_kwargs["channel"] = "chromium"
+            return launch_kwargs, {
+                "source": "playwright_full_chromium",
+                "executable_path": pw_exe,
+                "channel": "chromium",
+                "pdf_viewer_capable": True,
+                "reason": "full_chromium_headless_new_for_pdf_viewer_support",
+            }
+
+    return launch_kwargs, {
+        "source": "playwright_default",
+        "executable_path": None,
+        "channel": None,
+        "pdf_viewer_capable": not headless,
+        "reason": (
+            "headless_default_may_lack_native_pdf_viewer"
+            if headless
+            else "playwright_headed_default"
+        ),
+    }
 
 
 def fixed_portable_browser() -> Path | None:

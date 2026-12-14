@@ -5,11 +5,13 @@ from __future__ import annotations
 import builtins
 import json
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
-from threading import Condition, Lock, RLock
+from threading import Condition, Event, Lock, RLock
+from typing import Any
 from uuid import uuid4
 
 from aletheia_nexus.core.diagnostics import project_task_for_diagnostics
@@ -65,6 +67,144 @@ def _archive_interaction(receipt, resolution, control=None):
     }
 
 
+_SI_PROJECTION_STATUSES = {
+    "SAVED",
+    "REUSED",
+    "FAILED",
+    "CANCELLED",
+    "INTERACTION_REQUIRED",
+    "SKIPPED_TOO_LARGE",
+    "REFERENCE_ONLY",
+    "SKIPPED",
+}
+
+
+def _items_from_inventory_entries(inventory: dict) -> list[dict]:
+    items = []
+    for entry in inventory.get("entries") or ():
+        if not isinstance(entry, dict):
+            continue
+        delivery = entry.get("delivery")
+        if not isinstance(delivery, dict):
+            continue
+        status = delivery.get("status")
+        if status not in _SI_PROJECTION_STATUSES:
+            continue
+        item = {
+            "status": status,
+            "role": entry.get("role", "SUPPLEMENT"),
+            "label": entry.get("label"),
+            "url": entry.get("source_url", ""),
+            "path": delivery.get("path", ""),
+        }
+        for key in (
+            "sha256",
+            "source_record",
+            "size_bytes",
+            "limit_bytes",
+            "parseable",
+            "unparseable_reason",
+            "integrity_depth",
+        ):
+            if key in delivery:
+                item[key] = delivery[key]
+        reason = delivery.get("error") or delivery.get("reason")
+        if reason is not None:
+            item["error"] = reason
+        items.append(item)
+    return items
+
+
+def _project_cancelled_partial_result(receipt: dict) -> dict | None:
+    records = receipt.get("records")
+    if not isinstance(records, list) or not records:
+        return None
+    has_partial_si = any(
+        isinstance(rec, dict)
+        and (
+            isinstance(rec.get("inventory"), dict)
+            or isinstance(rec.get("supplements"), dict)
+            or (
+                isinstance(rec.get("result"), dict)
+                and (
+                    isinstance(rec["result"].get("inventory"), dict)
+                    or isinstance(rec["result"].get("items"), list)
+                )
+            )
+            or "main_status" in rec
+            or "si_status" in rec
+        )
+        for rec in records
+    )
+    if not has_partial_si:
+        return None
+    latest: dict[object, dict] = {}
+    for index, rec in enumerate(records):
+        if not isinstance(rec, dict):
+            continue
+        key = rec.get("item_id", f"__idx_{index}")
+        latest[key] = rec
+    independent_si = receipt.get("kind") == "si_acquisition"
+    projected_items: list[dict] = []
+    for rec in latest.values():
+        if independent_si:
+            raw_nested = rec.get("result")
+            nested: dict[str, Any] = raw_nested if isinstance(raw_nested, dict) else {}
+            entry = {
+                **deepcopy(nested),
+                **{
+                    k: deepcopy(v)
+                    for k, v in rec.items()
+                    if k not in {"item_id", "at", "result"}
+                },
+            }
+            inv = entry.get("inventory")
+            if "items" not in entry and isinstance(inv, dict):
+                entry["items"] = _items_from_inventory_entries(inv)
+            if "doi" not in entry and isinstance(inv, dict) and inv.get("doi"):
+                entry["doi"] = inv["doi"]
+            projected_items.append(entry)
+        else:
+            supp = (
+                deepcopy(rec["supplements"])
+                if isinstance(rec.get("supplements"), dict)
+                else None
+            )
+            inv = (
+                supp.get("inventory")
+                if isinstance(supp, dict) and isinstance(supp.get("inventory"), dict)
+                else (
+                    deepcopy(rec["inventory"])
+                    if isinstance(rec.get("inventory"), dict)
+                    else None
+                )
+            )
+            if supp is None and inv is not None:
+                supp = {
+                    "status": rec.get("si_status") or "CANCELLED",
+                    "inventory": inv,
+                }
+            if (
+                isinstance(supp, dict)
+                and not supp.get("items")
+                and isinstance(inv, dict)
+            ):
+                supp["items"] = _items_from_inventory_entries(inv)
+            entry = {
+                k: deepcopy(v)
+                for k, v in rec.items()
+                if k not in {"item_id", "at", "inventory"}
+            }
+            if "id" not in entry and rec.get("item_id") is not None:
+                entry["id"] = rec["item_id"]
+            if supp is not None:
+                entry["supplements"] = supp
+            projected_items.append(entry)
+    if not projected_items:
+        return None
+    return {"status": "CANCELLED", "items": projected_items}
+
+
 class TaskCancelled(RuntimeError):
     pass
 
@@ -72,6 +212,13 @@ class TaskCancelled(RuntimeError):
 class TaskContext:
     def __init__(self, manager: TaskManager, job_id: str):
         self.manager, self.job_id = manager, job_id
+
+    @property
+    def cancel_event(self) -> Event:
+        return self.manager._cancel_event(self.job_id)
+
+    def register_cancel_hook(self, callback):
+        return self.manager._register_cancel_hook(self.job_id, callback)
 
     @property
     def cancelled(self) -> bool:
@@ -329,7 +476,12 @@ class TaskManager:
         # Existing engines are synchronous and do not share the library's file
         # transaction lock. Queue their material access against physical moves.
         self._materials = Lock()
-        self._receipts, self._controls, self._futures = {}, {}, {}
+        self._receipts: dict[str, dict[str, Any]] = {}
+        self._controls: dict[str, dict[str, Any]] = {}
+        self._futures: dict[str, Any] = {}
+        self._cancel_events: dict[str, Event] = {}
+        self._cancel_hooks: dict[str, dict[int, Callable[[], object]]] = {}
+        self._hook_seq = 0
         self._pool = ThreadPoolExecutor(
             max_workers=max_workers, thread_name_prefix="an-workbench"
         )
@@ -518,6 +670,8 @@ class TaskManager:
                 "skip": False,
                 "continue": False,
             }
+            self._cancel_events[job_id] = Event()
+            self._cancel_hooks[job_id] = {}
             self._save(receipt)
             self._futures[job_id] = self._pool.submit(self._run, job_id, worker)
             return deepcopy(receipt)
@@ -551,7 +705,7 @@ class TaskManager:
                         context.checkpoint()
                 owns_materials = True
                 context.checkpoint()
-            running_updates = {"status": "RUNNING"}
+            running_updates: dict[str, Any] = {"status": "RUNNING"}
             with self._condition:
                 if self._receipts[job_id].get("waiting_reason") == "materials_lock":
                     running_updates["waiting_reason"] = None
@@ -559,7 +713,7 @@ class TaskManager:
             self._update(job_id, **running_updates)
             result = worker(context)
             if callable(result):
-                error = {
+                callable_error = {
                     "type": "ValueError",
                     "code": "worker_returned_callable",
                     "cause_type": "ValueError",
@@ -572,11 +726,13 @@ class TaskManager:
                         "job_failed",
                         job_id,
                         error_code="worker_returned_callable",
-                        root_cause=error,
+                        root_cause=callable_error,
                     )
                 except Exception:
                     pass
-                self._update(job_id, status="FAILED", finished_at=now(), error=error)
+                self._update(
+                    job_id, status="FAILED", finished_at=now(), error=callable_error
+                )
                 return
             # A cancellation requested during an indivisible operation does not
             # undo a completed file transaction or hide delivered results.
@@ -610,12 +766,17 @@ class TaskManager:
             self._update(job_id, status=state, result=result, finished_at=now())
         except TaskCancelled:
             with self._condition:
-                receipt = self._apply_update(
-                    job_id,
-                    status="CANCELLED",
-                    finished_at=now(),
-                    stage="已在安全边界取消；已完成结果保留",
-                )
+                current_receipt = self._receipts[job_id]
+                cancel_updates: dict[str, Any] = {
+                    "status": "CANCELLED",
+                    "finished_at": now(),
+                    "stage": "已在安全边界取消；已完成结果保留",
+                }
+                if current_receipt.get("result") is None:
+                    projected = _project_cancelled_partial_result(current_receipt)
+                    if projected is not None:
+                        cancel_updates["result"] = projected
+                receipt = self._apply_update(job_id, **cancel_updates)
                 try:
                     self._save(receipt)
                 except OSError as exc:
@@ -665,8 +826,43 @@ class TaskManager:
                 error=error,
             )
         finally:
+            with self._condition:
+                self._cancel_hooks.pop(job_id, None)
             if owns_materials:
                 self._materials.release()
+
+    def _cancel_event(self, job_id: str) -> Event:
+        with self._condition:
+            return self._cancel_events.setdefault(job_id, Event())
+
+    def _register_cancel_hook(
+        self, job_id: str, callback: Callable[[], object]
+    ) -> Callable[[], None]:
+        token = 0
+        already_cancelled = False
+        with self._condition:
+            controls = self._controls.get(job_id) or {}
+            ev = self._cancel_events.setdefault(job_id, Event())
+            if self._closed or controls.get("cancel") or ev.is_set():
+                already_cancelled = True
+            else:
+                self._hook_seq += 1
+                token = self._hook_seq
+                self._cancel_hooks.setdefault(job_id, {})[token] = callback
+        if already_cancelled:
+            try:
+                callback()
+            except Exception:
+                pass
+            return lambda: None
+
+        def unregister() -> None:
+            with self._condition:
+                hooks = self._cancel_hooks.get(job_id)
+                if hooks is not None:
+                    hooks.pop(token, None)
+
+        return unregister
 
     def list(self) -> list[dict]:
         with self._condition:
@@ -701,6 +897,7 @@ class TaskManager:
         ]
 
     def control(self, job_id: str, action: str) -> dict:
+        hooks_to_run = []
         with self._condition:
             receipt = self._receipts[job_id]
             if receipt["status"] in TERMINAL:
@@ -733,6 +930,8 @@ class TaskManager:
                 from .task_view import task_stage_text
 
                 controls["cancel"] = True
+                self._cancel_events.setdefault(job_id, Event()).set()
+                hooks_to_run = list((self._cancel_hooks.get(job_id) or {}).values())
                 self._apply_update(
                     job_id,
                     status="CANCEL_REQUESTED",
@@ -757,14 +956,30 @@ class TaskManager:
                 )
             finally:
                 self._condition.notify_all()
-            return deepcopy(receipt)
+            snapshot = deepcopy(receipt)
+        for hook in hooks_to_run:
+            try:
+                hook()
+            except Exception:
+                pass
+        return snapshot
 
     def close(self, wait=False):
         with self._condition:
             self._closed = True
             for controls in self._controls.values():
                 controls["cancel"] = True
+            for ev in self._cancel_events.values():
+                ev.set()
+            hooks_to_run = [
+                hook for hooks in self._cancel_hooks.values() for hook in hooks.values()
+            ]
             self._condition.notify_all()
+        for hook in hooks_to_run:
+            try:
+                hook()
+            except Exception:
+                pass
         self._pool.shutdown(wait=wait, cancel_futures=False)
         # Retain ownership until workers actually terminate, even after UI close.
         if wait or all(f.done() for f in self._futures.values()):

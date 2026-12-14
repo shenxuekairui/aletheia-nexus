@@ -255,10 +255,13 @@ def parse_warning_info(warning: dict) -> dict:
     category = classify_parse_warning(warning)
     meta = PARSE_WARNING_CATALOG.get(code)
     raw_page = warning.get("page")
-    has_page = (
-        isinstance(raw_page, int) and not isinstance(raw_page, bool) and raw_page >= 1
+    page = (
+        int(raw_page)
+        if isinstance(raw_page, int)
+        and not isinstance(raw_page, bool)
+        and raw_page >= 1
+        else None
     )
-    page = int(raw_page) if has_page else None
     page_label = f"第 {page} 页" if page is not None else UNRECORDED_PAGE_LABEL
     return {
         "code": code,
@@ -392,12 +395,13 @@ def safe_ordinary_error_entry(err: object, *, kind: str = "") -> dict:
         raw_code = str(err.get("code") or err.get("error") or "").strip()
         code = raw_code if _CODE_TOKEN_RE.fullmatch(raw_code) else "ERROR"
         raw_page = err.get("page")
-        has_page = (
-            isinstance(raw_page, int)
+        page = (
+            int(raw_page)
+            if isinstance(raw_page, int)
             and not isinstance(raw_page, bool)
             and raw_page >= 1
+            else None
         )
-        page = int(raw_page) if has_page else None
         raw_stage = err.get("stage")
         stage = raw_stage if raw_stage in {"main", "si"} else None
         raw_detail = str(err.get("detail") or err.get("message") or "").strip()
@@ -598,13 +602,12 @@ def _summarize_parse_errors(errors: list) -> str:
         if isinstance(err, dict):
             code = str(err.get("code") or err.get("error") or "").strip()
             raw_page = err.get("page")
-            has_page = (
-                isinstance(raw_page, int)
-                and not isinstance(raw_page, bool)
-                and raw_page >= 1
-            )
             if code == "PAGE_EXTRACTION_FAILED":
-                if has_page:
+                if (
+                    isinstance(raw_page, int)
+                    and not isinstance(raw_page, bool)
+                    and raw_page >= 1
+                ):
                     failed_pages.add(int(raw_page))
                 else:
                     unpaged_page_failures += 1
@@ -638,9 +641,12 @@ def _summarize_parse_errors(errors: list) -> str:
 
 
 def _parse_item_reason(item: dict, state: str, reused: bool) -> str:
-    quality = item.get("quality") if isinstance(item.get("quality"), dict) else {}
-    warnings = item.get("warnings") if isinstance(item.get("warnings"), list) else []
-    errors = item.get("errors") if isinstance(item.get("errors"), list) else []
+    raw_quality = item.get("quality")
+    quality: dict = raw_quality if isinstance(raw_quality, dict) else {}
+    raw_warnings = item.get("warnings")
+    warnings: list = raw_warnings if isinstance(raw_warnings, list) else []
+    raw_errors = item.get("errors")
+    errors: list = raw_errors if isinstance(raw_errors, list) else []
     parts: list[str] = []
 
     coverage = quality.get("page_coverage")
@@ -873,7 +879,7 @@ def browser_connection_summaries(job: dict) -> list[dict]:
     def known_boolean(value):
         return value if type(value) is bool else None
 
-    groups = {}
+    groups: dict[tuple, dict] = {}
     for index, item in enumerate(_connection_items(job)):
         state = item.get("main_status") or item.get("status")
         si_only = (
@@ -922,16 +928,16 @@ def browser_connection_summaries(job: dict) -> list[dict]:
         )
         state_labels = {True: "已连接", False: "未连接", None: "未知"}
         endpoint_labels = {True: "可响应", False: "未确认可响应", None: "未知"}
-        facts = [
+        fact_lines = [
             f"阶段：{stage}",
             "连接期限：" + (f"{timeout:g} 秒" if timeout is not None else "未记录"),
             "本机控制端点：" + endpoint_labels[group["endpoint_reachable"]],
             "WebSocket：" + state_labels[group["websocket_connected"]],
         ]
         if group["page_count"] is not None:
-            facts.append(f"原有标签：{group['page_count']} 个")
+            fact_lines.append(f"原有标签：{group['page_count']} 个")
         if group["pdf_like_page_count"] is not None:
-            facts.append(f"可能的 PDF 标签：{group['pdf_like_page_count']} 个")
+            fact_lines.append(f"可能的 PDF 标签：{group['pdf_like_page_count']} 个")
         instructions = ["本页不会自动重新连接、关闭浏览器标签或重发模型请求。"]
         if group["pdf_like_page_count"]:
             instructions.append(
@@ -959,7 +965,7 @@ def browser_connection_summaries(job: dict) -> list[dict]:
                 "main_unavailable_count": main,
                 "si_only_count": si,
                 "summary": f"同一连接问题影响 {main + si} 篇：{main} 篇正文尚未验证成功，{si} 篇正文已验证、仅 SI 待处理。",
-                "observations": " · ".join(facts),
+                "observations": " · ".join(fact_lines),
                 "instructions": instructions,
                 "retry_available": retry_available,
             }
@@ -1045,7 +1051,7 @@ def task_rows(job: dict) -> list[dict]:
     if not isinstance(items, list):
         # Progress is an append-only event stream. Show each item's latest state,
         # retaining the complete event history in the expert receipt.
-        latest = {}
+        latest: dict[object, dict] = {}
         for event in job.get("records", []):
             native = event.get("native") or {}
             latest[event.get("item_id", len(latest))] = {**event, **native}
@@ -1121,7 +1127,15 @@ def task_rows(job: dict) -> list[dict]:
                 entry.get("status") == "REFERENCE_ONLY"
                 for entry in item.get("items", [])
             )
-            reason = f"已保存或复用 {saved} 份附件；正文未请求。" + (reason or "")
+            extra_reason = (reason or "").strip()
+            reason = (
+                f"已保存或复用 {saved} 份附件；正文未请求。{extra_reason}"
+                if extra_reason
+                else f"已保存或复用 {saved} 份附件；正文未请求。"
+            )
+            next_step = sanitize_ordinary_text(item.get("next_step"), allow_empty=True)
+            if next_step and next_step not in reason:
+                reason = f"{reason} 下一步：{next_step}"
             if oversized:
                 reason += f" {oversized} 份文件过大，未下载；可调高单文件上限后重试。"
             if state == "SI_NOT_FOUND":
@@ -1136,6 +1150,7 @@ def task_rows(job: dict) -> list[dict]:
                 "si_status": state,
             }
         kind = str(job.get("kind") or "")
+        recovery_scope = task_lineage(job).get("recovery_scope")
         reused = bool(
             item.get("reused")
             or (kind in {"translation", "translate"} and state == "CACHED")
@@ -1144,6 +1159,8 @@ def task_rows(job: dict) -> list[dict]:
             reason = _parse_item_reason(item, state, reused)
         elif kind in {"translation", "translate"}:
             reason = _translation_item_reason(item, state)
+        elif state == "NEEDS_REVIEW" and not reason:
+            reason = "正文来源、文件字节、哈希或位置已发生变化，需要重新核对；未自动重新下载正文。"
         elif state == "VERIFIED":
             # Old receipts may retain failed candidate hints even after a later
             # route delivered a verified main. Keep the audit bytes unchanged,
@@ -1211,6 +1228,9 @@ def task_rows(job: dict) -> list[dict]:
         }:
             raw_paper_id = item.get("id") or item.get("item_id")
         paper_id = str(raw_paper_id).strip() if raw_paper_id else None
+        raw_si_status = item.get("si_status", "NOT_REQUESTED")
+        if recovery_scope == "si_only" and raw_si_status == "NOT_REQUESTED":
+            raw_si_status = "NOT_ATTEMPTED" if state == "NEEDS_REVIEW" else "FAILED"
         rows.append(
             {
                 "id": str(item.get("id") or item.get("item_id") or index),
@@ -1222,7 +1242,7 @@ def task_rows(job: dict) -> list[dict]:
                 "status": state,
                 "display_status": display_status,
                 "status_dimension": _task_status_dimension(kind, state),
-                "si_status": item.get("si_status", "NOT_REQUESTED"),
+                "si_status": raw_si_status,
                 "phase": item.get("phase") or value_label(job.get("kind")),
                 "source": source
                 if isinstance(source, str)
@@ -1253,18 +1273,102 @@ def task_rows(job: dict) -> list[dict]:
 
 def attachment_rows(job: dict) -> list[dict]:
     rows = []
-    for paper_index, paper in enumerate((job.get("result") or {}).get("items", []), 1):
+    result = job.get("result")
+    raw_items = result.get("items") if isinstance(result, dict) else None
+    if not isinstance(raw_items, list):
+        latest: dict[object, dict] = {}
+        for idx, event in enumerate(job.get("records") or []):
+            if not isinstance(event, dict):
+                continue
+            raw_native = event.get("native")
+            native: dict = raw_native if isinstance(raw_native, dict) else {}
+            raw_nested_res = event.get("result")
+            nested_res: dict = (
+                raw_nested_res if isinstance(raw_nested_res, dict) else {}
+            )
+            merged = {**nested_res, **event, **native}
+            key = event.get("item_id", f"__idx_{idx}")
+            latest[key] = merged
+        raw_items = list(latest.values())
+    _inv_statuses = {
+        "SAVED",
+        "REUSED",
+        "FAILED",
+        "CANCELLED",
+        "INTERACTION_REQUIRED",
+        "SKIPPED_TOO_LARGE",
+        "REFERENCE_ONLY",
+        "SKIPPED",
+    }
+    for paper_index, paper in enumerate(raw_items, 1):
+        if not isinstance(paper, dict):
+            continue
         independent_si = job.get("kind") == "si_acquisition"
         supplements = paper if independent_si else paper.get("supplements") or {}
+        if not isinstance(supplements, dict):
+            supplements = {}
+        att_items = supplements.get("items")
+        if not isinstance(att_items, list) or not att_items:
+            inv = (
+                supplements.get("inventory")
+                if isinstance(supplements.get("inventory"), dict)
+                else (
+                    paper.get("inventory")
+                    if isinstance(paper.get("inventory"), dict)
+                    else None
+                )
+            )
+            if isinstance(inv, dict):
+                att_items = []
+                for entry in inv.get("entries") or ():
+                    if not isinstance(entry, dict):
+                        continue
+                    delivery = entry.get("delivery")
+                    if not isinstance(delivery, dict):
+                        continue
+                    st = delivery.get("status")
+                    if st not in _inv_statuses:
+                        continue
+                    att_items.append(
+                        {
+                            "status": st,
+                            "role": entry.get("role", "SUPPLEMENT"),
+                            "label": entry.get("label"),
+                            "url": entry.get("source_url", ""),
+                            "path": delivery.get("path", ""),
+                            "size_bytes": delivery.get("size_bytes"),
+                            "limit_bytes": delivery.get("limit_bytes"),
+                            "error": delivery.get("error") or delivery.get("reason"),
+                        }
+                    )
+            else:
+                att_items = []
         title = (
             (paper.get("request") or {}).get("title")
             or (paper.get("request") or {}).get("doi")
             or (paper.get("title") or paper.get("doi") if independent_si else None)
+            or (
+                (supplements.get("inventory") or {}).get("doi")
+                if isinstance(supplements.get("inventory"), dict)
+                else None
+            )
             or f"文献 {paper_index}"
         )
-        for index, item in enumerate(supplements.get("items", []), 1):
+        seen_att_keys: set[tuple[str, str, str]] = set()
+        for index, item in enumerate(att_items, 1):
+            if not isinstance(item, dict):
+                continue
             path = item.get("path") or urlsplit(item.get("url") or "").path
-            oversized = item.get("status") == "SKIPPED_TOO_LARGE"
+            att_status = item.get("status", "UNKNOWN")
+            dedup_key = (
+                str(item.get("path") or ""),
+                str(item.get("label") or item.get("filename") or Path(path).name),
+                str(att_status),
+            )
+            if dedup_key in seen_att_keys:
+                continue
+            seen_att_keys.add(dedup_key)
+            oversized = att_status == "SKIPPED_TOO_LARGE"
             size, limit = item.get("size_bytes"), item.get("limit_bytes")
             reason = (
                 f"文件 {size:,} 字节，超过单文件上限 {limit:,} 字节；未下载。可调高上限后重试。"
@@ -1276,7 +1380,9 @@ def attachment_rows(job: dict) -> list[dict]:
                 else _reason(item.get("error") or item.get("errors"))
                 or (
                     "压缩包仅包含外部材料链接说明，未取得实际 SI 文件。"
-                    if item.get("status") == "REFERENCE_ONLY"
+                    if att_status == "REFERENCE_ONLY"
+                    else "在取消边界停止，未完成该附件下载；已保存附件保留。"
+                    if att_status == "CANCELLED"
                     else ""
                 )
             )
@@ -1288,7 +1394,7 @@ def attachment_rows(job: dict) -> list[dict]:
                     or item.get("filename")
                     or Path(path).name,
                     "role": item.get("role", "SUPPLEMENT"),
-                    "status": item.get("status", "UNKNOWN"),
+                    "status": att_status,
                     "reason": reason,
                     "path": item.get("path", ""),
                 }
@@ -1415,6 +1521,7 @@ def task_counts(rows: list[dict]) -> dict:
         "AMBIGUOUS",
         "ROLLED_BACK",
         "ROLLBACK_REQUIRED",
+        "NEEDS_REVIEW",
     }
     groups = {
         "success": success,
@@ -1435,7 +1542,13 @@ def state_color(state):
         return "teal-7"
     if state in {"FAILED", "ROLLBACK_REQUIRED"}:
         return "red-7"
-    if state in {"PARTIAL", "INTERACTION_REQUIRED", "AUTH_REQUIRED", "INTERRUPTED"}:
+    if state in {
+        "PARTIAL",
+        "INTERACTION_REQUIRED",
+        "AUTH_REQUIRED",
+        "INTERRUPTED",
+        "NEEDS_REVIEW",
+    }:
         return "orange-8"
     return "blue-grey-6"
 
@@ -1451,6 +1564,8 @@ def task_stage_text(job):
         stage = job.get("stage")
         if stage:
             return value_label(stage)
+        if isinstance(job.get("result"), dict) and job["result"].get("needs_review"):
+            return "需要重新核对；未自动重新下载正文"
         if st in {"QUEUED", "PAUSE_REQUESTED", "PAUSED", "CANCELLED"}:
             return status_label(st)
         return value_label(job.get("kind") or "")
@@ -1505,6 +1620,7 @@ _RECOVERY_SCOPE_LABELS = {
     "main_failed": "仅重试失败正文",
     "selected_subset": "所选子集恢复",
     "all": "全部可重试项",
+    "standalone_si": "独立 SI 恢复（正文未请求）",
 }
 
 

@@ -247,6 +247,7 @@ STATUS_LABELS = {
     "COMPLETED": "已完成",
     "PARTIAL": "部分完成",
     "FAILED": "失败",
+    "NEEDS_REVIEW": "需要重新核对",
     "PREPARED": "材料已准备",
     "VERIFIED": "来源已验证",
     "REGISTERED": "本地已登记",

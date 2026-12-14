@@ -542,7 +542,8 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                                             )
                                             ui.label(f"#{jid[:8]}")
                                         ui.label(
-                                            f"进度 {details['progress']['text']}（{details['progress']['pct']}%）"
+                                            details["progress"].get("summary_label")
+                                            or f"进度 {details['progress']['text']}（{details['progress']['pct']}%）"
                                         ).classes("an-count-pill an-tabular")
                                         ui.label(details["stage_text"]).classes(
                                             "an-muted text-xs"
@@ -610,6 +611,18 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                                         )
 
                             render_stage_progress(job_obj)
+
+                            if details.get("needs_review"):
+                                with ui.element("div").classes(
+                                    "an-warn-banner w-full flex items-center gap-2 text-xs"
+                                ):
+                                    ui.icon("rate_review", size="18px").props(
+                                        "aria-hidden=true"
+                                    )
+                                    ui.label(
+                                        details.get("needs_review_notice")
+                                        or "正文依据在排队或执行前发生变化，需要重新核对；请刷新文库或重新打开恢复预览。"
+                                    ).classes("font-medium")
 
                             # Safe control actions
                             def run_control(act: str):

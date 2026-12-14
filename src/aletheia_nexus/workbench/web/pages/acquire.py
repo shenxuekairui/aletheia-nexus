@@ -94,8 +94,19 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
     ctx = app_ctx.lease
     presenter = AcquirePresenter(ctx)
     qp = query_params or {}
-    init_mode = str(qp.get("mode") or "paper")
-    if init_mode not in {"paper", "si", "import"}:
+    retry_id = str(qp.get("retry") or "").strip()
+    raw_mode = str(qp.get("mode") or "").strip()
+    if raw_mode in {"paper", "si", "import"}:
+        init_mode = raw_mode
+    elif retry_id:
+        retry_target = presenter._lookup_job(retry_id)
+        init_mode = (
+            "si"
+            if isinstance(retry_target, dict)
+            and retry_target.get("kind") == "si_acquisition"
+            else "paper"
+        )
+    else:
         init_mode = "paper"
 
     draft_env = app_ctx.drafts.load("acquire_input") or {"data": {}}
@@ -130,10 +141,12 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
     trans_consent_cb = None
     profile_select = None
     si_profile_select = None
+    si_timeout = None
+    si_auto_resume = None
     profile_notice_col = None
     si_profile_notice_col = None
 
-    def _reset_translation_consent() -> None:
+    def _reset_translation_consent() -> Any:
         old_grant = state.pop("trans_consent_grant", None)
         if old_grant:
             revoke_consent_grant(old_grant)
@@ -231,6 +244,19 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                     sel.props('label="浏览器会话（暂无可用有效会话）"')
                     sel.disable()
                     sel.update()
+            for ctrl in (si_timeout, si_auto_resume):
+                if ctrl is None:
+                    continue
+                if browser_allowed:
+                    ctrl.enable()
+                else:
+                    ctrl.disable()
+                ctrl.update()
+            if not browser_allowed and si_profile_notice_col is not None:
+                with si_profile_notice_col:
+                    ui.label(
+                        "人工验证等待秒数与“自动检测人工验证完成”仅在启用受控浏览器会话时生效；当前公开/无浏览器策略下已自动停用。"
+                    ).classes("an-field-hint w-full")
         finally:
             state["_syncing_browser_ui"] = False
         return info
@@ -316,6 +342,7 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                                 ui.label("01").classes("an-step-badge")
                                 ui.label("输入论文清单").classes("an-section-title")
                             with ui.row().classes("gap-2 items-center"):
+                                text_box: Any
                                 ui.upload(
                                     label="上传 TXT / CSV / JSON",
                                     auto_upload=True,
@@ -462,6 +489,8 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                                         "auto_parse", bool(e.value)
                                     ),
                                 ).props("dense")
+
+                            trans_consent_box: Any
 
                             def _toggle_translation(checked: bool) -> None:
                                 trans_cfg["enabled"] = checked
@@ -1694,11 +1723,19 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                                     ),
                                 ).props("outline dense size=sm")
 
-                    reused_cnt = sum(1 for r in task_rows(job) if r.get("reused"))
+                    live_rows = task_rows(job)
+                    reused_cnt = sum(1 for r in live_rows if r.get("reused"))
                     if reused_cnt:
                         ui.label(
                             f"本次任务有 {reused_cnt} 篇论文复用已验证正文（未重复下载）；如需忽略缓存重新从来源下载，可点击“重新获取”。"
                         ).classes("an-info-banner w-full text-xs")
+                    if (
+                        isinstance(job.get("result"), dict)
+                        and job["result"].get("needs_review")
+                    ) or any(r.get("status") == "NEEDS_REVIEW" for r in live_rows):
+                        ui.label(
+                            "正文依据在排队或执行前发生变化，需要重新核对；请刷新文库或重新打开恢复预览。"
+                        ).classes("an-warn-banner w-full text-xs")
 
                     render_stage_progress(job)
                     render_interaction_console(
@@ -1738,7 +1775,6 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
     refresh_si_pool()
     render_live_panel()
 
-    retry_id = str(qp.get("retry") or "").strip()
     if retry_id:
         ui.timer(
             0.05,
@@ -1751,6 +1787,7 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                     on_submitted=lambda _: (
                         state.update(jobs=ctx.jobs.list()),
                         render_live_panel(),
+                        refresh_si_pool(),
                     ),
                 )
             ),
