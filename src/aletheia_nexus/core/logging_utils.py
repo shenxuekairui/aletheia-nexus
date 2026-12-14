@@ -51,15 +51,15 @@ _ENV_SECRET_KEY = re.compile(
     r"(?:api[_-]?key|secret|password|cookie|authorization|access[_-]?token|token)",
     re.I,
 )
-_URL_RE = re.compile(r"https?://[^\s<>\"'`]+", re.I)
+_URL_RE = re.compile(r"(?:https?|socks5h?|socks4a?)://[^\s<>\"'`]+", re.I)
 _HEADER_RE = re.compile(
     r"(?i)(?<![A-Za-z0-9_-])(Authorization|Proxy-Authorization|WWW-Authenticate|Set-Cookie|Cookie|X-AN-Preview-Token)\s*:\s*[^\r\n]+"
 )
 _INLINE_PARAM_RE = re.compile(
     r"(?i)(?<![A-Za-z0-9_-])("
-    r"X-Amz-Signature|X-Amz-Security-Token|X-AN-Preview-Token|"
+    r"X-Amz-Signature|X-Amz-Security-Token|X-Amz-Credential|X-AN-Preview-Token|"
     r"api[-_]?key|access[-_]?token|bearer[-_]?token|auth[-_]?token|"
-    r"secret[-_]?key|token|sig|key"
+    r"secret[-_]?key|secret|password|passwd|cookie|auth|token|sig|key"
     r")\s*=\s*[^\s&;,\]\)\"']+"
 )
 _PDF_FRAGMENT_RE = re.compile(r"%PDF-[\s\S]*")
@@ -88,6 +88,26 @@ _STANDALONE_BEARER_RE = re.compile(r"\b(Bearer)\s+([A-Za-z0-9._~+/=-]{8,})", re.
 _JWT_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{6,}$")
 _PREFIXED_TOKEN_RE = re.compile(
     r"^(?:sk|pk|rk|ak|ghp|gho|ghu|ghs|ghr|glpat|xox[baprs]|pat|tok|eyJ)[A-Za-z0-9._~+/=-]{5,}$"
+)
+_BARE_SECRET_TOKEN_RE = re.compile(
+    r"(?<![A-Za-z0-9_-])(?:"
+    r"sk-[A-Za-z0-9_-]{12,}"
+    r"|sk_(?:live|test|proj|ant)_[A-Za-z0-9_-]{8,}"
+    r"|pk_(?:live|test)_[A-Za-z0-9_-]{8,}"
+    r"|rk_(?:live|test)_[A-Za-z0-9_-]{8,}"
+    r"|gh[pousr]_[A-Za-z0-9_]{12,}"
+    r"|github_pat_[A-Za-z0-9_]{20,}"
+    r"|glpat-[A-Za-z0-9_-]{12,}"
+    r"|AIza[0-9A-Za-z_-]{20,}"
+    r"|xox[baprs]-[0-9A-Za-z-]{10,}"
+    r"|AKIA[0-9A-Z]{16}(?![A-Za-z0-9])"
+    r"|eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{6,}"
+    r")"
+)
+_SAFE_EVENT_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]{0,99}$")
+_SAFE_EVENT_CODE_RE = re.compile(r"^[A-Za-z0-9_.-]{1,80}$")
+_LEGACY_EXC_PREFIX_RE = re.compile(
+    r"^\s*([A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception|Warning|Interrupt|Exit|Cancelled|Failure))\s*:"
 )
 _DIAGNOSTIC_SENSITIVE_EXACT_KEYS = frozenset(
     {
@@ -179,6 +199,11 @@ def is_sensitive_key(key: str) -> bool:
         _SENSITIVE_EXACT_KEYS.match(normalized)
         or _SENSITIVE_COMPOUND_KEYS.search(normalized)
     )
+
+
+def contains_bare_secret_token(text: str) -> bool:
+    """Return True if text contains a known bare API key / credential token pattern."""
+    return bool(_BARE_SECRET_TOKEN_RE.search(text))
 
 
 def is_reparse_point(path: Path) -> bool:
@@ -592,6 +617,7 @@ def _redact_string(
         )
     scrubbed = _STANDALONE_BASIC_RE.sub(_redact_basic_match, scrubbed)
     scrubbed = _STANDALONE_BEARER_RE.sub(_redact_bearer_match, scrubbed)
+    scrubbed = _BARE_SECRET_TOKEN_RE.sub("[REDACTED]", scrubbed)
     env_secrets = sorted(
         {
             secret
@@ -870,6 +896,75 @@ def sanitize_diagnostic_value(
     )
 
 
+def _sanitize_event_code(raw: Any) -> str | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, str):
+        return None
+    cleaned = raw.strip()
+    if not cleaned:
+        return None
+    if _SAFE_EVENT_CODE_RE.fullmatch(cleaned) and not contains_bare_secret_token(
+        cleaned
+    ):
+        return cleaned
+    return "unclassified_error"
+
+
+def _sanitize_event_root_cause(root_cause: Any) -> dict[str, Any] | None:
+    """Persist only structured root-cause fields in event logs (never raw exception text)."""
+    if root_cause is None:
+        return None
+    if isinstance(root_cause, BaseException):
+        root_cause = summarize_exception(root_cause)
+    if isinstance(root_cause, str):
+        match = _LEGACY_EXC_PREFIX_RE.match(root_cause)
+        if match:
+            exc_type = match.group(1)
+            return {"type": exc_type, "code": exc_type}
+        if _SAFE_EVENT_IDENTIFIER_RE.fullmatch(
+            root_cause.strip()
+        ) and not contains_bare_secret_token(root_cause.strip()):
+            token = root_cause.strip()
+            return {"type": token, "code": token}
+        return {"type": "unstructured_error", "code": "unstructured_error"}
+    if not isinstance(root_cause, Mapping):
+        return {"type": "unstructured_error", "code": "unstructured_error"}
+
+    sanitized: dict[str, Any] = {}
+    for ident_key in ("type", "cause_type"):
+        if ident_key in root_cause:
+            val = root_cause.get(ident_key)
+            if (
+                isinstance(val, str)
+                and _SAFE_EVENT_IDENTIFIER_RE.fullmatch(val.strip())
+                and not contains_bare_secret_token(val.strip())
+            ):
+                sanitized[ident_key] = val.strip()
+    if "code" in root_cause:
+        safe_code = _sanitize_event_code(root_cause.get("code"))
+        if safe_code is not None:
+            sanitized["code"] = safe_code
+    for int_key in ("http_status", "errno"):
+        if int_key in root_cause:
+            val = root_cause.get(int_key)
+            if val is None or (isinstance(val, int) and not isinstance(val, bool)):
+                sanitized[int_key] = val
+    if "winerror" in root_cause:
+        win_val = root_cause.get("winerror")
+        if isinstance(win_val, int) and not isinstance(win_val, bool):
+            sanitized["winerror"] = win_val
+    for url_key in ("request_url", "response_url"):
+        val = root_cause.get(url_key)
+        if isinstance(val, str) and val:
+            redacted_url = redact_url_for_record(val)
+            if redacted_url is not None:
+                sanitized[url_key] = _redact_string(redacted_url, max_str_len=1200)
+    if "truncated" in root_cause:
+        sanitized["truncated"] = bool(root_cause.get("truncated"))
+    return sanitized
+
+
 class WorkspaceEventLogger:
     """Thread-safe 10 MiB rotating JSONL event logger under <workspace>/logs/."""
 
@@ -1018,8 +1113,8 @@ class WorkspaceEventLogger:
             "job_id": redact_sensitive(job_id),
             "doi": redact_sensitive(doi),
             "stage": redact_sensitive(stage),
-            "error_code": redact_sensitive(error_code),
-            "root_cause": redact_sensitive(root_cause),
+            "error_code": _sanitize_event_code(error_code),
+            "root_cause": _sanitize_event_root_cause(root_cause),
             "details": redact_sensitive(details) if details is not None else None,
         }
         record, encoded = self._bound_record_to_max_bytes(record)

@@ -15,6 +15,7 @@ from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 from uuid import uuid4
 
 from aletheia_nexus.acquire.access.browser_engine.runtime import (
@@ -23,6 +24,7 @@ from aletheia_nexus.acquire.access.browser_engine.runtime import (
 )
 from aletheia_nexus.core.logging_utils import (
     EVENT_LOG_SCHEMA,
+    contains_bare_secret_token,
     is_reparse_point,
     redact_sensitive,
     sanitize_diagnostic_value,
@@ -32,6 +34,30 @@ from aletheia_nexus.core.urls import redact_url_for_record
 DIAGNOSTIC_BUNDLE_SCHEMA = "aletheia-nexus/diagnostic-bundle/v1"
 _FAILED_TASK_STATUSES = frozenset({"FAILED", "PARTIAL", "INTERRUPTED"})
 _SAFE_TEMPLATE_RE = re.compile(r"^[{}A-Za-z0-9_.-]{1,120}$")
+_SAFE_SCHEMA_RE = re.compile(r"^[A-Za-z0-9_./-]{1,80}$")
+_SAFE_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]{0,99}$")
+_SAFE_CODE_TOKEN_RE = re.compile(r"^[A-Za-z0-9_.-]{1,80}$")
+_SAFE_DIAG_KEY_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
+_SAFE_STATUS_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,39}$")
+_SAFE_TIMESTAMP_RE = re.compile(
+    r"^\d{4}(?:-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?)?$"
+)
+_SAFE_BYTES_PLACEHOLDER_RE = re.compile(r"^<bytes len=\d+>$")
+_LEGACY_EXC_PREFIX_RE = re.compile(
+    r"^\s*([A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception|Warning|Interrupt|Exit|Cancelled|Failure))\s*:"
+)
+_LEGACY_HTTP_STATUS_RE = re.compile(
+    r"(?i)\bHTTP(?:\s+status)?\s*[:=]?\s*([1-5]\d{2})\b"
+)
+_LEGACY_WINERROR_RE = re.compile(r"(?i)\bWinError\s+(\d{1,6})\b")
+_LEGACY_ERRNO_RE = re.compile(r"(?i)\[Errno\s+(\d{1,6})\]")
+_ALLOWED_LOG_LEVELS = frozenset(
+    {"DEBUG", "INFO", "WARNING", "WARN", "ERROR", "CRITICAL"}
+)
+_ALLOWED_TITLE_MODES = frozenset({"bilingual", "zh", "original", "custom"})
+_ALLOWED_ROW_HEIGHTS = frozenset({"compact", "standard", "comfortable"})
+_ALLOWED_LAUNCH_MODES = frozenset({"auto", "normal", "managed"})
+_ALLOWED_RESEARCH_MODES = frozenset({"local", "parsed", "hybrid", "direct"})
 _TASK_DIAGNOSTIC_KEYS = (
     "original_batch_key",
     "effective_batch_key",
@@ -40,64 +66,70 @@ _TASK_DIAGNOSTIC_KEYS = (
     "batch_key",
     "key_hint",
 )
-_TASK_PARAMETER_ALLOWLIST = frozenset(
+_TASK_PARAMETER_BOOL_KEYS = frozenset(
     {
-        "mode",
-        "extraction_strategy",
         "include_si",
         "include_peer_review",
         "public_only",
         "browser_enabled",
+        "allow_fake_ip",
+        "headless",
+    }
+)
+_TASK_PARAMETER_NUM_KEYS = frozenset(
+    {
         "max_calls",
         "max_supplement_rounds",
         "context_pages",
         "si_max_files",
         "si_max_bytes",
-        "task_digest",
-        "task_id",
         "scope_epoch",
-        "scope_digest",
-        "allow_fake_ip",
-        "headless",
         "max_cost",
     }
 )
-_ERROR_ALLOWLIST = frozenset(
+_TASK_PARAMETER_TOKEN_KEYS = frozenset(
     {
-        "type",
-        "code",
-        "cause_type",
-        "http_status",
-        "errno",
-        "winerror",
-        "request_url",
-        "response_url",
-        "message",
-        "truncated",
+        "mode",
+        "extraction_strategy",
+        "task_digest",
+        "task_id",
+        "scope_digest",
     }
 )
-_LOG_DETAIL_ALLOWLIST = frozenset(
+_TASK_PARAMETER_ALLOWLIST = (
+    _TASK_PARAMETER_BOOL_KEYS | _TASK_PARAMETER_NUM_KEYS | _TASK_PARAMETER_TOKEN_KEYS
+)
+_LOG_DETAIL_NUM_KEYS = frozenset(
     {
-        "kind",
-        "phase",
-        "step",
-        "status",
         "elapsed_seconds",
         "duration_seconds",
+        "duration_ms",
         "count",
         "index",
         "total",
         "http_status",
         "errno",
+        "os_errno",
         "winerror",
-        "error_code",
-        "error_type",
-        "truncated",
         "original_bytes",
         "max_bytes",
-        "url",
-        "raw",
     }
+)
+_LOG_DETAIL_CODE_KEYS = frozenset(
+    {
+        "kind",
+        "phase",
+        "step",
+        "status",
+        "stage_code",
+        "error_code",
+        "error_type",
+    }
+)
+_LOG_DETAIL_ALLOWLIST = (
+    _LOG_DETAIL_NUM_KEYS
+    | _LOG_DETAIL_CODE_KEYS
+    | frozenset({"truncated", "url", "raw"})
 )
 _ACQUISITION_SETTING_ALLOWLIST = frozenset(
     {
@@ -230,8 +262,106 @@ def _app_version() -> str:
         return "0.9.0"
 
 
-def _is_scalar(value: Any) -> bool:
-    return value is None or isinstance(value, (bool, int, float, str))
+def _is_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _safe_schema(raw: Any) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    cleaned = raw.strip()
+    if (
+        cleaned
+        and _SAFE_SCHEMA_RE.fullmatch(cleaned)
+        and not contains_bare_secret_token(cleaned)
+    ):
+        return cleaned
+    return None
+
+
+def _safe_identifier(raw: Any) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    cleaned = raw.strip()
+    if (
+        cleaned
+        and _SAFE_IDENTIFIER_RE.fullmatch(cleaned)
+        and not contains_bare_secret_token(cleaned)
+    ):
+        return cleaned
+    return None
+
+
+def _safe_code_token(raw: Any) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    cleaned = raw.strip()
+    if (
+        cleaned
+        and _SAFE_CODE_TOKEN_RE.fullmatch(cleaned)
+        and not contains_bare_secret_token(cleaned)
+    ):
+        return cleaned
+    return None
+
+
+def _safe_diag_key(raw: Any) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    cleaned = raw.strip()
+    if (
+        cleaned
+        and _SAFE_DIAG_KEY_RE.fullmatch(cleaned)
+        and not contains_bare_secret_token(cleaned)
+    ):
+        return cleaned
+    return None
+
+
+def _safe_status(raw: Any) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    cleaned = raw.strip()
+    if cleaned and _SAFE_STATUS_RE.fullmatch(cleaned):
+        return cleaned
+    return None
+
+
+def _safe_timestamp(raw: Any) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    cleaned = raw.strip()
+    if cleaned and _SAFE_TIMESTAMP_RE.fullmatch(cleaned):
+        return cleaned
+    return None
+
+
+def _safe_origin_url(raw: Any) -> str | None:
+    """Project a URL to scheme://host[:port] only, stripping userinfo, path, and query."""
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    redacted = redact_url_for_record(raw.strip())
+    if not redacted or redacted == "[unparseable-url]":
+        return None
+    try:
+        parts = urlsplit(redacted)
+        scheme = parts.scheme.lower()
+        hostname = parts.hostname
+        port = parts.port
+    except ValueError:
+        return None
+    if (
+        scheme not in {"http", "https", "socks5", "socks5h", "socks4", "socks4a"}
+        or not hostname
+    ):
+        return None
+    host = f"[{hostname}]" if ":" in hostname else hostname
+    netloc = host if port is None else f"{host}:{port}"
+    return urlunsplit((scheme, netloc, "", "", ""))
 
 
 def _compute_duration_seconds(payload: Mapping[str, Any]) -> float | None:
@@ -255,53 +385,65 @@ def _compute_duration_seconds(payload: Mapping[str, Any]) -> float | None:
 def _project_error_mapping(
     raw_error: Any, *, path_roots: Mapping[str, str | Path | None]
 ) -> dict[str, Any] | None:
+    """Project error payloads strictly to safe structured codes; never copy raw exception text."""
+    _ = path_roots
     if raw_error is None:
         return None
     if isinstance(raw_error, str):
-        return {
-            "message": sanitize_diagnostic_value(
-                raw_error, max_str_len=1200, **path_roots
-            )
-        }
+        projected: dict[str, Any] = {}
+        exc_match = _LEGACY_EXC_PREFIX_RE.match(raw_error)
+        if exc_match:
+            exc_type = _safe_identifier(exc_match.group(1))
+            if exc_type is not None:
+                projected["type"] = exc_type
+                projected["code"] = exc_type
+        http_match = _LEGACY_HTTP_STATUS_RE.search(raw_error)
+        if http_match:
+            projected["http_status"] = int(http_match.group(1))
+        win_match = _LEGACY_WINERROR_RE.search(raw_error)
+        if win_match:
+            projected["winerror"] = int(win_match.group(1))
+        errno_match = _LEGACY_ERRNO_RE.search(raw_error)
+        if errno_match:
+            projected["errno"] = int(errno_match.group(1))
+        projected["message"] = "[REDACTED]"
+        return projected
     if not isinstance(raw_error, Mapping):
-        return {
-            "message": sanitize_diagnostic_value(
-                str(raw_error), max_str_len=1200, **path_roots
-            )
-        }
-    projected: dict[str, Any] = {}
-    for key in _ERROR_ALLOWLIST:
-        if key not in raw_error:
-            continue
-        val = raw_error.get(key)
-        if key in {"http_status", "errno", "winerror"}:
-            if val is None or (isinstance(val, int) and not isinstance(val, bool)):
-                projected[key] = val
-        elif key == "truncated":
-            projected[key] = bool(val)
-        elif key in {"request_url", "response_url"}:
-            if isinstance(val, str) and val:
-                redacted_url = redact_url_for_record(val)
-                projected[key] = (
-                    sanitize_diagnostic_value(
-                        redacted_url, max_str_len=1200, **path_roots
-                    )
-                    if redacted_url is not None
-                    else None
-                )
+        return {"message": "[REDACTED]"}
+
+    projected = {}
+    for ident_key in ("type", "cause_type"):
+        if ident_key in raw_error:
+            val = raw_error.get(ident_key)
+            if val is None:
+                projected[ident_key] = None
             else:
-                projected[key] = None
-        elif key == "message":
-            if val is not None:
-                projected[key] = sanitize_diagnostic_value(
-                    str(val), max_str_len=1200, **path_roots
-                )
-        elif val is None or isinstance(val, str):
-            projected[key] = (
-                sanitize_diagnostic_value(val, max_str_len=120, **path_roots)
-                if isinstance(val, str)
-                else None
+                safe_ident = _safe_identifier(val)
+                if safe_ident is not None:
+                    projected[ident_key] = safe_ident
+    if "code" in raw_error:
+        val = raw_error.get("code")
+        if val is None:
+            projected["code"] = None
+        else:
+            safe_code = _safe_code_token(val)
+            projected["code"] = (
+                safe_code
+                if safe_code is not None
+                else projected.get("type") or "unclassified_error"
             )
+    for int_key in ("http_status", "errno", "winerror"):
+        if int_key in raw_error:
+            val = raw_error.get(int_key)
+            if val is None or _is_int(val):
+                projected[int_key] = val
+    if "truncated" in raw_error:
+        projected["truncated"] = bool(raw_error.get("truncated"))
+    for url_key in ("request_url", "response_url"):
+        if url_key in raw_error:
+            projected[url_key] = _safe_origin_url(raw_error.get(url_key))
+    if "message" in raw_error and raw_error.get("message") is not None:
+        projected["message"] = "[REDACTED]"
     return projected
 
 
@@ -323,29 +465,68 @@ def project_task_for_diagnostics(
         "temp": temp,
     }
     projected: dict[str, Any] = {}
-    for scalar_key in (
-        "schema",
-        "id",
-        "kind",
-        "status",
+    if "schema" in payload:
+        val = payload.get("schema")
+        if val is None:
+            projected["schema"] = None
+        else:
+            safe_val = _safe_schema(val)
+            if safe_val is not None:
+                projected["schema"] = safe_val
+    for id_key in ("id", "resume_of"):
+        if id_key in payload:
+            val = payload.get(id_key)
+            if val is None:
+                projected[id_key] = None
+            else:
+                safe_val = _safe_diag_key(val)
+                if safe_val is not None:
+                    projected[id_key] = safe_val
+    for ts_key in (
         "created_at",
+        "started_at",
         "updated_at",
         "finished_at",
         "interrupted_at",
-        "resume_of",
-        "waiting_reason",
-        "error_code",
-        "error_type",
     ):
-        if scalar_key in payload:
-            val = payload.get(scalar_key)
-            if val is None or isinstance(val, str):
-                projected[scalar_key] = val
+        if ts_key in payload:
+            val = payload.get(ts_key)
+            if val is None:
+                projected[ts_key] = None
+            else:
+                safe_val = _safe_timestamp(val)
+                if safe_val is not None:
+                    projected[ts_key] = safe_val
+    if "status" in payload:
+        val = payload.get("status")
+        if val is None:
+            projected["status"] = None
+        else:
+            safe_val = _safe_status(val)
+            if safe_val is not None:
+                projected["status"] = safe_val
+    for code_key in ("kind", "waiting_reason", "stage_code", "error_code"):
+        if code_key in payload:
+            val = payload.get(code_key)
+            if val is None:
+                projected[code_key] = None
+            else:
+                safe_val = _safe_code_token(val)
+                if safe_val is not None:
+                    projected[code_key] = safe_val
+    if "error_type" in payload:
+        val = payload.get("error_type")
+        if val is None:
+            projected["error_type"] = None
+        else:
+            safe_val = _safe_identifier(val)
+            if safe_val is not None:
+                projected["error_type"] = safe_val
 
     for int_key in ("total", "current_index", "http_status", "errno", "winerror"):
         if int_key in payload:
             val = payload.get(int_key)
-            if val is None or (isinstance(val, int) and not isinstance(val, bool)):
+            if val is None or _is_int(val):
                 projected[int_key] = val
 
     for bool_key in ("needs_recovery", "billing_uncertain"):
@@ -359,9 +540,7 @@ def project_task_for_diagnostics(
     items = payload.get("items")
     if isinstance(items, list):
         projected["item_count"] = len(items)
-    elif isinstance(payload.get("item_count"), int) and not isinstance(
-        payload.get("item_count"), bool
-    ):
+    elif _is_int(payload.get("item_count")):
         projected["item_count"] = payload["item_count"]
 
     records = payload.get("records")
@@ -370,8 +549,8 @@ def project_task_for_diagnostics(
         status_counts: dict[str, int] = {}
         for rec in records:
             if isinstance(rec, Mapping):
-                st = rec.get("status")
-                if isinstance(st, str) and st:
+                st = _safe_status(rec.get("status"))
+                if st is not None:
                     status_counts[st] = status_counts.get(st, 0) + 1
         if status_counts:
             projected["record_status_counts"] = status_counts
@@ -383,11 +562,18 @@ def project_task_for_diagnostics(
         for ev in events:
             if isinstance(ev, Mapping):
                 clean_ev: dict[str, Any] = {}
-                for ev_key in ("at", "status", "action"):
-                    if ev_key in ev and (
-                        ev.get(ev_key) is None or isinstance(ev.get(ev_key), str)
-                    ):
-                        clean_ev[ev_key] = ev.get(ev_key)
+                if "at" in ev:
+                    ts_val = _safe_timestamp(ev.get("at"))
+                    if ts_val is not None:
+                        clean_ev["at"] = ts_val
+                if "status" in ev:
+                    st_val = _safe_status(ev.get("status"))
+                    if st_val is not None:
+                        clean_ev["status"] = st_val
+                if "action" in ev:
+                    act_val = _safe_code_token(ev.get("action"))
+                    if act_val is not None:
+                        clean_ev["action"] = act_val
                 if clean_ev:
                     projected_events.append(clean_ev)
         projected["events"] = projected_events
@@ -395,15 +581,30 @@ def project_task_for_diagnostics(
     for diag_key in _TASK_DIAGNOSTIC_KEYS:
         if diag_key in payload:
             val = payload.get(diag_key)
-            if val is None or isinstance(val, str):
-                projected[diag_key] = val
+            if val is None:
+                projected[diag_key] = None
+            else:
+                safe_val = _safe_diag_key(val)
+                if safe_val is not None:
+                    projected[diag_key] = safe_val
 
     raw_params = payload.get("parameters")
     if isinstance(raw_params, Mapping):
         clean_params: dict[str, Any] = {}
         for p_key in sorted(_TASK_PARAMETER_ALLOWLIST):
-            if p_key in raw_params and _is_scalar(raw_params.get(p_key)):
-                clean_params[p_key] = raw_params.get(p_key)
+            if p_key not in raw_params:
+                continue
+            p_val = raw_params.get(p_key)
+            if p_val is None:
+                clean_params[p_key] = None
+            elif p_key in _TASK_PARAMETER_BOOL_KEYS and isinstance(p_val, bool):
+                clean_params[p_key] = p_val
+            elif p_key in _TASK_PARAMETER_NUM_KEYS and _is_number(p_val):
+                clean_params[p_key] = p_val
+            elif p_key in _TASK_PARAMETER_TOKEN_KEYS:
+                safe_tok = _safe_diag_key(p_val)
+                if safe_tok is not None:
+                    clean_params[p_key] = safe_tok
         if clean_params:
             projected["parameters"] = clean_params
 
@@ -412,23 +613,37 @@ def project_task_for_diagnostics(
     )
     if projected_error is not None:
         projected["error"] = projected_error
+        if not projected.get("error_type") and isinstance(
+            projected_error.get("type"), str
+        ):
+            projected["error_type"] = projected_error["type"]
+        if not projected.get("error_code") and isinstance(
+            projected_error.get("code"), str
+        ):
+            projected["error_code"] = projected_error["code"]
+        for int_key in ("http_status", "errno", "winerror"):
+            if projected.get(int_key) is None and _is_int(projected_error.get(int_key)):
+                projected[int_key] = projected_error[int_key]
 
     raw_result = payload.get("result")
     if isinstance(raw_result, Mapping):
         result_summary: dict[str, Any] = {}
-        if isinstance(raw_result.get("status"), str):
-            result_summary["status"] = raw_result["status"]
+        res_status = _safe_status(raw_result.get("status"))
+        if res_status is not None:
+            result_summary["status"] = res_status
         if isinstance(raw_result.get("items"), list):
             result_summary["item_count"] = len(raw_result["items"])
-        if isinstance(raw_result.get("si_count"), int) and not isinstance(
-            raw_result.get("si_count"), bool
-        ):
+        if _is_int(raw_result.get("si_count")):
             result_summary["si_count"] = raw_result["si_count"]
-        res_err = raw_result.get("error_code") or raw_result.get("error")
-        if isinstance(res_err, str) and res_err:
-            result_summary["error_code"] = sanitize_diagnostic_value(
-                res_err, max_str_len=120, **path_roots
-            )
+        res_code = _safe_code_token(raw_result.get("error_code"))
+        if res_code is None and isinstance(raw_result.get("error"), str):
+            res_code = _safe_code_token(raw_result.get("error"))
+            if res_code is None:
+                exc_m = _LEGACY_EXC_PREFIX_RE.match(raw_result["error"])
+                if exc_m:
+                    res_code = _safe_identifier(exc_m.group(1))
+        if res_code is not None:
+            result_summary["error_code"] = res_code
         if result_summary:
             projected["result_summary"] = result_summary
 
@@ -437,8 +652,8 @@ def project_task_for_diagnostics(
         or payload.get("interaction_error_type") is not None
     ):
         projected["interaction_summary"] = {
-            "resolution": payload.get("interaction_resolution"),
-            "error_type": payload.get("interaction_error_type"),
+            "resolution": _safe_code_token(payload.get("interaction_resolution")),
+            "error_type": _safe_identifier(payload.get("interaction_error_type")),
         }
 
     sanitized = sanitize_diagnostic_value(projected, max_str_len=4096, **path_roots)
@@ -490,36 +705,50 @@ def _project_settings_for_bundle(
         return {"error": "invalid_settings_shape"}
     projected: dict[str, Any] = {}
     if isinstance(raw.get("schema"), str):
-        projected["schema"] = sanitize_diagnostic_value(
-            raw["schema"], max_str_len=120, **path_roots
-        )
+        safe_schema = _safe_schema(raw["schema"])
+        if safe_schema is not None:
+            projected["schema"] = safe_schema
 
     raw_defaults = raw.get("defaults")
     if isinstance(raw_defaults, Mapping):
         clean_defaults: dict[str, Any] = {
             "library_root_configured": bool(raw_defaults.get("library_root"))
         }
-        for ui_key in ("title_mode", "row_height"):
-            val = raw_defaults.get(ui_key)
-            if isinstance(val, str) and val:
-                clean_defaults[ui_key] = sanitize_diagnostic_value(
-                    val, max_str_len=64, **path_roots
-                )
+        title_mode = raw_defaults.get("title_mode")
+        if isinstance(title_mode, str) and title_mode:
+            clean_defaults["title_mode"] = (
+                title_mode if title_mode in _ALLOWED_TITLE_MODES else "<custom>"
+            )
+        row_height = raw_defaults.get("row_height")
+        if isinstance(row_height, str) and row_height:
+            clean_defaults["row_height"] = (
+                row_height if row_height in _ALLOWED_ROW_HEIGHTS else "<custom>"
+            )
 
         acq = raw_defaults.get("acquisition")
         if isinstance(acq, Mapping):
             clean_acq: dict[str, Any] = {}
             for key in sorted(_ACQUISITION_SETTING_ALLOWLIST):
-                if key in acq and _is_scalar(acq.get(key)):
-                    clean_acq[key] = acq.get(key)
+                if key in acq:
+                    val = acq.get(key)
+                    if val is None or isinstance(val, bool) or _is_number(val):
+                        clean_acq[key] = val
             browser = acq.get("browser")
             if isinstance(browser, Mapping):
                 clean_browser: dict[str, Any] = {
                     "executable_path_configured": bool(browser.get("executable_path"))
                 }
                 for b_key in sorted(_BROWSER_SETTING_ALLOWLIST):
-                    if b_key in browser and _is_scalar(browser.get(b_key)):
-                        clean_browser[b_key] = browser.get(b_key)
+                    if b_key not in browser:
+                        continue
+                    b_val = browser.get(b_key)
+                    if b_key == "launch_mode":
+                        if isinstance(b_val, str) and b_val:
+                            clean_browser[b_key] = (
+                                b_val if b_val in _ALLOWED_LAUNCH_MODES else "<custom>"
+                            )
+                    elif b_val is None or isinstance(b_val, bool):
+                        clean_browser[b_key] = b_val
                 clean_acq["browser"] = clean_browser
             if clean_acq:
                 clean_defaults["acquisition"] = clean_acq
@@ -544,11 +773,22 @@ def _project_settings_for_bundle(
 
         res = raw_defaults.get("research")
         if isinstance(res, Mapping):
-            clean_res = {
-                key: res.get(key)
-                for key in sorted(_RESEARCH_SETTING_ALLOWLIST)
-                if key in res and _is_scalar(res.get(key))
-            }
+            clean_res: dict[str, Any] = {}
+            for key in sorted(_RESEARCH_SETTING_ALLOWLIST):
+                if key not in res:
+                    continue
+                r_val = res.get(key)
+                if key == "mode":
+                    if isinstance(r_val, str) and r_val:
+                        clean_res[key] = (
+                            r_val if r_val in _ALLOWED_RESEARCH_MODES else "<custom>"
+                        )
+                elif key == "extraction_strategy":
+                    safe_strat = _safe_code_token(r_val)
+                    if safe_strat is not None:
+                        clean_res[key] = safe_strat
+                elif r_val is None or isinstance(r_val, bool) or _is_number(r_val):
+                    clean_res[key] = r_val
             if clean_res:
                 clean_defaults["research"] = clean_res
 
@@ -558,7 +798,7 @@ def _project_settings_for_bundle(
             if "enabled" in trans:
                 clean_trans["enabled"] = bool(trans.get("enabled"))
             max_cost = trans.get("max_cost")
-            if isinstance(max_cost, (int, float)) and not isinstance(max_cost, bool):
+            if _is_number(max_cost):
                 clean_trans["max_cost"] = max_cost
             if clean_trans:
                 clean_defaults["translation"] = clean_trans
@@ -574,11 +814,12 @@ def _project_settings_for_bundle(
 
     raw_presets = raw.get("presets")
     if isinstance(raw_presets, Mapping):
-        projected["preset_counts"] = {
-            str(kind): len(entries)
-            for kind, entries in raw_presets.items()
-            if isinstance(entries, Mapping)
-        }
+        preset_counts: dict[str, int] = {}
+        for kind, entries in raw_presets.items():
+            safe_kind = _safe_code_token(str(kind))
+            if safe_kind is not None and isinstance(entries, Mapping):
+                preset_counts[safe_kind] = len(entries)
+        projected["preset_counts"] = preset_counts
 
     sanitized = sanitize_diagnostic_value(projected, max_str_len=512, **path_roots)
     return dict(sanitized) if isinstance(sanitized, dict) else {}
@@ -588,34 +829,123 @@ def _project_log_entry_for_bundle(
     parsed: Any,
     *,
     path_roots: Mapping[str, str | Path | None],
+    line_number: int | None = None,
+    byte_length: int | None = None,
 ) -> dict[str, Any]:
+    """Project a single event log entry strictly to safe structured allowlisted fields."""
     if not isinstance(parsed, Mapping):
-        return {
+        summary: dict[str, Any] = {
             "schema": EVENT_LOG_SCHEMA,
-            "event": "unparsed_log_line",
-            "raw": sanitize_diagnostic_value(
-                str(parsed), max_str_len=1200, **path_roots
-            ),
+            "status": "corrupted_or_truncated_line",
         }
-    projected: dict[str, Any] = {
-        "schema": (
-            str(parsed.get("schema"))
-            if isinstance(parsed.get("schema"), str)
-            else EVENT_LOG_SCHEMA
-        )
-    }
-    for key in ("timestamp", "level", "event", "job_id", "stage", "error_code"):
-        if key in parsed:
-            val = parsed.get(key)
-            if val is None or isinstance(val, str):
-                projected[key] = val
+        if line_number is not None:
+            summary["line_number"] = line_number
+        if byte_length is not None:
+            summary["byte_length"] = byte_length
+        return summary
+
+    schema_val = _safe_schema(parsed.get("schema")) or EVENT_LOG_SCHEMA
+    projected: dict[str, Any] = {"schema": schema_val}
+    recognized_fields = 0
+
+    for ts_key in ("timestamp", "ts"):
+        if ts_key in parsed:
+            ts_val = _safe_timestamp(parsed.get(ts_key))
+            if ts_val is not None:
+                projected[ts_key] = ts_val
+                recognized_fields += 1
+
+    if "level" in parsed:
+        raw_level = parsed.get("level")
+        if (
+            isinstance(raw_level, str)
+            and raw_level.strip().upper() in _ALLOWED_LOG_LEVELS
+        ):
+            projected["level"] = raw_level.strip().upper()
+            recognized_fields += 1
+
+    for code_key in ("event", "kind", "error_code"):
+        if code_key in parsed:
+            val = parsed.get(code_key)
+            if val is None:
+                projected[code_key] = None
+            else:
+                safe_val = _safe_code_token(val)
+                if safe_val is not None:
+                    projected[code_key] = safe_val
+                    recognized_fields += 1
+
+    if "job_id" in parsed:
+        val = parsed.get("job_id")
+        if val is None:
+            projected["job_id"] = None
+        else:
+            safe_val = _safe_diag_key(val)
+            if safe_val is not None:
+                projected["job_id"] = safe_val
+                recognized_fields += 1
+
+    if "status" in parsed:
+        val = parsed.get("status")
+        if val is None:
+            projected["status"] = None
+        else:
+            safe_status = _safe_status(val) or _safe_code_token(val)
+            if safe_status is not None:
+                projected["status"] = safe_status
+                recognized_fields += 1
+
+    if "error_type" in parsed:
+        val = parsed.get("error_type")
+        if val is None:
+            projected["error_type"] = None
+        else:
+            safe_ident = _safe_identifier(val)
+            if safe_ident is not None:
+                projected["error_type"] = safe_ident
+                recognized_fields += 1
+
+    stage_code = _safe_code_token(parsed.get("stage_code"))
+    if stage_code is None and isinstance(parsed.get("stage"), str):
+        stage_code = _safe_code_token(parsed.get("stage"))
+    if stage_code is not None:
+        projected["stage_code"] = stage_code
+        recognized_fields += 1
+
+    for int_key in ("http_status", "errno", "os_errno", "winerror"):
+        if int_key in parsed:
+            val = parsed.get(int_key)
+            if val is None or _is_int(val):
+                projected[int_key] = val
+                if val is not None:
+                    recognized_fields += 1
+
+    if "duration_ms" in parsed and _is_number(parsed.get("duration_ms")):
+        projected["duration_ms"] = parsed.get("duration_ms")
+        recognized_fields += 1
+
     if "truncated" in parsed:
         projected["truncated"] = bool(parsed.get("truncated"))
+        recognized_fields += 1
+
+    raw_counts = parsed.get("counts")
+    if isinstance(raw_counts, Mapping):
+        clean_counts: dict[str, int | bool] = {}
+        for c_key, c_val in raw_counts.items():
+            safe_ck = _safe_code_token(str(c_key))
+            if safe_ck is not None and isinstance(c_val, (int, bool)):
+                clean_counts[safe_ck] = c_val
+        if clean_counts:
+            projected["counts"] = clean_counts
+            recognized_fields += 1
 
     if "root_cause" in parsed and parsed.get("root_cause") is not None:
-        projected["root_cause"] = _project_error_mapping(
+        projected_rc = _project_error_mapping(
             parsed.get("root_cause"), path_roots=path_roots
         )
+        if projected_rc is not None:
+            projected["root_cause"] = projected_rc
+            recognized_fields += 1
 
     raw_details = parsed.get("details")
     if isinstance(raw_details, Mapping):
@@ -625,25 +955,39 @@ def _project_log_entry_for_bundle(
                 continue
             d_val = raw_details.get(d_key)
             if d_key == "url":
-                if isinstance(d_val, str) and d_val:
-                    redacted_url = redact_url_for_record(d_val)
-                    clean_details["url"] = (
-                        sanitize_diagnostic_value(
-                            redacted_url, max_str_len=1200, **path_roots
-                        )
-                        if redacted_url is not None
-                        else None
-                    )
-                else:
-                    clean_details["url"] = None
+                clean_details["url"] = _safe_origin_url(d_val)
             elif d_key == "raw":
-                if isinstance(d_val, str) and d_val.startswith("<bytes len="):
+                if isinstance(d_val, str) and _SAFE_BYTES_PLACEHOLDER_RE.fullmatch(
+                    d_val
+                ):
                     clean_details["raw"] = d_val
                 else:
                     clean_details["raw"] = "<redacted>"
-            elif _is_scalar(d_val):
-                clean_details[d_key] = d_val
-        projected["details"] = clean_details
+            elif d_key == "truncated":
+                clean_details["truncated"] = bool(d_val)
+            elif d_key in _LOG_DETAIL_NUM_KEYS:
+                if d_val is None or _is_number(d_val):
+                    clean_details[d_key] = d_val
+            elif d_key == "error_type":
+                safe_ident = _safe_identifier(d_val)
+                if safe_ident is not None:
+                    clean_details[d_key] = safe_ident
+            elif d_key in _LOG_DETAIL_CODE_KEYS:
+                safe_code = _safe_code_token(d_val)
+                if safe_code is not None:
+                    clean_details[d_key] = safe_code
+        if clean_details:
+            projected["details"] = clean_details
+            recognized_fields += 1
+
+    if recognized_fields == 0:
+        fallback: dict[str, Any] = {
+            "schema": EVENT_LOG_SCHEMA,
+            "event": "unrecognized_log_record",
+        }
+        if line_number is not None:
+            fallback["line_number"] = line_number
+        return fallback
 
     sanitized = sanitize_diagnostic_value(projected, max_str_len=1200, **path_roots)
     return (
@@ -760,17 +1104,29 @@ def _read_redacted_logs(
         return None
 
     redacted_lines: list[str] = []
-    for raw_line in lines_bytes:
-        text_line = raw_line.decode("utf-8", errors="replace").strip()
-        if not text_line:
+    for line_number, raw_line in enumerate(lines_bytes, start=1):
+        stripped_bytes = raw_line.strip()
+        if not stripped_bytes:
             continue
+        text_line = stripped_bytes.decode("utf-8", errors="replace")
         try:
-            parsed = json.loads(text_line)
-            redacted_obj = _project_log_entry_for_bundle(parsed, path_roots=path_roots)
+            parsed: Any = json.loads(text_line)
         except ValueError:
+            parsed = None
+        if isinstance(parsed, Mapping):
             redacted_obj = _project_log_entry_for_bundle(
-                text_line, path_roots=path_roots
+                parsed,
+                path_roots=path_roots,
+                line_number=line_number,
+                byte_length=len(raw_line),
             )
+        else:
+            redacted_obj = {
+                "schema": EVENT_LOG_SCHEMA,
+                "line_number": line_number,
+                "status": "corrupted_or_truncated_line",
+                "byte_length": len(raw_line),
+            }
         redacted_lines.append(
             json.dumps(redacted_obj, ensure_ascii=False, allow_nan=False)
         )

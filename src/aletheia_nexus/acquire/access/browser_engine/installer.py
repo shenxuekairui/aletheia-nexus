@@ -656,39 +656,45 @@ def main(
         else _trusted_archive_url(raw_archive_url)
     )
 
-    if explicit_sha is not None:
-        resolved_sha: str | None = explicit_sha
+    trusted_sha: str | None = None
+    transport_sha: str | None = None
+    require_windows_authenticode = False
+
+    if mirror_base is not None:
+        if explicit_sha is not None:
+            trusted_sha = explicit_sha
+            transport_sha = explicit_sha
+            verification_mode = "explicit_sha256"
+        elif platform_name == "win64":
+            # A custom mirror is an untrusted transport and can never self-attest
+            # archive integrity. Cross-check any mirror-supplied manifest SHA-256
+            # for transport corruption, and ALWAYS enforce Windows Authenticode +
+            # 4-part PE version verification before committing the runtime.
+            if manifest_sha is not None:
+                transport_sha = manifest_sha
+            require_windows_authenticode = True
+            verification_mode = "windows_authenticode_and_pe_version"
+        else:
+            raise ValueError(
+                f"Refusing unverified custom mirror install on {platform_name}: "
+                "a custom mirror cannot self-attest its own manifest or .sha256 digest. "
+                "Supply an independent --sha256 <64-hex> checksum."
+            )
+    elif explicit_sha is not None:
+        trusted_sha = explicit_sha
+        transport_sha = explicit_sha
         verification_mode = "explicit_sha256"
     elif manifest_sha is not None:
-        resolved_sha = manifest_sha
+        trusted_sha = manifest_sha
+        transport_sha = manifest_sha
         verification_mode = "manifest_sha256"
-    elif mirror_base is not None:
-        checksum_url = f"{url}.sha256"
-        try:
-            _, checksum_bytes, _ = _stream_url(
-                checksum_url,
-                proxy_url=proxy_url,
-                validate_hop=lambda hop: _validate_https_public_url(
-                    hop,
-                    resolve_dns=should_resolve_dns,
-                    allow_fake_ip=allow_fake_ip,
-                ),
-                max_bytes=_MAX_CHECKSUM_BYTES,
-            )
-            resolved_sha = _parse_sha256_file(checksum_bytes.decode("utf-8"))
-        except Exception as exc:
-            raise ValueError(
-                "Custom mirror requires a valid SHA-256 checksum (--sha256, manifest sha256, or <archive>.sha256)"
-            ) from exc
-        verification_mode = "mirror_sha256_file"
     elif platform_name == "win64":
-        resolved_sha = None
+        require_windows_authenticode = True
         verification_mode = "windows_authenticode_and_pe_version"
     else:
         raise ValueError(
             f"Refusing unverified {platform_name} install: official Chrome for Testing "
-            "manifest did not include a sha256 checksum. Supply --sha256 <64-hex> "
-            "or use a mirror providing a verified .sha256 checksum."
+            "manifest did not include a sha256 checksum. Supply --sha256 <64-hex>."
         )
 
     root = Path.home() / ".aletheia-nexus/browser-runtimes"
@@ -712,12 +718,24 @@ def main(
                 "Existing runtime failed integrity/provenance verification; refusing reuse or overwrite"
             )
         existing_provenance = read_runtime_provenance(destination)
-        if resolved_sha is not None and (
-            existing_provenance is None
-            or existing_provenance.get("archive_sha256") != resolved_sha
+        if existing_provenance is None:
+            raise RuntimeError(
+                "Existing runtime failed integrity/provenance verification; refusing reuse or overwrite"
+            )
+        expected_cached_sha = trusted_sha or transport_sha
+        if (
+            expected_cached_sha is not None
+            and existing_provenance.get("archive_sha256") != expected_cached_sha
         ):
             raise RuntimeError(
                 "Existing runtime checksum does not match expected SHA-256; refusing reuse or overwrite"
+            )
+        if existing_provenance.get("source_type") == "mirror" and (
+            existing_provenance.get("verification_mode")
+            not in {"explicit_sha256", "windows_authenticode_and_pe_version"}
+        ):
+            raise RuntimeError(
+                "Existing mirror runtime lacks independent verification; refusing reuse or overwrite"
             )
         print(f"AN runtime already available: {executable}")
         return 0
@@ -740,7 +758,7 @@ def main(
             max_bytes=_MAX_ARCHIVE,
             dest_path=archive,
         )
-        if resolved_sha is not None and actual_sha != resolved_sha:
+        if transport_sha is not None and actual_sha != transport_sha:
             raise ValueError("Browser archive SHA-256 mismatch")
 
         unpacked = stage / "unpacked"
@@ -774,10 +792,10 @@ def main(
             or not unpacked_executable.resolve().is_relative_to(unpacked_resolved)
         ):
             raise ValueError("Downloaded browser archive is missing its executable")
-        if resolved_sha is None:
+        if require_windows_authenticode:
             if platform_name != "win64":
                 raise ValueError(
-                    f"Refusing unverified {platform_name} binary without SHA-256"
+                    f"Refusing unverified {platform_name} binary without independent SHA-256"
                 )
             if _verify_windows_authenticode(unpacked_executable) is not True:
                 raise ValueError(
@@ -789,6 +807,10 @@ def main(
                     f"Downloaded Windows binary PE version {pe_version} does not match manifest version {expected_version_tuple}"
                 )
         else:
+            if trusted_sha is None:
+                raise ValueError(
+                    f"Refusing unverified {platform_name} binary without independent SHA-256"
+                )
             if (
                 _runtime_major(unpacked_executable, platform_name)
                 != expected_version_tuple[0]
@@ -814,9 +836,7 @@ def main(
             archive_url=url,
             proxy_used=proxy_url is not None,
             allow_fake_ip=allow_fake_ip,
-            authenticode_verified=(
-                verification_mode == "windows_authenticode_and_pe_version"
-            ),
+            authenticode_verified=require_windows_authenticode,
         )
         (unpacked / PROVENANCE_FILENAME).write_text(
             json.dumps(provenance_payload, ensure_ascii=False, indent=2) + "\n",
