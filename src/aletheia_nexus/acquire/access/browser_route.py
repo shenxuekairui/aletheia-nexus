@@ -3034,7 +3034,11 @@ def _attempt_browser_route(
                                 (
                                     code
                                     for code in reversed(viewer_diagnostics)
-                                    if code != "NativePdfViewerOwnedPageActivated"
+                                    if code
+                                    not in {
+                                        "NativePdfViewerOwnedPageActivated",
+                                        "NativePdfViewerEdgeHiddenToolbarSave",
+                                    }
                                 ),
                                 "NativePdfViewerLocalSaveControlUnavailable",
                             )

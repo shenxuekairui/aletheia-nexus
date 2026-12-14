@@ -150,12 +150,22 @@ _PDF_VIEWER_SAVE_READY_EXPRESSION = (
     "(() => {"
     + _PDF_VIEWER_SAVE_CONTROL
     + r"""
-  if (!button) return {ready: false};
+  if (!button) return {ready: false, hiddenToolbarReady: false};
   const rect = button.getBoundingClientRect();
-  return {ready: !button.disabled && !button.hasAttribute('disabled')
-    && button.getAttribute('aria-disabled') !== 'true'
-    && getComputedStyle(button).visibility !== 'hidden'
-    && rect.width > 0 && rect.height > 0};
+  const style = getComputedStyle(button);
+  const enabled = !button.disabled && !button.hasAttribute('disabled')
+    && button.getAttribute('aria-disabled') !== 'true';
+  const laidOut = style.display !== 'none' && rect.width > 0 && rect.height > 0;
+  const visible = style.visibility !== 'hidden';
+  const hasPdfEmbed = Boolean(
+    document.querySelector('embed[type*="pdf"], embed[original-url]')
+  );
+  return {
+    ready: enabled && laidOut && visible,
+    hiddenToolbarReady: Boolean(
+      edgeViewer && enabled && laidOut && !visible && hasPdfEmbed
+    ),
+  };
 })()
 """
 )
@@ -819,7 +829,15 @@ def trigger_pdf_viewer_save(
             )
             owned_frame_ids.update(_frame_tree_ids(tree))
 
-            def wait_ready(until):
+            target_url = urlsplit(str(target.get("url") or ""))
+            is_edge_viewer = (
+                target_url.scheme == "chrome-extension"
+                and target_url.hostname == _PDF_VIEWER_EXTENSION_ID
+                and target_url.path == "/edge_pdf/index.html"
+            )
+
+            def wait_ready(until, *, accept_edge_hidden_toolbar=False):
+                last_hidden_ready = False
                 while True:
                     observed = _target_command(
                         session,
@@ -832,21 +850,30 @@ def trigger_pdf_viewer_save(
                         },
                         min(1.0, max(0.0, until - time.monotonic())),
                     )
-                    ready = (
-                        observed.get("result", {}).get("value", {}).get("ready", False)
+                    value = observed.get("result", {}).get("value", {})
+                    if not isinstance(value, dict):
+                        value = {}
+                    ready_now = bool(value.get("ready", False))
+                    hidden_now = bool(
+                        is_edge_viewer and value.get("hiddenToolbarReady", False)
                     )
-                    if ready or time.monotonic() >= until:
-                        return bool(ready)
+                    last_hidden_ready = hidden_now
+                    if ready_now or (accept_edge_hidden_toolbar and hidden_now):
+                        return ready_now, hidden_now
+                    if time.monotonic() >= until:
+                        return False, last_hidden_ready
                     page.wait_for_timeout(100)
 
-            ready = wait_ready(min(operation_deadline, time.monotonic() + 3.0))
-            target_url = urlsplit(str(target.get("url") or ""))
+            ready, hidden_toolbar_ready = wait_ready(
+                min(operation_deadline, time.monotonic() + 3.0),
+                accept_edge_hidden_toolbar=(
+                    is_edge_viewer and not allow_page_activation
+                ),
+            )
             if (
                 not ready
                 and allow_page_activation
-                and target_url.scheme == "chrome-extension"
-                and target_url.hostname == _PDF_VIEWER_EXTENSION_ID
-                and target_url.path == "/edge_pdf/index.html"
+                and is_edge_viewer
                 and time.monotonic() < operation_deadline
                 and callable(getattr(page, "bring_to_front", None))
             ):
@@ -863,7 +890,18 @@ def trigger_pdf_viewer_save(
                 )
                 if diagnostics is not None:
                     diagnostics.append("NativePdfViewerOwnedPageActivated")
-                ready = wait_ready(min(operation_deadline, time.monotonic() + 3.0))
+                ready, hidden_toolbar_ready = wait_ready(
+                    min(operation_deadline, time.monotonic() + 3.0)
+                )
+            if not ready and hidden_toolbar_ready and is_edge_viewer:
+                # Edge's React PDF toolbar auto-hides off-top with
+                # visibility:hidden in background tabs even after the PDF
+                # plugin finishes loading and enables #save (rect > 0).
+                # Clicking that exact owned local #save control downloads the
+                # PDF without calling bring_to_front() or stealing user focus.
+                ready = True
+                if diagnostics is not None:
+                    diagnostics.append("NativePdfViewerEdgeHiddenToolbarSave")
             if not ready:
                 return unavailable("NativePdfViewerLocalSaveControlUnavailable")
 

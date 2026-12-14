@@ -29,9 +29,11 @@ from aletheia_nexus.acquire.access import (
     acquire_full_text_batch_maximized,
     browser_profile_dir,
 )
+from aletheia_nexus.acquire.access.browser_engine.launcher import ProfileLease
 from aletheia_nexus.acquire.access.browser_engine.runtime import (
     fixed_installed_browser,
     fixed_portable_browser,
+    safe_installed_browser,
 )
 from aletheia_nexus.acquire.fulltext import (
     FullTextAcquisitionStatus,
@@ -178,19 +180,19 @@ def _cdp_ready(endpoint: str) -> bool:
 
 
 def _find_browser() -> Path:
-    installed = fixed_installed_browser()
+    installed = fixed_installed_browser() or safe_installed_browser()
     portable = fixed_portable_browser()
     if installed:
         return installed[1]
     if portable:
         return portable
     candidates = [
-        Path.home() / "AppData/Local/Microsoft/Edge/Application/msedge.exe",
-        Path("C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe"),
-        Path("C:/Program Files/Microsoft/Edge/Application/msedge.exe"),
         Path.home() / "AppData/Local/Google/Chrome/Application/chrome.exe",
         Path("C:/Program Files/Google/Chrome/Application/chrome.exe"),
         Path("C:/Program Files (x86)/Google/Chrome/Application/chrome.exe"),
+        Path.home() / "AppData/Local/Microsoft/Edge/Application/msedge.exe",
+        Path("C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe"),
+        Path("C:/Program Files/Microsoft/Edge/Application/msedge.exe"),
     ]
     for candidate in candidates:
         if candidate.exists():
@@ -206,29 +208,32 @@ def _start_cdp_browser(
         raise ValueError(
             "Automatic browser start requires a loopback CDP endpoint port"
         )
-    profile_dir.mkdir(parents=True, exist_ok=True)
-    browser_args = [
-        str(_find_browser()),
-        f"--remote-debugging-address={'::1' if parsed.hostname == '::1' else '127.0.0.1'}",
-        f"--remote-debugging-port={parsed.port}",
-        f"--user-data-dir={profile_dir}",
-        "--no-first-run",
-        "--no-default-browser-check",
-        "about:blank",
-    ]
-    if not use_system_proxy:
-        browser_args.insert(4, "--no-proxy-server")
-    subprocess.Popen(
-        browser_args,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    deadline = time.monotonic() + 20.0
-    while time.monotonic() < deadline:
-        if _cdp_ready(endpoint):
-            return
-        time.sleep(0.25)
-    raise RuntimeError("Browser started but the CDP endpoint did not become ready")
+    lease = ProfileLease(profile_dir)
+    try:
+        browser_args = [
+            str(_find_browser()),
+            f"--remote-debugging-address={'::1' if parsed.hostname == '::1' else '127.0.0.1'}",
+            f"--remote-debugging-port={parsed.port}",
+            f"--user-data-dir={profile_dir}",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "about:blank",
+        ]
+        if not use_system_proxy:
+            browser_args.insert(4, "--no-proxy-server")
+        subprocess.Popen(
+            browser_args,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        deadline = time.monotonic() + 20.0
+        while time.monotonic() < deadline:
+            if _cdp_ready(endpoint):
+                return
+            time.sleep(0.25)
+        raise RuntimeError("Browser started but the CDP endpoint did not become ready")
+    finally:
+        lease.close()
 
 
 def _add_browser_network_arguments(parser) -> None:
@@ -252,9 +257,9 @@ def _add_browser_network_arguments(parser) -> None:
         action="store_true",
         default=False,
         help=(
-            "Explicitly allow HTTPS targets resolved into the 198.18.0.0/15 "
-            "TUN/fake-IP range while keeping all private, loopback, and "
-            "metadata blocks enforced."
+            "Explicitly allow HTTPS targets resolved into the RFC 2544/5180 "
+            "TUN/fake-IP ranges (198.18.0.0/15, 2001:2::/48) while keeping "
+            "all private, loopback, and metadata blocks enforced."
         ),
     )
 

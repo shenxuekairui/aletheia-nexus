@@ -286,10 +286,16 @@ def verify_portable_runtime_dir(
 
 
 def installed_browser_candidates():
-    """Stable channels only; preview browsers require an explicit channel."""
+    """Stable channels only; preview browsers require an explicit channel.
+
+    Prefer Chrome over Edge when both are installed and safe: Chrome's built-in
+    PDF viewer renders its local save control directly in background tabs
+    without auto-hiding the toolbar or opening an auxiliary downloads-hub tab,
+    while Edge remains the automatic fallback on Edge-only Windows hosts.
+    """
     for channel, vendor, product, binary in (
-        ("msedge", "Microsoft", "Edge", "msedge.exe"),
         ("chrome", "Google", "Chrome", "chrome.exe"),
+        ("msedge", "Microsoft", "Edge", "msedge.exe"),
     ):
         for root in (
             Path.home() / "AppData/Local",
@@ -321,8 +327,8 @@ def safe_installed_browser() -> tuple[str, Path] | None:
         return None
     if sys.platform == "darwin":
         for channel, product, binary in (
-            ("msedge", "Microsoft Edge.app", "Microsoft Edge"),
             ("chrome", "Google Chrome.app", "Google Chrome"),
+            ("msedge", "Microsoft Edge.app", "Microsoft Edge"),
         ):
             candidate = Path("/Applications") / product / "Contents/MacOS" / binary
             if candidate.is_file():
@@ -330,10 +336,10 @@ def safe_installed_browser() -> tuple[str, Path] | None:
         return None
     if sys.platform.startswith("linux"):
         for channel, binary in (
-            ("msedge", "microsoft-edge"),
-            ("msedge", "microsoft-edge-stable"),
             ("chrome", "google-chrome"),
             ("chrome", "google-chrome-stable"),
+            ("msedge", "microsoft-edge"),
+            ("msedge", "microsoft-edge-stable"),
         ):
             found = shutil.which(binary)
             if found:

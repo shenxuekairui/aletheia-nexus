@@ -290,9 +290,10 @@ def _check_public_ip(
     *,
     allow_fake_ip: bool = False,
 ) -> None:
+    if not isinstance(allow_fake_ip, bool):
+        raise TypeError("allow_fake_ip must be a bool")
     if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
-        _check_public_ip(ip_obj.ipv4_mapped, allow_fake_ip=allow_fake_ip)
-        return
+        raise ValueError(f"Refusing non-public network address: {ip_obj}")
     if allow_fake_ip and any(
         ip_obj.version == net.version and ip_obj in net for net in _FAKE_IP_NETWORKS
     ):
@@ -316,6 +317,8 @@ def _validate_https_public_url(
     resolve_dns: bool = True,
     allow_fake_ip: bool = False,
 ) -> str:
+    if not isinstance(allow_fake_ip, bool):
+        raise TypeError("allow_fake_ip must be a bool")
     if not isinstance(url, str) or not url.strip():
         raise ValueError("URL must be a non-empty string")
     parts = urlsplit(url.strip())

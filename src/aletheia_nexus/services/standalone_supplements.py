@@ -63,6 +63,44 @@ ROLES = {"SUPPLEMENT", "SOURCE_DATA", "REPORTING_SUMMARY", "PEER_REVIEW"}
 _DOI_PREFIX_RE = re.compile(
     r"^(?:https?://(?:dx\.)?doi\.org/|doi:\s*|10\.\d{4,9}/)", re.I
 )
+_LATEX_VARIANT_GREEK_RE = re.compile(
+    r"\\var(epsilon|phi|theta|rho|sigma|pi|Gamma|Delta|Theta|Lambda|Xi|Pi|Sigma|Upsilon|Phi|Psi|Omega)(?![A-Za-z])"
+)
+_LATEX_FONT_SWITCH_RE = re.compile(r"\{\\(?:rm|bf|it|tt|sf|sc|sl|cal)\b\s*")
+_LATEX_FORMATTING_CMD_RE = re.compile(
+    r"\\(?:mathrm|textrm|textnormal|text|textit|textbf|mathbf|mathit|mathsf|mathtt|mathcal|mathbb|boldsymbol|bm|emph|ce|textsubscript|textsuperscript|operatorname|rm|bf|it)\s*(?=\{)"
+)
+_GREEK_TO_ASCII = {
+    "α": "alpha",
+    "β": "beta",
+    "γ": "gamma",
+    "δ": "delta",
+    "ε": "epsilon",
+    "ζ": "zeta",
+    "η": "eta",
+    "θ": "theta",
+    "ι": "iota",
+    "κ": "kappa",
+    "λ": "lambda",
+    "μ": "mu",
+    "µ": "mu",
+    "ν": "nu",
+    "ξ": "xi",
+    "π": "pi",
+    "ρ": "rho",
+    "σ": "sigma",
+    "ς": "sigma",
+    "τ": "tau",
+    "υ": "upsilon",
+    "φ": "phi",
+    "ϕ": "phi",
+    "χ": "chi",
+    "ψ": "psi",
+    "ω": "omega",
+    "ø": "o",
+    "ł": "l",
+    "đ": "d",
+}
 
 
 def is_doi_pseudo_title(title: str | None, doi: str | None) -> bool:
@@ -691,19 +729,20 @@ class StandaloneSupplementService:
                 cancel_event=cancel_event,
                 pump=pump_fn,
             )
-            # Registered official repositories supply an exact DOI-bound parent title.
-            publisher_metadata = (
-                metadata_lookup is None
-                and not title
-                and any(doi.startswith(prefix) for prefix, *_ in PUBLISHERS.values())
-            )
-            if not publisher_metadata:
+
+            def _load_doi_metadata() -> None:
+                nonlocal metadata, title, source_record
                 try:
                     model = (metadata_lookup or get_metadata)(doi)
-                    metadata = asdict(model)
+                    raw_meta = asdict(model)
                     if normalize_doi(model.doi) != doi:
                         raise ValueError("DOI metadata identity mismatch")
-                    if title and model.title and _title(title) != _title(model.title):
+                    if (
+                        title
+                        and model.title
+                        and self._normalized_parent_title(title)
+                        != self._normalized_parent_title(model.title)
+                    ):
                         raise ValueError(
                             "requested SI title conflicts with DOI metadata"
                         )
@@ -720,7 +759,7 @@ class StandaloneSupplementService:
                             }
                         }
                     metadata = {
-                        key: metadata.get(key)
+                        key: raw_meta.get(key)
                         for key in [
                             "doi",
                             "title",
@@ -742,6 +781,15 @@ class StandaloneSupplementService:
                     diagnostics.append(
                         {"status": "METADATA_UNAVAILABLE", "error": type(exc).__name__}
                     )
+
+            # Registered official repositories supply an exact DOI-bound parent title.
+            publisher_metadata = (
+                metadata_lookup is None
+                and not title
+                and any(doi.startswith(prefix) for prefix, *_ in PUBLISHERS.values())
+            )
+            if not publisher_metadata:
+                _load_doi_metadata()
             prefix = None
             try:
                 prefix = (pmc_lookup or self._pmc_prefix)(doi, timeout)
@@ -769,6 +817,84 @@ class StandaloneSupplementService:
                 **discovery_cancel_kwargs,
             )
             discovery_state["discovery"] = discovery
+            if publisher_metadata and not discovery.get("title") and not title:
+                # When a registered Figshare publisher (such as ACS) has no
+                # Figshare record for this DOI, fall back to DOI metadata so
+                # receipts still get a verified parent title and any publisher
+                # landing URL missing from the initial DOI-only route is tried.
+                _load_doi_metadata()
+                fallback_url = (
+                    (source_record or {}).get("candidate", {}).get("url")
+                    if isinstance(source_record, dict)
+                    else None
+                )
+                checked_pages = {
+                    attempt.get("page")
+                    for src in discovery.get("inventory", {}).get("sources", ())
+                    for attempt in src.get("attempts", ())
+                    if isinstance(attempt, dict) and attempt.get("page")
+                }
+                discovery_incomplete = bool(discovery["errors"]) or (
+                    discovery.get("inventory", {}).get("discovery", {}).get("status")
+                    != "CHECKED"
+                )
+                if (
+                    not discovery["items"]
+                    and discovery_incomplete
+                    and isinstance(fallback_url, str)
+                    and fallback_url.strip()
+                    and fallback_url not in checked_pages
+                    and not any(
+                        error.get("status") == "INTERACTION_REQUIRED"
+                        for error in discovery["errors"]
+                    )
+                ):
+                    previous_discovery = discovery
+                    diagnostics.extend(previous_discovery["diagnostics"])
+                    fallback_discovery = discover_supplement_candidates(
+                        doi=doi,
+                        title=title,
+                        source_record=source_record,
+                        page_urls=[fallback_url],
+                        timeout=timeout,
+                        max_bytes=max_bytes,
+                        page_fetch=page_fetch,
+                        browser=browser,
+                        allow_fake_ip=allow_fake_ip,
+                        **discovery_cancel_kwargs,
+                    )
+                    previous_sources = previous_discovery["inventory"]["sources"]
+                    checked = {
+                        s["id"]
+                        for s in previous_sources
+                        if s["status"] != "NOT_CHECKED"
+                    }
+                    sources = previous_sources + [
+                        s
+                        for s in fallback_discovery["inventory"]["sources"]
+                        if s["status"] != "NOT_CHECKED" or s["id"] not in checked
+                    ]
+                    observations = (
+                        previous_discovery["items"] + fallback_discovery["items"]
+                    )
+                    merged = dict(fallback_discovery)
+                    merged["inventory"] = reconcile_inventory(
+                        doi, sources, observations
+                    )
+                    merged["items"] = list(
+                        {candidate_id(i): i for i in observations}.values()
+                    )
+                    merged["title"] = (
+                        fallback_discovery.get("title")
+                        or previous_discovery.get("title")
+                        or title
+                    )
+                    if not merged["items"] and not merged["errors"]:
+                        merged["errors"].extend(
+                            incomplete_discovery_errors(merged["inventory"])
+                        )
+                    discovery = merged
+                    discovery_state["discovery"] = discovery
             while any(
                 error.get("status") == "INTERACTION_REQUIRED"
                 for error in discovery["errors"]
@@ -1732,7 +1858,16 @@ class StandaloneSupplementService:
             return ""
         text = html.unescape(value)
         text = parse_html(text).visible_text
-        text = unicodedata.normalize("NFKC", text)
+        text = _LATEX_VARIANT_GREEK_RE.sub(r"\1", text)
+        text = _LATEX_FONT_SWITCH_RE.sub("{", text)
+        text = _LATEX_FORMATTING_CMD_RE.sub("", text)
+        text = unicodedata.normalize("NFKC", text).casefold()
+        text = "".join(_GREEK_TO_ASCII.get(ch, ch) for ch in text)
+        text = "".join(
+            ch
+            for ch in unicodedata.normalize("NFKD", text)
+            if unicodedata.category(ch) != "Mn"
+        )
         text = re.sub(r"\s+", " ", text).strip()
         return _title(text)
 

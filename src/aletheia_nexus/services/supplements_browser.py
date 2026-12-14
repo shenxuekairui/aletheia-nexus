@@ -67,6 +67,11 @@ from aletheia_nexus.acquire.fulltext.resolution.models import (
 from aletheia_nexus.acquire.fulltext.resolution.parser import parse_html
 from aletheia_nexus.core.urls import redact_url_for_record
 
+# Cap single-shot whole-body CDP Base64 fallbacks (Fetch.getResponseBody /
+# pre-viewer Network.getResponseBody) at 5 MiB so larger attachments always
+# use chunked streaming (IO.read / stream_browser_file) or native disk capture.
+_MAX_INLINE_BASE64_BYTES = 5 * 1024 * 1024
+
 
 class SupplementBrowserError(ValueError):
     pass
@@ -1944,6 +1949,24 @@ class SupplementBrowserTransport:
                             "url": redact_url_for_record(response.url),
                         }
                     )
+                    if response.status in {301, 302, 303, 307, 308}:
+                        location = response.headers.get("location")
+                        if isinstance(location, str) and location.strip():
+                            from urllib.parse import urljoin
+
+                            next_url = self._validate_url(
+                                urljoin(str(response.url), location.strip())
+                            )
+                            is_allowed_hop = (
+                                allowed_url(next_url)
+                                if allowed_url
+                                else _attachment_url_allowed(
+                                    source_page, next_url, attachment
+                                )
+                            )
+                            if is_allowed_hop:
+                                owned_urls.add(next_url)
+                                owned_urls.add(_comparable_url(next_url))
                     if (
                         response.status == 200
                         and response.request.frame == page.main_frame
@@ -2011,6 +2034,11 @@ class SupplementBrowserTransport:
         def _on_network_finished(event):
             rid = event.get("requestId")
             if isinstance(rid, str) and rid:
+                encoded = event.get("encodedDataLength")
+                if isinstance(encoded, (int, float)) and encoded > 0:
+                    info = network_responses.get(rid)
+                    if info is not None:
+                        info["encoded_length"] = int(encoded)
                 network_finished.add(rid)
 
         def _on_inline_fetch_paused(event):
@@ -2184,7 +2212,7 @@ class SupplementBrowserTransport:
                     return
                 temp_path.unlink(missing_ok=True)
 
-            if 0 < declared_bytes <= max_bytes:
+            if 0 < declared_bytes <= min(max_bytes, _MAX_INLINE_BASE64_BYTES):
                 body_resp = _safe_cdp_send(
                     session, "Fetch.getResponseBody", {"requestId": request_id}
                 )
@@ -2518,6 +2546,7 @@ class SupplementBrowserTransport:
                         if response in pdf_responses
                         else self._inline_attachment_response
                     )
+                    diag_before = len(self.diagnostics)
                     resource = read_response(
                         response,
                         url=url,
@@ -2529,6 +2558,28 @@ class SupplementBrowserTransport:
                     )
                     if resource is not None:
                         return resource
+                    if (
+                        response not in pdf_responses
+                        and not owned_guids
+                        and any(
+                            item.get("reason") == "DEFERRED_OVER_INLINE_BASE64_LIMIT"
+                            for item in self.diagnostics[diag_before:]
+                        )
+                    ):
+                        resource = self._inline_attachment_stream(
+                            page,
+                            response=response,
+                            url=url,
+                            source_page=source_page,
+                            output_dir=output_dir,
+                            max_bytes=max_bytes,
+                            deadline=deadline,
+                            attachment=attachment,
+                            allowed_url=allowed_url,
+                            cancel_check=effective_cancel,
+                        )
+                        if resource is not None:
+                            return resource
                 if frame_session is not None and network_finished:
                     resource = self._network_pdf_resource(
                         frame_session,
@@ -2542,6 +2593,8 @@ class SupplementBrowserTransport:
                         attachment=attachment,
                         allowed_url=allowed_url,
                         owned_frames=owned_frames,
+                        max_base64_bytes=_MAX_INLINE_BASE64_BYTES,
+                        defer_unknown_size=bool(pdf_responses),
                     )
                     if resource is not None:
                         return resource
@@ -2594,6 +2647,7 @@ class SupplementBrowserTransport:
                             attachment=attachment,
                             allowed_url=allowed_url,
                             owned_frames=owned_frames,
+                            max_base64_bytes=_MAX_INLINE_BASE64_BYTES,
                         )
                         if resource is not None:
                             return resource
@@ -2850,26 +2904,30 @@ class SupplementBrowserTransport:
         attachment=None,
         allowed_url=None,
         owned_frames: set[str] | None = None,
+        max_base64_bytes: int | None = None,
+        defer_unknown_size: bool = False,
     ):
         from .supplements import _attachment_url_allowed
 
         for rid in list(network_finished):
             if rid in network_read_ids:
                 continue
-            network_read_ids.add(rid)
             info = network_responses.get(rid)
             if (
                 not info
                 or info.get("status") != 200
                 or info.get("mime") != "application/pdf"
             ):
+                network_read_ids.add(rid)
                 continue
             event_frame = info.get("frameId") or ""
             if event_frame and owned_frames and event_frame not in owned_frames:
+                network_read_ids.add(rid)
                 continue
             try:
                 final = self._validate_url(info["url"])
             except (TypeError, ValueError):
+                network_read_ids.add(rid)
                 continue
             is_allowed = (
                 allowed_url(final)
@@ -2877,16 +2935,32 @@ class SupplementBrowserTransport:
                 else _attachment_url_allowed(source_page, final, attachment)
             )
             if not is_allowed:
+                network_read_ids.add(rid)
                 continue
             headers = info.get("headers") or {}
             try:
                 declared = int(headers.get("content-length") or 0)
             except (TypeError, ValueError):
                 declared = 0
-            if declared > max_bytes:
+            try:
+                encoded_length = int(info.get("encoded_length") or 0)
+            except (TypeError, ValueError):
+                encoded_length = 0
+            known_size = max(declared, encoded_length)
+            if known_size > max_bytes:
+                network_read_ids.add(rid)
                 raise AcquisitionTooLargeError(
                     "Browser attachment exceeds the byte limit"
                 )
+            if max_base64_bytes is not None and (
+                known_size > max_base64_bytes
+                or (defer_unknown_size and known_size <= 0)
+            ):
+                # Defer >5 MiB (or unknown-length pre-viewer) inline PDFs to
+                # native viewer save / chunked streaming rather than pulling
+                # whole-file Base64 upfront.
+                continue
+            network_read_ids.add(rid)
             try:
                 resp = frame_session.send("Network.getResponseBody", {"requestId": rid})
             except Exception:
@@ -3001,6 +3075,18 @@ class SupplementBrowserTransport:
             declared = 0
         if declared > max_bytes:
             raise AcquisitionTooLargeError("Browser attachment exceeds the byte limit")
+        if declared > _MAX_INLINE_BASE64_BYTES:
+            # response.body buffers the entire payload in memory over CDP.
+            # Defer >5 MiB inline attachments to native viewer save or the
+            # bounded 1 MiB chunked browser stream instead.
+            self.diagnostics.append(
+                {
+                    "status": diagnostic_status,
+                    "reason": "DEFERRED_OVER_INLINE_BASE64_LIMIT",
+                    "declared_bytes": declared,
+                }
+            )
+            return None
         if declared <= 0:
             # response.body is not a streaming size cap. Unknown-length data
             # uses the core abortable JS stream below, never an unbounded read.
@@ -3273,6 +3359,92 @@ class SupplementBrowserTransport:
             {
                 "status": "BROWSER_NATIVE_VIEWER_FETCH",
                 "reason": "PDF_BYTES_RECEIVED",
+                "http_status": resource.http_status,
+                "received_bytes": resource.size_bytes,
+            }
+        )
+        return resource
+
+    def _inline_attachment_stream(
+        self,
+        page,
+        *,
+        response,
+        url,
+        source_page,
+        output_dir,
+        max_bytes,
+        deadline,
+        attachment=None,
+        allowed_url=None,
+        cancel_check=None,
+    ):
+        """Stream a >5 MiB inline non-PDF attachment in bounded chunks on our tab."""
+        from .supplements import _attachment_url_allowed
+
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None
+        try:
+            current = self._validate_url(str(page.url))
+            response_url = self._validate_url(str(response.url))
+        except (TypeError, ValueError):
+            return None
+        if _comparable_url(current) != _comparable_url(response_url):
+            return None
+
+        def allowed(value):
+            final = self._validate_url(value)
+            return (
+                allowed_url(final)
+                if allowed_url
+                else _attachment_url_allowed(source_page, final, attachment)
+            )
+
+        if not allowed(current):
+            return None
+        try:
+            resource = stream_browser_file(
+                page,
+                response_url,
+                output_dir=output_dir,
+                max_bytes=max_bytes,
+                timeout=remaining,
+                allowed_url=allowed,
+                cancel_check=cancel_check
+                if cancel_check is not None
+                else getattr(self, "cancel_check", None),
+            )
+        except AcquisitionTooLargeError:
+            raise
+        except BrowserStreamBlockedError as exc:
+            self.diagnostics.append(
+                {
+                    "status": "BROWSER_NATIVE_FILE_STREAM",
+                    "reason": exc.code,
+                    "error_type": type(exc).__name__,
+                }
+            )
+            return None
+        except Exception as exc:
+            from aletheia_nexus.workbench.jobs import TaskCancelled
+
+            if isinstance(exc, (TaskCancelled, AcquisitionCancelledError)):
+                raise
+            self.diagnostics.append(
+                {
+                    "status": "BROWSER_NATIVE_FILE_STREAM",
+                    "reason": "STREAM_UNAVAILABLE",
+                    "error_type": type(exc).__name__,
+                }
+            )
+            return None
+        if resource.local_path is None:
+            return None
+        self.diagnostics.append(
+            {
+                "status": "BROWSER_NATIVE_FILE_STREAM",
+                "reason": "ATTACHMENT_BYTES_RECEIVED",
                 "http_status": resource.http_status,
                 "received_bytes": resource.size_bytes,
             }
