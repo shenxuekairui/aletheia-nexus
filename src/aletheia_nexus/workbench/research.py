@@ -10,12 +10,14 @@ import hashlib
 import json
 import os
 import re
+import shutil
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from dataclasses import fields
 from datetime import datetime, timezone
 from pathlib import Path
 from threading import RLock, local
+from typing import Any
 from uuid import uuid4
 
 import aletheia_nexus.content.parser as content_parser
@@ -24,7 +26,12 @@ from aletheia_nexus.content.backends import (
     TesseractOcrBackend,
     TesseractOcrConfig,
 )
-from aletheia_nexus.content.corpus import Corpus, CorpusDocument, search_corpus
+from aletheia_nexus.content.corpus import (
+    Corpus,
+    CorpusDocument,
+    content_units,
+    search_corpus,
+)
 from aletheia_nexus.content.evidence import build_evidence_pack, evidence_markdown
 from aletheia_nexus.content.export import write_ai_export
 from aletheia_nexus.content.gate import _pdf_validation_session, sha256_file
@@ -82,6 +89,95 @@ from .research_live import LiveResearchRuns, material_groups
 _TABULAR_SI_ROLES = frozenset({"SUPPLEMENT", "SI", "DATA", "SOURCE_DATA"})
 _TABULAR_SI_SUFFIXES = frozenset({".xlsx", ".csv", ".tsv"})
 _SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+_TABULAR_COORD_RE = re.compile(r"^(.+)!([A-Z]+)([1-9][0-9]*)$")
+
+
+def _tabular_hit_id(
+    paper_id: str,
+    attachment_id: str,
+    att_sha256: str,
+    receipt_sha256: str,
+    sheet_name: str,
+    row_num: int,
+) -> str:
+    raw = (
+        f"{paper_id}:{attachment_id}:{att_sha256.casefold()}:"
+        f"{receipt_sha256.casefold()}:{sheet_name}:row:{row_num}"
+    )
+    return "hit:" + hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _extract_tabular_row(
+    row: dict, sheet_name: str
+) -> tuple[list[dict], list[dict], str]:
+    """Reconstruct canonical row cells and display text from a native table row."""
+    row_num = int(row["row"])
+    all_cells: list[dict] = []
+    display_cells: list[dict] = []
+    for cell in row.get("cells", []):
+        col = str(cell[0])
+        literal = cell[1]
+        value_kind = cell[2] if len(cell) > 2 else None
+        formula = cell[3] if len(cell) > 3 else None
+        cache_state = cell[4] if len(cell) > 4 else "not_a_formula"
+        number_format = cell[5] if len(cell) > 5 else None
+        formula_attrs = cell[6] if len(cell) > 6 else None
+        is_formula = (
+            formula is not None
+            or bool(formula_attrs)
+            or (cache_state not in {None, "not_a_formula"})
+        )
+        resolved_formula = (
+            formula if formula is not None else ("shared" if formula_attrs else None)
+        )
+        cached_value = (
+            literal
+            if is_formula and cache_state == "cached" and literal is not None
+            else None
+        )
+        is_blank = (not is_formula) and (literal is None or literal == "")
+        cell_coord = f"{col}{row_num}"
+        full_coord = f"{sheet_name}!{cell_coord}"
+        cell_entry = {
+            "column": col,
+            "cell": cell_coord,
+            "coordinate": full_coord,
+            "literal": literal,
+            "value_kind": "blank" if is_blank and value_kind is None else value_kind,
+            "formula": resolved_formula,
+            "cached_value": cached_value,
+            "cache_state": cache_state or "not_a_formula",
+            "number_format": number_format,
+            "is_blank": is_blank,
+        }
+        all_cells.append(cell_entry)
+        if is_blank:
+            continue
+        if literal is None:
+            formula_label = (
+                resolved_formula if resolved_formula is not None else "shared"
+            )
+            display = f"{full_coord}=[formula={formula_label}; cache={cache_state}]"
+        else:
+            safe_val = (
+                json.dumps(literal, ensure_ascii=False)
+                if ("\n" in literal or "\r" in literal or "\t" in literal)
+                else literal
+            )
+            if resolved_formula is not None:
+                display = f"{full_coord}={safe_val} [formula={resolved_formula}]"
+            else:
+                display = f"{full_coord}={safe_val}"
+        display_cells.append(
+            {
+                **cell_entry,
+                "display": display,
+            }
+        )
+    row_text = " | ".join(c["display"] for c in display_cells)
+    return all_cells, display_cells, row_text
+
+
 _NATIVE_XLSX_NOTE_PREFIX = "Native XLSX coordinate evidence"
 _LOCAL_UNVERIFIED_PDF_NOTE = (
     "本地文件，标题采用文件名；DOI和文献角色未经核实。"
@@ -2636,37 +2732,9 @@ class WorkbenchResearch:
                 sheet_name = sheet["sheet"]
                 for row in sheet.get("rows", []):
                     row_num = row["row"]
-                    row_cells: list[dict] = []
-                    for cell in row.get("cells", []):
-                        col, literal, _, formula, _ = (
-                            cell[0],
-                            cell[1],
-                            cell[2],
-                            cell[3],
-                            cell[4],
-                        )
-                        if literal is None and formula is None:
-                            continue
-                        if literal == "" and formula is None:
-                            continue
-                        coord = f"{sheet_name}!{col}{row_num}"
-                        val_text = "" if literal is None else literal
-                        display = (
-                            f"{coord}={val_text} [formula={formula}]"
-                            if formula is not None
-                            else f"{coord}={val_text}"
-                        )
-                        row_cells.append(
-                            {
-                                "coordinate": coord,
-                                "cell": f"{col}{row_num}",
-                                "literal": val_text,
-                                "display": display,
-                            }
-                        )
+                    _, row_cells, row_text = _extract_tabular_row(row, sheet_name)
                     if not row_cells:
                         continue
-                    row_text = " | ".join(c["display"] for c in row_cells)
                     score = match_score(row_text, terms, mode=mode)
                     if score is None:
                         continue
@@ -2676,11 +2744,13 @@ class WorkbenchResearch:
                         if match_score(c["display"], terms, mode="or") is not None
                     ] or row_cells
                     matched_coords = [c["coordinate"] for c in matched_cells]
-                    hit_id = (
-                        "hit:"
-                        + hashlib.sha256(
-                            f"{att_sha}:{sheet_name}:row:{row_num}".encode()
-                        ).hexdigest()
+                    hit_id = _tabular_hit_id(
+                        paper_id,
+                        item["id"],
+                        att_sha,
+                        item["receipt_sha256"],
+                        sheet_name,
+                        row_num,
                     )
                     hits.append(
                         {
@@ -2698,7 +2768,12 @@ class WorkbenchResearch:
                                     "coordinate": c["coordinate"],
                                     "sheet": sheet_name,
                                     "cell": c["cell"],
-                                    "literal": c["literal"],
+                                    "literal": ""
+                                    if c["literal"] is None
+                                    else c["literal"],
+                                    "formula": c["formula"],
+                                    "cached_value": c["cached_value"],
+                                    "cache_state": c["cache_state"],
                                 }
                                 for c in matched_cells
                             ],
@@ -2720,6 +2795,9 @@ class WorkbenchResearch:
                                 "pdf_sha256": att_sha,
                                 "parent": {
                                     "pdf_sha256": parent_identity["pdf_sha256"],
+                                    "acquisition_sidecar_sha256": parent_identity[
+                                        "acquisition_sidecar_sha256"
+                                    ],
                                     "article_id": parent_identity["article_id"],
                                 },
                             },
@@ -2731,10 +2809,16 @@ class WorkbenchResearch:
                             "tabular_si": {
                                 "attachment_id": item["id"],
                                 "filename": filename,
+                                "role": item["role"],
                                 "path": str(item["att_path"]),
                                 "receipt_path": str(item["receipt_path"]),
                                 "sha256": att_sha,
                                 "receipt_sha256": item["receipt_sha256"],
+                                "parent_pdf_sha256": parent_identity["pdf_sha256"],
+                                "parent_sidecar_sha256": parent_identity[
+                                    "acquisition_sidecar_sha256"
+                                ],
+                                "parent_article_id": parent_identity.get("article_id"),
                                 **(
                                     {
                                         "standalone_path": str(item["standalone_path"]),
@@ -4011,57 +4095,857 @@ class WorkbenchResearch:
             ],
         }
 
-    def export_evidence(self, hits, *, context_pages=1) -> dict:
-        entries, selections = {}, {}
-        pdf_hits = [h for h in hits if not h.get("tabular_si")]
-        tab_hits = [h for h in hits if h.get("tabular_si")]
-        for hit in pdf_hits:
-            source = self.app.check_document(
-                hit.get("document")
-                or {"id": "selected", "pdf": hit["pdf"], "artifact": hit["artifact"]},
-                "parsed",
+    def _lookup_library_paper(self, paper_id: str) -> dict | None:
+        get_fn = getattr(self.library, "get", None)
+        if callable(get_fn):
+            try:
+                row = get_fn(paper_id)
+                if isinstance(row, dict):
+                    return row
+            except (StopIteration, KeyError):
+                return None
+        scan_fn = getattr(self.library, "scan", None)
+        if callable(scan_fn):
+            for row in (scan_fn() or {}).get("items") or []:
+                if isinstance(row, dict) and row.get("id") == paper_id:
+                    return row
+        return None
+
+    def _verify_authoritative_paper_on_disk(
+        self,
+        paper_id: str,
+        *,
+        expected_pdf_sha256: str | None = None,
+        expected_sidecar_sha256: str | None = None,
+        expected_article_id: str | None = None,
+    ) -> tuple[dict, Any]:
+        paper = self._lookup_library_paper(paper_id)
+        if paper is None:
+            raise ProcessingError("evidence_source_missing_or_stale")
+        raw_pdf = paper.get("pdf_path")
+        raw_sidecar = paper.get("sidecar_path")
+        if not raw_pdf or not raw_sidecar:
+            raise ProcessingError("evidence_source_missing_or_stale")
+        try:
+            pdf_path = self._check_tabular_library_path(raw_pdf)
+            sidecar_path = self._check_tabular_library_path(raw_sidecar)
+        except FileNotFoundError as exc:
+            raise ProcessingError("evidence_source_missing_or_stale") from exc
+        try:
+            parent_source = self.app.check_document(
+                {"id": paper_id, "pdf": str(pdf_path), "sidecar": str(sidecar_path)},
+                "direct",
             )
-            key = source.artifact.document["artifact_id"]
-            entries[key] = CorpusDocument(
-                source.artifact.path,
-                source.pdf,
-                source.artifact,
-                source.artifact.document,
+            parent_source.verify()
+        except FileNotFoundError as exc:
+            raise ProcessingError("evidence_source_missing_or_stale") from exc
+        except ProcessingError:
+            raise
+        except (OSError, ValueError, RuntimeError) as exc:
+            raise ProcessingError("evidence_source_missing_or_stale") from exc
+        if parent_source.identity.get("document_role") != "ARTICLE":
+            raise ProcessingError("evidence_parent_binding_mismatch")
+        live_pdf_sha = sha256_file(pdf_path)
+        live_sidecar_sha = sha256_file(sidecar_path)
+        if (
+            live_pdf_sha != parent_source.identity["pdf_sha256"]
+            or live_sidecar_sha != parent_source.identity["acquisition_sidecar_sha256"]
+        ):
+            raise ProcessingError("source_changed")
+        if (
+            paper.get("pdf_sha256")
+            and str(paper["pdf_sha256"]).casefold() != live_pdf_sha
+        ):
+            raise ProcessingError("source_changed")
+        if re.fullmatch(r"paper_[a-f0-9]{24}", paper_id):
+            expected_pid = (
+                "paper_"
+                + hashlib.sha256(
+                    f"{live_pdf_sha}:{live_sidecar_sha}".encode()
+                ).hexdigest()[:24]
             )
-            selections.setdefault(key, set()).update(hit["pages"])
-        tabular_entries = []
-        for hit in tab_hits:
-            tab = hit["tabular_si"]
-            att_path = self._check_tabular_library_path(tab["path"])
-            receipt_path = self._check_tabular_library_path(tab["receipt_path"])
+            if expected_pid != paper_id:
+                raise ProcessingError("source_changed")
+        if expected_pdf_sha256 and str(expected_pdf_sha256).casefold() != live_pdf_sha:
+            raise ProcessingError("evidence_parent_binding_mismatch")
+        if (
+            expected_sidecar_sha256
+            and str(expected_sidecar_sha256).casefold() != live_sidecar_sha
+        ):
+            raise ProcessingError("source_changed")
+        if (
+            expected_article_id is not None
+            and parent_source.identity.get("article_id") != expected_article_id
+        ):
+            raise ProcessingError("evidence_parent_binding_mismatch")
+        return paper, parent_source
+
+    def _resolve_authoritative_tabular_attachment(
+        self,
+        paper: dict,
+        tab: dict,
+        paper_id: str,
+        parent_identity: dict,
+    ) -> dict:
+        raw_att_sha = tab.get("sha256")
+        raw_rec_sha = tab.get("receipt_sha256")
+        if (
+            not isinstance(raw_att_sha, str)
+            or not _SHA256_HEX_RE.fullmatch(raw_att_sha)
+            or not isinstance(raw_rec_sha, str)
+            or not _SHA256_HEX_RE.fullmatch(raw_rec_sha)
+        ):
+            raise ProcessingError("evidence_source_missing_or_stale")
+        expected_att_sha = raw_att_sha.casefold()
+        expected_receipt_sha = raw_rec_sha.casefold()
+        expected_att_id = tab.get("attachment_id")
+        expected_role = tab.get("role")
+
+        candidates: list[dict] = []
+        for att in paper.get("attachments") or []:
+            if not isinstance(att, dict):
+                continue
+            raw_path = att.get("path") or att.get("pdf_path")
+            if not raw_path:
+                continue
+            if Path(str(raw_path)).suffix.lower() not in _TABULAR_SI_SUFFIXES:
+                continue
+            att_role = att.get("role", "SUPPLEMENT")
+            if att_role not in _TABULAR_SI_ROLES:
+                continue
+            if expected_role and att_role != expected_role:
+                continue
+            if expected_att_id and att.get("id") != expected_att_id:
+                continue
+            if str(att.get("sha256") or "").casefold() != expected_att_sha:
+                continue
+            candidates.append(att)
+
+        if len(candidates) > 1:
+            filtered: list[dict] = []
+            for att in candidates:
+                raw_path = att.get("path") or att.get("pdf_path")
+                rec_raw = att.get("source") or str(
+                    find_json_path(
+                        Path(str(raw_path)).with_name(
+                            Path(str(raw_path)).name + ".attachment.json"
+                        )
+                    )
+                )
+                try:
+                    rp = self._check_tabular_library_path(rec_raw)
+                    if sha256_file(rp) == expected_receipt_sha:
+                        filtered.append(att)
+                except (OSError, ValueError, RuntimeError):
+                    continue
+            candidates = filtered
+
+        if len(candidates) != 1:
+            if tab.get("path"):
+                try:
+                    ap = self._check_tabular_library_path(tab["path"])
+                    if sha256_file(ap) != expected_att_sha:
+                        raise ProcessingError("source_changed")
+                except FileNotFoundError:
+                    pass
+                except ProcessingError:
+                    raise
+                except (OSError, ValueError):
+                    pass
+            if tab.get("receipt_path"):
+                try:
+                    rp = self._check_tabular_library_path(tab["receipt_path"])
+                    rbytes = rp.read_bytes()
+                    if hashlib.sha256(rbytes).hexdigest() != expected_receipt_sha:
+                        raise ProcessingError("source_changed")
+                    rdata = json.loads(rbytes.decode("utf-8-sig"))
+                    if isinstance(rdata, dict) and isinstance(
+                        rdata.get("parent"), dict
+                    ):
+                        rec_parent_sha = str(
+                            rdata["parent"].get("pdf_sha256") or ""
+                        ).casefold()
+                        if (
+                            rec_parent_sha
+                            and rec_parent_sha != parent_identity["pdf_sha256"]
+                        ):
+                            raise ProcessingError("evidence_parent_binding_mismatch")
+                except FileNotFoundError:
+                    pass
+                except ProcessingError:
+                    raise
+                except (OSError, ValueError):
+                    pass
+            if expected_att_id:
+                for att in paper.get("attachments") or []:
+                    if isinstance(att, dict) and att.get("id") == expected_att_id:
+                        raise ProcessingError("source_changed")
+                scan_fn = getattr(self.library, "scan", None)
+                if callable(scan_fn):
+                    for other in (scan_fn() or {}).get("items") or []:
+                        if not isinstance(other, dict) or other.get("id") == paper_id:
+                            continue
+                        for att in other.get("attachments") or []:
+                            if (
+                                isinstance(att, dict)
+                                and att.get("id") == expected_att_id
+                            ):
+                                raise ProcessingError(
+                                    "evidence_parent_binding_mismatch"
+                                )
+            raise ProcessingError("evidence_source_missing_or_stale")
+
+        auth_att = candidates[0]
+        try:
+            validated_tab = self._validate_tabular_attachment(
+                auth_att, paper_id, parent_identity
+            )
+        except NativeTableLimitError:
+            raise
+        except FileNotFoundError as exc:
+            raise ProcessingError("evidence_source_missing_or_stale") from exc
+        except ProcessingError as exc:
+            if exc.code == "attachment hash does not match its registry":
+                raise ProcessingError("source_changed") from exc
+            raise
+        except (OSError, ValueError) as exc:
+            raise ProcessingError("evidence_source_missing_or_stale") from exc
+
+        if (
+            validated_tab["att_sha256"] != expected_att_sha
+            or validated_tab["receipt_sha256"] != expected_receipt_sha
+        ):
+            raise ProcessingError("source_changed")
+        if tab.get("standalone_sha256"):
             if (
-                sha256_file(att_path) != tab["sha256"]
-                or sha256_file(receipt_path) != tab["receipt_sha256"]
+                validated_tab.get("standalone_sha256")
+                != str(tab["standalone_sha256"]).casefold()
             ):
                 raise ProcessingError("source_changed")
-            if tab.get("standalone_path") and tab.get("standalone_sha256"):
-                sp = self._check_tabular_library_path(tab["standalone_path"])
-                if sha256_file(sp) != tab["standalone_sha256"]:
-                    raise ProcessingError("source_changed")
-            tabular_entries.append(
-                {
-                    "id": hit["id"],
-                    "attachment_id": tab.get("attachment_id")
-                    or ("si_" + str(tab["sha256"])[:16]),
-                    "paper_id": tab["paper_id"],
-                    "filename": tab["filename"],
-                    "sha256": tab["sha256"],
-                    "receipt_sha256": tab.get("receipt_sha256"),
-                    "sheet": tab["sheet"],
-                    "row": tab["row"],
-                    "coordinates": list(tab.get("coordinates") or []),
-                    "text": hit.get("text", ""),
-                }
+        if tab.get("standalone_path") and not validated_tab.get("standalone_path"):
+            raise ProcessingError("source_changed")
+        return validated_tab
+
+    def _verify_tabular_hit_for_export(
+        self, hit: dict
+    ) -> tuple[dict, list[tuple[Path, str]]]:
+        tab = hit.get("tabular_si")
+        if not isinstance(tab, dict):
+            raise ProcessingError("evidence_source_missing_or_stale")
+        hit_paper_id = hit.get("paper_id")
+        tab_paper_id = tab.get("paper_id")
+        if (
+            not isinstance(hit_paper_id, str)
+            or not hit_paper_id
+            or not isinstance(tab_paper_id, str)
+            or not tab_paper_id
+            or hit_paper_id != tab_paper_id
+        ):
+            raise ProcessingError("evidence_parent_binding_mismatch")
+        paper_id = tab_paper_id
+
+        tab_sheet = tab.get("sheet")
+        if not isinstance(tab_sheet, str) or not tab_sheet:
+            raise ProcessingError("evidence_tabular_coordinate_mismatch")
+        if hit.get("sheet") is not None and hit.get("sheet") != tab_sheet:
+            raise ProcessingError("evidence_tabular_coordinate_mismatch")
+
+        tab_row = tab.get("row")
+        if isinstance(tab_row, bool) or not isinstance(tab_row, int) or tab_row < 1:
+            raise ProcessingError("evidence_tabular_coordinate_mismatch")
+        if hit.get("row") is not None:
+            hit_row = hit.get("row")
+            if (
+                isinstance(hit_row, bool)
+                or not isinstance(hit_row, int)
+                or hit_row != tab_row
+            ):
+                raise ProcessingError("evidence_tabular_coordinate_mismatch")
+
+        unit_id = hit.get("unit_id")
+        if unit_id is not None and unit_id != f"{tab_sheet}:row:{tab_row}":
+            raise ProcessingError("evidence_tabular_coordinate_mismatch")
+
+        raw_tab_coords = tab.get("coordinates")
+        if raw_tab_coords is None and tab.get("coordinate"):
+            raw_tab_coords = [tab["coordinate"]]
+        if (
+            not isinstance(raw_tab_coords, (list, tuple))
+            or not raw_tab_coords
+            or any(not isinstance(c, str) or not c for c in raw_tab_coords)
+        ):
+            raise ProcessingError("evidence_tabular_coordinate_mismatch")
+        tab_coords = list(dict.fromkeys(raw_tab_coords))
+
+        if hit.get("coordinates") is not None:
+            raw_hit_coords = hit.get("coordinates")
+            if (
+                not isinstance(raw_hit_coords, (list, tuple))
+                or any(not isinstance(c, str) or not c for c in raw_hit_coords)
+                or set(raw_hit_coords) != set(tab_coords)
+            ):
+                raise ProcessingError("evidence_tabular_coordinate_mismatch")
+        if tab.get("coordinate") is not None and tab["coordinate"] not in tab_coords:
+            raise ProcessingError("evidence_tabular_coordinate_mismatch")
+        if (
+            hit.get("coordinate") is not None
+            and tab.get("coordinate") is not None
+            and hit["coordinate"] != tab["coordinate"]
+        ):
+            raise ProcessingError("evidence_tabular_coordinate_mismatch")
+
+        parsed_coords: list[tuple[str, str, int]] = []
+        for coord in tab_coords:
+            m = _TABULAR_COORD_RE.fullmatch(coord)
+            if m is None or m.group(1) != tab_sheet or int(m.group(3)) != tab_row:
+                raise ProcessingError("evidence_tabular_coordinate_mismatch")
+            parsed_coords.append((m.group(1), m.group(2), int(m.group(3))))
+
+        raw_src = hit.get("source")
+        src: dict[str, Any] = raw_src if isinstance(raw_src, dict) else {}
+        raw_src_parent = src.get("parent")
+        src_parent: dict[str, Any] = (
+            raw_src_parent if isinstance(raw_src_parent, dict) else {}
+        )
+        tab_parent_pdf = tab.get("parent_pdf_sha256")
+        src_parent_pdf = src_parent.get("pdf_sha256")
+        if (
+            tab_parent_pdf
+            and src_parent_pdf
+            and str(tab_parent_pdf).casefold() != str(src_parent_pdf).casefold()
+        ):
+            raise ProcessingError("evidence_parent_binding_mismatch")
+        expected_parent_pdf = tab_parent_pdf or src_parent_pdf
+
+        tab_parent_sidecar = tab.get("parent_sidecar_sha256")
+        src_parent_sidecar = src_parent.get("acquisition_sidecar_sha256")
+        if (
+            tab_parent_sidecar
+            and src_parent_sidecar
+            and str(tab_parent_sidecar).casefold() != str(src_parent_sidecar).casefold()
+        ):
+            raise ProcessingError("evidence_parent_binding_mismatch")
+        expected_parent_sidecar = tab_parent_sidecar or src_parent_sidecar
+
+        tab_parent_article = tab.get("parent_article_id")
+        src_parent_article = src_parent.get("article_id")
+        if (
+            tab_parent_article is not None
+            and src_parent_article is not None
+            and tab_parent_article != src_parent_article
+        ):
+            raise ProcessingError("evidence_parent_binding_mismatch")
+        expected_parent_article = (
+            tab_parent_article if tab_parent_article is not None else src_parent_article
+        )
+        if (
+            src.get("pdf_sha256")
+            and tab.get("sha256")
+            and str(src["pdf_sha256"]).casefold() != str(tab["sha256"]).casefold()
+        ):
+            raise ProcessingError("source_changed")
+
+        paper, parent_source = self._verify_authoritative_paper_on_disk(
+            paper_id,
+            expected_pdf_sha256=expected_parent_pdf,
+            expected_sidecar_sha256=expected_parent_sidecar,
+            expected_article_id=expected_parent_article,
+        )
+        validated_tab = self._resolve_authoritative_tabular_attachment(
+            paper, tab, paper_id, parent_source.identity
+        )
+
+        if "id" in hit and hit["id"] is not None:
+            raw_hit_id = hit["id"]
+            expected_new_id = _tabular_hit_id(
+                paper_id,
+                validated_tab["id"],
+                validated_tab["att_sha256"],
+                validated_tab["receipt_sha256"],
+                tab_sheet,
+                tab_row,
             )
+            expected_legacy_id = (
+                "hit:"
+                + hashlib.sha256(
+                    f"{validated_tab['att_sha256']}:{tab_sheet}:row:{tab_row}".encode()
+                ).hexdigest()
+            )
+            if not isinstance(raw_hit_id, str) or raw_hit_id not in {
+                expected_new_id,
+                expected_legacy_id,
+            }:
+                raise ProcessingError("evidence_tabular_coordinate_mismatch")
+
+        actual_att_path: Path = validated_tab["att_path"]
+        actual_filename: str = validated_tab["filename"]
+        raw_hit_filename = tab.get("filename")
+        hit_filename = (
+            str(raw_hit_filename) if raw_hit_filename is not None else actual_filename
+        )
+        is_delimited = actual_att_path.suffix.lower() in {".csv", ".tsv"}
+        was_relocated = False
+        raw_tab_path = tab.get("path")
+        if isinstance(raw_tab_path, str) and raw_tab_path.strip():
+            try:
+                old_abs = Path(os.path.abspath(raw_tab_path))
+                if os.path.normcase(str(old_abs)) != os.path.normcase(
+                    str(actual_att_path)
+                ):
+                    same_live = False
+                    if old_abs.exists():
+                        try:
+                            same_live = os.path.samefile(old_abs, actual_att_path)
+                        except OSError:
+                            same_live = False
+                    was_relocated = not same_live
+            except OSError:
+                was_relocated = True
+        if (
+            not was_relocated
+            and raw_hit_filename is not None
+            and (
+                not isinstance(raw_hit_filename, str)
+                or raw_hit_filename != actual_filename
+            )
+        ):
+            raise ProcessingError("evidence_tabular_coordinate_mismatch")
+
+        view_sheets = validated_tab["view"].get("sheets", [])
+        actual_sheet = None
+        if is_delimited:
+            if len(view_sheets) == 1:
+                only_sheet = view_sheets[0]
+                if tab_sheet == only_sheet["sheet"]:
+                    actual_sheet = only_sheet
+                elif was_relocated and tab_sheet == (
+                    Path(hit_filename).stem or "Sheet1"
+                ):
+                    actual_sheet = only_sheet
+        else:
+            actual_sheet = next(
+                (s for s in view_sheets if s.get("sheet") == tab_sheet), None
+            )
+        if actual_sheet is None:
+            raise ProcessingError("evidence_tabular_coordinate_mismatch")
+        actual_sheet_name = str(actual_sheet["sheet"])
+
+        actual_row = next(
+            (r for r in actual_sheet.get("rows", []) if r.get("row") == tab_row), None
+        )
+        if actual_row is None:
+            raise ProcessingError("evidence_tabular_coordinate_mismatch")
+
+        current_all_cells, current_display_cells, current_row_text = (
+            _extract_tabular_row(actual_row, actual_sheet_name)
+        )
+        if not current_display_cells:
+            raise ProcessingError("evidence_tabular_coordinate_mismatch")
+        pre_all_cells, _, pre_row_text = _extract_tabular_row(actual_row, tab_sheet)
+
+        display_cols = {c["column"] for c in current_display_cells}
+        for _, col_part, _ in parsed_coords:
+            if col_part not in display_cols:
+                raise ProcessingError("evidence_tabular_coordinate_mismatch")
+        canonical_coords = [
+            f"{actual_sheet_name}!{col_part}{tab_row}"
+            for _, col_part, _ in parsed_coords
+        ]
+        canonical_text = f"[{actual_filename}] {current_row_text}"
+        expected_texts = {canonical_text}
+        if was_relocated:
+            expected_texts.add(f"[{hit_filename}] {pre_row_text}")
+        if "text" in hit and hit["text"] is not None:
+            if not isinstance(hit["text"], str) or hit["text"] not in expected_texts:
+                raise ProcessingError("evidence_tabular_content_mismatch")
+
+        if "cells" in hit and hit["cells"] is not None:
+            raw_cells = hit["cells"]
+            if not isinstance(raw_cells, list) or not raw_cells:
+                raise ProcessingError("evidence_tabular_content_mismatch")
+            disk_cell_map: dict[str, tuple[dict, str]] = {
+                c["coordinate"]: (c, actual_sheet_name) for c in current_all_cells
+            }
+            if was_relocated:
+                for c in pre_all_cells:
+                    disk_cell_map.setdefault(c["coordinate"], (c, tab_sheet))
+            seen_cell_coords: set[str] = set()
+            seen_cell_cols: set[str] = set()
+            for hc in raw_cells:
+                if not isinstance(hc, dict):
+                    raise ProcessingError("evidence_tabular_content_mismatch")
+                hc_coord = hc.get("coordinate")
+                if not isinstance(hc_coord, str) or hc_coord not in disk_cell_map:
+                    raise ProcessingError("evidence_tabular_coordinate_mismatch")
+                disk_c, expected_cell_sheet = disk_cell_map[hc_coord]
+                if "sheet" in hc and hc["sheet"] != expected_cell_sheet:
+                    raise ProcessingError("evidence_tabular_coordinate_mismatch")
+                if "cell" in hc and hc["cell"] != disk_c["cell"]:
+                    raise ProcessingError("evidence_tabular_coordinate_mismatch")
+                if "column" in hc and hc["column"] != disk_c["column"]:
+                    raise ProcessingError("evidence_tabular_coordinate_mismatch")
+                disk_lit = "" if disk_c["literal"] is None else disk_c["literal"]
+                if "literal" in hc and hc["literal"] not in {
+                    disk_c["literal"],
+                    disk_lit,
+                }:
+                    raise ProcessingError("evidence_tabular_content_mismatch")
+                if "formula" in hc and hc["formula"] != disk_c["formula"]:
+                    raise ProcessingError("evidence_tabular_content_mismatch")
+                if (
+                    "cached_value" in hc
+                    and hc["cached_value"] != disk_c["cached_value"]
+                ):
+                    raise ProcessingError("evidence_tabular_content_mismatch")
+                if "cache_state" in hc and hc["cache_state"] != disk_c["cache_state"]:
+                    raise ProcessingError("evidence_tabular_content_mismatch")
+                if "is_blank" in hc and (
+                    not isinstance(hc["is_blank"], bool)
+                    or hc["is_blank"] != disk_c["is_blank"]
+                ):
+                    raise ProcessingError("evidence_tabular_content_mismatch")
+                seen_cell_coords.add(hc_coord)
+                seen_cell_cols.add(str(disk_c["column"]))
+            tab_cols = {col_part for _, col_part, _ in parsed_coords}
+            if seen_cell_cols != tab_cols or (
+                seen_cell_coords != set(tab_coords)
+                and not (was_relocated and seen_cell_coords == set(canonical_coords))
+            ):
+                raise ProcessingError("evidence_tabular_coordinate_mismatch")
+
+        canonical_entry_id = _tabular_hit_id(
+            paper_id,
+            validated_tab["id"],
+            validated_tab["att_sha256"],
+            validated_tab["receipt_sha256"],
+            actual_sheet_name,
+            tab_row,
+        )
+        entry: dict = {
+            "id": canonical_entry_id,
+            "attachment_id": validated_tab["id"],
+            "paper_id": paper_id,
+            "role": validated_tab["role"],
+            "filename": actual_filename,
+            "sha256": validated_tab["att_sha256"],
+            "receipt_sha256": validated_tab["receipt_sha256"],
+            "parent_pdf_sha256": parent_source.identity["pdf_sha256"],
+            "parent_sidecar_sha256": parent_source.identity[
+                "acquisition_sidecar_sha256"
+            ],
+            **(
+                {"standalone_sha256": validated_tab["standalone_sha256"]}
+                if validated_tab.get("standalone_sha256")
+                else {}
+            ),
+            "sheet": actual_sheet_name,
+            "row": tab_row,
+            "coordinates": canonical_coords,
+            "cells": current_all_cells,
+            "text": canonical_text,
+        }
+        toctou_pairs: list[tuple[Path, str]] = [
+            (parent_source.pdf, parent_source.identity["pdf_sha256"]),
+            (
+                parent_source.sidecar,
+                parent_source.identity["acquisition_sidecar_sha256"],
+            ),
+            (actual_att_path, validated_tab["att_sha256"]),
+            (validated_tab["receipt_path"], validated_tab["receipt_sha256"]),
+        ]
+        if validated_tab.get("standalone_path") and validated_tab.get(
+            "standalone_sha256"
+        ):
+            toctou_pairs.append(
+                (validated_tab["standalone_path"], validated_tab["standalone_sha256"])
+            )
+        return entry, toctou_pairs
+
+    def _verify_pdf_hit_for_export(
+        self, hit: dict
+    ) -> tuple[Any, dict, list[int], str | None, list[tuple[Path, str]]]:
+        if hit.get("kind") == "tabular_row":
+            raise ProcessingError("evidence_source_missing_or_stale")
+        raw_doc_config = hit.get("document")
+        if isinstance(raw_doc_config, dict):
+            doc_config = {
+                k: raw_doc_config[k]
+                for k in (
+                    "id",
+                    "pdf",
+                    "sidecar",
+                    "artifact",
+                    "pages",
+                    "image_pages",
+                    "corrections",
+                )
+                if k in raw_doc_config
+            }
+            doc_config.setdefault("id", "selected")
+            if not doc_config.get("pdf") and hit.get("pdf"):
+                doc_config["pdf"] = hit.get("pdf")
+            if not doc_config.get("artifact") and hit.get("artifact"):
+                doc_config["artifact"] = hit.get("artifact")
+        else:
+            doc_config = {
+                "id": "selected",
+                "pdf": hit.get("pdf"),
+                "artifact": hit.get("artifact"),
+            }
+        if (
+            not isinstance(doc_config.get("pdf"), str)
+            or not doc_config["pdf"].strip()
+            or not isinstance(doc_config.get("artifact"), str)
+            or not doc_config["artifact"].strip()
+        ):
+            raise ProcessingError("evidence_source_missing_or_stale")
+        try:
+            source = self.app.check_document(doc_config, "parsed")
+            source.verify()
+        except FileNotFoundError as exc:
+            raise ProcessingError("evidence_source_missing_or_stale") from exc
+        except ProcessingError:
+            raise
+        except (OSError, ValueError, RuntimeError) as exc:
+            raise ProcessingError("evidence_source_missing_or_stale") from exc
+
+        artifact_doc = source.artifact.document
+        artifact_id = artifact_doc["artifact_id"]
+        if (
+            hit.get("parsed_artifact_id") is not None
+            and hit.get("parsed_artifact_id") != artifact_id
+        ):
+            raise ProcessingError("evidence_source_missing_or_stale")
+
+        if hit.get("unit_id") is not None:
+            unit_map = {u["id"]: u for u in content_units(artifact_doc)}
+            unit = unit_map.get(hit["unit_id"])
+            if unit is None:
+                raise ProcessingError("evidence_source_missing_or_stale")
+            expected_hit_id = (
+                "hit:"
+                + hashlib.sha256(
+                    (artifact_id + ":" + str(hit["unit_id"])).encode()
+                ).hexdigest()
+            )
+            if hit.get("id") is not None and hit["id"] != expected_hit_id:
+                raise ProcessingError("evidence_pdf_content_mismatch")
+            blocks = {b["id"]: b for b in artifact_doc["blocks"]}
+            canonical_pages = sorted({blocks[bid]["page"] for bid in unit["block_ids"]})
+            if hit.get("pages") is not None:
+                raw_pages = hit["pages"]
+                if (
+                    not isinstance(raw_pages, list)
+                    or any(
+                        isinstance(p, bool) or not isinstance(p, int) for p in raw_pages
+                    )
+                    or sorted(set(raw_pages)) != canonical_pages
+                ):
+                    raise ProcessingError("evidence_pdf_content_mismatch")
+            if hit.get("text") is not None and hit["text"] != unit["text"]:
+                raise ProcessingError("evidence_pdf_content_mismatch")
+            canonical_hit_id: str | None = expected_hit_id
+        else:
+            if any(
+                hit.get(field) is not None
+                for field in ("text", "id", "kind", "block_ids")
+            ):
+                raise ProcessingError("evidence_pdf_content_mismatch")
+            raw_pages = hit.get("pages")
+            page_count = artifact_doc["source"]["page_count"]
+            if (
+                not isinstance(raw_pages, list)
+                or not raw_pages
+                or any(
+                    isinstance(p, bool)
+                    or not isinstance(p, int)
+                    or not 1 <= p <= page_count
+                    for p in raw_pages
+                )
+            ):
+                raise ProcessingError("evidence_pdf_content_mismatch")
+            canonical_pages = sorted(set(raw_pages))
+            canonical_hit_id = None
+
+        toctou_pairs: list[tuple[Path, str]] = [
+            (source.pdf, source.identity["pdf_sha256"]),
+            (source.sidecar, source.identity["acquisition_sidecar_sha256"]),
+        ]
+        paper_id = hit.get("paper_id")
+        role = source.identity.get("document_role", "ARTICLE")
+        if role == "ARTICLE":
+            if isinstance(paper_id, str) and paper_id:
+                _, auth_parent = self._verify_authoritative_paper_on_disk(
+                    paper_id,
+                    expected_pdf_sha256=source.identity["pdf_sha256"],
+                    expected_sidecar_sha256=source.identity[
+                        "acquisition_sidecar_sha256"
+                    ],
+                    expected_article_id=source.identity.get("article_id"),
+                )
+            else:
+                auth_parent = None
+                scan_fn = getattr(self.library, "scan", None)
+                if callable(scan_fn):
+                    for row in (scan_fn() or {}).get("items") or []:
+                        if not isinstance(row, dict) or not row.get("id"):
+                            continue
+                        try:
+                            _, cand_parent = self._verify_authoritative_paper_on_disk(
+                                str(row["id"]),
+                                expected_pdf_sha256=source.identity["pdf_sha256"],
+                                expected_sidecar_sha256=source.identity[
+                                    "acquisition_sidecar_sha256"
+                                ],
+                                expected_article_id=source.identity.get("article_id"),
+                            )
+                            auth_parent = cand_parent
+                            break
+                        except ProcessingError:
+                            continue
+                if auth_parent is None:
+                    raise ProcessingError("evidence_source_missing_or_stale")
+            toctou_pairs.extend(
+                [
+                    (auth_parent.pdf, auth_parent.identity["pdf_sha256"]),
+                    (
+                        auth_parent.sidecar,
+                        auth_parent.identity["acquisition_sidecar_sha256"],
+                    ),
+                ]
+            )
+        elif role == "SUPPLEMENT":
+            parent_info = source.identity.get("parent") or {}
+            expected_parent_pdf = parent_info.get("pdf_sha256")
+            expected_parent_article = parent_info.get("article_id")
+            if isinstance(paper_id, str) and paper_id:
+                paper, auth_parent = self._verify_authoritative_paper_on_disk(
+                    paper_id,
+                    expected_pdf_sha256=expected_parent_pdf,
+                    expected_article_id=expected_parent_article,
+                )
+            else:
+                found_paper: dict[str, Any] | None = None
+                found_parent: Any = None
+                scan_fn = getattr(self.library, "scan", None)
+                if callable(scan_fn):
+                    for row in (scan_fn() or {}).get("items") or []:
+                        if not isinstance(row, dict) or not row.get("id"):
+                            continue
+                        try:
+                            cand_paper, cand_parent = (
+                                self._verify_authoritative_paper_on_disk(
+                                    str(row["id"]),
+                                    expected_pdf_sha256=expected_parent_pdf,
+                                    expected_article_id=expected_parent_article,
+                                )
+                            )
+                            found_paper, found_parent = cand_paper, cand_parent
+                            break
+                        except ProcessingError:
+                            continue
+                if found_paper is None or found_parent is None:
+                    raise ProcessingError("evidence_source_missing_or_stale")
+                paper, auth_parent = found_paper, found_parent
+            verified_si = None
+            for att in paper.get("attachments") or []:
+                if not isinstance(att, dict):
+                    continue
+                raw_att_path = att.get("path") or att.get("pdf_path")
+                if not raw_att_path or Path(str(raw_att_path)).suffix.lower() != ".pdf":
+                    continue
+                if att.get("role", "SUPPLEMENT") not in {"SUPPLEMENT", "SI"}:
+                    continue
+                if (
+                    att.get("sha256")
+                    and str(att["sha256"]).casefold() != source.identity["pdf_sha256"]
+                ):
+                    continue
+                raw_att_sidecar = att.get("sidecar_path") or str(
+                    acquisition_sidecar_path(raw_att_path)
+                )
+                try:
+                    att_pdf = self._check_tabular_library_path(raw_att_path)
+                    att_sidecar = self._check_tabular_library_path(raw_att_sidecar)
+                    si_source = self.app.check_document(
+                        {
+                            "id": att.get("id") or "si",
+                            "pdf": str(att_pdf),
+                            "sidecar": str(att_sidecar),
+                        },
+                        "direct",
+                    )
+                    si_source.verify()
+                    if (
+                        si_source.identity["pdf_sha256"]
+                        == source.identity["pdf_sha256"]
+                        and si_source.identity["acquisition_sidecar_sha256"]
+                        == source.identity["acquisition_sidecar_sha256"]
+                    ):
+                        verified_si = si_source
+                        break
+                except (OSError, ValueError, RuntimeError):
+                    continue
+            if verified_si is None:
+                raise ProcessingError("evidence_source_missing_or_stale")
+            toctou_pairs.extend(
+                [
+                    (auth_parent.pdf, auth_parent.identity["pdf_sha256"]),
+                    (
+                        auth_parent.sidecar,
+                        auth_parent.identity["acquisition_sidecar_sha256"],
+                    ),
+                    (verified_si.pdf, verified_si.identity["pdf_sha256"]),
+                    (
+                        verified_si.sidecar,
+                        verified_si.identity["acquisition_sidecar_sha256"],
+                    ),
+                ]
+            )
+        else:
+            raise ProcessingError("evidence_parent_binding_mismatch")
+
+        return source, doc_config, canonical_pages, canonical_hit_id, toctou_pairs
+
+    def export_evidence(self, hits, *, context_pages=1) -> dict:
+        if not hits:
+            raise ValueError("Select evidence first")
+        entries: dict[str, CorpusDocument] = {}
+        selections: dict[str, set[int]] = {}
+        verified_pdf_sources: dict[str, tuple[Any, dict]] = {}
+        tabular_entries: list[dict] = []
+        selected_ids: list[str] = []
+        toctou_pairs: list[tuple[Path, str]] = []
+
+        for hit in hits:
+            if not isinstance(hit, dict):
+                raise ProcessingError("evidence_source_missing_or_stale")
+            if hit.get("tabular_si") or hit.get("kind") == "tabular_row":
+                tab_entry, pairs = self._verify_tabular_hit_for_export(hit)
+                tabular_entries.append(tab_entry)
+                selected_ids.append(str(tab_entry["id"]))
+                toctou_pairs.extend(pairs)
+            else:
+                source, doc_config, canonical_pages, canonical_hit_id, pairs = (
+                    self._verify_pdf_hit_for_export(hit)
+                )
+                key = source.artifact.document["artifact_id"]
+                entries[key] = CorpusDocument(
+                    source.artifact.path,
+                    source.pdf,
+                    source.artifact,
+                    source.artifact.document,
+                )
+                verified_pdf_sources[key] = (source, doc_config)
+                selections.setdefault(key, set()).update(canonical_pages)
+                if canonical_hit_id:
+                    selected_ids.append(canonical_hit_id)
+                toctou_pairs.extend(pairs)
+
         if not entries and not tabular_entries:
             raise ValueError("Select evidence first")
 
-        selected_ids = [h["id"] for h in hits if h.get("id")]
+        pack: dict[str, Any]
         if entries:
             corpus_root = Path(
                 os.path.commonpath(
@@ -4080,17 +4964,9 @@ class WorkbenchResearch:
                 selected_hit_ids=selected_ids,
                 scope="selected_search_results",
             )
-            for entry in entries.values():
-                matching = next(h for h in pdf_hits if h["artifact"] == str(entry.path))
-                self.app.check_document(
-                    matching.get("document")
-                    or {
-                        "id": "selected",
-                        "pdf": str(entry.pdf),
-                        "artifact": str(entry.path),
-                    },
-                    "parsed",
-                ).verify()
+            for source_obj, doc_config in verified_pdf_sources.values():
+                self.app.check_document(doc_config, "parsed").verify()
+                source_obj.verify()
         else:
             pack = build_evidence_pack(
                 None,
@@ -4099,10 +4975,29 @@ class WorkbenchResearch:
                 selected_hit_ids=selected_ids,
                 scope="selected_search_results",
             )
+
+        # Final atomic pre-write verification of every live file in the batch.
+        seen_paths: dict[Path, str] = {}
+        for path, expected_sha in toctou_pairs:
+            prev = seen_paths.get(path)
+            if prev is not None and prev != expected_sha:
+                raise ProcessingError("source_changed")
+            seen_paths[path] = expected_sha
+        for path, expected_sha in seen_paths.items():
+            try:
+                if sha256_file(path) != expected_sha:
+                    raise ProcessingError("source_changed")
+            except FileNotFoundError as exc:
+                raise ProcessingError("evidence_source_missing_or_stale") from exc
+
         md_text = evidence_markdown(pack)
         directory = self.workspace / "exports" / ("evidence-" + uuid4().hex[:12])
-        write_json(directory / "evidence.json", pack)
-        write_ai_export(directory / "evidence.md", md_text)
+        try:
+            write_json(directory / "evidence.json", pack)
+            write_ai_export(directory / "evidence.md", md_text)
+        except Exception:
+            shutil.rmtree(directory, ignore_errors=True)
+            raise
         return {
             "directory": str(directory),
             "artifact_id": pack["artifact_id"],

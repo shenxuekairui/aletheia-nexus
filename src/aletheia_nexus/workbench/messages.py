@@ -48,6 +48,34 @@ _add(
     ),
     "计划中的表格内容或备注与磁盘已核验原表不一致，已拒绝保存或执行；请重新从原表生成计划。",
 )
+_add(
+    ("evidence_source_missing_or_stale",),
+    "来源文件或父论文已缺失、失效或变更，已停止导出；请刷新文献库并重新检索核对后再导出。",
+)
+_add(
+    ("evidence_parent_binding_mismatch",),
+    "检索命中的父论文归属与附件或原文可信记录不一致，已拒绝导出；请刷新检索结果并核对论文归属后重试。",
+)
+_add(
+    ("evidence_tabular_content_mismatch",),
+    "检索命中内容与磁盘已核验原表不一致，已拒绝导出；请刷新检索结果后重新核对再导出。",
+)
+_add(
+    ("evidence_tabular_coordinate_mismatch",),
+    "检索命中的工作表、行号或单元格坐标与磁盘原表冲突，已拒绝导出；请刷新检索结果后重新定位再导出。",
+)
+_add(
+    ("evidence_pdf_content_mismatch",),
+    "检索命中的正文页码或段落内容与已核验解析记录不一致，已拒绝导出；请刷新检索结果后重试。",
+)
+_add(
+    ("NativeTableLimitError", "evidence_tabular_limit_exceeded"),
+    "关联表格超过安全单元格或大小上限，未执行截断导出；请按工作表拆分或缩小范围后重试。",
+)
+_add(
+    ("source_pdf_required",),
+    "缺少原始 PDF 来源路径，无法完成核验或导出；请刷新文献库后重试。",
+)
 
 _add(
     (
@@ -1161,6 +1189,12 @@ def error_record(value) -> dict:
             message += " 相关路径：" + _redact(value.filename)
     if message is None and isinstance(value, BaseException):
         message = _MESSAGES.get(type(value).__name__.casefold())
+    if message is not None and isinstance(value, BaseException):
+        available_sheets = getattr(value, "available_sheets", None)
+        if isinstance(available_sheets, (list, tuple)) and available_sheets:
+            sheets_text = "、".join(str(s) for s in available_sheets if str(s))
+            if sheets_text and sheets_text not in message:
+                message += f" 可选工作表：{sheets_text}。"
     if message is None:
         match = re.fullmatch(
             r"([A-Za-z_][A-Za-z0-9_.]*) must be between ([\d.]+) and ([\d.]+)", text

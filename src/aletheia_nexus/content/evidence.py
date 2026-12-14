@@ -75,6 +75,50 @@ def _require_nonnegative_int(value: object, field: str) -> int:
     return value
 
 
+def _canonicalize_tabular_cell(cell: object) -> dict[str, object]:
+    if not isinstance(cell, Mapping):
+        raise ValueError("tabular_evidence.cells[] must be a mapping")
+    normalized: dict[str, Any] = deepcopy(dict(cell))
+    has_coord = "coordinate" in normalized and normalized["coordinate"] is not None
+    has_cell = "cell" in normalized and normalized["cell"] is not None
+    if not has_coord and not has_cell:
+        raise ValueError("tabular_evidence.cells[] requires coordinate or cell")
+    if has_coord:
+        normalized["coordinate"] = _require_nonempty_str(
+            normalized["coordinate"], "tabular_evidence.cells[].coordinate"
+        )
+    if has_cell:
+        normalized["cell"] = _require_nonempty_str(
+            normalized["cell"], "tabular_evidence.cells[].cell"
+        )
+    if "column" in normalized and normalized["column"] is not None:
+        normalized["column"] = _require_nonempty_str(
+            normalized["column"], "tabular_evidence.cells[].column"
+        )
+    for opt_str_field in (
+        "literal",
+        "value_kind",
+        "formula",
+        "cached_value",
+        "cache_state",
+        "number_format",
+    ):
+        if opt_str_field in normalized:
+            normalized[opt_str_field] = _require_optional_str(
+                normalized[opt_str_field],
+                f"tabular_evidence.cells[].{opt_str_field}",
+            )
+    if "is_blank" in normalized and not isinstance(normalized["is_blank"], bool):
+        raise ValueError("tabular_evidence.cells[].is_blank must be a boolean")
+    return normalized
+
+
+def _tabular_cell_sort_key(cell: Mapping[str, object]) -> tuple[int, str, str]:
+    col = str(cell.get("column") or "")
+    coord = str(cell.get("coordinate") or cell.get("cell") or "")
+    return (len(col), col, coord)
+
+
 def canonical_tabular_evidence_entry(
     entry: Mapping[str, object],
 ) -> dict[str, object]:
@@ -101,6 +145,10 @@ def canonical_tabular_evidence_entry(
         normalized["paper_id"] = _require_nonempty_str(
             normalized["paper_id"], "tabular_evidence.paper_id"
         )
+    if "role" in normalized and normalized["role"] is not None:
+        normalized["role"] = _require_nonempty_str(
+            normalized["role"], "tabular_evidence.role"
+        )
     normalized["filename"] = _require_nonempty_str(
         normalized.get("filename"), "tabular_evidence.filename"
     )
@@ -111,6 +159,15 @@ def canonical_tabular_evidence_entry(
         normalized["receipt_sha256"] = _require_nonempty_str(
             normalized["receipt_sha256"], "tabular_evidence.receipt_sha256"
         )
+    for provenance_field in (
+        "parent_pdf_sha256",
+        "parent_sidecar_sha256",
+        "standalone_sha256",
+    ):
+        if provenance_field in normalized and normalized[provenance_field] is not None:
+            normalized[provenance_field] = _require_nonempty_str(
+                normalized[provenance_field], f"tabular_evidence.{provenance_field}"
+            )
     if "sheet" in normalized and normalized["sheet"] is not None:
         sheet = _require_optional_str(normalized["sheet"], "tabular_evidence.sheet")
         normalized["sheet"] = sheet
@@ -133,6 +190,15 @@ def canonical_tabular_evidence_entry(
         )
     normalized["coordinates"] = coords
 
+    if "cells" in normalized and normalized["cells"] is not None:
+        raw_cells = normalized["cells"]
+        if isinstance(raw_cells, (str, bytes)) or not isinstance(raw_cells, Sequence):
+            raise ValueError("tabular_evidence.cells must be a sequence of mappings")
+        normalized["cells"] = sorted(
+            (_canonicalize_tabular_cell(cell) for cell in raw_cells),
+            key=_tabular_cell_sort_key,
+        )
+
     text = normalized.get("text", "")
     if not isinstance(text, str):
         raise ValueError("tabular_evidence.text must be a string")
@@ -142,7 +208,7 @@ def canonical_tabular_evidence_entry(
 
 def _tabular_evidence_sort_key(
     entry: Mapping[str, object],
-) -> tuple[str, str, str, str, str, str, int, tuple[str, ...], str, str]:
+) -> tuple[str, str, str, str, str, str, str, str, str, int, tuple[str, ...], str, str]:
     row = entry.get("row")
     row_key = row if isinstance(row, int) and not isinstance(row, bool) else -1
     raw_coords = entry.get("coordinates")
@@ -153,7 +219,10 @@ def _tabular_evidence_sort_key(
     )
     return (
         str(entry.get("paper_id") or ""),
+        str(entry.get("parent_pdf_sha256") or ""),
+        str(entry.get("parent_sidecar_sha256") or ""),
         str(entry.get("attachment_id") or ""),
+        str(entry.get("role") or ""),
         str(entry.get("sha256") or ""),
         str(entry.get("receipt_sha256") or ""),
         str(entry.get("filename") or ""),
@@ -180,12 +249,21 @@ def _canonicalize_tabular_evidence(
     return deduped
 
 
+_NON_CANONICAL_ENVELOPE_KEYS = frozenset({"artifact_id", "corpus_root"})
+
+
 def canonical_evidence_payload(pack: Mapping[str, object]) -> dict[str, object]:
-    """Return a deep copy of ``pack`` excluding ``artifact_id`` for hashing."""
+    """Return a deep copy of ``pack`` excluding non-content envelope keys for hashing.
+
+    ``artifact_id`` is the hash output itself, and ``corpus_root`` is a
+    relative filesystem hint appended by CLI exporters (``aletheia-nexus export --output``)
+    so identical evidence content keeps a stable ``artifact_id`` regardless of output path.
+    """
     if not isinstance(pack, Mapping):
         raise ValueError("evidence pack must be a mapping")
     payload: dict[str, object] = deepcopy(dict(pack))
-    payload.pop("artifact_id", None)
+    for key in _NON_CANONICAL_ENVELOPE_KEYS:
+        payload.pop(key, None)
     return payload
 
 
@@ -382,6 +460,10 @@ def verify_evidence_pack(pack: Mapping[str, object]) -> dict[str, object]:
         artifact_id
     ):
         raise ValueError("evidence pack artifact_id is missing or invalid")
+    if "corpus_root" in pack and (
+        not isinstance(pack["corpus_root"], str) or not pack["corpus_root"].strip()
+    ):
+        raise ValueError("evidence pack corpus_root must be a non-empty string")
     expected_id = compute_evidence_artifact_id(pack)
     if artifact_id != expected_id:
         raise ValueError("evidence pack artifact_id does not match canonical content")
@@ -1233,6 +1315,8 @@ def evidence_markdown(pack: Mapping[str, object]) -> str:
                 details.append(f"sheet=`{item['sheet']}`")
             if item.get("row") is not None:
                 details.append(f"row={item['row']}")
+            if item.get("role"):
+                details.append(f"role=`{item['role']}`")
             if item.get("paper_id"):
                 details.append(f"paper_id=`{item['paper_id']}`")
             if item.get("attachment_id"):
@@ -1242,6 +1326,14 @@ def evidence_markdown(pack: Mapping[str, object]) -> str:
             details.append(f"sha256=`{item.get('sha256', '')}`")
             if item.get("receipt_sha256"):
                 details.append(f"receipt_sha256=`{item['receipt_sha256']}`")
+            if item.get("parent_pdf_sha256"):
+                details.append(f"parent_pdf_sha256=`{item['parent_pdf_sha256']}`")
+            if item.get("parent_sidecar_sha256"):
+                details.append(
+                    f"parent_sidecar_sha256=`{item['parent_sidecar_sha256']}`"
+                )
+            if item.get("standalone_sha256"):
+                details.append(f"standalone_sha256=`{item['standalone_sha256']}`")
             lines.append(
                 f"- **{item.get('filename', 'tabular')}** ({', '.join(details)}): {item.get('text', '')}"
             )

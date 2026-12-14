@@ -195,6 +195,8 @@ class SearchPresenter:
     ) -> dict[str, Any]:
         if not hits:
             raise ValueError("当前没有可导出的检索命中证据。")
+        if not isinstance(hits, list) or any(not isinstance(h, dict) for h in hits):
+            raise ValueError("检索命中列表格式无效，请刷新检索结果后重试。")
         return self.ctx.research.export_evidence(hits, context_pages=int(context_pages))
 
     def collection_names(self) -> list[str]:

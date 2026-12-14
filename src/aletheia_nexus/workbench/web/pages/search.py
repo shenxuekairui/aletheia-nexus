@@ -456,8 +456,18 @@ def render_search_page(app_ctx, query_params=None) -> None:
             ui.navigate.to("/research")
 
     def _export_pack():
+        prev_dlg = state.pop("export_dialog", None)
+        if prev_dlg is not None:
+            try:
+                prev_dlg.close()
+                prev_dlg.delete()
+            except Exception:
+                pass
         hits = (state["report"] or {}).get("hits") or []
         exported = presenter.export_hits_pack(hits, context_pages=1)
+        outputs = list(exported.get("outputs") or [])
+        if not outputs:
+            raise ValueError("未生成有效的本地检索证据包文件，请刷新后重试。")
         size = exported.get("size") or {}
         artifact_id = exported.get("artifact_id") or ""
         included_count = int(exported.get("included_count") or 0)
@@ -475,7 +485,7 @@ def render_search_page(app_ctx, query_params=None) -> None:
                 f"正文来源 {included_count} 份 · 表格 SI 条目 {tabular_count} 条 · "
                 f"{int(size.get('text_characters') or 0)} 字符 / 约 {int(size.get('approximate_tokens') or 0)} Tokens"
             ).classes("text-xs font-medium an-tabular")
-            for out_path in exported.get("outputs") or []:
+            for out_path in outputs:
                 try:
                     href = app_ctx.files.register(out_path)
                     name = Path(out_path).name
@@ -484,6 +494,7 @@ def render_search_page(app_ctx, query_params=None) -> None:
                     pass
             json_view(exported, label="导出明细")
             ui.button("关闭", on_click=dlg.close).props("flat")
+        state["export_dialog"] = dlg
         dlg.open()
 
     render_hits()
