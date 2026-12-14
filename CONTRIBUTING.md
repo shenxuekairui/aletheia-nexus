@@ -25,18 +25,19 @@ python -m ruff format --check src tests benchmarks scripts
 python -m ruff check src tests benchmarks scripts
 ```
 
-本地回归验证采用三层测试执行体系（配置见 `tests/test_tiers.toml`，入口为 `scripts/run_tests.py`）：
+本地回归验证采用三层测试执行体系（配置见 `tests/test_tiers.toml`，入口为 `scripts/run_tests.py`；裸运行 `pytest` 始终保持全量收集语义）：
 
 ```bash
-# 1. 快速检查（日常开发迭代：覆盖核心层与静态卫生守卫，fail-closed 校验必跑分组）
+# 1. 快速检查（日常开发迭代的精选子集，软目标约 2 分钟，覆盖核心层与静态卫生守卫并 fail-closed 校验必跑分组）
 python scripts/run_tests.py fast
 
-# 2. 变更驱动检查（提交前：按改动文件自动映射领域测试并合并去重快速检查）
+# 2. 变更驱动检查（按改动文件映射领域及回归测试；关键授权、存储、证据、检索、研究、诊断、浏览器、SI 与 MCP 路径会自动并入 fast；也可显式传入 --with-fast）
+python scripts/run_tests.py changed
 python scripts/run_tests.py changed --with-fast
 # 或显式指定基线分支 / 文件路径：
 python scripts/run_tests.py changed --base main --with-fast
 
-# 3. 全量确定性套件（合并 / 发布前）
+# 3. 全量确定性套件（合并 / 发布前；耗时对比应仅采用同口径 full 对 full 或 fast 对 fast）
 python scripts/run_tests.py full
 ```
 

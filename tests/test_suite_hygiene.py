@@ -345,12 +345,17 @@ def test_ci_workflow_test_paths_exist() -> None:
         manifest_paths.extend(prefixes)
     manifest_paths.extend(config["changed"].get("escalate_to_fast_prefixes", []))
     manifest_paths.extend(config["changed"].get("escalate_to_full_prefixes", []))
+    manifest_globs: list[str] = []
     for rule in config["changed"].get("rules", []):
         manifest_paths.append(rule["prefix"])
         manifest_paths.extend(rule.get("targets", []))
+        manifest_globs.extend(rule.get("optional_globs", []))
     manifest_paths.extend(config["full"]["targets"])
 
-    tier_errors = run_tests.validate_manifest_targets(manifest_paths, repo_root=ROOT)
+    tier_errors = [
+        *run_tests.validate_manifest_targets(manifest_paths, repo_root=ROOT),
+        *run_tests.validate_manifest_globs(manifest_globs, repo_root=ROOT),
+    ]
     assert not tier_errors, (
         "Invalid or missing paths in tests/test_tiers.toml:\n" + "\n".join(tier_errors)
     )
@@ -551,6 +556,410 @@ def test_run_tests_tier_manifest_and_fail_closed_checks(tmp_path: Path) -> None:
     assert "tests/test_suite_hygiene.py" in unmapped_sel.targets
 
 
+def test_changed_tier_escalates_and_selects_regressions_for_critical_paths(
+    tmp_path: Path,
+) -> None:
+    """Table-driven guard: every critical implementation path auto-escalates to fast and selects its regressions."""
+    from scripts import run_tests
+
+    config = run_tests.load_tier_config(TIERS_MANIFEST)
+
+    def _is_covered(selected: list[str], expected: str) -> bool:
+        return expected in selected or any(
+            run_tests._target_subsumes(target, expected) for target in selected
+        )
+
+    critical_cases: list[tuple[str, tuple[str, ...]]] = [
+        (
+            "src/aletheia_nexus/workbench/research.py",
+            (
+                "tests/workbench",
+                "tests/regressions/test_r1_01_02_backend.py",
+                "tests/regressions/test_r1_01_02_ui.py",
+                "tests/regressions/test_r1_04_evidence_core.py",
+                "tests/regressions/test_r1_04_t10_integration.py",
+                "tests/regressions/test_r1_t10_core.py",
+                "tests/regressions/test_r2_scope_and_tabular_authority.py",
+            ),
+        ),
+        (
+            "src/aletheia_nexus/workbench/web/pages/research.py",
+            (
+                "tests/workbench/web",
+                "tests/regressions/test_r1_01_02_backend.py",
+                "tests/regressions/test_r1_01_02_ui.py",
+                "tests/regressions/test_r1_04_t10_integration.py",
+                "tests/regressions/test_r2_scope_and_tabular_authority.py",
+            ),
+        ),
+        (
+            "src/aletheia_nexus/workbench/web/presenters/research_presenter.py",
+            (
+                "tests/workbench/web",
+                "tests/regressions/test_r1_01_02_backend.py",
+                "tests/regressions/test_r1_01_02_ui.py",
+                "tests/regressions/test_r1_04_t10_integration.py",
+                "tests/regressions/test_r2_scope_and_tabular_authority.py",
+            ),
+        ),
+        (
+            "src/aletheia_nexus/workbench/web/pages/search.py",
+            (
+                "tests/workbench/web",
+                "tests/regressions/test_r1_04_evidence_core.py",
+                "tests/regressions/test_r1_04_t10_integration.py",
+                "tests/regressions/test_r1_t10_core.py",
+                "tests/regressions/test_r2_scope_and_tabular_authority.py",
+            ),
+        ),
+        (
+            "src/aletheia_nexus/workbench/web/presenters/search_presenter.py",
+            (
+                "tests/workbench/web",
+                "tests/regressions/test_r1_04_evidence_core.py",
+                "tests/regressions/test_r1_04_t10_integration.py",
+                "tests/regressions/test_r1_t10_core.py",
+                "tests/regressions/test_r2_scope_and_tabular_authority.py",
+            ),
+        ),
+        (
+            "src/aletheia_nexus/workbench/web/pages/results.py",
+            (
+                "tests/workbench/web",
+                "tests/regressions/test_r1_01_02_ui.py",
+                "tests/regressions/test_r1_04_t10_integration.py",
+                "tests/regressions/test_r2_scope_and_tabular_authority.py",
+            ),
+        ),
+        (
+            "src/aletheia_nexus/workbench/web/presenters/results_presenter.py",
+            (
+                "tests/workbench/web",
+                "tests/regressions/test_r1_01_02_ui.py",
+                "tests/regressions/test_r1_04_t10_integration.py",
+                "tests/regressions/test_r2_scope_and_tabular_authority.py",
+            ),
+        ),
+        (
+            "src/aletheia_nexus/workbench/web/pages/acquire.py",
+            (
+                "tests/workbench/web",
+                "tests/regressions/test_r1_02_06_acquire_ui.py",
+                "tests/regressions/test_r1_06_browser_policy.py",
+                "tests/regressions/test_r2_auth_recovery_a1_a5.py",
+            ),
+        ),
+        (
+            "src/aletheia_nexus/workbench/web/presenters/acquire_presenter.py",
+            (
+                "tests/workbench/web",
+                "tests/regressions/test_r1_02_06_acquire_ui.py",
+                "tests/regressions/test_r1_06_browser_policy.py",
+                "tests/regressions/test_r2_auth_recovery_a1_a5.py",
+            ),
+        ),
+        (
+            "src/aletheia_nexus/workbench/web/pages/library.py",
+            (
+                "tests/workbench/web",
+                "tests/regressions/test_r1_03_rollback.py",
+                "tests/regressions/test_r1_06_library_ui.py",
+                "tests/regressions/test_r2_migration_and_mcp_bind.py",
+            ),
+        ),
+        (
+            "src/aletheia_nexus/workbench/web/presenters/library_presenter.py",
+            (
+                "tests/workbench/web",
+                "tests/regressions/test_r1_03_rollback.py",
+                "tests/regressions/test_r1_06_library_ui.py",
+                "tests/regressions/test_r2_migration_and_mcp_bind.py",
+            ),
+        ),
+        (
+            "src/aletheia_nexus/workbench/web/pages/settings.py",
+            (
+                "tests/workbench/web",
+                "tests/regressions/test_r1_05_diagnostics.py",
+                "tests/regressions/test_r2_diagnostics_and_mirror_trust.py",
+                "tests/regressions/test_r2_migration_and_mcp_bind.py",
+            ),
+        ),
+        (
+            "src/aletheia_nexus/workbench/web/presenters/settings_presenter.py",
+            (
+                "tests/workbench/web",
+                "tests/regressions/test_r1_05_diagnostics.py",
+                "tests/regressions/test_r2_diagnostics_and_mirror_trust.py",
+                "tests/regressions/test_r2_migration_and_mcp_bind.py",
+            ),
+        ),
+        (
+            "src/aletheia_nexus/content/evidence.py",
+            (
+                "tests/content",
+                "tests/regressions/test_r1_04_evidence_core.py",
+                "tests/regressions/test_r1_04_t10_integration.py",
+                "tests/regressions/test_r1_t10_core.py",
+                "tests/regressions/test_r2_scope_and_tabular_authority.py",
+            ),
+        ),
+        (
+            "src/aletheia_nexus/content/export.py",
+            (
+                "tests/content",
+                "tests/regressions/test_r1_04_evidence_core.py",
+                "tests/regressions/test_r1_04_t10_integration.py",
+                "tests/regressions/test_r1_09_atomic_writes.py",
+                "tests/regressions/test_r2_scope_and_tabular_authority.py",
+            ),
+        ),
+        (
+            "src/aletheia_nexus/services/storage_paths.py",
+            (
+                "tests/test_storage_paths.py",
+                "tests/workbench/test_storage.py",
+                "tests/regressions/test_r1_03_rollback.py",
+                "tests/regressions/test_r2_migration_and_mcp_bind.py",
+                "tests/regressions/test_r2_auth_recovery_a1_a5.py",
+            ),
+        ),
+        (
+            "src/aletheia_nexus/services/library.py",
+            (
+                "tests/test_library.py",
+                "tests/workbench/test_workbench_library.py",
+                "tests/regressions/test_r1_03_rollback.py",
+                "tests/regressions/test_r1_04_t10_integration.py",
+                "tests/regressions/test_r2_migration_and_mcp_bind.py",
+                "tests/regressions/test_r2_scope_and_tabular_authority.py",
+            ),
+        ),
+        (
+            "src/aletheia_nexus/services/supplements.py",
+            (
+                "tests/workbench/test_supplement_inventory.py",
+                "tests/regressions/test_r1_06_browser_policy.py",
+                "tests/regressions/test_r2_auth_recovery_a1_a5.py",
+            ),
+        ),
+        (
+            "src/aletheia_nexus/services/standalone_supplements.py",
+            (
+                "tests/workbench/test_standalone_supplements.py",
+                "tests/regressions/test_r1_06_browser_policy.py",
+                "tests/regressions/test_r2_auth_recovery_a1_a5.py",
+                "tests/regressions/test_r2_migration_and_mcp_bind.py",
+            ),
+        ),
+        (
+            "src/aletheia_nexus/services/supplements_browser.py",
+            (
+                "tests/workbench/test_supplements_browser.py",
+                "tests/regressions/test_r1_06_browser_policy.py",
+                "tests/regressions/test_r2_auth_recovery_a1_a5.py",
+            ),
+        ),
+        (
+            "src/aletheia_nexus/processing/materials.py",
+            (
+                "tests/processing",
+                "tests/regressions/test_r1_04_evidence_core.py",
+                "tests/regressions/test_r1_04_t10_integration.py",
+                "tests/regressions/test_r1_t10_core.py",
+                "tests/regressions/test_r2_scope_and_tabular_authority.py",
+            ),
+        ),
+        (
+            "src/aletheia_nexus/processing/results.py",
+            (
+                "tests/processing",
+                "tests/regressions/test_r1_04_evidence_core.py",
+                "tests/regressions/test_r1_04_t10_integration.py",
+                "tests/regressions/test_r1_09_atomic_writes.py",
+                "tests/regressions/test_r2_scope_and_tabular_authority.py",
+            ),
+        ),
+        (
+            "src/aletheia_nexus/processing/engine.py",
+            (
+                "tests/processing",
+                "tests/regressions/test_r1_01_02_backend.py",
+                "tests/regressions/test_r1_09_atomic_writes.py",
+                "tests/regressions/test_r2_scope_and_tabular_authority.py",
+            ),
+        ),
+        (
+            "src/aletheia_nexus/cli.py",
+            (
+                "tests/test_cli.py",
+                "tests/test_api_endpoints.py",
+                "tests/regressions/test_r1_05_diagnostics.py",
+                "tests/regressions/test_r1_06_browser_policy.py",
+                "tests/regressions/test_r2_diagnostics_and_mirror_trust.py",
+                "tests/regressions/test_r2_auth_recovery_a1_a5.py",
+                "tests/regressions/test_r3_evidence_export_integrity.py",
+            ),
+        ),
+        (
+            "src/aletheia_nexus/si_cli.py",
+            (
+                "tests/test_cli.py",
+                "tests/workbench/test_standalone_supplements.py",
+                "tests/regressions/test_r1_06_browser_policy.py",
+                "tests/regressions/test_r2_auth_recovery_a1_a5.py",
+                "tests/regressions/test_r3_evidence_export_integrity.py",
+            ),
+        ),
+        (
+            "src/aletheia_nexus/ui_cli.py",
+            (
+                "tests/workbench/test_ui_server.py",
+                "tests/workbench/test_storage_startup.py",
+                "tests/regressions/test_r3_evidence_export_integrity.py",
+            ),
+        ),
+        (
+            "src/aletheia_nexus/mcp_server.py",
+            (
+                "tests/test_mcp_stdio.py",
+                "tests/regressions/test_r1_04_t10_integration.py",
+                "tests/regressions/test_r2_migration_and_mcp_bind.py",
+                "tests/regressions/test_r2_scope_and_tabular_authority.py",
+            ),
+        ),
+        (
+            "src/aletheia_nexus/research_acquisition.py",
+            (
+                "tests/test_research_acquisition.py",
+                "tests/regressions/test_r1_06_browser_policy.py",
+                "tests/regressions/test_r2_auth_recovery_a1_a5.py",
+            ),
+        ),
+        (
+            "src/aletheia_nexus/acquire/access/browser.py",
+            (
+                "tests/acquire/access",
+                "tests/regressions/test_r1_06_browser_policy.py",
+                "tests/regressions/test_r1_08_browser_integrity.py",
+                "tests/regressions/test_r2_diagnostics_and_mirror_trust.py",
+                "tests/regressions/test_r2_auth_recovery_a1_a5.py",
+            ),
+        ),
+        (
+            "src/aletheia_nexus/acquire/access/browser_route.py",
+            (
+                "tests/acquire/access",
+                "tests/regressions/test_r1_06_browser_policy.py",
+                "tests/regressions/test_r2_auth_recovery_a1_a5.py",
+            ),
+        ),
+        (
+            "src/aletheia_nexus/acquire/access/browser_engine/viewer.py",
+            (
+                "tests/acquire/access",
+                "tests/regressions/test_r1_08_browser_integrity.py",
+                "tests/regressions/test_r2_auth_recovery_a1_a5.py",
+            ),
+        ),
+        (
+            "src/aletheia_nexus/acquire/access/browser_engine/installer.py",
+            (
+                "tests/acquire/access",
+                "tests/regressions/test_r1_08_browser_integrity.py",
+                "tests/regressions/test_r2_diagnostics_and_mirror_trust.py",
+            ),
+        ),
+        (
+            "src/aletheia_nexus/core/logging_utils.py",
+            (
+                "tests/core",
+                "tests/regressions/test_r1_05_diagnostics.py",
+                "tests/regressions/test_r2_diagnostics_and_mirror_trust.py",
+            ),
+        ),
+        (
+            "src/aletheia_nexus/core/diagnostics.py",
+            (
+                "tests/core",
+                "tests/regressions/test_r1_05_diagnostics.py",
+                "tests/regressions/test_r2_diagnostics_and_mirror_trust.py",
+            ),
+        ),
+        (
+            "src/aletheia_nexus/core/consent.py",
+            (
+                "tests/core",
+                "tests/regressions/test_r1_01_02_backend.py",
+                "tests/regressions/test_r1_01_02_ui.py",
+                "tests/regressions/test_r1_02_06_acquire_ui.py",
+                "tests/regressions/test_r2_scope_and_tabular_authority.py",
+            ),
+        ),
+        (
+            "src/aletheia_nexus/core/atomic.py",
+            (
+                "tests/core",
+                "tests/regressions/test_r1_04_t10_integration.py",
+                "tests/regressions/test_r1_09_atomic_writes.py",
+            ),
+        ),
+        (
+            "src/aletheia_nexus/core/schemas.py",
+            (
+                "tests/core",
+                "tests/test_schema_compatibility.py",
+                "tests/regressions/test_r2_scope_and_tabular_authority.py",
+            ),
+        ),
+    ]
+
+    failures: list[str] = []
+    for src_path, required_targets in critical_cases:
+        if not (ROOT / src_path).is_file():
+            failures.append(f"{src_path}: implementation file does not exist")
+            continue
+        sel = run_tests.select_changed_targets([src_path], config, repo_root=ROOT)
+        if not sel.escalated_to_fast:
+            failures.append(f"{src_path}: did not escalate to fast")
+        if sel.unmapped_src:
+            failures.append(f"{src_path}: unexpectedly unmapped ({sel.unmapped_src})")
+        for expected in required_targets:
+            if not _is_covered(sel.targets, expected):
+                failures.append(f"{src_path}: missing required target {expected}")
+        if len(sel.targets) != len(set(sel.targets)):
+            failures.append(f"{src_path}: duplicate targets returned")
+        invalid = run_tests.validate_manifest_targets(sel.targets, repo_root=ROOT)
+        if invalid:
+            failures.append(f"{src_path}: invalid targets {invalid}")
+
+    assert not failures, "Critical changed-tier mapping failures:\n" + "\n".join(
+        failures
+    )
+
+    # Dynamic R3 regression discovery: when any tests/regressions/test_r3_*.py exists,
+    # critical rules automatically include it via optional_globs.
+    synthetic_r3 = (
+        tmp_path / "tests" / "regressions" / "test_r3_evidence_integrity_probe.py"
+    )
+    synthetic_r3.parent.mkdir(parents=True, exist_ok=True)
+    synthetic_r3.write_text(
+        "def test_probe() -> None:\n    assert True\n", encoding="utf-8"
+    )
+    r3_sel = run_tests.select_changed_targets(
+        ["src/aletheia_nexus/workbench/research.py"], config, repo_root=tmp_path
+    )
+    assert r3_sel.escalated_to_fast is True
+    assert "tests/regressions/test_r3_evidence_integrity_probe.py" in r3_sel.targets
+
+    # Localized non-critical copy/style edits remain domain-scoped without forcing fast.
+    copy_sel = run_tests.select_changed_targets(
+        ["src/aletheia_nexus/workbench/web/copy.py"], config, repo_root=ROOT
+    )
+    assert copy_sel.escalated_to_fast is False
+    assert _is_covered(copy_sel.targets, "tests/workbench/web")
+
+
 def test_run_tests_fast_check_only_rejects_stale_nodeid(tmp_path: Path) -> None:
     """fast --check-only must fail closed when a manifest nodeid no longer exists."""
     from scripts import run_tests
@@ -565,6 +974,37 @@ def test_run_tests_fast_check_only_rejects_stale_nodeid(tmp_path: Path) -> None:
     )
     rc = run_tests.main(["--manifest", str(stale_manifest), "fast", "--check-only"])
     assert rc != 0
+
+    # changed CLI and select_changed_targets must fail closed on invalid optional_globs.
+    for bad_glob in ("../outside/*.py", "tests/nonexistent_dir_xyz/*.py", "/abs/*.py"):
+        bad_glob_manifest = tmp_path / "bad_glob_tiers.toml"
+        bad_glob_manifest.write_text(
+            '[fast]\ntargets = ["tests/test_api_endpoints.py"]\n'
+            "[fast.required_groups]\n"
+            "[changed]\n"
+            "[[changed.rules]]\n"
+            'prefix = "src/aletheia_nexus/cli.py"\n'
+            'targets = ["tests/test_cli.py"]\n'
+            f'optional_globs = ["{bad_glob}"]\n'
+            '[full]\ntargets = ["tests"]\n',
+            encoding="utf-8",
+        )
+        bad_rc = run_tests.main(
+            [
+                "--manifest",
+                str(bad_glob_manifest),
+                "changed",
+                "--paths",
+                "src/aletheia_nexus/cli.py",
+                "--list-targets",
+            ]
+        )
+        assert bad_rc == 2
+        bad_cfg = run_tests.load_tier_config(bad_glob_manifest)
+        with pytest.raises(ValueError):
+            run_tests.select_changed_targets(
+                ["src/aletheia_nexus/cli.py"], bad_cfg, repo_root=ROOT
+            )
 
 
 def test_an_testkit_pdf_and_library_contracts(tmp_path: Path) -> None:
@@ -663,14 +1103,17 @@ def test_an_testkit_workbench_app_context_and_wait_job(tmp_path: Path) -> None:
 
         orig_jobs_close = app_ctx.raw_context.jobs.close
         orig_research_close = app_ctx.raw_context.research.close
-        app_ctx.raw_context.jobs.close = lambda **kw: (
-            closed_events.append("jobs"),
-            orig_jobs_close(**kw),
-        )[1]
-        app_ctx.raw_context.research.close = lambda: (
-            closed_events.append("research"),
-            orig_research_close(),
-        )[1]
+
+        def _close_jobs(**kw: object) -> None:
+            closed_events.append("jobs")
+            orig_jobs_close(**kw)
+
+        def _close_research() -> None:
+            closed_events.append("research")
+            orig_research_close()
+
+        app_ctx.raw_context.jobs.close = _close_jobs
+        app_ctx.raw_context.research.close = _close_research
     assert closed_events == ["jobs", "research"]
 
     exc_events: list[str] = []
@@ -678,13 +1121,16 @@ def test_an_testkit_workbench_app_context_and_wait_job(tmp_path: Path) -> None:
         with workbench_app_context(tmp_path / "exc_case") as app_ctx:
             orig_jobs_close = app_ctx.raw_context.jobs.close
             orig_research_close = app_ctx.raw_context.research.close
-            app_ctx.raw_context.jobs.close = lambda **kw: (
-                exc_events.append("jobs"),
-                orig_jobs_close(**kw),
-            )[1]
-            app_ctx.raw_context.research.close = lambda: (
-                exc_events.append("research"),
-                orig_research_close(),
-            )[1]
+
+            def _exc_close_jobs(**kw: object) -> None:
+                exc_events.append("jobs")
+                orig_jobs_close(**kw)
+
+            def _exc_close_research() -> None:
+                exc_events.append("research")
+                orig_research_close()
+
+            app_ctx.raw_context.jobs.close = _exc_close_jobs
+            app_ctx.raw_context.research.close = _exc_close_research
             raise RuntimeError("boom")
     assert exc_events == ["jobs", "research"]

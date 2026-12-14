@@ -25,18 +25,20 @@ python -m ruff format --check src tests benchmarks scripts
 python -m ruff check src tests benchmarks scripts
 ```
 
-Local validation uses a 3-tier test execution workflow defined in `tests/test_tiers.toml` and driven by `scripts/run_tests.py`:
+Local validation uses a 3-tier test execution workflow defined in `tests/test_tiers.toml` and driven by `scripts/run_tests.py` (bare `pytest` always keeps full collection semantics):
 
 ```bash
-# 1. Fast check (inner loop: curated cross-layer checks + suite hygiene, fail-closed required groups)
+# 1. Fast check (curated daily inner-loop subset, ~2 min soft budget, with fail-closed required-group checks)
 python scripts/run_tests.py fast
 
-# 2. Changed-path check (pre-commit / PR prep: maps modified paths to domain tests + deduplicated fast tier)
+# 2. Changed-path check (maps modified paths to domain + regression suites; critical auth, storage, evidence,
+#    search, research, diagnostics, browser, SI, and MCP paths auto-escalate to fast; --with-fast forces fast union)
+python scripts/run_tests.py changed
 python scripts/run_tests.py changed --with-fast
 # Or explicitly compare against a base ref or path list:
 python scripts/run_tests.py changed --base main --with-fast
 
-# 3. Full deterministic suite (pre-merge / release verification)
+# 3. Full deterministic suite (pre-merge / release verification; compare timings only on the same workload basis)
 python scripts/run_tests.py full
 ```
 

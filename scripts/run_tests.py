@@ -117,6 +117,71 @@ def validate_manifest_targets(
     return errors
 
 
+def validate_manifest_globs(
+    globs: Sequence[str],
+    repo_root: Path = REPO_ROOT,
+) -> list[str]:
+    """Validate optional glob patterns are repo-relative, safe, and rooted in an existing dir."""
+    errors: list[str] = []
+    root_resolved = repo_root.resolve()
+    for raw_glob in globs:
+        if not isinstance(raw_glob, str) or not raw_glob.strip():
+            errors.append("Empty glob pattern entry")
+            continue
+        norm = raw_glob.strip().replace("\\", "/")
+        if _DRIVE_PREFIX_RE.match(norm):
+            errors.append(f"Glob must not contain a drive letter: {raw_glob!r}")
+            continue
+        if norm.startswith("/") or Path(norm).is_absolute():
+            errors.append(f"Glob must be repo-relative, not absolute: {raw_glob!r}")
+            continue
+        parts = [p for p in norm.split("/") if p]
+        if ".." in parts:
+            errors.append(f"Glob must not contain '..' traversal: {raw_glob!r}")
+            continue
+        static_parts: list[str] = []
+        for part in parts:
+            if any(ch in part for ch in "*?["):
+                break
+            static_parts.append(part)
+        base_dir = repo_root.joinpath(*static_parts) if static_parts else repo_root
+        try:
+            resolved_base = base_dir.resolve()
+        except OSError as exc:
+            errors.append(
+                f"Glob base directory could not be resolved ({exc}): {raw_glob!r}"
+            )
+            continue
+        if not resolved_base.is_relative_to(root_resolved):
+            errors.append(f"Glob base resolves outside repository root: {raw_glob!r}")
+            continue
+        if not resolved_base.exists():
+            errors.append(f"Glob base directory does not exist: {raw_glob!r}")
+    return errors
+
+
+def _expand_optional_globs(
+    globs: Sequence[str],
+    repo_root: Path = REPO_ROOT,
+) -> list[str]:
+    """Validate and expand repo-relative glob patterns into sorted POSIX file paths."""
+    errors = validate_manifest_globs(globs, repo_root=repo_root)
+    if errors:
+        raise ValueError("; ".join(errors))
+    root_resolved = repo_root.resolve()
+    matched: list[str] = []
+    for raw_glob in globs:
+        norm = _normalize_rel_path(raw_glob)
+        for candidate in sorted(repo_root.glob(norm)):
+            try:
+                resolved = candidate.resolve()
+            except OSError:
+                continue
+            if resolved.is_relative_to(root_resolved) and candidate.is_file():
+                matched.append(resolved.relative_to(root_resolved).as_posix())
+    return matched
+
+
 def _target_subsumes(parent: str, child: str) -> bool:
     """Return True when ``parent`` strictly covers all tests selected by ``child``."""
     if parent == child:
@@ -220,6 +285,17 @@ def resolve_changed_targets(
             prefix = str(rule["prefix"])
             if _prefix_matches(rel, prefix):
                 domain_targets.extend(str(t) for t in rule.get("targets", ()))
+                raw_globs = rule.get("optional_globs", ())
+                if isinstance(raw_globs, str) or not isinstance(raw_globs, Sequence):
+                    raise ValueError(
+                        f"optional_globs must be a list of glob strings: {raw_globs!r}"
+                    )
+                domain_targets.extend(
+                    _expand_optional_globs(
+                        raw_globs,
+                        repo_root=repo_root,
+                    )
+                )
                 matched_rule = True
                 break
 
@@ -248,6 +324,10 @@ def resolve_changed_targets(
         reasons=reasons,
         unmapped_src=unmapped_src,
     )
+
+
+# Alias for callers referencing selection semantics directly.
+select_changed_targets = resolve_changed_targets
 
 
 def discover_git_changed_paths(
@@ -732,6 +812,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
 
     if args.tier == "changed":
+        manifest_globs: list[str] = []
+        for rule in config["changed"].get("rules", ()):
+            raw_globs = rule.get("optional_globs", ())
+            if isinstance(raw_globs, str) or not isinstance(raw_globs, Sequence):
+                _print_validation_errors(
+                    [f"optional_globs must be a list of glob strings: {raw_globs!r}"]
+                )
+                return 2
+            manifest_globs.extend(raw_globs)
+        glob_errors = validate_manifest_globs(manifest_globs, repo_root=repo_root)
+        if glob_errors:
+            _print_validation_errors(glob_errors)
+            return 2
+
         if args.paths is not None:
             changed_paths = list(args.paths)
         else:
@@ -772,8 +866,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             if (args.with_fast or selection.escalated_to_fast)
             else None
         )
+        changed_tier_label = (
+            "changed+full"
+            if selection.escalated_to_full
+            else ("changed+fast" if enforce_groups is not None else "changed")
+        )
         return _run_pytest_with_gates(
-            tier_label="changed+fast" if enforce_groups is not None else "changed",
+            tier_label=changed_tier_label,
             targets=selection.targets,
             repo_root=repo_root,
             extra_pytest_args=extra_pytest_args,

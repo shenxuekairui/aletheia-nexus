@@ -33,6 +33,7 @@ targets = [
   "tests/regressions/test_r2_diagnostics_and_mirror_trust.py",
   "tests/regressions/test_r2_migration_and_mcp_bind.py",
   "tests/regressions/test_r2_auth_recovery_a1_a5.py",
+  "tests/regressions/test_r3_evidence_export_integrity.py",
 ]
 
 [fast.required_groups]
@@ -71,13 +72,95 @@ escalate_to_fast_prefixes = [
   "tests/an_testkit/",
   "tests/test_tiers.toml",
   "scripts/run_tests.py",
+  # Core auth/consent/schema/atomic/diagnostics/logging/path boundaries
   "src/aletheia_nexus/core/consent.py",
   "src/aletheia_nexus/core/schemas.py",
   "src/aletheia_nexus/core/atomic.py",
   "src/aletheia_nexus/core/diagnostics.py",
+  "src/aletheia_nexus/core/logging_utils.py",
+  "src/aletheia_nexus/core/artifact_paths.py",
+  "src/aletheia_nexus/core/organization.py",
+  # Top-level storage, library, CLI, MCP, acquisition & research entrypoints
   "src/aletheia_nexus/storage_paths.py",
   "src/aletheia_nexus/library.py",
+  "src/aletheia_nexus/cli.py",
+  "src/aletheia_nexus/si_cli.py",
+  "src/aletheia_nexus/ui_cli.py",
+  "src/aletheia_nexus/mcp_server.py",
+  "src/aletheia_nexus/research_acquisition.py",
+  "src/aletheia_nexus/research_app.py",
+  # Real services layer (storage_paths, library, settings, SI, normalization)
+  "src/aletheia_nexus/services/",
+  # Evidence, export, gate, query & content schema boundaries
+  "src/aletheia_nexus/content/evidence.py",
+  "src/aletheia_nexus/content/export.py",
+  "src/aletheia_nexus/content/gate.py",
+  "src/aletheia_nexus/content/query.py",
+  "src/aletheia_nexus/content/schema.py",
+  # Research materials, engine, results & native tabular processing
+  "src/aletheia_nexus/processing/",
+  # Browser access, routing, browser_engine, security & fulltext identity gates
+  "src/aletheia_nexus/acquire/access/",
+  "src/aletheia_nexus/acquire/fulltext/identity.py",
+  "src/aletheia_nexus/acquire/fulltext/validation.py",
+  "src/aletheia_nexus/acquire/fulltext/storage.py",
+  "src/aletheia_nexus/acquire/fulltext/safety.py",
+  "src/aletheia_nexus/acquire/fulltext/resolution/identity.py",
+  # Workbench research, revisions, storage, library, jobs, settings, acquisition & SI
   "src/aletheia_nexus/workbench/defaults.py",
+  "src/aletheia_nexus/workbench/research.py",
+  "src/aletheia_nexus/workbench/research_live.py",
+  "src/aletheia_nexus/workbench/revisions.py",
+  "src/aletheia_nexus/workbench/library.py",
+  "src/aletheia_nexus/workbench/storage.py",
+  "src/aletheia_nexus/workbench/jobs.py",
+  "src/aletheia_nexus/workbench/settings.py",
+  "src/aletheia_nexus/workbench/api_settings.py",
+  "src/aletheia_nexus/workbench/security.py",
+  "src/aletheia_nexus/workbench/acquisition.py",
+  "src/aletheia_nexus/workbench/acquisition_batch.py",
+  "src/aletheia_nexus/workbench/acquisition_input.py",
+  "src/aletheia_nexus/workbench/acquisition_recovery.py",
+  "src/aletheia_nexus/workbench/acquisition_workflow.py",
+  "src/aletheia_nexus/workbench/input_normalization.py",
+  "src/aletheia_nexus/workbench/normalization_api.py",
+  "src/aletheia_nexus/workbench/translation.py",
+  "src/aletheia_nexus/workbench/file_delivery.py",
+  "src/aletheia_nexus/workbench/supplements.py",
+  "src/aletheia_nexus/workbench/standalone_supplements.py",
+  "src/aletheia_nexus/workbench/supplements_browser.py",
+  "src/aletheia_nexus/workbench/supplement_inventory.py",
+  "src/aletheia_nexus/workbench/supplement_formats.py",
+  # Workbench web pages, presenters, drafts, selection & security/evidence dialogs
+  "src/aletheia_nexus/workbench/web/pages/research.py",
+  "src/aletheia_nexus/workbench/web/presenters/research_presenter.py",
+  "src/aletheia_nexus/workbench/web/pages/search.py",
+  "src/aletheia_nexus/workbench/web/presenters/search_presenter.py",
+  "src/aletheia_nexus/workbench/web/pages/results.py",
+  "src/aletheia_nexus/workbench/web/presenters/results_presenter.py",
+  "src/aletheia_nexus/workbench/web/pages/acquire.py",
+  "src/aletheia_nexus/workbench/web/presenters/acquire_presenter.py",
+  "src/aletheia_nexus/workbench/web/pages/library.py",
+  "src/aletheia_nexus/workbench/web/presenters/library_presenter.py",
+  "src/aletheia_nexus/workbench/web/pages/settings.py",
+  "src/aletheia_nexus/workbench/web/presenters/settings_presenter.py",
+  "src/aletheia_nexus/workbench/web/pages/tasks.py",
+  "src/aletheia_nexus/workbench/web/presenters/tasks_presenter.py",
+  "src/aletheia_nexus/workbench/web/presenters/si_inventory_presenter.py",
+  "src/aletheia_nexus/workbench/web/presenters/organization_presenter.py",
+  "src/aletheia_nexus/workbench/web/presenters/translation_presenter.py",
+  "src/aletheia_nexus/workbench/web/drafts.py",
+  "src/aletheia_nexus/workbench/web/selection.py",
+  "src/aletheia_nexus/workbench/web/router.py",
+  "src/aletheia_nexus/workbench/web/components/revision_dialog.py",
+  "src/aletheia_nexus/workbench/web/components/normalization_dialog.py",
+  "src/aletheia_nexus/workbench/web/components/translation_dialog.py",
+  "src/aletheia_nexus/workbench/web/components/recovery_dialog.py",
+  "src/aletheia_nexus/workbench/web/components/source_reader.py",
+  "src/aletheia_nexus/workbench/web/components/tabular_reader.py",
+  "src/aletheia_nexus/workbench/web/components/si_inventory_panel.py",
+  "src/aletheia_nexus/workbench/web/components/browser_diagnostic_card.py",
+  "src/aletheia_nexus/workbench/web/components/action_guard.py",
 ]
 
 escalate_to_full_prefixes = [
@@ -87,27 +170,64 @@ escalate_to_full_prefixes = [
 
 # Ordered from more-specific prefixes to broader package prefixes (first match wins per file).
 [[changed.rules]]
+prefix = "src/aletheia_nexus/core/consent.py"
+targets = [
+  "tests/core",
+  "tests/test_schema_compatibility.py",
+  "tests/regressions/test_r1_01_02_backend.py",
+  "tests/regressions/test_r1_01_02_ui.py",
+  "tests/regressions/test_r1_02_06_acquire_ui.py",
+  "tests/regressions/test_r2_scope_and_tabular_authority.py",
+]
+optional_globs = ["tests/regressions/test_r3_*.py"]
+
+[[changed.rules]]
+prefix = "src/aletheia_nexus/core/atomic.py"
+targets = [
+  "tests/core",
+  "tests/regressions/test_r1_04_t10_integration.py",
+  "tests/regressions/test_r1_09_atomic_writes.py",
+]
+optional_globs = ["tests/regressions/test_r3_*.py"]
+
+[[changed.rules]]
 prefix = "src/aletheia_nexus/core/"
 targets = [
   "tests/core",
   "tests/test_schema_compatibility.py",
   "tests/test_api_endpoints.py",
+  "tests/regressions/test_r1_01_02_backend.py",
+  "tests/regressions/test_r1_03_rollback.py",
   "tests/regressions/test_r1_05_diagnostics.py",
   "tests/regressions/test_r1_09_atomic_writes.py",
   "tests/regressions/test_r2_diagnostics_and_mirror_trust.py",
+  "tests/regressions/test_r2_scope_and_tabular_authority.py",
 ]
+optional_globs = ["tests/regressions/test_r3_*.py"]
 
 [[changed.rules]]
 prefix = "src/aletheia_nexus/acquire/access/"
 targets = [
   "tests/acquire/access",
+  "tests/workbench/test_browser_connection_cards.py",
+  "tests/workbench/test_browser_profile_choices.py",
+  "tests/workbench/test_supplements_browser.py",
+  "tests/regressions/test_r1_06_browser_policy.py",
+  "tests/regressions/test_r1_08_browser_integrity.py",
+  "tests/regressions/test_r1_s3_p2_longpath_perf.py",
   "tests/regressions/test_r2_diagnostics_and_mirror_trust.py",
   "tests/regressions/test_r2_auth_recovery_a1_a5.py",
 ]
+optional_globs = ["tests/regressions/test_r3_*.py"]
 
 [[changed.rules]]
 prefix = "src/aletheia_nexus/acquire/fulltext/"
-targets = ["tests/acquire/fulltext"]
+targets = [
+  "tests/acquire/fulltext",
+  "tests/regressions/test_r1_06_browser_policy.py",
+  "tests/regressions/test_r2_auth_recovery_a1_a5.py",
+]
+optional_globs = ["tests/regressions/test_r3_*.py"]
 
 [[changed.rules]]
 prefix = "src/aletheia_nexus/acquire/discovery/"
@@ -125,18 +245,114 @@ prefix = "src/aletheia_nexus/acquire/"
 targets = ["tests/acquire"]
 
 [[changed.rules]]
+prefix = "src/aletheia_nexus/content/evidence.py"
+targets = [
+  "tests/content",
+  "tests/workbench/test_research.py",
+  "tests/workbench/web/presenters/test_search_research_results_settings.py",
+  "tests/regressions/test_r1_04_evidence_core.py",
+  "tests/regressions/test_r1_04_t10_integration.py",
+  "tests/regressions/test_r1_t10_core.py",
+  "tests/regressions/test_r2_scope_and_tabular_authority.py",
+]
+optional_globs = ["tests/regressions/test_r3_*.py"]
+
+[[changed.rules]]
+prefix = "src/aletheia_nexus/content/export.py"
+targets = [
+  "tests/content",
+  "tests/regressions/test_r1_04_evidence_core.py",
+  "tests/regressions/test_r1_04_t10_integration.py",
+  "tests/regressions/test_r1_09_atomic_writes.py",
+  "tests/regressions/test_r2_scope_and_tabular_authority.py",
+]
+optional_globs = ["tests/regressions/test_r3_*.py"]
+
+[[changed.rules]]
+prefix = "src/aletheia_nexus/content/gate.py"
+targets = [
+  "tests/content",
+  "tests/test_schema_compatibility.py",
+  "tests/regressions/test_r1_04_evidence_core.py",
+  "tests/regressions/test_r2_scope_and_tabular_authority.py",
+]
+optional_globs = ["tests/regressions/test_r3_*.py"]
+
+[[changed.rules]]
 prefix = "src/aletheia_nexus/content/"
-targets = ["tests/content"]
+targets = [
+  "tests/content",
+  "tests/regressions/test_r1_04_evidence_core.py",
+  "tests/regressions/test_r1_04_t10_integration.py",
+]
+optional_globs = ["tests/regressions/test_r3_*.py"]
 
 [[changed.rules]]
 prefix = "src/aletheia_nexus/processing/"
 targets = [
   "tests/processing",
   "tests/test_native_table_entrypoints.py",
+  "tests/workbench/test_research.py",
+  "tests/workbench/test_revisions_service.py",
+  "tests/regressions/test_r1_01_02_backend.py",
   "tests/regressions/test_r1_04_evidence_core.py",
+  "tests/regressions/test_r1_04_t10_integration.py",
+  "tests/regressions/test_r1_09_atomic_writes.py",
+  "tests/regressions/test_r1_s3_p2_longpath_perf.py",
   "tests/regressions/test_r1_t10_core.py",
   "tests/regressions/test_r2_scope_and_tabular_authority.py",
 ]
+optional_globs = ["tests/regressions/test_r3_*.py"]
+
+[[changed.rules]]
+prefix = "src/aletheia_nexus/services/storage_paths.py"
+targets = [
+  "tests/test_storage_paths.py",
+  "tests/test_mcp_storage.py",
+  "tests/workbench/test_storage.py",
+  "tests/workbench/test_storage_startup.py",
+  "tests/workbench/test_workbench_library.py",
+  "tests/regressions/test_r1_03_rollback.py",
+  "tests/regressions/test_r1_09_atomic_writes.py",
+  "tests/regressions/test_r1_s3_p2_longpath_perf.py",
+  "tests/regressions/test_r2_migration_and_mcp_bind.py",
+  "tests/regressions/test_r2_auth_recovery_a1_a5.py",
+  "tests/regressions/test_r3_evidence_export_integrity.py",
+]
+optional_globs = ["tests/regressions/test_r3_*.py"]
+
+[[changed.rules]]
+prefix = "src/aletheia_nexus/services/library.py"
+targets = [
+  "tests/test_library.py",
+  "tests/test_mcp_library.py",
+  "tests/workbench/test_workbench_library.py",
+  "tests/workbench/test_library_attachment_ownership.py",
+  "tests/workbench/test_library_named_lifecycle.py",
+  "tests/workbench/test_library_organization_gaps.py",
+  "tests/workbench/test_library_reference_audit_cache.py",
+  "tests/regressions/test_r1_03_rollback.py",
+  "tests/regressions/test_r1_04_t10_integration.py",
+  "tests/regressions/test_r1_06_library_ui.py",
+  "tests/regressions/test_r1_s3_p2_longpath_perf.py",
+  "tests/regressions/test_r2_migration_and_mcp_bind.py",
+  "tests/regressions/test_r2_scope_and_tabular_authority.py",
+  "tests/regressions/test_r2_auth_recovery_a1_a5.py",
+]
+optional_globs = ["tests/regressions/test_r3_*.py"]
+
+[[changed.rules]]
+prefix = "src/aletheia_nexus/services/settings.py"
+targets = [
+  "tests/workbench/test_jobs_settings.py",
+  "tests/workbench/test_api_settings.py",
+  "tests/workbench/test_browser_profile_choices.py",
+  "tests/workbench/test_storage_startup.py",
+  "tests/regressions/test_r1_05_diagnostics.py",
+  "tests/regressions/test_r1_06_browser_policy.py",
+  "tests/regressions/test_r2_diagnostics_and_mirror_trust.py",
+]
+optional_globs = ["tests/regressions/test_r3_*.py"]
 
 [[changed.rules]]
 prefix = "src/aletheia_nexus/services/"
@@ -148,28 +364,235 @@ targets = [
   "tests/workbench/test_supplement_inventory.py",
   "tests/workbench/test_supplement_formats.py",
   "tests/workbench/test_standalone_supplements.py",
-  "tests/regressions/test_r2_auth_recovery_a1_a5.py",
+  "tests/workbench/test_supplements_browser.py",
+  "tests/workbench/test_si_partial_cancel_and_timeout.py",
   "tests/test_library.py",
   "tests/test_storage_paths.py",
+  "tests/regressions/test_r1_01_02_backend.py",
+  "tests/regressions/test_r1_03_rollback.py",
+  "tests/regressions/test_r1_06_browser_policy.py",
+  "tests/regressions/test_r1_06_library_ui.py",
+  "tests/regressions/test_r1_s3_p2_longpath_perf.py",
+  "tests/regressions/test_r2_auth_recovery_a1_a5.py",
+  "tests/regressions/test_r2_migration_and_mcp_bind.py",
 ]
+optional_globs = ["tests/regressions/test_r3_*.py"]
+
+[[changed.rules]]
+prefix = "src/aletheia_nexus/workbench/web/pages/research.py"
+targets = [
+  "tests/workbench/web",
+  "tests/workbench/test_ui_server.py",
+  "tests/workbench/test_research.py",
+  "tests/regressions/test_r1_01_02_backend.py",
+  "tests/regressions/test_r1_01_02_ui.py",
+  "tests/regressions/test_r1_04_t10_integration.py",
+  "tests/regressions/test_r2_scope_and_tabular_authority.py",
+]
+optional_globs = ["tests/regressions/test_r3_*.py"]
+
+[[changed.rules]]
+prefix = "src/aletheia_nexus/workbench/web/presenters/research_presenter.py"
+targets = [
+  "tests/workbench/web",
+  "tests/workbench/test_ui_server.py",
+  "tests/workbench/test_research.py",
+  "tests/regressions/test_r1_01_02_backend.py",
+  "tests/regressions/test_r1_01_02_ui.py",
+  "tests/regressions/test_r1_04_t10_integration.py",
+  "tests/regressions/test_r2_scope_and_tabular_authority.py",
+]
+optional_globs = ["tests/regressions/test_r3_*.py"]
+
+[[changed.rules]]
+prefix = "src/aletheia_nexus/workbench/web/pages/search.py"
+targets = [
+  "tests/workbench/web",
+  "tests/workbench/test_ui_server.py",
+  "tests/workbench/test_research.py",
+  "tests/workbench/test_search_metadata_snapshot.py",
+  "tests/regressions/test_r1_04_evidence_core.py",
+  "tests/regressions/test_r1_04_t10_integration.py",
+  "tests/regressions/test_r1_t10_core.py",
+  "tests/regressions/test_r2_scope_and_tabular_authority.py",
+]
+optional_globs = ["tests/regressions/test_r3_*.py"]
+
+[[changed.rules]]
+prefix = "src/aletheia_nexus/workbench/web/presenters/search_presenter.py"
+targets = [
+  "tests/workbench/web",
+  "tests/workbench/test_ui_server.py",
+  "tests/workbench/test_research.py",
+  "tests/workbench/test_search_metadata_snapshot.py",
+  "tests/regressions/test_r1_04_evidence_core.py",
+  "tests/regressions/test_r1_04_t10_integration.py",
+  "tests/regressions/test_r1_t10_core.py",
+  "tests/regressions/test_r2_scope_and_tabular_authority.py",
+]
+optional_globs = ["tests/regressions/test_r3_*.py"]
+
+[[changed.rules]]
+prefix = "src/aletheia_nexus/workbench/web/pages/results.py"
+targets = [
+  "tests/workbench/web",
+  "tests/workbench/test_ui_server.py",
+  "tests/workbench/test_revisions_service.py",
+  "tests/regressions/test_r1_01_02_ui.py",
+  "tests/regressions/test_r1_04_t10_integration.py",
+  "tests/regressions/test_r1_t10_core.py",
+  "tests/regressions/test_r2_scope_and_tabular_authority.py",
+]
+optional_globs = ["tests/regressions/test_r3_*.py"]
+
+[[changed.rules]]
+prefix = "src/aletheia_nexus/workbench/web/presenters/results_presenter.py"
+targets = [
+  "tests/workbench/web",
+  "tests/workbench/test_ui_server.py",
+  "tests/workbench/test_revisions_service.py",
+  "tests/regressions/test_r1_01_02_ui.py",
+  "tests/regressions/test_r1_04_t10_integration.py",
+  "tests/regressions/test_r1_t10_core.py",
+  "tests/regressions/test_r2_scope_and_tabular_authority.py",
+]
+optional_globs = ["tests/regressions/test_r3_*.py"]
+
+[[changed.rules]]
+prefix = "src/aletheia_nexus/workbench/web/pages/acquire.py"
+targets = [
+  "tests/workbench/web",
+  "tests/workbench/test_ui_server.py",
+  "tests/regressions/test_r1_01_02_ui.py",
+  "tests/regressions/test_r1_02_06_acquire_ui.py",
+  "tests/regressions/test_r1_06_browser_policy.py",
+  "tests/regressions/test_r1_s3_p2_longpath_perf.py",
+  "tests/regressions/test_r2_auth_recovery_a1_a5.py",
+]
+optional_globs = ["tests/regressions/test_r3_*.py"]
+
+[[changed.rules]]
+prefix = "src/aletheia_nexus/workbench/web/presenters/acquire_presenter.py"
+targets = [
+  "tests/workbench/web",
+  "tests/workbench/test_ui_server.py",
+  "tests/regressions/test_r1_01_02_ui.py",
+  "tests/regressions/test_r1_02_06_acquire_ui.py",
+  "tests/regressions/test_r1_06_browser_policy.py",
+  "tests/regressions/test_r1_s3_p2_longpath_perf.py",
+  "tests/regressions/test_r2_auth_recovery_a1_a5.py",
+]
+optional_globs = ["tests/regressions/test_r3_*.py"]
+
+[[changed.rules]]
+prefix = "src/aletheia_nexus/workbench/web/pages/library.py"
+targets = [
+  "tests/workbench/web",
+  "tests/workbench/test_ui_server.py",
+  "tests/regressions/test_r1_03_rollback.py",
+  "tests/regressions/test_r1_06_library_ui.py",
+  "tests/regressions/test_r1_06_browser_policy.py",
+  "tests/regressions/test_r2_auth_recovery_a1_a5.py",
+  "tests/regressions/test_r2_migration_and_mcp_bind.py",
+]
+optional_globs = ["tests/regressions/test_r3_*.py"]
+
+[[changed.rules]]
+prefix = "src/aletheia_nexus/workbench/web/presenters/library_presenter.py"
+targets = [
+  "tests/workbench/web",
+  "tests/workbench/test_ui_server.py",
+  "tests/regressions/test_r1_03_rollback.py",
+  "tests/regressions/test_r1_06_library_ui.py",
+  "tests/regressions/test_r1_06_browser_policy.py",
+  "tests/regressions/test_r2_auth_recovery_a1_a5.py",
+  "tests/regressions/test_r2_migration_and_mcp_bind.py",
+]
+optional_globs = ["tests/regressions/test_r3_*.py"]
+
+[[changed.rules]]
+prefix = "src/aletheia_nexus/workbench/web/pages/settings.py"
+targets = [
+  "tests/workbench/web",
+  "tests/workbench/test_ui_server.py",
+  "tests/regressions/test_r1_05_diagnostics.py",
+  "tests/regressions/test_r1_06_browser_policy.py",
+  "tests/regressions/test_r1_s3_p2_longpath_perf.py",
+  "tests/regressions/test_r2_diagnostics_and_mirror_trust.py",
+  "tests/regressions/test_r2_migration_and_mcp_bind.py",
+]
+optional_globs = ["tests/regressions/test_r3_*.py"]
+
+[[changed.rules]]
+prefix = "src/aletheia_nexus/workbench/web/presenters/settings_presenter.py"
+targets = [
+  "tests/workbench/web",
+  "tests/workbench/test_ui_server.py",
+  "tests/regressions/test_r1_05_diagnostics.py",
+  "tests/regressions/test_r1_06_browser_policy.py",
+  "tests/regressions/test_r1_s3_p2_longpath_perf.py",
+  "tests/regressions/test_r2_diagnostics_and_mirror_trust.py",
+  "tests/regressions/test_r2_migration_and_mcp_bind.py",
+]
+optional_globs = ["tests/regressions/test_r3_*.py"]
 
 [[changed.rules]]
 prefix = "src/aletheia_nexus/workbench/web/"
 targets = [
   "tests/workbench/web",
   "tests/workbench/test_ui_server.py",
+  "tests/regressions/test_r1_01_02_ui.py",
+  "tests/regressions/test_r1_02_06_acquire_ui.py",
+  "tests/regressions/test_r1_04_t10_integration.py",
+  "tests/regressions/test_r1_06_library_ui.py",
 ]
+optional_globs = ["tests/regressions/test_r3_*.py"]
+
+[[changed.rules]]
+prefix = "src/aletheia_nexus/workbench/research.py"
+targets = [
+  "tests/workbench",
+  "tests/processing/test_engine_results_export.py",
+  "tests/regressions/test_r1_01_02_backend.py",
+  "tests/regressions/test_r1_01_02_ui.py",
+  "tests/regressions/test_r1_04_evidence_core.py",
+  "tests/regressions/test_r1_04_t10_integration.py",
+  "tests/regressions/test_r1_09_atomic_writes.py",
+  "tests/regressions/test_r1_t10_core.py",
+  "tests/regressions/test_r2_scope_and_tabular_authority.py",
+]
+optional_globs = ["tests/regressions/test_r3_*.py"]
 
 [[changed.rules]]
 prefix = "src/aletheia_nexus/workbench/"
-targets = ["tests/workbench"]
+targets = [
+  "tests/workbench",
+  "tests/regressions/test_r1_01_02_backend.py",
+  "tests/regressions/test_r1_03_rollback.py",
+  "tests/regressions/test_r1_04_t10_integration.py",
+  "tests/regressions/test_r1_05_diagnostics.py",
+  "tests/regressions/test_r1_06_browser_policy.py",
+  "tests/regressions/test_r1_06_library_ui.py",
+  "tests/regressions/test_r1_09_atomic_writes.py",
+  "tests/regressions/test_r1_s3_p2_longpath_perf.py",
+  "tests/regressions/test_r2_auth_recovery_a1_a5.py",
+  "tests/regressions/test_r2_diagnostics_and_mirror_trust.py",
+  "tests/regressions/test_r2_migration_and_mcp_bind.py",
+  "tests/regressions/test_r2_scope_and_tabular_authority.py",
+]
+optional_globs = ["tests/regressions/test_r3_*.py"]
 
 [[changed.rules]]
 prefix = "src/aletheia_nexus/cli.py"
 targets = [
   "tests/test_cli.py",
   "tests/test_api_endpoints.py",
+  "tests/regressions/test_r1_05_diagnostics.py",
+  "tests/regressions/test_r1_06_browser_policy.py",
+  "tests/regressions/test_r2_diagnostics_and_mirror_trust.py",
+  "tests/regressions/test_r2_auth_recovery_a1_a5.py",
 ]
+optional_globs = ["tests/regressions/test_r3_*.py"]
 
 [[changed.rules]]
 prefix = "src/aletheia_nexus/si_cli.py"
@@ -178,7 +601,10 @@ targets = [
   "tests/test_paper_si_acceptance.py",
   "tests/test_si_module_benchmark.py",
   "tests/workbench/test_standalone_supplements.py",
+  "tests/regressions/test_r1_06_browser_policy.py",
+  "tests/regressions/test_r2_auth_recovery_a1_a5.py",
 ]
+optional_globs = ["tests/regressions/test_r3_*.py"]
 
 [[changed.rules]]
 prefix = "src/aletheia_nexus/parsing_cli.py"
@@ -194,7 +620,10 @@ targets = [
   "tests/test_research_cli.py",
   "tests/test_native_table_entrypoints.py",
   "tests/processing/test_engine_results_export.py",
+  "tests/regressions/test_r1_04_t10_integration.py",
+  "tests/regressions/test_r2_scope_and_tabular_authority.py",
 ]
+optional_globs = ["tests/regressions/test_r3_*.py"]
 
 [[changed.rules]]
 prefix = "src/aletheia_nexus/browser_awake_cli.py"
@@ -207,6 +636,7 @@ targets = [
   "tests/workbench/test_storage_startup.py",
   "tests/workbench/test_ui_defaults.py",
 ]
+optional_globs = ["tests/regressions/test_r3_*.py"]
 
 [[changed.rules]]
 prefix = "src/aletheia_nexus/mcp_server.py"
@@ -216,8 +646,11 @@ targets = [
   "tests/test_mcp_stdio.py",
   "tests/test_mcp_acquisition_stdio.py",
   "tests/test_mcp_title_discovery_stdio.py",
+  "tests/regressions/test_r1_04_t10_integration.py",
   "tests/regressions/test_r2_migration_and_mcp_bind.py",
+  "tests/regressions/test_r2_scope_and_tabular_authority.py",
 ]
+optional_globs = ["tests/regressions/test_r3_*.py"]
 
 [[changed.rules]]
 prefix = "src/aletheia_nexus/research_app.py"
@@ -226,7 +659,10 @@ targets = [
   "tests/test_research_revision_app.py",
   "tests/test_research_history.py",
   "tests/test_research_local_documents.py",
+  "tests/regressions/test_r1_04_t10_integration.py",
+  "tests/regressions/test_r2_scope_and_tabular_authority.py",
 ]
+optional_globs = ["tests/regressions/test_r3_*.py"]
 
 [[changed.rules]]
 prefix = "src/aletheia_nexus/research_ask.py"
@@ -237,7 +673,10 @@ prefix = "src/aletheia_nexus/research_acquisition.py"
 targets = [
   "tests/test_research_acquisition.py",
   "tests/test_acquisition_status_app.py",
+  "tests/regressions/test_r1_06_browser_policy.py",
+  "tests/regressions/test_r2_auth_recovery_a1_a5.py",
 ]
+optional_globs = ["tests/regressions/test_r3_*.py"]
 
 [[changed.rules]]
 prefix = "src/aletheia_nexus/research_cli.py"
@@ -266,8 +705,10 @@ targets = [
   "tests/test_storage_paths.py",
   "tests/workbench/test_storage.py",
   "tests/workbench/test_storage_startup.py",
+  "tests/regressions/test_r1_03_rollback.py",
   "tests/regressions/test_r2_migration_and_mcp_bind.py",
 ]
+optional_globs = ["tests/regressions/test_r3_*.py"]
 
 [[changed.rules]]
 prefix = "src/aletheia_nexus/library.py"
@@ -275,7 +716,10 @@ targets = [
   "tests/test_library.py",
   "tests/workbench/test_workbench_library.py",
   "tests/test_mcp_library.py",
+  "tests/regressions/test_r1_03_rollback.py",
+  "tests/regressions/test_r2_migration_and_mcp_bind.py",
 ]
+optional_globs = ["tests/regressions/test_r3_*.py"]
 
 [[changed.rules]]
 prefix = "packaging/"

@@ -22,7 +22,7 @@ The fast job (`test (3.11)`) runs `pip check`, Ruff format/lint across `src test
 
 The path-filtered `Local workbench` workflow (`.github/workflows/workbench.yml`) retains its `ubuntu-latest` + `windows-latest` matrix and runs `pip check` plus `benchmarks/verify_workbench.py --output workbench-acceptance` without duplicating Ruff lint or `pytest tests/workbench` (which already run in `tests.yml` on both Linux and Windows).
 
-Locally, developers can iterate using the declarative 3-tier runner (`scripts/run_tests.py` + `tests/test_tiers.toml`): `fast` (curated cross-layer checks with fail-closed required-group verification), `changed --with-fast` (changed-path domain selection unioned and deduplicated with `fast`), and `full` (complete deterministic suite with optional `--include-browser` / `--include-ocr` flags).
+Locally, developers can iterate using the declarative 3-tier runner (`scripts/run_tests.py` + `tests/test_tiers.toml`): `fast` (a curated daily inner-loop subset with ~2 min soft budget and fail-closed required-group verification — reducing daily run scope rather than claiming a full-suite speedup), `changed` (changed-path domain + regression selection that auto-escalates critical auth, consent, storage, evidence, research, search, diagnostics, browser, SI, and MCP implementation paths to `fast` and picks up `test_r1_*`, `test_r2_*`, and any `test_r3_*` regressions; `--with-fast` forces unioning with `fast` for any path), and `full` (complete deterministic suite with optional `--include-browser` / `--include-ocr` flags). Bare `pytest` always retains full collection semantics.
 
 Browser jobs cover the shared acquisition engine, CNKI and the default ordinary
 visible launch/reconnect lifecycle. Linux uses Xvfb; Windows uses its test desktop.
