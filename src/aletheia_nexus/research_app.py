@@ -1182,6 +1182,33 @@ class ResearchApplication:
 
         return self._start_job(receipt, execute, background=background)
 
+    def list_standalone_supplements(
+        self, *, pending_only: bool = False, doi: str | None = None
+    ) -> dict:
+        """Inspect standalone DOI-only SI files pooled in the configured library."""
+        from .research_acquisition import list_standalone_supplements
+
+        return list_standalone_supplements(self, pending_only=pending_only, doi=doi)
+
+    def attach_standalone_supplement(
+        self,
+        main_pdf: str | Path,
+        attachment_ids: list[str],
+        *,
+        confirm_attach: bool = False,
+        expected_receipt_sha256: dict[str, str] | None = None,
+    ) -> dict:
+        """Bind explicitly selected standalone SI attachments to a registered main paper."""
+        from .research_acquisition import attach_standalone_supplement
+
+        return attach_standalone_supplement(
+            self,
+            main_pdf,
+            attachment_ids,
+            confirm_attach=confirm_attach,
+            expected_receipt_sha256=expected_receipt_sha256,
+        )
+
     def _start_job(self, receipt: dict, execute, *, background: bool) -> dict:
         """Use one process-ownership and status mechanism for both application jobs."""
         self._save_job(receipt)
