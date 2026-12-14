@@ -611,6 +611,18 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
 
                             render_stage_progress(job_obj)
 
+                            if details.get("needs_review"):
+                                with ui.element("div").classes(
+                                    "an-warn-banner w-full flex items-center gap-2 text-xs"
+                                ):
+                                    ui.icon("rate_review", size="18px").props(
+                                        "aria-hidden=true"
+                                    )
+                                    ui.label(
+                                        details.get("needs_review_notice")
+                                        or "正文依据在排队或执行前发生变化，需要重新核对；请刷新文库或重新打开恢复预览。"
+                                    ).classes("font-medium")
+
                             # Safe control actions
                             def run_control(act: str):
                                 presenter.validate_and_control(jid, act)

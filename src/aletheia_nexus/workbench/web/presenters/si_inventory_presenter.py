@@ -78,8 +78,27 @@ def summarize_si_inventory(inventory: dict[str, Any] | None) -> dict[str, Any] |
     discovery_status = str(
         (inventory.get("discovery") or {}).get("status") or "CHECKED"
     )
-    delivery_status = str(
-        (inventory.get("delivery") or {}).get("status") or "NOT_DELIVERED"
+    delivery = inventory.get("delivery") or {}
+    delivery_status = str(delivery.get("status") or "NOT_DELIVERED")
+    stop_reason = delivery.get("stop_reason")
+    cancelled = bool(
+        delivery.get("cancelled")
+        or stop_reason == "CANCELLED"
+        or delivery_status == "CANCELLED"
+    )
+    cancelled_count = sum(
+        1 for e in entries if (e.get("delivery") or {}).get("status") == "CANCELLED"
+    ) or int(by_status.get("CANCELLED") or 0)
+    not_attempted_count = sum(
+        1 for e in entries if (e.get("delivery") or {}).get("status") == "NOT_ATTEMPTED"
+    ) or int(by_status.get("NOT_ATTEMPTED") or 0)
+    failed_count = sum(
+        1 for e in entries if (e.get("delivery") or {}).get("status") == "FAILED"
+    ) or int(by_status.get("FAILED") or 0)
+    stop_reason_label = (
+        "已取消（在取消边界停止，已落盘附件保持完整）"
+        if cancelled
+        else (str(stop_reason) if stop_reason else None)
     )
 
     return {
@@ -88,6 +107,9 @@ def summarize_si_inventory(inventory: dict[str, Any] | None) -> dict[str, Any] |
         "completeness_notice": "已核对适用路线与已知清单不构成整篇论文全部潜在 SI 的绝对完整保证（MATCHED ≠ 整篇已穷尽）。",
         "discovery_spec": status_spec("supplement", discovery_status),
         "delivery_spec": status_spec("supplement", delivery_status),
+        "stop_reason": stop_reason,
+        "stop_reason_label": stop_reason_label,
+        "cancelled": cancelled,
         "expected_count": expected_total if has_expected else None,
         "discovered_candidates": int(
             counts.get("discovered_candidates") or len(entries)
@@ -96,6 +118,9 @@ def summarize_si_inventory(inventory: dict[str, Any] | None) -> dict[str, Any] |
         "skipped_too_large_count": len(skipped_large)
         or int(by_status.get("SKIPPED_TOO_LARGE") or 0),
         "excluded_count": len(excluded) or int(by_status.get("EXCLUDED") or 0),
+        "cancelled_count": cancelled_count,
+        "not_attempted_count": not_attempted_count,
+        "failed_count": failed_count,
         "reference_only_count": (
             len(reference_only)
             or int(counts.get("non_material_candidates") or 0)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import zipfile
 from copy import deepcopy
 from dataclasses import asdict
@@ -10,7 +11,7 @@ from hashlib import sha256
 from pathlib import Path
 from uuid import uuid4
 
-from aletheia_nexus.content.gate import sha256_file, validate_parser_input
+from aletheia_nexus.content.gate import ParserInput, sha256_file, validate_parser_input
 from aletheia_nexus.core.artifact_paths import acquisition_sidecar_path
 from aletheia_nexus.core.identifiers.doi import normalize_doi
 from aletheia_nexus.services.supplements import _SUFFIXES, _validate_attachment
@@ -19,6 +20,244 @@ from .acquisition import _options, get_acquisition_defaults, normalize_request
 from .settings import atomic_json
 
 CHECKPOINT_SCHEMA = "aletheia-nexus/access-batch-checkpoint/v1"
+VALID_RECOVERY_SCOPES = frozenset({"si_only", "main_failed", "all", "selected_subset"})
+
+
+def validate_recovery_scope(recovery_scope: str | None) -> str | None:
+    """Validate optional recovery_scope against the canonical scope taxonomy."""
+    if recovery_scope is None:
+        return None
+    if not isinstance(recovery_scope, str) or not recovery_scope.strip():
+        raise ValueError(
+            "恢复范围（recovery_scope）必须为 None 或以下之一：si_only、main_failed、all、selected_subset。"
+        )
+    normalized = recovery_scope.strip()
+    if normalized not in VALID_RECOVERY_SCOPES:
+        raise ValueError(
+            f"不支持的恢复范围（recovery_scope）：{recovery_scope!r}；仅支持：{', '.join(sorted(VALID_RECOVERY_SCOPES))}。"
+        )
+    return normalized
+
+
+def _is_symlink_or_junction(path: Path) -> bool:
+    return bool(
+        path.is_symlink()
+        or (hasattr(path, "is_junction") and path.is_junction())
+    )
+
+
+def _ensure_regular_contained_path(
+    raw_path: Path,
+    *,
+    roots: tuple[Path, ...],
+    label: str,
+) -> Path:
+    if not raw_path.is_absolute():
+        raise ValueError(f"绑定路径（{label}）必须为绝对路径。")
+    root_norm_keys = {os.path.normcase(str(r)) for r in roots}
+    cur = raw_path
+    while True:
+        if _is_symlink_or_junction(cur):
+            raise ValueError(f"绑定路径（{label}）不能经过符号链接或目录联接：{cur}")
+        if os.path.normcase(str(cur)) in root_norm_keys:
+            break
+        parent = cur.parent
+        if parent == cur:
+            break
+        cur = parent
+    resolved = raw_path.resolve()
+    for root in roots:
+        if not resolved.is_relative_to(root):
+            raise ValueError(f"绑定路径（{label}）超出允许的根目录范围：{resolved}")
+        walk = root
+        for part in resolved.relative_to(root).parts:
+            walk = walk / part
+            if _is_symlink_or_junction(walk):
+                raise ValueError(f"绑定路径（{label}）不能使用符号链接或目录联接：{walk}")
+    if not raw_path.is_file() or not resolved.is_file():
+        raise ValueError(f"绑定文件（{label}）在原绑定位置已缺失：{resolved}")
+    return resolved
+
+
+def validate_bound_main_source(
+    binding: dict | None,
+    service,
+    *,
+    request=None,
+    check_checkpoint: bool = True,
+    checkpoint_path: str | Path | None = None,
+) -> ParserInput:
+    """Re-verify a bound main PDF, sidecar, SHA-256, identity, checkpoint, and library index."""
+    if not isinstance(binding, dict) or not binding:
+        raise ValueError("缺少正文绑定信息（main_binding），需要重新核对。")
+    for field in ("pdf_path", "sidecar_path", "pdf_sha256", "sidecar_sha256", "library_root"):
+        value = binding.get(field)
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"正文绑定信息缺少必填字段：{field}。")
+    if "article_id" not in binding:
+        raise ValueError("正文绑定信息缺少必填字段：article_id。")
+    bound_article_id = binding.get("article_id")
+    if bound_article_id is not None and (
+        not isinstance(bound_article_id, str) or not bound_article_id.strip()
+    ):
+        raise ValueError("正文绑定信息中的 article_id 必须是非空字符串或 None。")
+    if binding.get("doi") is not None and bound_article_id is None:
+        raise ValueError("带有 DOI 的正文绑定信息必须包含非空的 article_id。")
+
+    service_root = Path(service.root).resolve()
+    library = getattr(service, "library", None)
+    library_root = (
+        Path(library.root).resolve() if library is not None else service_root
+    )
+    bound_library_root = Path(binding["library_root"]).resolve()
+    if bound_library_root != library_root:
+        raise ValueError("正文绑定信息中的文库根目录与当前文库不一致。")
+
+    containment_roots = (
+        (library_root, service_root) if library_root != service_root else (library_root,)
+    )
+    resolved_pdf = _ensure_regular_contained_path(
+        Path(binding["pdf_path"]),
+        roots=containment_roots,
+        label="bound main pdf",
+    )
+    resolved_sidecar = _ensure_regular_contained_path(
+        Path(binding["sidecar_path"]),
+        roots=containment_roots,
+        label="bound main sidecar",
+    )
+
+    if check_checkpoint:
+        state_dir = Path(service.state_dir).resolve()
+        batch_key = binding.get("batch_key") or (
+            request.batch_key if request is not None else None
+        )
+
+        def _verify_checkpoint(raw_ckpt: str | Path, *, expected_sha256: str | None) -> None:
+            ckpt_resolved = _ensure_regular_contained_path(
+                Path(raw_ckpt),
+                roots=(state_dir,),
+                label="bound checkpoint",
+            )
+            raw_bytes = ckpt_resolved.read_bytes()
+            actual_sha = sha256(raw_bytes).hexdigest()
+            if expected_sha256 is not None and actual_sha != expected_sha256:
+                raise ValueError("绑定的检查点文件在预览后发生哈希变化。")
+            try:
+                payload = json.loads(raw_bytes)
+            except (UnicodeError, json.JSONDecodeError) as exc:
+                raise ValueError("绑定的检查点文件不是有效的 JSON 格式。") from exc
+            if (
+                not isinstance(payload, dict)
+                or payload.get("schema") != CHECKPOINT_SCHEMA
+                or not isinstance(payload.get("records"), dict)
+            ):
+                raise ValueError("绑定的检查点格式或记录结构无效。")
+            if batch_key:
+                rec = payload["records"].get(batch_key)
+                if not isinstance(rec, dict) or rec.get("status") != "VERIFIED":
+                    raise ValueError("绑定的检查点逐篇记录不是已核验（VERIFIED）状态。")
+                rec_path = rec.get("verified_path")
+                if not isinstance(rec_path, str):
+                    raise ValueError("绑定的检查点正文路径与当前绑定位置不一致。")
+                rec_raw_path = Path(rec_path)
+                rec_resolved = rec_raw_path.resolve()
+                if rec_resolved != resolved_pdf:
+                    ckpt_verified_path = binding.get("checkpoint_verified_path")
+                    if (
+                        not isinstance(ckpt_verified_path, str)
+                        or not ckpt_verified_path.strip()
+                        or Path(ckpt_verified_path).resolve() != rec_resolved
+                        or not rec_resolved.is_relative_to(library_root)
+                        or rec_raw_path.exists()
+                        or _is_symlink_or_junction(rec_raw_path)
+                        or rec_resolved.exists()
+                    ):
+                        raise ValueError("绑定的检查点正文路径与当前绑定位置不一致。")
+                if rec.get("sha256") != binding["pdf_sha256"]:
+                    raise ValueError("绑定的检查点正文 SHA-256 校验值不匹配。")
+                if rec.get("sidecar_sha256") != binding["sidecar_sha256"]:
+                    raise ValueError("绑定的检查点来源记录（sidecar）SHA-256 校验值不匹配。")
+
+        bound_ckpt = binding.get("checkpoint_path")
+        if checkpoint_path is not None:
+            exec_ckpt_path = Path(checkpoint_path)
+            exec_ckpt_resolved = exec_ckpt_path.resolve()
+            if exec_ckpt_resolved.exists() or _is_symlink_or_junction(exec_ckpt_path):
+                _verify_checkpoint(exec_ckpt_path, expected_sha256=None)
+            if bound_ckpt:
+                bound_ckpt_path = Path(bound_ckpt)
+                bound_ckpt_resolved = bound_ckpt_path.resolve()
+                if not bound_ckpt_resolved.is_relative_to(state_dir):
+                    raise ValueError("绑定的检查点不在当前获取工作区目录内。")
+                if bound_ckpt_resolved != exec_ckpt_resolved:
+                    if bound_ckpt_resolved.exists() or _is_symlink_or_junction(bound_ckpt_path):
+                        _verify_checkpoint(
+                            bound_ckpt_path,
+                            expected_sha256=binding.get("checkpoint_sha256"),
+                        )
+                    elif not exec_ckpt_resolved.exists():
+                        raise ValueError("绑定的检查点文件已缺失。")
+                elif not exec_ckpt_resolved.exists():
+                    raise ValueError("绑定的检查点文件已缺失。")
+            elif not exec_ckpt_resolved.exists():
+                raise ValueError("执行检查点文件已缺失。")
+        elif bound_ckpt:
+            _verify_checkpoint(
+                bound_ckpt,
+                expected_sha256=binding.get("checkpoint_sha256"),
+            )
+
+    expected_doi = binding.get("doi") or (request.doi if request is not None else None)
+    checked = validate_parser_input(
+        resolved_pdf,
+        requested_doi=expected_doi,
+        sidecar_path=resolved_sidecar,
+    )
+    if checked.document_role != "ARTICLE":
+        raise ValueError("绑定的文件角色不是正文（ARTICLE）。")
+    if checked.identity_basis != "acquisition_verified":
+        raise ValueError("绑定的正文未经过获取核验（acquisition_verified）。")
+    if checked.pdf_sha256 != binding["pdf_sha256"]:
+        raise ValueError("绑定的正文 PDF SHA-256 哈希已发生变化。")
+    if checked.sidecar_sha256 != binding["sidecar_sha256"]:
+        raise ValueError("绑定的正文来源记录（sidecar）SHA-256 哈希已发生变化。")
+    if bound_article_id is not None:
+        if checked.article_id != bound_article_id:
+            raise ValueError("绑定的正文论文标识（article_id）不匹配。")
+    elif checked.article_id is not None:
+        raise ValueError("绑定的正文论文标识（article_id）不匹配。")
+    if binding.get("doi") and _doi_key(checked.doi) != _doi_key(binding.get("doi")):
+        raise ValueError("绑定的正文 DOI 与来源记录不一致。")
+    if request is not None and getattr(request, "doi", None):
+        if _doi_key(checked.doi) != _doi_key(request.doi):
+            raise ValueError("绑定的正文 DOI 与当前请求 DOI 不一致。")
+    if binding.get("title") and (checked.title or "").strip() != str(binding.get("title") or "").strip():
+        raise ValueError("绑定的正文标题与来源记录不一致。")
+
+    if library is not None and hasattr(library, "scan"):
+        lib_items = (library.scan() or {}).get("items") or []
+        matching_rows = [
+            item
+            for item in lib_items
+            if isinstance(item, dict)
+            and isinstance(item.get("pdf_path"), str)
+            and Path(item["pdf_path"]).resolve() == resolved_pdf
+        ]
+        if len(matching_rows) != 1:
+            raise ValueError("绑定的正文 PDF 未能在当前文库原路径唯一匹配。")
+        lib_row = matching_rows[0]
+        if lib_row.get("pdf_sha256") != binding["pdf_sha256"]:
+            raise ValueError("文库索引记录的 PDF SHA-256 与绑定不一致。")
+        if (
+            isinstance(lib_row.get("sidecar_path"), str)
+            and Path(lib_row["sidecar_path"]).resolve() != resolved_sidecar
+        ):
+            raise ValueError("文库索引记录的来源文件路径与绑定不一致。")
+        if bound_article_id is not None and lib_row.get("article_id") != bound_article_id:
+            raise ValueError("文库索引记录的论文标识（article_id）与绑定不一致。")
+
+    return checked
 
 
 def _valid_saved_si_item(item: dict, root: Path) -> bool:
@@ -335,6 +574,25 @@ def recovery_preview(
                 if category == "NOT_STARTED"
                 else "正文未通过当前来源核验，将重新尝试原获取路线；不会把旧状态当作成功。"
             )
+        main_binding = (
+            {
+                "batch_key": request.batch_key,
+                "request_key": request.key,
+                "pdf_path": str(source.pdf_path.resolve()),
+                "sidecar_path": str(source.sidecar_path.resolve()),
+                "pdf_sha256": source.pdf_sha256,
+                "sidecar_sha256": source.sidecar_sha256,
+                "doi": source.doi,
+                "title": source.title,
+                "article_id": source.article_id,
+                "library_root": str(library_root),
+                "checkpoint_path": checkpoint,
+                "checkpoint_sha256": checkpoint_hash,
+                "checkpoint_verified_path": record.get("verified_path"),
+            }
+            if source is not None
+            else None
+        )
         rows.append(
             {
                 "id": request.batch_key,
@@ -343,6 +601,7 @@ def recovery_preview(
                 "category": category,
                 "main_status": main_status,
                 "main_verified": source is not None,
+                "main_binding": main_binding,
                 "si_status": si_status if options["include_si"] else "NOT_REQUESTED",
                 "folder": "" if folder == "." else folder,
                 "tags": list(request.tags),

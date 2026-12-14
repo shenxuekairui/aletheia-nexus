@@ -216,7 +216,7 @@ def _outcome(item) -> dict:
             provider_id, _diagnostic_text(provider_id)
         )
         details[-1]["candidate_count"] = len(provider.candidates)
-    if getattr(base, "metadata_error", None):
+    if base is not None and getattr(base, "metadata_error", None):
         append(
             "书目信息读取", SimpleNamespace(status="FAILED", error=base.metadata_error)
         )
@@ -483,6 +483,21 @@ def _item_domains(row: dict, item) -> set[str]:
                 if retrieved is not None:
                     add_url(getattr(retrieved, "final_url", None))
     return hosts
+
+
+def _cancelled_supplements_summary(pdf_path: Path) -> dict:
+    inv_path = pdf_path.parent / "SI" / "json" / f"{pdf_path.stem}.si-inventory.json"
+    inv_data = None
+    if inv_path.is_file():
+        try:
+            inv_data = json.loads(inv_path.read_text("utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError):
+            inv_data = None
+    return {
+        "status": "CANCELLED",
+        "inventory_path": str(inv_path) if inv_data is not None else None,
+        "inventory": inv_data,
+    }
 
 
 class AcquisitionService:
@@ -824,6 +839,8 @@ class AcquisitionService:
         *,
         on_item=None,
         refresh=False,
+        recovery_scope: str | None = None,
+        main_bindings: dict[str, dict] | None = None,
     ) -> dict:
         """Run sequentially with safe paper and browser-interaction boundaries.
 
@@ -831,9 +848,30 @@ class AcquisitionService:
         No thread is killed during a file transfer; cancellation is checked after
         the engine returns, so persisted files and provenance remain consistent.
         """
+        from .acquisition_recovery import (
+            CHECKPOINT_SCHEMA,
+            validate_bound_main_source,
+            validate_recovery_scope,
+        )
+
         options = _options(options)
         if type(refresh) is not bool:
             raise ValueError("refresh must be boolean")
+        recovery_scope = validate_recovery_scope(recovery_scope)
+        if main_bindings is not None and not isinstance(main_bindings, dict):
+            raise ValueError("正文绑定信息（main_bindings）必须是映射字典。")
+        if recovery_scope == "si_only":
+            if not options["include_si"]:
+                raise ValueError(
+                    "仅补取 SI（si_only）必须启用补充材料获取（include_si=True）；当前参数已关闭 SI，已拒绝空操作提交。"
+                )
+            if refresh:
+                raise ValueError("仅补取 SI（si_only）不能与强制刷新（refresh=True）同时使用。")
+        if recovery_scope in {"all", "selected_subset"} and main_bindings:
+            if not options["include_si"]:
+                raise ValueError(
+                    "所选恢复条目包含仅缺 SI 论文，但当前未启用同步获取 SI；请开启 SI 或仅选择正文失败项。"
+                )
         if on_item is not None and not callable(on_item):
             raise ValueError("逐篇入库处理必须是可调用操作。")
         prepared = list(dict.fromkeys(normalize_request(r) for r in requests))
@@ -861,11 +899,26 @@ class AcquisitionService:
         if not checkpoint.is_relative_to(self.state_dir):
             raise ValueError("checkpoint must be inside acquisition state directory")
         checkpoint.parent.mkdir(parents=True, exist_ok=True)
-        checkpoint, prepared, relocations = (
-            (checkpoint, prepared, [])
-            if refresh
-            else self._resume_locations(checkpoint, prepared)
-        )
+        if refresh or recovery_scope == "si_only":
+            relocations = []
+        elif main_bindings:
+            unbound = [
+                r
+                for r in prepared
+                if r.batch_key not in main_bindings and r.key not in main_bindings
+            ]
+            if unbound:
+                checkpoint, relocated_unbound, relocations = self._resume_locations(
+                    checkpoint, unbound
+                )
+                reloc_map = dict(zip([r.key for r in unbound], relocated_unbound))
+                prepared = [reloc_map.get(r.key, r) for r in prepared]
+            else:
+                relocations = []
+        else:
+            checkpoint, prepared, relocations = self._resume_locations(
+                checkpoint, prepared
+            )
         verified_cache = VerifiedArticleCache(self.root)
         if context:
             context.progress(
@@ -898,7 +951,7 @@ class AcquisitionService:
                     _call_checkpoint(context, session_pump)
                     context.begin_interaction(
                         {
-                            "paper": asdict(current),
+                            "paper": asdict(current) if current is not None else {},
                             "source": interaction_route,
                             "challenge": challenge.kind.value,
                             "stage": "browser_interaction",
@@ -914,7 +967,7 @@ class AcquisitionService:
                     return
                 decision = context.wait_interaction(
                     {
-                        "paper": asdict(current),
+                        "paper": asdict(current) if current is not None else {},
                         "source": interaction_route,
                         "challenge": challenge.kind.value,
                         "stage": "browser_interaction",
@@ -997,6 +1050,153 @@ class AcquisitionService:
                 else context
             )
 
+            def _resolve_binding_for_item(paper: PaperRequest) -> dict | None:
+                if main_bindings is not None:
+                    bound = main_bindings.get(paper.batch_key) or main_bindings.get(
+                        paper.key
+                    )
+                    return dict(bound) if isinstance(bound, dict) else None
+                if not checkpoint.is_file():
+                    return None
+                if checkpoint.is_symlink() or (
+                    hasattr(checkpoint, "is_junction") and checkpoint.is_junction()
+                ):
+                    return None
+                try:
+                    payload = json.loads(checkpoint.read_text("utf-8"))
+                except (OSError, UnicodeError, json.JSONDecodeError):
+                    return None
+                if (
+                    not isinstance(payload, dict)
+                    or payload.get("schema") != CHECKPOINT_SCHEMA
+                    or not isinstance(payload.get("records"), dict)
+                ):
+                    return None
+                rec = payload["records"].get(paper.batch_key)
+                if not isinstance(rec, dict) or rec.get("status") != "VERIFIED":
+                    return None
+                verified_path = rec.get("verified_path")
+                pdf_sha256 = rec.get("sha256")
+                sidecar_sha256 = rec.get("sidecar_sha256")
+                if (
+                    not isinstance(verified_path, str)
+                    or not isinstance(pdf_sha256, str)
+                    or not isinstance(sidecar_sha256, str)
+                ):
+                    return None
+                rec_pdf = Path(verified_path)
+                rec_doi = rec.get("doi") or paper.doi
+                rec_article_id = rec.get("article_id")
+                if not rec_article_id:
+                    if rec_doi:
+                        from aletheia_nexus.core.identifiers.doi import normalize_doi
+
+                        rec_article_id = "doi:" + normalize_doi(rec_doi)
+                    elif paper.cnki_id:
+                        rec_article_id = paper.cnki_id
+                lib_root = (
+                    self.library.root.resolve()
+                    if getattr(self, "library", None) is not None
+                    else self.root
+                )
+                return {
+                    "batch_key": paper.batch_key,
+                    "request_key": paper.key,
+                    "pdf_path": str(rec_pdf),
+                    "sidecar_path": str(acquisition_sidecar_path(rec_pdf)),
+                    "pdf_sha256": pdf_sha256,
+                    "sidecar_sha256": sidecar_sha256,
+                    "doi": rec_doi,
+                    "title": rec.get("title"),
+                    "article_id": rec_article_id,
+                    "library_root": str(lib_root),
+                    "checkpoint_path": str(checkpoint),
+                    "checkpoint_sha256": None,
+                }
+
+            def _run_supplements_for_verified_source(
+                row: dict,
+                source,
+                paper_index: int,
+                paper: PaperRequest,
+                *,
+                bound_si_only: bool = False,
+            ) -> None:
+                from aletheia_nexus.workbench.supplements import acquire_supplements
+
+                try:
+                    row.update(
+                        si_status="RUNNING", phase="正文已验证，正在获取附件"
+                    )
+                    if context:
+                        context.progress(
+                            paper_index - 1,
+                            len(prepared),
+                            item=row,
+                            current=asdict(paper),
+                            stage="获取 SI 与关联附件",
+                        )
+                    si = acquire_supplements(
+                        source.pdf_path,
+                        library=self.library,
+                        browser_session=session if use_browser else None,
+                        max_files=options["max_si_files"],
+                        max_bytes=options["si_max_bytes"],
+                        timeout=options["timeout"],
+                        context=pumped_context,
+                        auto_resume_interaction=automatic_wait,
+                        interaction_timeout=options["interaction_timeout"],
+                        **(
+                            {"allow_fake_ip": True}
+                            if options["allow_fake_ip"]
+                            else {}
+                        ),
+                    )
+                    row.update(si_status=si["status"], supplements=si)
+                except Exception as exc:
+                    # SI is independent: never rewrite successful main state.
+                    from .jobs import TaskCancelled
+
+                    if isinstance(exc, TaskCancelled):
+                        if context is not None:
+                            context.record(
+                                paper.key,
+                                "VERIFIED",
+                                main_status="VERIFIED",
+                                si_status="CANCELLED",
+                                request=asdict(paper),
+                                pdf=str(source.pdf_path),
+                                sidecar=str(source.sidecar_path),
+                                pdf_sha256=source.pdf_sha256,
+                                identity_verified=True,
+                                folder=str(source.pdf_path.parent),
+                                checkpoint=str(checkpoint),
+                                supplements=_cancelled_supplements_summary(
+                                    source.pdf_path
+                                ),
+                            )
+                        raise
+                    row.update(si_status="FAILED", si_error=type(exc).__name__)
+                if (
+                    bound_si_only or recovery_scope == "si_only"
+                ) and row.get("si_status") in {"NOT_REQUESTED", "NOT_ATTEMPTED"}:
+                    row["status"] = "FAILED"
+                    row["reason_code"] = (
+                        row.get("reason_code") or "si_only_not_executed"
+                    )
+                    row["reason"] = (
+                        "仅补取 SI 任务未执行实际的 SI 获取，已拒绝标记为完成。"
+                    )
+                    row["phase"] = "仅补取 SI 未执行"
+                    return
+                row["phase"] = (
+                    "正文与附件获取结束"
+                    if row["si_status"] == "COMPLETED"
+                    else "正文已验证，未发现 SI"
+                    if row["si_status"] == "SI_NOT_FOUND"
+                    else "正文已验证，附件需核对"
+                )
+
             def execute_paper(paper_index: int, paper: PaperRequest):
                 nonlocal \
                     current, \
@@ -1007,6 +1207,137 @@ class AcquisitionService:
                 interaction_skipped = False
                 interaction_route = None
                 interaction_active = False
+                item_started = time.monotonic()
+                is_bound_si_only = recovery_scope == "si_only" or bool(
+                    main_bindings
+                    and (
+                        current.batch_key in main_bindings
+                        or current.key in main_bindings
+                    )
+                )
+                if is_bound_si_only:
+                    binding = _resolve_binding_for_item(current)
+                    try:
+                        if binding is None:
+                            raise ValueError(
+                                "缺少正文绑定记录或已核验的检查点记录，无法继续仅补取 SI。"
+                            )
+                        source = validate_bound_main_source(
+                            binding,
+                            self,
+                            request=current,
+                            check_checkpoint=True,
+                            checkpoint_path=checkpoint,
+                        )
+                    except (ValueError, OSError):
+                        needs_review_row = {
+                            "id": current.key,
+                            "request": asdict(current),
+                            "status": "NEEDS_REVIEW",
+                            "main_status": "NEEDS_REVIEW",
+                            "si_status": "NOT_ATTEMPTED",
+                            "needs_review": True,
+                            "resumed": False,
+                            "reused": False,
+                            "phase": "需要重新核对",
+                            "reason_code": "main_evidence_changed_needs_review",
+                            "reason": "所选正文、来源记录、哈希或保存位置已发生变化，需要重新核对；已停止仅补取 SI，未自动重新下载正文。",
+                            "pdf": binding.get("pdf_path")
+                            if isinstance(binding, dict)
+                            else None,
+                            "sidecar": binding.get("sidecar_path")
+                            if isinstance(binding, dict)
+                            else None,
+                            "folder": str(destination(self.root, current.folder)),
+                            "checkpoint": str(checkpoint),
+                            "attempts": 0,
+                        }
+                        return needs_review_row, None
+
+                    row = {
+                        "id": current.key,
+                        "request": asdict(current),
+                        "status": "VERIFIED",
+                        "main_status": "VERIFIED",
+                        "phase": "正文核验完成",
+                        "reason": _MAIN_REASONS["VERIFIED"],
+                        "reason_code": None,
+                        "message": _MAIN_REASONS["VERIFIED"],
+                        "base_status": None,
+                        "source": None,
+                        "source_kind": None,
+                        "route": None,
+                        "attempts": 0,
+                        "retry_count": 0,
+                        "error": None,
+                        "diagnostics": [],
+                        "diagnostics_truncated": False,
+                        "resumed": True,
+                        "reused": False,
+                        "elapsed_seconds": time.monotonic() - item_started,
+                        "folder": str(source.pdf_path.parent),
+                        "checkpoint": str(checkpoint),
+                        "si_status": "NOT_ATTEMPTED",
+                        "pdf": str(source.pdf_path),
+                        "sidecar": str(source.sidecar_path),
+                        "pdf_sha256": source.pdf_sha256,
+                        "identity_verified": True,
+                    }
+                    if source.title:
+                        row.update(title=source.title, title_original=source.title)
+                    recorded = json.loads(source.sidecar_path.read_text("utf-8"))
+                    route = _diagnostic_url(
+                        (recorded.get("access") or {}).get("source_page_url")
+                        or (recorded.get("candidate") or {}).get("url")
+                        or (recorded.get("retrieval") or {}).get("final_url")
+                    )
+                    if route:
+                        row.update(route=route, source=urlsplit(route).hostname)
+                    row["source_kind"] = (
+                        "公共来源"
+                        if recorded.get("schema")
+                        == "aletheia-nexus/acquisition-record/v1"
+                        else "原始获取来源（已复核）"
+                    )
+                    if (self.root / "SI" / "independent").is_dir():
+                        from .standalone_supplements import StandaloneSupplementService
+
+                        try:
+                            row["independent_si_binding"] = StandaloneSupplementService(
+                                self.library
+                            ).bind(source.pdf_path)
+                        except Exception as exc:
+                            row["independent_si_binding"] = {
+                                "status": "FAILED",
+                                "error": type(exc).__name__,
+                            }
+                    _run_supplements_for_verified_source(
+                        row, source, paper_index, paper, bound_si_only=True
+                    )
+                    connection = (
+                        session.connection_diagnostic if session is not None else None
+                    )
+                    si_connection_failed = any(
+                        diagnostic.get("status") == "BROWSER_CONNECTION_UNAVAILABLE"
+                        for diagnostic in (row.get("supplements") or {}).get(
+                            "diagnostics", ()
+                        )
+                        if isinstance(diagnostic, dict)
+                    )
+                    if connection and si_connection_failed:
+                        row["browser_connection"] = connection
+                    if on_item is not None and row.get("status") == "VERIFIED":
+                        if context is not None and _accepts_kwarg(on_item, "context"):
+                            updated = on_item(
+                                row,
+                                context=pumped_context,
+                            )
+                        else:
+                            updated = on_item(row)
+                        if updated is not None:
+                            row = updated
+                    return row, None
+
                 kwargs = {
                     "output_dir": self.root,
                     "checkpoint_path": checkpoint,
@@ -1019,7 +1350,6 @@ class AcquisitionService:
                 }
                 # Public-only ignores browser access exactly as the engine does.
                 kwargs["browser_session"] = session
-                item_started = time.monotonic()
                 try:
                     result = acquire_full_text_batch_maximized([current], **kwargs)
                     item = result.items[0]
@@ -1166,52 +1496,8 @@ class AcquisitionService:
                                 "error": type(exc).__name__,
                             }
                     if options["include_si"]:
-                        from aletheia_nexus.workbench.supplements import (
-                            acquire_supplements,
-                        )
-
-                        try:
-                            row.update(
-                                si_status="RUNNING", phase="正文已验证，正在获取附件"
-                            )
-                            if context:
-                                context.progress(
-                                    paper_index - 1,
-                                    len(prepared),
-                                    item=row,
-                                    current=asdict(current),
-                                    stage="获取 SI 与关联附件",
-                                )
-                            si = acquire_supplements(
-                                source.pdf_path,
-                                library=self.library,
-                                browser_session=session if use_browser else None,
-                                max_files=options["max_si_files"],
-                                max_bytes=options["si_max_bytes"],
-                                timeout=options["timeout"],
-                                context=pumped_context,
-                                auto_resume_interaction=automatic_wait,
-                                interaction_timeout=options["interaction_timeout"],
-                                **(
-                                    {"allow_fake_ip": True}
-                                    if options["allow_fake_ip"]
-                                    else {}
-                                ),
-                            )
-                            row.update(si_status=si["status"], supplements=si)
-                        except Exception as exc:
-                            # SI is independent: never rewrite successful main state.
-                            from .jobs import TaskCancelled
-
-                            if isinstance(exc, TaskCancelled):
-                                raise
-                            row.update(si_status="FAILED", si_error=type(exc).__name__)
-                        row["phase"] = (
-                            "正文与附件获取结束"
-                            if row["si_status"] == "COMPLETED"
-                            else "正文已验证，未发现 SI"
-                            if row["si_status"] == "SI_NOT_FOUND"
-                            else "正文已验证，附件需核对"
+                        _run_supplements_for_verified_source(
+                            row, source, paper_index, current
                         )
                 connection = (
                     session.connection_diagnostic if session is not None else None
@@ -1411,6 +1697,10 @@ class AcquisitionService:
                     )
                     _call_checkpoint(context, session_pump)
         successes = sum(i["status"] == "VERIFIED" for i in items)
+        needs_review = any(
+            row.get("status") == "NEEDS_REVIEW" or bool(row.get("needs_review"))
+            for row in items
+        )
         incomplete_si = [
             row["id"]
             for row in items
@@ -1421,17 +1711,50 @@ class AcquisitionService:
                 or (row.get("supplements") or {}).get("truncated", False)
             )
         ]
+
+        def _si_item_has_delivery(row: dict) -> bool:
+            if row.get("status") != "VERIFIED":
+                return False
+            if row.get("si_status") in {"COMPLETED", "SI_NOT_FOUND"}:
+                return True
+            supp = row.get("supplements") or {}
+            return any(
+                isinstance(att, dict) and att.get("status") in {"SAVED", "REUSED"}
+                for att in (supp.get("items") or [])
+            )
+
+        if recovery_scope == "si_only":
+            all_si_complete = len(items) == len(prepared) and all(
+                row.get("status") == "VERIFIED"
+                and row.get("si_status") in {"COMPLETED", "SI_NOT_FOUND"}
+                and not (row.get("supplements") or {}).get("truncated", False)
+                for row in items
+            )
+            any_si_progress = any(_si_item_has_delivery(row) for row in items)
+            batch_status = (
+                "COMPLETED"
+                if all_si_complete
+                else "PARTIAL"
+                if any_si_progress
+                else "FAILED"
+            )
+        else:
+            batch_status = (
+                "COMPLETED"
+                if successes == len(prepared) and not incomplete_si
+                else "PARTIAL"
+                if successes
+                else "FAILED"
+            )
         return {
-            "status": "COMPLETED"
-            if successes == len(prepared) and not incomplete_si
-            else "PARTIAL"
-            if successes
-            else "FAILED",
+            "status": batch_status,
             "items": items,
             "checkpoint": str(checkpoint),
             "total": len(prepared),
             "success": successes,
             "si_incomplete_count": len(incomplete_si),
+            "needs_review": needs_review,
+            "recovery_scope": recovery_scope,
             "warnings": [
                 f"正文验证结果保留；{len(incomplete_si)} 篇论文的 SI 未完整取得或无法确认覆盖，请查看逐篇附件状态与诊断。"
             ]

@@ -316,6 +316,7 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                                 ui.label("01").classes("an-step-badge")
                                 ui.label("输入论文清单").classes("an-section-title")
                             with ui.row().classes("gap-2 items-center"):
+                                text_box: Any
                                 ui.upload(
                                     label="上传 TXT / CSV / JSON",
                                     auto_upload=True,
@@ -463,6 +464,7 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                                     ),
                                 ).props("dense")
 
+                            trans_consent_box: Any
                             def _toggle_translation(checked: bool) -> None:
                                 trans_cfg["enabled"] = checked
                                 _reset_translation_consent()
@@ -1694,11 +1696,19 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                                     ),
                                 ).props("outline dense size=sm")
 
-                    reused_cnt = sum(1 for r in task_rows(job) if r.get("reused"))
+                    live_rows = task_rows(job)
+                    reused_cnt = sum(1 for r in live_rows if r.get("reused"))
                     if reused_cnt:
                         ui.label(
                             f"本次任务有 {reused_cnt} 篇论文复用已验证正文（未重复下载）；如需忽略缓存重新从来源下载，可点击“重新获取”。"
                         ).classes("an-info-banner w-full text-xs")
+                    if (
+                        isinstance(job.get("result"), dict)
+                        and job["result"].get("needs_review")
+                    ) or any(r.get("status") == "NEEDS_REVIEW" for r in live_rows):
+                        ui.label(
+                            "正文依据在排队或执行前发生变化，需要重新核对；请刷新文库或重新打开恢复预览。"
+                        ).classes("an-warn-banner w-full text-xs")
 
                     render_stage_progress(job)
                     render_interaction_console(

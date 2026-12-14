@@ -89,8 +89,10 @@ def test_external_cdp_uses_no_defaults_and_never_installs_global_route_or_browse
 
         def new_cdp_session(self, page):
             commands = []
+            detached = []
             sess = SimpleNamespace(
                 commands=commands,
+                detached=detached,
                 on=lambda *a: None,
                 remove_listener=lambda *a: None,
                 send=lambda method, params=None: (
@@ -101,7 +103,7 @@ def test_external_cdp_uses_no_defaults_and_never_installs_global_route_or_browse
                         else {"frameTree": {"frame": {"id": f"fid-{id(page)}"}}}
                     )
                 ),
-                detach=lambda: None,
+                detach=lambda: detached.append(True),
             )
             self.cdp_sessions.append((page, sess))
             return sess
@@ -162,28 +164,46 @@ def test_external_cdp_uses_no_defaults_and_never_installs_global_route_or_browse
         owned = session.new_background_page()
         assert owned is created_page
         assert session._is_controlled_page(owned)
-        assert len(owned.routes) == 1
+        assert owned.routes == []
         assert "popup" in owned.handlers
         assert "download" in owned.handlers
 
-        # Popup opened by owned page is automatically registered and guarded.
+        # Popup opened by owned page is automatically registered and guarded via CDP Fetch.
         popup = OwnedPage("https://publisher.example/popup")
         popup.opener = lambda: owned
         for cb in owned.handlers["popup"]:
             cb(popup)
         assert session._is_controlled_page(popup)
-        assert len(popup.routes) == 1
+        assert popup.routes == []
 
         # Public register_controlled_page alias works for adopted pages too.
         adopted = OwnedPage("https://publisher.example/adopted")
         session.register_controlled_page(adopted, adopted=True)
         assert session._is_controlled_page(adopted)
-        assert len(adopted.routes) == 1
+        assert adopted.routes == []
 
-    # After close, owned/adopted routes and listeners are cleaned up cleanly.
+        sessions_by_page = {id(p): s for p, s in context.cdp_sessions}
+        assert id(user_page) not in sessions_by_page
+        for controlled in (owned, popup, adopted):
+            sess = sessions_by_page[id(controlled)]
+            assert any(
+                m == "Fetch.enable"
+                and any(
+                    pat.get("requestStage") == "Request"
+                    for pat in (params or {}).get("patterns", ())
+                )
+                for m, params in sess.commands
+            )
+
+    # After close, owned/adopted CDP Fetch sessions are disabled/detached and routes remain empty.
+    assert user_page.routes == []
     assert owned.routes == []
     assert popup.routes == []
     assert adopted.routes == []
+    for controlled in (owned, popup, adopted):
+        sess = sessions_by_page[id(controlled)]
+        assert ("Fetch.disable", None) in sess.commands
+        assert sess.detached == [True]
 
 
 def test_pump_events_falls_back_to_sleep_when_pages_empty_or_closed(monkeypatch):

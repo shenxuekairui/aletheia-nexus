@@ -5,6 +5,7 @@ from contextlib import ExitStack
 from contextvars import ContextVar
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 from urllib.parse import unquote, urlsplit, urlunsplit
 from uuid import uuid4
 
@@ -828,6 +829,31 @@ def _resolve_page_challenge(
     # legitimate SSO, MFA, CAPTCHA or other account verification. AN never records
     # credentials or challenge answers; it only observes when the page becomes usable.
     if config.interaction_callback is not None:
+        setter = getattr(page, "_an_set_focus_emulation", None)
+        if callable(setter):
+            try:
+                setter(False)
+            except Exception:
+                pass
+        else:
+            page_ctx = getattr(page, "context", None)
+            if page_ctx is not None and callable(
+                getattr(page_ctx, "new_cdp_session", None)
+            ):
+                cdp = None
+                try:
+                    cdp = page_ctx.new_cdp_session(page)
+                    cdp.send(
+                        "Emulation.setFocusEmulationEnabled", {"enabled": False}
+                    )
+                except Exception:
+                    pass
+                finally:
+                    if cdp is not None:
+                        try:
+                            cdp.detach()
+                        except Exception:
+                            pass
         try:
             page.bring_to_front()
         except Exception:
@@ -928,7 +954,7 @@ def _safe_context_get(
     request_kwargs: dict[str, object],
     max_redirects: int = 10,
     allow_fake_ip: bool = False,
-) -> tuple[object, tuple[RedirectHop, ...]]:
+) -> tuple[Any, tuple[RedirectHop, ...]]:
     """GET through the shared browser cookie jar with safe manual redirects."""
 
     current = _validate_url(url, allow_fake_ip=allow_fake_ip)
@@ -1308,6 +1334,9 @@ def _browser_response_to_file_attempt(
     except Exception as exc:
         if resource is not None and resource.local_path is not None:
             resource.local_path.unlink(missing_ok=True)
+        fallback_url = str(getattr(response, "url", "") or "").strip()
+        if not fallback_url.lower().startswith(("http://", "https://")):
+            fallback_url = parent.url
         try:
             candidate = _candidate_for_url(
                 parent, response.url, allow_fake_ip=config.allow_fake_ip
@@ -1315,12 +1344,19 @@ def _browser_response_to_file_attempt(
         except Exception:
             candidate = replace(
                 parent,
-                url=getattr(response, "url", parent.url),
+                url=fallback_url,
                 url_type=CandidateUrlType.PDF,
+            )
+        safe_source_page_url = str(source_page_url or "").strip()
+        if not safe_source_page_url.lower().startswith(("http://", "https://")):
+            safe_source_page_url = (
+                candidate.url
+                if str(candidate.url or "").strip().lower().startswith(("http://", "https://"))
+                else parent.url
             )
         return BrowserFileAttempt(
             candidate=candidate,
-            source_page_url=source_page_url,
+            source_page_url=safe_source_page_url,
             method="browser_response",
             error=type(exc).__name__,
         )
@@ -1630,7 +1666,7 @@ def _click_semantic_pdf_control_from_locator(
         return False
 
     deadline = time.monotonic() + 10.0
-    choices: list[tuple[int, int, object]] = []
+    choices: list[tuple[int, int, Any]] = []
     for index in range(count):
         if time.monotonic() >= deadline:
             break
@@ -2341,7 +2377,7 @@ def _run_institution_handoff_core(
                     "Institutional login entry not rendered; waiting on current page for manual takeover",
                 ),
             )
-            returned_pages: list = []
+            returned_pages: list[Any] = []
             report, observed, used = _resolve_external_auth_page(
                 page,
                 source_host=source_host,
@@ -2436,7 +2472,7 @@ def _run_institution_handoff_core(
         # misses that subsequent IdP transition and lets a plain login/loading
         # document clear the generic challenge wait. Track return-to-publisher
         # for the entire handoff, including initially same-origin selections.
-        returned_pages: list = []
+        returned_pages = []
         report, observed, used = _resolve_external_auth_page(
             auth_page,
             source_host=source_host,
@@ -2570,7 +2606,15 @@ def _response_is_pdf_candidate(response) -> bool:
     """Recognize PDF responses even when a publisher uses a generic MIME type."""
 
     try:
+        status = getattr(response, "status", None)
+        if status is not None and not (200 <= int(status) < 300):
+            return False
         headers = response.headers
+        if any(
+            str(k).lower() == "cf-mitigated" and bool(v)
+            for k, v in headers.items()
+        ):
+            return False
         content_type = (headers.get("content-type") or "").lower()
         disposition = (headers.get("content-disposition") or "").lower()
         path = urlsplit(str(response.url)).path.lower()
@@ -2809,7 +2853,7 @@ def attempt_browser_route(
     expected_title: str | None,
     config: BrowserAccessConfig,
     session_blocked_urls: list[str] | None = None,
-    session_pdf_responses: list[object] | None = None,
+    session_pdf_responses: list[Any] | None = None,
     session_downloads: list[object] | None = None,
     _allow_access_handoff: bool = True,
     _allow_runtime_pdf_handoff: bool = True,
@@ -2852,7 +2896,7 @@ def _attempt_browser_route(
     expected_title: str | None,
     config: BrowserAccessConfig,
     session_blocked_urls: list[str] | None = None,
-    session_pdf_responses: list[object] | None = None,
+    session_pdf_responses: list[Any] | None = None,
     session_downloads: list[object] | None = None,
     _allow_access_handoff: bool = True,
     _allow_runtime_pdf_handoff: bool = True,
@@ -2867,7 +2911,7 @@ def _attempt_browser_route(
     file_attempts: list[BrowserFileAttempt] = []
     challenge_history: list[ChallengeReport] = []
     network_pdf_urls: list[str] = []
-    network_pdf_responses: list[object] = []
+    network_pdf_responses: list[Any] = []
     network_pdf_response_ids: set[int] = set()
     seen_browser_response_ids: set[int] = set()
     verified_during_wait: BrowserFileAttempt | None = None
@@ -2880,6 +2924,28 @@ def _attempt_browser_route(
     control_capture = None
     nav_capture = None
     failed_native_candidate: FullTextCandidate | None = None
+
+    def _safe_http_page_url(*candidates: str | None) -> str:
+        for candidate_url in candidates:
+            text = str(candidate_url or "").strip()
+            if text.lower().startswith(("http://", "https://")):
+                return text
+        return source.url
+
+    def _verified_wait_final_url() -> str:
+        attempt = verified_during_wait
+        retrieved = (
+            attempt.result.retrieved
+            if attempt is not None and attempt.result is not None
+            else None
+        )
+        return _safe_http_page_url(
+            getattr(page, "url", None),
+            retrieved.final_url if retrieved is not None else None,
+            attempt.candidate.url if attempt is not None else None,
+            attempt.source_page_url if attempt is not None else None,
+            source.url,
+        )
 
     def save_current_pdf_viewer(target_page=None) -> BrowserFileAttempt | None:
         """Validate delivery from the existing native viewer, without navigation."""
@@ -2933,7 +2999,11 @@ def _attempt_browser_route(
             file_attempts.append(
                 BrowserFileAttempt(
                     candidate=candidate,
-                    source_page_url=viewer_page.url,
+                    source_page_url=_safe_http_page_url(
+                        getattr(viewer_page, "url", None),
+                        _navigation_referrer,
+                        source.url,
+                    ),
                     method="browser_viewer_save",
                     error=failure_text(str(exc)),
                 )
@@ -2952,7 +3022,11 @@ def _attempt_browser_route(
                 file_attempts.append(
                     BrowserFileAttempt(
                         candidate=source,
-                        source_page_url=viewer_page.url,
+                        source_page_url=_safe_http_page_url(
+                            getattr(viewer_page, "url", None),
+                            _navigation_referrer,
+                            source.url,
+                        ),
                         method="browser_viewer_save",
                         error=failure_text(
                             next(
@@ -2968,11 +3042,16 @@ def _attempt_browser_route(
                 )
             return None
         saved_path, staging_dir = viewer_save
+        safe_viewer_page_url = _safe_http_page_url(
+            getattr(viewer_page, "url", None),
+            _navigation_referrer,
+            source.url,
+        )
         try:
             attempt = _download_to_file_attempt(
-                _LocalBrowserDownload(saved_path, viewer_page.url),
+                _LocalBrowserDownload(saved_path, safe_viewer_page_url),
                 parent=source,
-                source_page_url=viewer_page.url,
+                source_page_url=safe_viewer_page_url,
                 output_dir=output_dir,
                 expected_title=expected_title,
                 config=config,
@@ -3044,6 +3123,22 @@ def _attempt_browser_route(
                 ),
                 *evidence,
             )
+        if final_url is not None:
+            normalized_final = str(final_url).strip().lower()
+            if (
+                status == BrowserAttemptStatus.UNSAFE_URL
+                and normalized_final.startswith("chrome-error://")
+            ) or (
+                status != BrowserAttemptStatus.UNSAFE_URL
+                and not normalized_final.startswith(("http://", "https://"))
+            ):
+                final_url = _safe_http_page_url(
+                    failed_native_candidate.url
+                    if failed_native_candidate is not None
+                    else None,
+                    _navigation_referrer,
+                    source.url,
+                )
         return BrowserAccessAttempt(
             source_candidate=source,
             final_url=final_url,
@@ -3114,7 +3209,12 @@ def _attempt_browser_route(
             attempt, challenge = _request_pdf_candidate(
                 context,
                 candidate=candidate,
-                source_page_url=page.url,
+                source_page_url=_safe_http_page_url(
+                    getattr(page, "url", None),
+                    getattr(candidate, "url", None),
+                    _navigation_referrer,
+                    source.url,
+                ),
                 output_dir=output_dir,
                 expected_title=expected_title,
                 config=config,
@@ -3145,19 +3245,23 @@ def _attempt_browser_route(
         # HTTP clients can be challenged while the browser is already entitled.
         # Navigate the observed endpoint once and use the normal visible
         # challenge wait and native delivery, without another HTTP replay.
-        borrowed_capture = control_capture is not None and getattr(
-            control_capture, "active", False
-        )
-        capture = (
-            control_capture
-            if borrowed_capture
-            else _create_download_capture(
-                _CdpDownloadCapture,
-                context,
-                output_dir,
-                page=page,
-                max_bytes=config.max_bytes,
-            )
+        nonlocal control_capture, nav_capture
+        closed_ids: set[int] = set()
+        for active_capture in (control_capture, nav_capture):
+            if active_capture is not None and id(active_capture) not in closed_ids:
+                closed_ids.add(id(active_capture))
+                try:
+                    active_capture.close()
+                except Exception:
+                    pass
+        control_capture = None
+        nav_capture = None
+        capture = _create_download_capture(
+            _CdpDownloadCapture,
+            context,
+            output_dir,
+            page=page,
+            max_bytes=config.max_bytes,
         )
         try:
             recovered = attempt_browser_route(
@@ -3174,11 +3278,14 @@ def _attempt_browser_route(
                 _browser_native_only=True,
                 _allow_runtime_pdf_handoff=False,
                 _native_download_capture=capture,
-                _navigation_referrer=str(page.url),
+                _navigation_referrer=_safe_http_page_url(
+                    getattr(page, "url", None),
+                    _navigation_referrer,
+                    source.url,
+                ),
             )
         finally:
-            if not borrowed_capture:
-                capture.close()
+            capture.close()
         merged = list(challenge_history)
         for report in recovered.challenge_history:
             _append_report(merged, report)
@@ -3213,9 +3320,9 @@ def _attempt_browser_route(
                     attempt = _download_to_file_attempt(
                         _LocalBrowserDownload(path, url or source.url),
                         parent=source,
-                        source_page_url=current_url
-                        if current_url.startswith(("http://", "https://"))
-                        else source.url,
+                        source_page_url=_safe_http_page_url(
+                            current_url, url, _navigation_referrer, source.url
+                        ),
                         output_dir=output_dir,
                         expected_title=expected_title,
                         config=config,
@@ -3234,7 +3341,9 @@ def _attempt_browser_route(
             attempt = _download_to_file_attempt(
                 download,
                 parent=source,
-                source_page_url=getattr(page, "url", None) or source.url,
+                source_page_url=_safe_http_page_url(
+                    getattr(page, "url", None), _navigation_referrer, source.url
+                ),
                 output_dir=output_dir,
                 expected_title=expected_title,
                 config=config,
@@ -3279,7 +3388,9 @@ def _attempt_browser_route(
                 captured = _download_to_file_attempt(
                     _LocalBrowserDownload(path, url or source.url),
                     parent=source,
-                    source_page_url=page.url,
+                    source_page_url=_safe_http_page_url(
+                        getattr(page, "url", None), url, _navigation_referrer, source.url
+                    ),
                     output_dir=output_dir,
                     expected_title=expected_title,
                     config=config,
@@ -3296,15 +3407,28 @@ def _attempt_browser_route(
                 if (
                     cap is not None
                     and not getattr(cap, "supports_native_viewer_save", True)
-                    and getattr(cap, "inline_pdf_started", False)
+                    and (
+                        getattr(cap, "inline_pdf_started", False)
+                        or getattr(cap, "inline_pdf_in_progress", False)
+                    )
                 ):
-                    inline_saved = cap.wait_inline_pdf(page, 0.0)
+                    inline_wait = (
+                        min(max(float(config.request_timeout) * 4.0, 60.0), 180.0)
+                        if getattr(cap, "inline_pdf_in_progress", False)
+                        else 0.0
+                    )
+                    inline_saved = cap.wait_inline_pdf(page, inline_wait)
                     if inline_saved is not None:
                         path, inline_url = inline_saved
                         captured = _download_to_file_attempt(
                             _LocalBrowserDownload(path, inline_url or source.url),
                             parent=source,
-                            source_page_url=page.url,
+                            source_page_url=_safe_http_page_url(
+                                getattr(page, "url", None),
+                                inline_url,
+                                _navigation_referrer,
+                                source.url,
+                            ),
                             output_dir=output_dir,
                             expected_title=expected_title,
                             config=config,
@@ -3324,7 +3448,12 @@ def _attempt_browser_route(
                 captured = _browser_response_to_file_attempt(
                     response,
                     parent=source,
-                    source_page_url=page.url,
+                    source_page_url=_safe_http_page_url(
+                        getattr(page, "url", None),
+                        getattr(response, "url", None),
+                        _navigation_referrer,
+                        source.url,
+                    ),
                     output_dir=output_dir,
                     expected_title=expected_title,
                     config=config,
@@ -3389,7 +3518,7 @@ def _attempt_browser_route(
         if verified_during_wait is not None:
             return finish_route(
                 BrowserAttemptStatus.VERIFIED,
-                final_url=page.url,
+                final_url=_verified_wait_final_url(),
                 evidence=(
                     "Verified target PDF delivered during institutional handoff",
                 ),
@@ -3422,7 +3551,12 @@ def _attempt_browser_route(
                 captured = _browser_response_to_file_attempt(
                     response,
                     parent=source,
-                    source_page_url=page.url,
+                    source_page_url=_safe_http_page_url(
+                        getattr(page, "url", None),
+                        getattr(response, "url", None),
+                        _navigation_referrer,
+                        source.url,
+                    ),
                     output_dir=output_dir,
                     expected_title=expected_title,
                     config=config,
@@ -3611,7 +3745,12 @@ def _attempt_browser_route(
                 native_attempt = _download_to_file_attempt(
                     _LocalBrowserDownload(saved_path, download_url or safe_source_url),
                     parent=source,
-                    source_page_url=getattr(page, "url", None) or source.url,
+                    source_page_url=_safe_http_page_url(
+                        getattr(page, "url", None),
+                        download_url,
+                        _navigation_referrer,
+                        source.url,
+                    ),
                     output_dir=output_dir,
                     expected_title=expected_title,
                     config=config,
@@ -3632,8 +3771,16 @@ def _attempt_browser_route(
                     )
             if not getattr(
                 native_download, "supports_native_viewer_save", True
-            ) and getattr(native_download, "inline_pdf_started", False):
-                inline_saved = native_download.wait_inline_pdf(page, 0.0)
+            ) and (
+                getattr(native_download, "inline_pdf_started", False)
+                or getattr(native_download, "inline_pdf_in_progress", False)
+            ):
+                inline_wait = (
+                    min(max(float(config.request_timeout) * 4.0, 60.0), 180.0)
+                    if getattr(native_download, "inline_pdf_in_progress", False)
+                    else 0.0
+                )
+                inline_saved = native_download.wait_inline_pdf(page, inline_wait)
                 if inline_saved is not None:
                     saved_path, inline_url = inline_saved
                     inline_attempt = _download_to_file_attempt(
@@ -3641,7 +3788,12 @@ def _attempt_browser_route(
                             saved_path, inline_url or safe_source_url
                         ),
                         parent=source,
-                        source_page_url=getattr(page, "url", None) or source.url,
+                        source_page_url=_safe_http_page_url(
+                            getattr(page, "url", None),
+                            inline_url,
+                            _navigation_referrer,
+                            source.url,
+                        ),
                         output_dir=output_dir,
                         expected_title=expected_title,
                         config=config,
@@ -3698,7 +3850,11 @@ def _attempt_browser_route(
                     file_attempts.append(
                         BrowserFileAttempt(
                             candidate=source,
-                            source_page_url=getattr(page, "url", None) or source.url,
+                            source_page_url=_safe_http_page_url(
+                                getattr(page, "url", None),
+                                _navigation_referrer,
+                                source.url,
+                            ),
                             method="cdp_browser_download",
                             error="AcquisitionTooLargeError",
                         )
@@ -3742,7 +3898,7 @@ def _attempt_browser_route(
     return_url = str(getattr(page, "url", "") or source.url)
     if _authentication_navigation(return_url):
         return_url = source.url
-    challenge_return_host = (urlsplit(return_url).hostname or "").lower()
+    challenge_return_host: str | None = (urlsplit(return_url).hostname or "").lower()
     if challenge_return_host in {"doi.org", "dx.doi.org"}:
         challenge_return_host = None
     initial_report = _report_for_page(page)
@@ -3797,7 +3953,7 @@ def _attempt_browser_route(
     if verified_during_wait is not None:
         return finish_route(
             BrowserAttemptStatus.VERIFIED,
-            final_url=page.url,
+            final_url=_verified_wait_final_url(),
             evidence=(
                 "Verified target article delivered during visible endpoint handoff",
             ),
@@ -3933,7 +4089,12 @@ def _attempt_browser_route(
                 expected_title=expected_title,
                 keep_unverified=config.keep_unverified,
                 profile_name=config.profile_name,
-                source_page_url=page.url,
+                source_page_url=_safe_http_page_url(
+                    getattr(page, "url", None),
+                    embedded_url,
+                    _navigation_referrer,
+                    source.url,
+                ),
                 access_evidence=(
                     "Read entitled PDF bytes from the publisher viewer cache",
                     "Request used the authenticated top-level browser page",
@@ -3943,7 +4104,12 @@ def _attempt_browser_route(
                 BrowserFileAttempt(
                     candidate=embedded_candidate,
                     result=embedded_result,
-                    source_page_url=page.url,
+                    source_page_url=_safe_http_page_url(
+                        getattr(page, "url", None),
+                        embedded_url,
+                        _navigation_referrer,
+                        source.url,
+                    ),
                     method="embedded_browser_fetch",
                 )
             )
@@ -3962,7 +4128,11 @@ def _attempt_browser_route(
             file_attempts.append(
                 BrowserFileAttempt(
                     candidate=source,
-                    source_page_url=page.url,
+                    source_page_url=_safe_http_page_url(
+                        getattr(page, "url", None),
+                        _navigation_referrer,
+                        source.url,
+                    ),
                     method="embedded_browser_fetch",
                     error=type(exc).__name__,
                 )
@@ -4001,7 +4171,12 @@ def _attempt_browser_route(
         attempt = _browser_response_to_file_attempt(
             response,
             parent=source,
-            source_page_url=page.url,
+            source_page_url=_safe_http_page_url(
+                getattr(page, "url", None),
+                getattr(response, "url", None),
+                _navigation_referrer,
+                source.url,
+            ),
             output_dir=output_dir,
             expected_title=expected_title,
             config=config,
@@ -4146,7 +4321,12 @@ def _attempt_browser_route(
                     expected_title=expected_title,
                     keep_unverified=config.keep_unverified,
                     profile_name=config.profile_name,
-                    source_page_url=page.url,
+                    source_page_url=_safe_http_page_url(
+                        getattr(page, "url", None),
+                        clicked_url,
+                        _navigation_referrer,
+                        source.url,
+                    ),
                     access_evidence=(
                         "Read entitled PDF bytes from the post-click publisher viewer",
                         "Request used the authenticated top-level browser page",
@@ -4155,7 +4335,12 @@ def _attempt_browser_route(
                 clicked_attempt = BrowserFileAttempt(
                     candidate=clicked_candidate,
                     result=clicked_result,
-                    source_page_url=page.url,
+                    source_page_url=_safe_http_page_url(
+                        getattr(page, "url", None),
+                        clicked_url,
+                        _navigation_referrer,
+                        source.url,
+                    ),
                     method="embedded_browser_fetch",
                 )
                 file_attempts.append(clicked_attempt)
@@ -4171,7 +4356,11 @@ def _attempt_browser_route(
                 file_attempts.append(
                     BrowserFileAttempt(
                         candidate=source,
-                        source_page_url=page.url,
+                        source_page_url=_safe_http_page_url(
+                            getattr(page, "url", None),
+                            _navigation_referrer,
+                            source.url,
+                        ),
                         method="embedded_browser_fetch",
                         error=type(exc).__name__,
                     )
@@ -4185,7 +4374,12 @@ def _attempt_browser_route(
             attempt = _browser_response_to_file_attempt(
                 response,
                 parent=source,
-                source_page_url=page.url,
+                source_page_url=_safe_http_page_url(
+                    getattr(page, "url", None),
+                    getattr(response, "url", None),
+                    _navigation_referrer,
+                    source.url,
+                ),
                 output_dir=output_dir,
                 expected_title=expected_title,
                 config=config,
@@ -4221,7 +4415,7 @@ def _attempt_browser_route(
         if verified_during_wait is not None:
             return finish_route(
                 BrowserAttemptStatus.VERIFIED,
-                final_url=page.url,
+                final_url=_verified_wait_final_url(),
                 evidence=("Verified target PDF delivered during popup interaction",),
             )
         sync_session_events()
@@ -4239,7 +4433,12 @@ def _attempt_browser_route(
                 attempt = _browser_response_to_file_attempt(
                     response,
                     parent=source,
-                    source_page_url=page.url,
+                    source_page_url=_safe_http_page_url(
+                        getattr(page, "url", None),
+                        getattr(response, "url", None),
+                        _navigation_referrer,
+                        source.url,
+                    ),
                     output_dir=output_dir,
                     expected_title=expected_title,
                     config=config,
@@ -4281,7 +4480,12 @@ def _attempt_browser_route(
                         attempt = _browser_response_to_file_attempt(
                             response,
                             parent=source,
-                            source_page_url=page.url,
+                            source_page_url=_safe_http_page_url(
+                                getattr(page, "url", None),
+                                getattr(response, "url", None),
+                                _navigation_referrer,
+                                source.url,
+                            ),
                             output_dir=output_dir,
                             expected_title=expected_title,
                             config=config,
@@ -4359,7 +4563,7 @@ def _attempt_browser_route(
         if verified_during_wait is not None:
             return finish_route(
                 BrowserAttemptStatus.VERIFIED,
-                final_url=page.url,
+                final_url=_verified_wait_final_url(),
                 evidence=(
                     "Verified target PDF delivered during PDF-control interaction",
                 ),
@@ -4380,7 +4584,12 @@ def _attempt_browser_route(
                 attempt = _browser_response_to_file_attempt(
                     response,
                     parent=source,
-                    source_page_url=page.url,
+                    source_page_url=_safe_http_page_url(
+                        getattr(page, "url", None),
+                        getattr(response, "url", None),
+                        _navigation_referrer,
+                        source.url,
+                    ),
                     output_dir=output_dir,
                     expected_title=expected_title,
                     config=config,
@@ -4470,7 +4679,11 @@ def _attempt_browser_route(
             _allow_runtime_pdf_handoff=False,
             _navigate_source=True,
             _browser_native_only=_browser_native_only,
-            _navigation_referrer=str(page.url),
+            _navigation_referrer=_safe_http_page_url(
+                getattr(page, "url", None),
+                _navigation_referrer,
+                source.url,
+            ),
         )
         merged_history = list(challenge_history)
         for report in runtime_attempt.challenge_history:
@@ -4519,7 +4732,11 @@ def _attempt_browser_route(
                 _allow_manual_takeover=_allow_manual_takeover and not is_origin_index,
                 _navigate_source=True,
                 _browser_native_only=_browser_native_only,
-                _navigation_referrer=str(page.url),
+                _navigation_referrer=_safe_http_page_url(
+                    getattr(page, "url", None),
+                    _navigation_referrer,
+                    source.url,
+                ),
             )
             merged_history = list(challenge_history)
             for report in landing_attempt.challenge_history:

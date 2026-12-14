@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 from collections import Counter
 from copy import deepcopy
+from typing import Any
 
 from aletheia_nexus.core.urls import redact_url_for_record
 
@@ -59,6 +60,7 @@ def record_delivery(deliveries, attachment, result):
                     k: result[k]
                     for k in (
                         "status",
+                        "reason",
                         "sha256",
                         "path",
                         "source_record",
@@ -101,14 +103,14 @@ def reconcile_inventory(doi, sources, candidates):
     A matched official manifest proves that manifest's delivery only. It cannot
     prove that an article has no additional SI on another route or version.
     """
-    grouped = {}
+    grouped: dict[str, dict[str, Any]] = {}
     for source in _safe(sources):
         if source["id"] in grouped:
             grouped[source["id"]]["attempts"].extend(source["attempts"])
         else:
             grouped[source["id"]] = source
     sources = list(grouped.values())
-    entries = {}
+    entries: dict[str, dict[str, Any]] = {}
     for candidate in candidates:
         key = candidate_id(candidate)
         entry = entries.setdefault(
@@ -136,7 +138,7 @@ def reconcile_inventory(doi, sources, candidates):
         for e in entries.values()
         if e.get("conflicts")
     ]
-    manifests = []
+    manifests: list[dict[str, Any]] = []
     for source in sources:
         latest = source["attempts"][-1]
         source["status"] = latest["status"]
@@ -199,7 +201,7 @@ def reconcile_delivery(
 
     for manifest in manifests:
         ids = list(dict.fromkeys(manifest.get("candidate_ids", [])))
-        delivered = sum(
+        delivered_count = sum(
             entries.get(key, {}).get("delivery", {}).get("status") in DELIVERED
             for key in ids
         )
@@ -211,7 +213,7 @@ def reconcile_delivery(
         )
         manifest.update(
             discovered_count=len(ids),
-            delivered_count=delivered,
+            delivered_count=delivered_count,
             excluded_count=excluded,
             unresolved_declared_count=max(0, expected - len(ids))
             if expected is not None
@@ -231,9 +233,9 @@ def reconcile_delivery(
             else "MISMATCH"
             if expected != len(ids)
             else "MATCHED_ALL_EXCLUDED"
-            if expected > 0 and delivered == 0 and excluded == expected
+            if expected > 0 and delivered_count == 0 and excluded == expected
             else "MATCHED"
-            if delivered + excluded == expected
+            if delivered_count + excluded == expected
             else "INCOMPLETE"
         )
 
@@ -248,6 +250,30 @@ def reconcile_delivery(
     all_processed = bool(material) and all(
         e["delivery"]["status"] in DELIVERED for e in material
     )
+    is_cancelled = stop_reason == "CANCELLED"
+    is_aborted = stop_reason == "ABORTED"
+    if is_cancelled:
+        delivery_status = "PARTIAL" if delivered else "CANCELLED"
+    elif is_aborted:
+        delivery_status = "PARTIAL" if delivered else "ABORTED"
+    else:
+        delivery_status = (
+            "COMPLETED"
+            if all_processed
+            else "PARTIAL"
+            if delivered
+            else "NOT_DELIVERED"
+        )
+    delivery_payload = {
+        "status": delivery_status,
+        "all_selected_candidates_delivered": False
+        if (is_cancelled or is_aborted)
+        else all_processed,
+    }
+    if stop_reason is not None:
+        delivery_payload["stop_reason"] = stop_reason
+    if is_cancelled:
+        delivery_payload["cancelled"] = True
     return {
         "schema": SCHEMA,
         "doi": inventory["doi"],
@@ -257,14 +283,7 @@ def reconcile_delivery(
             "status": "INCOMPLETE" if issues else "CHECKED",
             "issues": issues,
         },
-        "delivery": {
-            "status": "COMPLETED"
-            if all_processed
-            else "PARTIAL"
-            if delivered
-            else "NOT_DELIVERED",
-            "all_selected_candidates_delivered": all_processed,
-        },
+        "delivery": delivery_payload,
         "counts": {
             "discovered_candidates": len(entries),
             "selected_candidates": len(material),
