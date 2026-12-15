@@ -115,9 +115,8 @@ def test_closed_challenge_target_preserves_last_known_challenge(tmp_path):
     assert interaction_used is True
 
 
-def test_browser_native_challenge_can_clear_without_human_interaction(
-    tmp_path, monkeypatch
-):
+@pytest.fixture
+def polling_page(monkeypatch):
     # The page is synthetic; advance only its polling time, rather than requiring
     # several HTML classifications to finish in 10 ms on a shared CI runner.
     clock = SimpleNamespace(now=0.0)
@@ -130,7 +129,13 @@ def test_browser_native_challenge_can_clear_without_human_interaction(
             clock.now += milliseconds / 1000
             super().wait_for_timeout(milliseconds)
 
-    page = Page(
+    return Page
+
+
+def test_browser_native_challenge_can_clear_without_human_interaction(
+    tmp_path, polling_page
+):
+    page = polling_page(
         [
             (
                 "Verify you are human",
@@ -274,8 +279,8 @@ def test_incomplete_clearance_remains_challenge_after_timeout():
     assert [item.kind for item in history] == [ChallengeKind.CAPTCHA]
 
 
-def test_repeated_blank_challenge_document_never_counts_as_clearance():
-    page = _Page(
+def test_repeated_blank_challenge_document_never_counts_as_clearance(polling_page):
+    page = polling_page(
         [
             (
                 "Verify you are human",
@@ -285,8 +290,8 @@ def test_repeated_blank_challenge_document_never_counts_as_clearance():
             ),
             # Some interstitials keep a localized waiting title while the
             # verification widget reloads on the original article URL.
-            *[("请稍候…", "https://pubs.rsc.org/article", "", "<html></html>")] * 5,
-            *[("Just a moment…", "https://pubs.rsc.org/article", "", "")] * 5,
+            *[("请稍候…", "https://pubs.rsc.org/article", "", "<html></html>")] * 4,
+            *[("Just a moment…", "https://pubs.rsc.org/article", "", "")] * 4,
             ("", "https://pubs.rsc.org/article", "", "<html></html>"),
         ]
     )
@@ -296,7 +301,7 @@ def test_repeated_blank_challenge_document_never_counts_as_clearance():
     report = _wait_until_challenge_changes(
         page,
         initial=initial,
-        seconds=0.01,
+        seconds=0.016,
         poll_interval=0.001,
         history=history,
     )
@@ -305,9 +310,9 @@ def test_repeated_blank_challenge_document_never_counts_as_clearance():
     assert [item.kind for item in history] == [ChallengeKind.CAPTCHA]
 
 
-def test_sso_handoff_calls_user_callback_and_resumes(tmp_path):
+def test_sso_handoff_calls_user_callback_and_resumes(tmp_path, polling_page):
     events = []
-    page = _Page(
+    page = polling_page(
         [
             (
                 "Institutional sign in",

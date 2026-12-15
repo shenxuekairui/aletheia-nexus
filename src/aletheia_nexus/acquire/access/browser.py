@@ -1165,7 +1165,7 @@ class BrowserSession:
                 self._register_controlled_page(popup)
 
             def on_close(*_) -> None:
-                self._unregister_controlled_page(page)
+                self._unregister_controlled_page(page, target_closed=True)
 
             def on_page_download(download) -> None:
                 if self._is_controlled_page(page):
@@ -1436,7 +1436,7 @@ class BrowserSession:
         if self._attached_external and pid not in self._page_fetch_sessions:
             self._install_page_request_guard(page)
 
-    def _unregister_controlled_page(self, page) -> None:
+    def _unregister_controlled_page(self, page, *, target_closed=False) -> None:
         if page is None:
             return
         pid = id(page)
@@ -1450,7 +1450,7 @@ class BrowserSession:
                 except Exception:
                     pass
         route_entry = self._page_route_handlers.pop(pid, None)
-        if route_entry is not None:
+        if route_entry is not None and not target_closed:
             target_page, guard = route_entry
             unroute = getattr(target_page, "unroute", None)
             if callable(unroute):
@@ -1469,7 +1469,9 @@ class BrowserSession:
                     except Exception:
                         pass
         fetch_session = self._page_fetch_sessions.pop(pid, None)
-        if fetch_session is not None:
+        # The browser has already detached a destroyed target. Starting a CDP
+        # operation in its close callback races shutdown of the event loop.
+        if fetch_session is not None and not target_closed:
             _bounded_cdp_call(fetch_session, "send", "Fetch.disable")
             _bounded_cdp_call(fetch_session, "send", "Network.disable")
             _bounded_cdp_call(fetch_session, "detach")
