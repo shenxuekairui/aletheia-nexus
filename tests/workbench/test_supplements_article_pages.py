@@ -1175,9 +1175,13 @@ def test_real_local_inline_pdf_after_article_fetch_denial_is_delivered_from_owne
             source.url == parent
             and source.evaluate("window.localMarker") == "untouched"
         )
-        assert (
-            all(not p.is_closed() for p in baseline) and set(context.pages) == baseline
-        )
+        # Native Save can open Edge's own download flyout. Preserve every
+        # original tab and reject any additional content or blank tab.
+        current = set(context.pages)
+        assert baseline <= current and all(not p.is_closed() for p in baseline)
+        extra = current - baseline
+        assert len(extra) <= 1
+        assert all(p.url == "edge://downloads-hub/" for p in extra)
         assert not unexpected
         adapter.close()
         print(
