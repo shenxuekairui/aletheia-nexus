@@ -1010,3 +1010,124 @@ def test_p1_02_complete_si_force_recheck_si_allows_retry_and_inspect_job_evidenc
     assert inspected["status"] == "NEEDS_REVIEW"
     assert inspected["needs_review"] is True
     assert "MISSING_RECEIPT" in inspected["issue_codes"]
+
+
+@pytest.mark.parametrize("doi_first", [True, False])
+def test_plos_same_article_resolver_alias_is_evidence_not_another_file(doi_first):
+    from aletheia_nexus.services.supplement_inventory import candidate_id, record_source
+
+    doi = "10.1371/journal.pone.0123456"
+    page = "https://journals.plos.org/plosone/article?id=" + doi
+    file = f'<a href="/plosone/article/file?type=supplementary&amp;id=info:doi/{doi}.s001">File S1</a>'
+    alias = f'<a href="https://doi.org/{doi}.s001">Supporting information</a>'
+    markup = alias + file if doi_first else file + alias
+    result = supplements.discover_attachments(html(markup, doi), page, doi=doi)
+    assert not result["excluded"] and len(result["items"]) == 1
+    sources = []
+    record_source(sources, "article", "official_article", result)
+    assert sources[0]["attempts"][0]["file_doi_aliases"] == [
+        {
+            "url": "https://doi.org/" + doi + ".s001",
+            "candidate_id": candidate_id(result["items"][0]),
+        }
+    ]
+    expanded = expand_supplement_pages(
+        result, fetch=pytest.fail, doi=doi, title=None, timeout=1
+    )
+    assert not expanded["errors"] and len(expanded["items"]) == 1
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "missing",
+        "other_parent",
+        "other_id",
+        "ambiguous",
+        "query",
+        "fragment",
+        "mismatched_role",
+        "wrong_host",
+        "double_id",
+        "unrelated_page",
+        "wrong_path",
+    ],
+)
+def test_plos_unconfirmed_resolver_alias_stays_unresolved(case):
+    doi = "10.1371/journal.pone.0123456"
+    page = "https://journals.plos.org/plosone/article?id=" + doi
+    alias = "https://doi.org/" + doi + ".s001"
+    link = "/plosone/article/file?type=supplementary&id=" + doi + ".s001"
+    if case == "other_parent":
+        alias = alias.replace("0123456", "0123457")
+    if case == "other_id":
+        alias = alias.replace("s001", "s002")
+    if case == "query":
+        alias += "?x=1"
+    if case == "fragment":
+        alias += "#other"
+    if case == "wrong_host":
+        alias = alias.replace("doi.org", "doi.org.example")
+    if case == "double_id":
+        link += "&id=" + doi + ".s002"
+    if case == "unrelated_page":
+        page = "https://www.nature.com/articles/example"
+    if case == "wrong_path":
+        link = "/other" + link
+    link_label = "Peer review history" if case == "mismatched_role" else "File S1"
+    markup = f'<a href="{alias}">Supporting information</a>'
+    if case != "missing":
+        markup += f'<a href="{link}">{link_label}</a>'
+    if case == "ambiguous":
+        markup += f'<a href="{link}&v=2">File S1</a>'
+    result = supplements.discover_attachments(html(markup, doi), page, doi=doi)
+    assert not result.get("file_doi_aliases")
+    assert any(
+        e["reason"] == "attachment_host_not_covered" and e["role"] == "SUPPLEMENT"
+        for e in result["excluded"]
+    )
+
+
+def test_plos_doi_alias_does_not_prove_delivery_if_file_is_invalid(tmp_path):
+    doi = "10.1371/journal.pone.0123456"
+    page = "https://journals.plos.org/plosone/article?id=" + doi
+    file = (
+        "https://journals.plos.org/plosone/article/file?type=supplementary&id="
+        + doi
+        + ".s001"
+    )
+    library = LibraryService(tmp_path / "library")
+    main = library.root / "main.pdf"
+    main.write_bytes(pdf(200))
+    register_local_pdf(main, output_dir=main.parent, title="Fixture main", doi=doi)
+    library.scan()
+    article = html(
+        f'<a href="{file}">File S1</a><a href="https://doi.org/{doi}.s001">Supporting information</a>',
+        doi,
+    )
+    calls = []
+
+    def fetch(url, output_dir, **kwargs):
+        calls.append(url)
+        path = output_dir / "download.part"
+        path.write_bytes(b"<html>Login</html>")
+        return SimpleNamespace(
+            local_path=path,
+            sha256=sha256_file(path),
+            final_url=url,
+            content_type="application/pdf",
+        )
+
+    result = supplements.acquire_supplements(
+        main,
+        library=library,
+        page_urls=[page],
+        page_fetch=lambda *a, **k: SimpleNamespace(
+            text=article, final_url=page, body_truncated=False
+        ),
+        file_fetch=fetch,
+    )
+    assert calls and set(calls) == {file}
+    assert result["status"] == "FAILED"
+    assert not library.scan()["items"][0]["attachments"]
+    assert not list((main.parent / "SI").glob("*.part"))

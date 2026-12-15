@@ -489,6 +489,7 @@ def discover_attachments(
     found: list[Any] = []
     seen: set[Any] = set()
     excluded: list[dict[str, Any]] = []
+    resolver_links: dict[int, str] = {}
     # Explicit publisher metadata can carry files absent from visible anchors.
     # It is considered only after the same sole-parent-DOI gate above.
     links = contexts.candidates()
@@ -535,6 +536,9 @@ def discover_attachments(
                     or section_role
                 )
             )
+            if excluded_role == "SUPPLEMENT" and url.startswith("https://doi.org/"):
+                # Compare the original URL, not a redacted or shortened variant.
+                resolver_links[len(excluded)] = url.casefold()
             excluded.append(
                 {
                     "url": redact_url_for_record(url),
@@ -559,7 +563,22 @@ def discover_attachments(
             truncated = True
             break
         found.append(attachment)
+    aliases = []
+    if resolver_links and found:
+        from .supplement_plos import file_doi_aliases
+
+        confirmed = file_doi_aliases(page_url, doi, found)
+        for index, url in resolver_links.items():
+            if url in confirmed:
+                aliases.append({"url": url, "candidate_id": confirmed[url]})
+        if aliases:
+            excluded = [
+                item
+                for index, item in enumerate(excluded)
+                if resolver_links.get(index) not in confirmed
+            ]
     return {
+        **({"file_doi_aliases": aliases} if aliases else {}),
         "status": "DISCOVERED" if found else "NOT_FOUND",
         "items": found,
         "excluded": excluded,

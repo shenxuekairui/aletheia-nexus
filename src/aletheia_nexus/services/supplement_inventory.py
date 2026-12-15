@@ -48,6 +48,8 @@ def record_source(sources, key, kind, result, *, items=None, transport="http"):
         "truncated": bool(result.get("truncated")),
         "manifests": result.get("manifests", []),
     }
+    if result.get("file_doi_aliases"):
+        attempt["file_doi_aliases"] = result["file_doi_aliases"]
     source["attempts"].append(_safe(attempt))
 
 
