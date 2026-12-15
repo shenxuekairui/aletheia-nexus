@@ -33,17 +33,23 @@ def render_search_page(app_ctx, query_params=None) -> None:
     qp = query_params or {}
     saved = presenter.load_draft()
 
-    handoff_raw = str(qp.get("ids") or "").strip()
-    handoff_ids = (
-        [s for s in handoff_raw.split(",") if s]
-        if handoff_raw
-        else list(
+    # An explicit handoff is a new selection, even when its IDs are missing.
+    # Only ordinary navigation back to search may restore the last handoff.
+    explicit_handoff = "ids" in qp or qp.get("scope") == "handoff"
+    if explicit_handoff:
+        handoff_ids = [
+            value.strip()
+            for value in str(qp.get("ids") or "").split(",")
+            if value.strip()
+        ]
+    else:
+        handoff_ids = list(
             (app_ctx.drafts.load("search_handoff") or {}).get("data", {}).get("ids")
             or []
         )
-    )
     init_scope = str(
-        qp.get("scope") or ("handoff" if handoff_raw else saved.get("scope") or "all")
+        qp.get("scope")
+        or ("handoff" if explicit_handoff else saved.get("scope") or "all")
     )
     scopes = {"all": "全库范围", "basket": "当前选材篮", "collection": "按固定集合"}
     if handoff_ids or init_scope == "handoff":

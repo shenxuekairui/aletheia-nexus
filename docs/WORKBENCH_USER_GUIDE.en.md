@@ -501,7 +501,7 @@ Complete, partial, and failed parsing, page coverage, warnings, errors, parser v
 
 Choose the entire library, the current basket, a named collection, or a selection handed over from the library.
 Use AND, OR, or an exact phrase to search articles and associated SI. Clearing a collection never expands the search to the entire library.
-Run the search again after changing a filter.
+Run the search again after changing a filter. If a handoff link has missing or invalid paper IDs, select the papers again in the library and open a new search from there.
 
 The results show the total hits, page range, papers matched, and any unsearched or partially parsed sources.
 When a table exceeds a limit, check the listed file and sheets. Zero hits applies only to material actually searched.
