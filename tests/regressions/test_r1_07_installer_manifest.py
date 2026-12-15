@@ -327,6 +327,16 @@ wheels = [
     (site_packages / "demo_dep-2.0.1.dist-info").mkdir(parents=True)
     (site_packages / "aletheia_nexus-0.9.0.dist-info").mkdir(parents=True)
     (site_packages / "aletheia_nexus").mkdir(parents=True)
+    (site_packages / "bin").mkdir()
+    (site_packages / "bin" / "demo.exe").write_bytes(b"host interpreter")
+    record = site_packages / "demo_dep-2.0.1.dist-info" / "RECORD"
+    record.write_text(
+        "../../bin/demo.exe,,\n../../bin/absent.exe,,\ndemo.py,sha256=abc,3\n",
+        encoding="utf-8",
+    )
+    lr.normalize_staged_launchers(staging)
+    assert not (site_packages / "bin").exists()
+    assert record.read_text(encoding="utf-8") == "demo.py,sha256=abc,3\n"
     (staging / "poppler" / "Library" / "bin").mkdir(parents=True)
     (staging / "tesseract" / "tessdata" / "configs").mkdir(parents=True)
     (staging / "tesseract" / "tessdata" / "tessconfigs").mkdir(parents=True)

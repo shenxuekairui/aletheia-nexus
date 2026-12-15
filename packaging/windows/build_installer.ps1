@@ -369,12 +369,21 @@ $installAppArgs = @() + $BuildPy.PipPrefix + @(
     "--no-compile",
     "--upgrade",
     "--target", $SitePackages,
-    $AnWheel.FullName
+    "--find-links", $WheelDir,
+    "--only-binary=:all:",
+    "aletheia-nexus==$AppVersion"
 )
 & $BuildPy.Exe @installAppArgs
 if ($LASTEXITCODE -ne 0) {
     throw "Failed to install aletheia-nexus wheel into staging site-packages"
 }
+
+# The app uses python -m via the shipped .cmd files. pip's generated
+# console launchers point at the build host and are not part of the runtime.
+Invoke-LockHelper -BuildPy $BuildPy -HelperArgs @(
+    "--lock-file", $UvLockPath,
+    "--normalize-staged-launchers", $StagingDir
+)
 
 # Re-verify wheelhouse integrity AFTER pip install
 Invoke-LockHelper -BuildPy $BuildPy -HelperArgs @(

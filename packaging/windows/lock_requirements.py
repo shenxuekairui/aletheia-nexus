@@ -9,6 +9,7 @@ stale/drifted wheelhouse files, or unpinned Tesseract binaries.
 from __future__ import annotations
 
 import argparse
+import csv
 import hashlib
 import itertools
 import json
@@ -681,6 +682,51 @@ def verify_tesseract_dir(
     }
 
 
+def normalize_staged_launchers(staging: Path) -> None:
+    """Drop pip --target wrappers and only their generated RECORD rows."""
+    staging = staging.resolve(strict=True)
+    site = staging / "python" / "Lib" / "site-packages"
+    if staging.name != "staging" or site.resolve(strict=True) != site:
+        raise ValueError("Expected the installer staging site-packages")
+    if list(site.glob("aletheia_nexus-*.dist-info/direct_url.json")):
+        raise ValueError("Local build URL found in staged distribution")
+    names: set[str] = set()
+    changes = {}
+    for record in site.glob("*.dist-info/RECORD"):
+        if record.resolve(strict=True) != record:
+            raise ValueError("Unexpected redirected distribution metadata")
+        with record.open(encoding="utf-8", newline="") as stream:
+            rows = list(csv.reader(stream))
+        kept = []
+        for row in rows:
+            match = re.fullmatch(
+                r"(?:\.\./\.\./)?(?:bin|Scripts)/([\w.+-]+\.exe)", row[0], re.I
+            )
+            if match:
+                names.add(match[1])
+            else:
+                kept.append(row)
+        if len(kept) != len(rows):
+            changes[record] = kept
+    for folder in (site / "bin", site / "Scripts"):
+        if not folder.exists():
+            continue
+        if folder.resolve(strict=True) != folder:
+            raise ValueError("Unexpected redirected launcher directory")
+        for launcher in folder.iterdir():
+            if (
+                launcher.name not in names
+                or launcher.is_symlink()
+                or not launcher.is_file()
+            ):
+                raise ValueError("Unexpected file in staged launcher directory")
+            launcher.unlink()
+        folder.rmdir()
+    for record, rows in changes.items():
+        with record.open("w", encoding="utf-8", newline="") as stream:
+            csv.writer(stream).writerows(rows)
+
+
 def collect_staged_distributions(site_packages_dir: Path) -> list[dict[str, str]]:
     """Read exact installed distributions from ``.dist-info/METADATA``."""
     distributions: list[dict[str, str]] = []
@@ -864,6 +910,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--requirements-out", type=Path, default=None)
     parser.add_argument("--manifest-out", type=Path, default=None)
+    parser.add_argument("--normalize-staged-launchers", type=Path)
     parser.add_argument("--purge-stale", type=Path, default=None)
     parser.add_argument("--verify-wheelhouse", type=Path, default=None)
     parser.add_argument("--no-require-project-wheel", action="store_true")
@@ -885,6 +932,9 @@ def main(argv: list[str] | None = None) -> int:
     extras = tuple(e.strip() for e in args.extras.split(",") if e.strip())
 
     packages = resolve_locked_packages(args.lock_file, extras=extras)
+
+    if args.normalize_staged_launchers is not None:
+        normalize_staged_launchers(args.normalize_staged_launchers)
 
     if args.requirements_out is not None:
         args.requirements_out.parent.mkdir(parents=True, exist_ok=True)
