@@ -618,6 +618,10 @@ body::before {
   gap: 14px;
 }
 
+.an-topbar .an-cmd-trigger {
+  min-inline-size: 0;
+}
+
 .an-topbar {
   min-block-size: var(--an-topbar-height);
   background: rgba(255, 255, 255, 0.80);
@@ -661,6 +665,8 @@ body::before {
 }
 
 .q-btn.an-topbar-btn {
+  flex: 0 0 auto;
+  white-space: nowrap;
   border-radius: 9px !important;
   padding: 3px 10px !important;
   min-block-size: 29px !important;
@@ -1320,6 +1326,11 @@ body::before {
   flex-direction: column;
   gap: 8px;
   padding: 8px 12px;
+}
+
+/* A tree or inspector may leave less space than the viewport suggests. */
+.an-library-shell .an-toolbar-surface > .row {
+  flex-wrap: wrap;
 }
 
 .an-library-workbench {
@@ -2293,6 +2304,17 @@ body::before {
   .an-onboarding-grid,
   .an-env-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 920px) {
+  .an-topbar .an-library-pill,
+  .an-topbar .an-cmd-trigger .an-kbd {
+    display: none;
+  }
+  .an-topbar .an-cmd-trigger {
+    flex: 0 1 auto;
+    overflow: hidden;
   }
 }
 

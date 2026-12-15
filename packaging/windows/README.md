@@ -34,5 +34,6 @@ powershell -ExecutionPolicy Bypass -File packaging\windows\build_installer.ps1 -
 ## 安全与数据保护不变量
 1. **非管理员默认安装**：`PrivilegesRequired=lowest`，支持 `/CURRENTUSER /VERYSILENT /DIR=<isolated_path>`。
 2. **环境隔离**：`launch_workbench.cmd` 与 `aletheia-nexus.cmd` 清空宿主 `PYTHONPATH`、`PYTHONHOME`、`VIRTUAL_ENV`、`PYTHONUSERBASE`，仅将打包内置 `python`、`poppler\Library\bin` 与 `tesseract` 前置到 `PATH`。
+   构建时从本地轮包目录按版本安装应用，剔除依赖构建机解释器的控制台启动器及其 RECORD 条目，并检查应用元数据没有残留本地轮包路径。
 3. **用户数据不变性**：`[InstallDelete]` 与 `[UninstallDelete]` 在覆盖升级和卸载时仅清理 `{app}` 内的应用自有目录（`python\__pycache__`、`python\Lib\site-packages`、`poppler`、`tesseract`），绝不触碰用户 `library`、`library_state_dir`、`workspace` 或 `%USERPROFILE%\.aletheia-nexus`。
 4. **全链路摘要校验**：嵌入式 Python、Poppler、Tesseract 主程序/DLL/语言包、wheelhouse 均在暂存与打包前逐项校验 SHA-256。
