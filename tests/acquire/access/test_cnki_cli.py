@@ -365,10 +365,13 @@ def test_csv_bibliography_normalizes_explicit_types(tmp_path):
 
     source = tmp_path / "inputs.csv"
     source.write_text(
-        "doi,title,authors,year\n,Example article,Lee;Zhang,2024\n", encoding="utf-8"
+        "doi,title,authors,year\n,Example article,Lee;Zhang,2024\n"
+        ",Second article,王明； Lee; Zhang；,2023\n",
+        encoding="utf-8",
     )
     values, _ = cli._load_inputs(source)
     assert values[0].authors == ("Lee", "Zhang") and values[0].year == 2024
+    assert values[1].authors == ("王明", "Lee", "Zhang")
 
 
 def test_paper_request_seed_urls_publication_type_and_cli_forwarding(

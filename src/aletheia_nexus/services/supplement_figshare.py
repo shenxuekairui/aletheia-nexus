@@ -24,6 +24,8 @@ from aletheia_nexus.acquire.fulltext.safety import validate_safe_url
 from aletheia_nexus.core.identifiers.doi import normalize_doi
 from aletheia_nexus.core.urls import redact_url_for_record
 
+from .supplement_metadata_retry import check_temporary_status, read_public_metadata
+
 API = "https://api.figshare.com/v2/articles"
 BASIS = "official_ACS_Figshare_parent_DOI_title_and_file_manifest"
 PUBLISHER_BASIS = "official_publisher_Figshare_parent_DOI_title_and_file_manifest"
@@ -45,6 +47,14 @@ MAX_JSON_BYTES = 2 * 1024 * 1024
 
 
 def _read_json(url, *, timeout, search=None, allow_fake_ip=False):
+    return read_public_metadata(
+        lambda: _read_json_once(
+            url, timeout=timeout, search=search, allow_fake_ip=allow_fake_ip
+        )
+    )
+
+
+def _read_json_once(url, *, timeout, search, allow_fake_ip):
     # No remote URL from a response is followed. Every endpoint is constructed
     # from the fixed API origin and a validated numeric ID; redirects are refused.
     if type(allow_fake_ip) is not bool:
@@ -62,6 +72,7 @@ def _read_json(url, *, timeout, search=None, allow_fake_ip=False):
             timeout=timeout,
             headers={"User-Agent": build_user_agent(), "Accept": "application/json"},
         ) as response:
+            check_temporary_status(response)
             raise_for_http_status(response.status_code, url)
             if response.status_code != 200:
                 raise ValueError("figshare_metadata_unexpected_response")

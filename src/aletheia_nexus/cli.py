@@ -110,7 +110,11 @@ def _load_inputs(path: Path) -> tuple[list[object], dict[str, str]]:
             if authors is None or authors == "":
                 authors = ()
             if isinstance(authors, str):
-                authors = tuple(a.strip() for a in authors.split(";") if a.strip())
+                authors = tuple(
+                    a.strip()
+                    for a in authors.replace("；", ";").split(";")
+                    if a.strip()
+                )
             elif not isinstance(authors, (list, tuple)):
                 raise ValueError("authors must be a list or semicolon-separated string")
             year = row.get("year")

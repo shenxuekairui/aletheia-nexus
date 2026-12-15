@@ -449,6 +449,8 @@ def test_metadata_reader_streams_bounded_public_requests_and_rejects_redirects(
 
     def respond(request):
         requests.append(request)
+        if len(requests) == 3:
+            raise httpx.ReadTimeout("no headers", request=request)
         return httpx.Response(200, json=[{"id": 123}])
 
     real_client = httpx.Client
@@ -478,6 +480,9 @@ def test_metadata_reader_streams_bounded_public_requests_and_rejects_redirects(
     )
     module._read_json(module.API + "/123", timeout=2, allow_fake_ip=True)
     assert checks == [False, True] and requests[1].method == "GET"
+    value, _ = module._read_json(module.API + "/123", timeout=2, allow_fake_ip=True)
+    assert value == [{"id": 123}] and checks == [False, True, True, True]
+    assert len(requests) == 4 and requests[2].url == requests[3].url
     with pytest.raises(ValueError, match="boolean"):
         module._read_json(module.API, timeout=2, allow_fake_ip="false")
     monkeypatch.setattr(module, "MAX_JSON_BYTES", 1)

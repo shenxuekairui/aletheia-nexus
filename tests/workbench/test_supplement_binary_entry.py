@@ -78,6 +78,18 @@ def test_http_directory_classification_closes_before_reading_any_binary_body(
     assert closed
     assert checks and not any(checks)
     checks.clear()
+    statuses = [503, 200]
+
+    def respond(request):
+        return httpx.Response(
+            statuses.pop(0), headers={"content-type": "application/zip"}, stream=Body()
+        )
+
+    def with_transient(self, *args, **kwargs):
+        kwargs["transport"] = httpx.MockTransport(respond)
+        init(self, *args, **kwargs)
+
+    monkeypatch.setattr(httpx.Client, "__init__", with_transient)
     result = supplement_pages.expand_supplement_pages(
         DISCOVERY,
         fetch=supplement_pages.retrieve_page,
@@ -87,6 +99,7 @@ def test_http_directory_classification_closes_before_reading_any_binary_body(
         allow_fake_ip=True,
     )
     assert not result["errors"] and checks and all(checks)
+    assert not statuses and result["items"][0]["extension"] == ".zip"
 
 
 @pytest.mark.parametrize("final", [ENTRY, "https://untrusted.example/private.zip"])
