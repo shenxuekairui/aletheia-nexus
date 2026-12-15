@@ -928,8 +928,6 @@ def test_supplements_browser_registers_controlled_pages_and_supports_per_page_ca
 def test_native_file_passes_timeout_and_skips_challenge_probe_after_blank_timeout(
     monkeypatch, tmp_path
 ):
-    import time as _time
-
     from aletheia_nexus.acquire.access.models import (
         BrowserAccessConfig,
         ChallengeKind,
@@ -961,8 +959,16 @@ def test_native_file_passes_timeout_and_skips_challenge_probe_after_blank_timeou
         def close(self, *, remove_files=True):
             pass
 
+    # A real 60 ms sleep can advance GetTickCount64 by only 47 ms on Windows.
+    # Advance just this transport's clock and leave the real deadline logic intact.
+    now = 100.0
+    monkeypatch.setattr(
+        supplements_browser, "time", SimpleNamespace(monotonic=lambda: now)
+    )
+
     def timed_out_goto(url, **kwargs):
-        _time.sleep(0.06)
+        nonlocal now
+        now += 0.06
         raise TimeoutError("Page.goto: Timeout 50ms exceeded.")
 
     page = SimpleNamespace(
@@ -1013,6 +1019,7 @@ def test_native_file_passes_timeout_and_skips_challenge_probe_after_blank_timeou
         )
     assert captured_timeouts == [0.05]
     assert challenge_calls == []
+    assert any(d.get("reason") == "NAVIGATION_TIMEOUT" for d in transport.diagnostics)
     assert list(out.rglob("*")) == []
 
 
