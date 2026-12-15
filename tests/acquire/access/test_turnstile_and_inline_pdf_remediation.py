@@ -12,7 +12,6 @@ from types import SimpleNamespace
 
 import pytest
 from pypdf import PdfWriter
-from websockets.sync.server import serve as ws_serve
 
 from aletheia_nexus.acquire.access import browser, browser_route
 from aletheia_nexus.acquire.access.browser_engine import downloads, launcher, runtime
@@ -513,6 +512,8 @@ def test_cdp_download_capture_ws_session_streams_5mib_inline_pdf_off_callback(
             else:
                 websocket.send(json.dumps({"id": msg_id, "result": {}}))
 
+    from websockets.sync.server import serve as ws_serve
+
     with ws_serve(ws_handler, "127.0.0.1", 0) as server:
         port = server.socket.getsockname()[1]
         srv_thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -871,6 +872,8 @@ def test_ws_fetch_worker_handles_attached_event_before_attach_reply(
                 fetch_ready.set()
             else:
                 websocket.send(json.dumps({"id": msg_id, "result": {}}))
+
+    from websockets.sync.server import serve as ws_serve
 
     with ws_serve(ws_handler, "127.0.0.1", 0) as server:
         port = server.socket.getsockname()[1]

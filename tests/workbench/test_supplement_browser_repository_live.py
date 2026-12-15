@@ -23,9 +23,12 @@ pytestmark = [
 ]
 
 
-@pytest.mark.parametrize("wrong_file", [False, True])
+@pytest.mark.parametrize(
+    "wrong_file,article_available",
+    [(False, True), (False, False), (True, False)],
+)
 def test_edge_manifest_cdn_final_url_is_bound_to_exact_file_and_owned_frame(
-    tmp_path, monkeypatch, wrong_file
+    tmp_path, monkeypatch, wrong_file, article_available
 ):
     pytest.importorskip("playwright.sync_api")
     doi = "10.1021/edge-manifest-fixture"
@@ -98,8 +101,19 @@ def test_edge_manifest_cdn_final_url_is_bound_to_exact_file_and_owned_frame(
                 # The shared acquisition workflow now considers the original
                 # DOI seed as well as repository metadata. Keep that optional
                 # article lookup offline and scoped to this exact identifier.
+                if article_available:
+                    route.fulfill(
+                        content_type="text/html",
+                        body=f"<script>location.replace('https://pubs.acs.org/doi/{doi}')</script>",
+                    )
+                else:
+                    route.fulfill(
+                        status=404, content_type="text/html", body="No article page"
+                    )
+            elif article_available and request.url == "https://pubs.acs.org/doi/" + doi:
                 route.fulfill(
-                    status=404, content_type="text/html", body="No article page"
+                    content_type="text/html",
+                    body=f'<meta name="citation_doi" content="{doi}"><h1>Edge public repository fixture</h1>',
                 )
             elif request.url == file:
                 # A local same-frame navigation fixture reproduces a native
@@ -135,14 +149,28 @@ def test_edge_manifest_cdn_final_url_is_bound_to_exact_file_and_owned_frame(
             pmc_lookup=lambda *_: None,
             page_fetch=blocked,
             browser_session=session,
-            timeout=4,
+            # Empty article pages need the full five-second hydration window.
+            timeout=10 if article_available else 4,
         )
         if wrong_file:
             assert result["status"] == "FAILED" and not service.list()["items"]
         else:
-            assert result["status"] == "COMPLETED" and result["si_count"] == 1, (
-                json.dumps(result)
+            assert result["si_count"] == 1 and result["saved_count"] == 1, json.dumps(
+                result
             )
+            discovery = result["inventory"]["discovery"]
+            if article_available:
+                assert result["status"] == "COMPLETED", json.dumps(result)
+                assert discovery["status"] == "CHECKED"
+            else:
+                # A verified repository file does not prove article coverage.
+                assert result["status"] == "PARTIAL", json.dumps(result)
+                assert result["discovery_incomplete"]
+                assert discovery["status"] == "INCOMPLETE"
+                assert {
+                    "source": "article",
+                    "reason": "BROWSER_PAGE_UNAVAILABLE",
+                } in discovery["issues"]
             saved = service.get(result["items"][0]["id"])
             assert saved["record"]["transport"] == "browser_session"
             assert saved["record"]["sha256"] == hashlib.sha256(body).hexdigest()

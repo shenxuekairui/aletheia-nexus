@@ -2,19 +2,18 @@
 
 from types import SimpleNamespace
 
-import nicegui
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
-
-from aletheia_nexus.workbench.file_delivery import FileRegistry
-from aletheia_nexus.workbench.security import LoopbackGuard
-from aletheia_nexus.workbench.web import build_ui
-
 
 def test_file_attachment_preserves_preview_token_hash_and_origin_guards(
     tmp_path, monkeypatch
 ):
+    import nicegui
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
     import aletheia_nexus.workbench.web as web
+    from aletheia_nexus.workbench.file_delivery import FileRegistry
+    from aletheia_nexus.workbench.security import LoopbackGuard
+    from aletheia_nexus.workbench.web import build_ui
 
     report = tmp_path / "report.html"
     report.write_text("<p>合成报告</p>", encoding="utf-8")
