@@ -746,6 +746,34 @@ def test_p1_02_relocated_receipt_copy_validates_with_and_without_library(tmp_pat
     assert old_receipt.exists() and new_receipt.exists() and old_receipt != new_receipt
     assert sha256_file(old_receipt) == sha256_file(new_receipt)
 
+    # Task-center inspection of an immutable job must follow a legitimate move.
+    from aletheia_nexus.services.supplement_evidence import inspect_job_evidence
+
+    historical = {
+        "paper_id": row["id"], "pdf": str(main_pdf), "pdf_sha256": row["pdf_sha256"],
+        "doi": doi, "main_status": "VERIFIED", "si_status": "COMPLETED",
+        "status": "VERIFIED", "supplements": res,
+    }
+    job = {
+        "kind": "acquisition", "status": "COMPLETED", "parameters": {"include_si": True},
+        "result": {"items": [historical]},
+    }
+    live = inspect_job_evidence(job, library=lib)
+    assert live["checked"] and not live["needs_review"], live
+    assert historical["pdf"] == str(main_pdf)
+    for field, invalid in (
+        ("paper_id", "paper_missing"),
+        ("pdf_sha256", "0" * 64),
+        ("doi", "10.1000/another-paper"),
+        ("sidecar_sha256", "0" * 64),
+    ):
+        variant = {**job, "result": {"items": [{**historical, field: invalid}]}}
+        assert inspect_job_evidence(variant, library=lib)["needs_review"], field
+    saved_bytes = moved_pdf.read_bytes()
+    moved_pdf.write_bytes(b"damaged after legitimate rename")
+    assert inspect_job_evidence(job, library=lib)["needs_review"]
+    moved_pdf.write_bytes(saved_bytes)
+
     # 1. With library=None and root=moved_pdf.parent (old_receipt is outside root) -> COMPLETE via relocated receipt fallback
     ev_nolib = verify_bound_supplements(moved_main, res, library=None, root=moved_pdf.parent, include_si=True)
     assert ev_nolib["category"] == "COMPLETE", ev_nolib
@@ -760,3 +788,4 @@ def test_p1_02_relocated_receipt_copy_validates_with_and_without_library(tmp_pat
     ev_diff = verify_bound_supplements(moved_main, res, library=lib, root=lib.root, include_si=True)
     assert ev_diff["category"] == "NEEDS_REVIEW"
     assert ev_diff["evidence_issue"] == "LIBRARY_CONFLICT"
+    assert inspect_job_evidence(job, library=lib)["needs_review"]

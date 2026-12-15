@@ -292,6 +292,8 @@ def acquisition_worker(
                 )
 
         def update_paths(row, paper_id):
+            from aletheia_nexus.content.gate import sha256_file
+
             current = ctx.library.get(paper_id)
             if not current:
                 return
@@ -315,6 +317,24 @@ def acquisition_worker(
                         "original_retrieval_path", attachment.get("path")
                     )
                     attachment["path"] = attached["path"]
+                    # A rename publishes a copy of the receipt alongside the
+                    # new SI file. Keep the acquisition path as history, but
+                    # expose the current record to callers and disk checks.
+                    prior = attachment.get("source_record")
+                    relocated = attached.get("source")
+                    if (
+                        isinstance(prior, str) and prior
+                        and isinstance(relocated, str) and relocated != prior
+                    ):
+                        try:
+                            old_record = ctx.library.path(prior, existing=True)
+                            new_record = ctx.library.path(relocated, existing=True)
+                            if sha256_file(old_record) == sha256_file(new_record):
+                                attachment.setdefault("original_source_record", prior)
+                                attachment["source_record"] = str(new_record)
+                        except (OSError, ValueError):
+                            # Preserve conflicting evidence for the post-rename audit.
+                            continue
             if current.get("attachments"):
                 supplements["si_directory"] = str(
                     Path(current["pdf_path"]).parent / "SI"

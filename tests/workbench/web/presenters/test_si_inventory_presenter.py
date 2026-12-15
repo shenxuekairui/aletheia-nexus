@@ -292,3 +292,13 @@ def test_si_inventory_presenter_projects_rebuilt_discovery_exclusions_conflicts_
     assert bounded_summary["saved_count"] == 1
     assert bounded_summary["reused_count"] == 0
     assert bounded_summary["rebuilt"] is False
+
+    # Real discovery emits DISCOVERED, not the simplified CLEAR in old fixtures.
+    article = bounded_inv["sources"][0]
+    article.update(kind="official_article", status="DISCOVERED")
+    article["attempts"][-1]["status"] = "DISCOVERED"
+    actual = summarize_si_inventory(bounded_inv)
+    assert actual["discovery_complete"] and not actual["blocking_discovery_issues"]
+    article["status"] = article["attempts"][-1]["status"] = "INTERACTION_REQUIRED"
+    blocked = summarize_si_inventory(bounded_inv)
+    assert blocked["discovery_incomplete"] and blocked["blocking_discovery_issues"]

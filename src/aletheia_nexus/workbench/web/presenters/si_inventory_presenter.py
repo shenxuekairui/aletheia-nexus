@@ -5,7 +5,10 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from aletheia_nexus.services.supplement_evidence import validate_inventory_payload
+from aletheia_nexus.services.supplement_evidence import (
+    discovery_allows_completion,
+    validate_inventory_payload,
+)
 from aletheia_nexus.workbench.supplement_inventory import incomplete_discovery_errors
 from aletheia_nexus.workbench.task_view import (
     _is_unsafe_ordinary_text,
@@ -175,15 +178,13 @@ def summarize_si_inventory(inventory: dict[str, Any] | None) -> dict[str, Any] |
         "ROLE_EXCLUDED",
         "EXPLICITLY_EXCLUDED",
     }
-    has_clear_article_or_dir = any(
-        isinstance(src, dict)
-        and src.get("kind") in {"article", "supplement_directory", "official_article"}
-        and (
-            _as_list(src.get("attempts"))
-            and _as_dict(_as_list(src.get("attempts"))[-1]).get("status") == "CLEAR"
-        )
-        for src in sources
-    )
+    # Older inventories store source status only in the final attempt.
+    scope_sources = []
+    for src in sources:
+        attempts = _as_list(src.get("attempts"))
+        last = _as_dict(attempts[-1]) if attempts else {}
+        scope_sources.append({**src, "status": src.get("status") or last.get("status")})
+    scope_complete = discovery_allows_completion(discovery, sources=scope_sources)
     projected_discovery_issues: list[dict[str, Any]] = []
     bounded_exclusions: list[dict[str, Any]] = []
     blocking_discovery_issues: list[dict[str, Any]] = []
@@ -202,7 +203,7 @@ def summarize_si_inventory(inventory: dict[str, Any] | None) -> dict[str, Any] |
             or (
                 code == "NOT_CHECKED"
                 and attempt_reason == "EXPLICIT_PAGE_SCOPE"
-                and has_clear_article_or_dir
+                and scope_complete
             )
         )
         spec_code = attempt_reason if attempt_reason in {"EXPLICIT_PAGE_SCOPE", "ROLE_EXCLUDED", "PEER_REVIEW_EXCLUDED"} else code
@@ -240,7 +241,7 @@ def summarize_si_inventory(inventory: dict[str, Any] | None) -> dict[str, Any] |
                 discovery_status == "INCOMPLETE"
                 and bool(projected_discovery_issues)
                 and not blocking_discovery_issues
-                and has_clear_article_or_dir
+                and scope_complete
             )
         )
     )
