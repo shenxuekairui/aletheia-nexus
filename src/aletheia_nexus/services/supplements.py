@@ -12,6 +12,7 @@ import hashlib
 import inspect
 import json
 import os
+import random
 import re
 import shutil
 import sys
@@ -831,6 +832,52 @@ def _fsync_handle(handle, diagnostics: list[dict[str, Any]] | None = None) -> No
         raise
 
 
+def _acquire_journal_file(lock_path: Path, *, defer_on_busy: bool):
+    # A group of writers can repeatedly acquire the journal between polls.
+    # Give mandatory writes time to drain the queue, while best-effort cleanup
+    # yields promptly. Never enter the critical section on a busy lock.
+    deadline = time.monotonic() + (0.8 if defer_on_busy else 8.0)
+    backoff = 0.002
+    while True:
+        if _is_symlink_or_junction(lock_path):
+            raise ValueError("journal lock must not be a symbolic link")
+        handle = None
+        try:
+            handle = lock_path.open("a+b")
+            if handle.seek(0, 2) == 0:
+                handle.write(b"0")
+                handle.flush()
+            handle.seek(0)
+            if sys.platform == "win32":
+                import msvcrt
+
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                # A previous holder may have unlinked the file while we
+                # opened it. Closing the stale descriptor releases its flock.
+                if os.fstat(handle.fileno()).st_ino != lock_path.stat().st_ino:
+                    raise BlockingIOError(errno.EAGAIN, "journal lock replaced")
+            return handle
+        except OSError as exc:
+            if handle is not None:
+                handle.close()
+            if not (
+                isinstance(exc, (BlockingIOError, FileNotFoundError))
+                or _is_transient_windows_lock_error(exc)
+            ):
+                raise
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise
+            # Spread retries across clock ticks rather than keeping processes
+            # in lockstep after a simultaneous batch start.
+            time.sleep(min(remaining, random.uniform(backoff / 2, backoff)))
+            backoff = min(0.025, backoff * 2)
+
+
 @contextmanager
 def _journal_lock(
     records_dir: Path,
@@ -856,79 +903,11 @@ def _journal_lock(
                     records_dir.mkdir(parents=True, exist_ok=True)
                 if records_dir.is_dir() and not _is_symlink_or_junction(records_dir):
                     lock_path = records_dir / ".journal.lock"
-                    if _is_symlink_or_junction(lock_path):
-                        raise ValueError("journal lock must not be a symbolic link")
                     try:
-                        for attempt in range(40):
-                            cand_handle = None
-                            try:
-                                cand_handle = lock_path.open("a+b")
-                                if cand_handle.seek(0, 2) == 0:
-                                    cand_handle.write(b"0")
-                                    cand_handle.flush()
-                                cand_handle.seek(0)
-                                if sys.platform == "win32":
-                                    import msvcrt
-
-                                    msvcrt.locking(
-                                        cand_handle.fileno(), msvcrt.LK_NBLCK, 1
-                                    )
-                                else:
-                                    import fcntl
-
-                                    fcntl.flock(
-                                        cand_handle.fileno(),
-                                        fcntl.LOCK_EX | fcntl.LOCK_NB,
-                                    )
-                                    try:
-                                        if (
-                                            os.fstat(cand_handle.fileno()).st_ino
-                                            != lock_path.stat().st_ino
-                                        ):
-                                            fcntl.flock(
-                                                cand_handle.fileno(), fcntl.LOCK_UN
-                                            )
-                                            cand_handle.close()
-                                            continue
-                                    except OSError:
-                                        fcntl.flock(cand_handle.fileno(), fcntl.LOCK_UN)
-                                        cand_handle.close()
-                                        continue
-                                handle = cand_handle
-                                break
-                            except OSError as exc:
-                                if cand_handle is not None:
-                                    cand_handle.close()
-                                if _is_lock_unsupported_error(exc):
-                                    if diagnostics is not None:
-                                        diagnostics.append(
-                                            {
-                                                "status": "JOURNAL_LOCK_DEGRADED",
-                                                "path": str(lock_path),
-                                                "error": type(exc).__name__,
-                                            }
-                                        )
-                                    handle = None
-                                    break
-                                if attempt + 1 >= 40:
-                                    if defer_on_busy:
-                                        if diagnostics is not None:
-                                            diagnostics.append(
-                                                {
-                                                    "status": "TEMP_CLEANUP_DEFERRED",
-                                                    "path": str(lock_path),
-                                                    "error": type(exc).__name__,
-                                                }
-                                            )
-                                        handle = None
-                                        acquired = False
-                                        break
-                                    raise
-                                time.sleep(min(0.025, 0.002 * (attempt + 1)))
+                        handle = _acquire_journal_file(
+                            lock_path, defer_on_busy=defer_on_busy
+                        )
                     except OSError as exc:
-                        if handle is not None:
-                            handle.close()
-                            handle = None
                         if _is_lock_unsupported_error(exc):
                             if diagnostics is not None:
                                 diagnostics.append(

@@ -3634,3 +3634,49 @@ def test_p1_04_unregistered_token_fallback_and_deferred_winerror32_retention(
         with supplements._journal_lock(jdir, create=True) as locked:
             assert locked is True
     assert open_calls["count"] == 3
+
+
+@pytest.mark.parametrize("mode", ["writer", "cleanup", "stuck"])
+def test_journal_lock_waits_for_live_writers_but_bounds_cleanup_and_failure(
+    tmp_path, monkeypatch, mode
+):
+    # Six concurrent writers can keep re-acquiring the journal for longer
+    # than the old 40-attempt loop, even though each individual write is short.
+    records = tmp_path / "records"
+    records.mkdir()
+    now = 0.0
+    real_open = Path.open
+
+    def advance(delay):
+        nonlocal now
+        assert 0 < delay <= 0.025
+        now += delay
+        assert now <= 10.0, "unbounded journal retry"
+
+    def contended(path, *args, **kwargs):
+        if path.name == ".journal.lock" and (mode == "stuck" or now < 1.25):
+            raise PermissionError(13, "temporarily busy")
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(
+        supplements, "time", SimpleNamespace(monotonic=lambda: now, sleep=advance)
+    )
+    monkeypatch.setattr(Path, "open", contended)
+    diagnostics = []
+    if mode == "stuck":
+        with pytest.raises(PermissionError):
+            with supplements._journal_lock(records, diagnostics=diagnostics):
+                pytest.fail("must not write without a lock")
+        assert 1.25 < now <= 10
+    elif mode == "cleanup":
+        with supplements._journal_lock(
+            records, diagnostics=diagnostics, defer_on_busy=True
+        ) as acquired:
+            assert not acquired
+        assert now < 1.25
+        assert [x["status"] for x in diagnostics] == ["TEMP_CLEANUP_DEFERRED"]
+    else:
+        with supplements._journal_lock(records, diagnostics=diagnostics) as acquired:
+            assert acquired and (records / ".journal.lock").is_file()
+        assert now >= 1.25 and not diagnostics
+    assert not (records / ".journal.lock").exists()
