@@ -973,6 +973,17 @@ class LibraryService:
                 "filtered": len(filtered),
             }
 
+    def has_relocated_main_files(self, paper_id: str, old_pdf: Path) -> bool:
+        """Check recorded paths for diagnostics only, even if a scan rejected them."""
+        with self._locked():
+            stored = self._load()["papers"].get(paper_id)
+            if not stored or self._relative(old_pdf) not in stored.get("aliases", ()):
+                return False
+            return all(
+                isinstance(stored.get(key), str) and self.path(stored[key]).is_file()
+                for key in ("pdf", "sidecar")
+            )
+
     def get(self, paper_id):
         # Per-title translation and selection actions must not rescan every PDF.
         # A row cache only serves metadata; file mutations and research material

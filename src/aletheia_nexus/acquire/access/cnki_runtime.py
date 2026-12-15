@@ -457,6 +457,14 @@ class CNKIFileCapture:
             if output_dir is not None
             else None
         )
+        # Attached default profiles can write an unclaimed attachment straight
+        # to the user's Downloads. Do not click without pre-navigation capture.
+        if getattr(context, "_an_cdp_endpoint", None) and not getattr(
+            self._native, "popup_capture_ready", False
+        ):
+            if self._native is not None:
+                self._native.close()
+            raise CNKIFileError("CNKI isolated popup capture unavailable")
         self._subscriptions: list[tuple[object, str, object]] = []
         self._listen(page, "download", self._on_download)
         self._listen(context, "page", self._on_page)

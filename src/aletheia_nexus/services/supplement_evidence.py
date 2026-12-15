@@ -2986,16 +2986,22 @@ def _safe_inspect_guidance(issue_codes: list[str], *, standalone: bool) -> str |
 def _relocated_job_main(
     old_pdf: Path, *, library: Any, root: Path | None, paper_id: Any,
     expected_sha: Any, doi: Any, sidecar_sha: Any,
-) -> ParserInput | None:
+) -> tuple[ParserInput | None, str | None]:
     """Resolve a missing historical path by stable library identity, never by title."""
+    issue = "MAIN_EVIDENCE_CORRUPT" if old_pdf.exists() else "MAIN_EVIDENCE_MISSING"
     if (
         root is None or not isinstance(paper_id, str) or not paper_id
         or not isinstance(expected_sha, str) or not expected_sha
         or not callable(getattr(library, "get", None))
         or _safe_contained_file(old_pdf, roots=(root,))[1] != "MISSING_FILE"
     ):
-        return None
+        return None, issue
     try:
+        # Invalid files disappear from the validated library scan. The rename
+        # ledger can refine the reason, never authorize a replacement.
+        recorded = getattr(library, "has_relocated_main_files", None)
+        if callable(recorded) and recorded(paper_id, old_pdf):
+            issue = "MAIN_EVIDENCE_CORRUPT"
         row = library.get(paper_id)
         if (
             not isinstance(row, Mapping) or row.get("id") != paper_id
@@ -3003,21 +3009,22 @@ def _relocated_job_main(
             or not isinstance(row.get("pdf_path"), str)
             or not isinstance(row.get("sidecar_path"), str)
         ):
-            return None
+            return None, issue
         pdf, _ = _safe_contained_file(Path(row["pdf_path"]), roots=(root,))
         sidecar, _ = _safe_contained_file(Path(row["sidecar_path"]), roots=(root,))
         if not pdf or not sidecar or pdf == old_pdf:
-            return None
+            return None, issue
+        issue = "MAIN_EVIDENCE_CORRUPT"
         main = validate_parser_input(pdf, sidecar_path=sidecar, requested_doi=doi)
         if (
             main.document_role != "ARTICLE" or main.pdf_sha256 != expected_sha
             or (sidecar_sha and sidecar_sha != main.sidecar_sha256)
             or (doi and _doi_key(doi) != _doi_key(main.doi))
         ):
-            return None
-        return main
+            return None, issue
+        return main, None
     except (OSError, KeyError, TypeError, ValueError):
-        return None
+        return None, issue
 
 
 def inspect_job_evidence(
@@ -3317,20 +3324,21 @@ def inspect_job_evidence(
             raw_src = entry.get("source")
             src_meta = raw_src if isinstance(raw_src, Mapping) else {}
             expected_pdf_sha = src_meta.get("pdf_sha256") or entry.get("pdf_sha256")
+            relocation_issue = None
             try:
                 main = validate_parser_input(pdf_p)
             except (OSError, ValueError):
                 bindings = params_dict.get("main_bindings")
                 key = entry.get("id")
                 binding = bindings.get(key) if isinstance(bindings, Mapping) and isinstance(key, str) else None
-                main = _relocated_job_main(
+                main, relocation_issue = _relocated_job_main(
                     pdf_p, library=effective_library, root=effective_root, paper_id=entry_pid,
                     expected_sha=expected_pdf_sha, doi=entry_doi,
                     sidecar_sha=src_meta.get("sidecar_sha256") or entry.get("sidecar_sha256")
                     or (binding.get("sidecar_sha256") if isinstance(binding, Mapping) else None),
                 )
             if main is None:
-                code = "MAIN_EVIDENCE_MISSING" if not pdf_p.exists() else "MAIN_EVIDENCE_CORRUPT"
+                code = relocation_issue or "MAIN_EVIDENCE_CORRUPT"
                 _add_code(code)
                 any_needs_review = True
                 any_needs_recovery = True

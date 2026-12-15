@@ -769,10 +769,17 @@ def test_p1_02_relocated_receipt_copy_validates_with_and_without_library(tmp_pat
     ):
         variant = {**job, "result": {"items": [{**historical, field: invalid}]}}
         assert inspect_job_evidence(variant, library=lib)["needs_review"], field
-    saved_bytes = moved_pdf.read_bytes()
-    moved_pdf.write_bytes(b"damaged after legitimate rename")
-    assert inspect_job_evidence(job, library=lib)["needs_review"]
-    moved_pdf.write_bytes(saved_bytes)
+    for target in (moved_pdf, Path(moved_row["sidecar_path"])):
+        saved_bytes = target.read_bytes()
+        target.write_bytes(b"damaged after legitimate rename")
+        damaged = inspect_job_evidence(job, library=lib)
+        assert damaged["needs_review"]
+        assert "MAIN_EVIDENCE_CORRUPT" in damaged["issue_codes"]
+        assert "MAIN_EVIDENCE_MISSING" not in damaged["issue_codes"]
+        target.unlink()
+        assert "MAIN_EVIDENCE_MISSING" in inspect_job_evidence(job, library=lib)["issue_codes"]
+        target.write_bytes(saved_bytes)
+        assert not inspect_job_evidence(job, library=lib)["needs_review"]
 
     # 1. With library=None and root=moved_pdf.parent (old_receipt is outside root) -> COMPLETE via relocated receipt fallback
     ev_nolib = verify_bound_supplements(moved_main, res, library=None, root=moved_pdf.parent, include_si=True)

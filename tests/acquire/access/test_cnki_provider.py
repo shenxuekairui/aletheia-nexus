@@ -2864,3 +2864,60 @@ def test_cnki_target_blank_uses_full_navigation_timeout_and_untracked_popup_down
         assert capture.next_file() is popup_download
     finally:
         capture.close()
+
+
+def test_attached_cnki_does_not_click_if_popup_capture_failed(tmp_path, monkeypatch):
+    from aletheia_nexus.acquire.access import cnki_runtime
+
+    detail = _DetailPage()
+    detail.pdf._click = lambda: pytest.fail("Unclaimed download in the default profile")
+    context = _Context(detail)
+    context._an_cdp_endpoint = "fixture"
+    closed = []
+    monkeypatch.setattr(
+        cnki_runtime,
+        "create_download_capture",
+        lambda *a, **kw: SimpleNamespace(
+            popup_capture_ready=False, close=lambda: closed.append(1)
+        ),
+    )
+    attempt = _fetch(_SearchPage("中文论文标题"), detail, tmp_path, context=context)
+    assert attempt.status == BrowserAttemptStatus.RETRIEVAL_FAILED
+    assert not attempt.download_started and closed == [1]
+    assert "CNKI isolated popup capture unavailable" in attempt.evidence
+
+
+@pytest.mark.parametrize("stays_blank", [False, True])
+def test_cnki_stale_auth_detail_refresh_is_bounded(tmp_path, monkeypatch, stays_blank):
+    from aletheia_nexus.acquire.access import cnki_runtime
+
+    detail = _DetailPage()
+    context = _Context(detail)
+    reloads, clicks = [], []
+    detail.reload = lambda **kw: reloads.append(1)
+    original = cnki_runtime.CNKIGate.wait_ready
+
+    def wait_ready(self, page, *, stage):
+        if page is detail and (stays_blank or not reloads):
+            raise cnki_runtime.CNKIStageTimeout(stage)
+        return original(self, page, stage=stage)
+
+    monkeypatch.setattr(cnki_runtime.CNKIGate, "wait_ready", wait_ready)
+
+    def download():
+        clicks.append(1)
+        context.emit("response", _response(detail))
+
+    detail.pdf._click = download
+    attempt = _fetch(_SearchPage("中文论文标题"), detail, tmp_path, context=context)
+    assert reloads == [1]
+    assert clicks == ([] if stays_blank else [1])
+    assert attempt.status == (
+        BrowserAttemptStatus.RETRIEVAL_FAILED
+        if stays_blank
+        else BrowserAttemptStatus.VERIFIED
+    )
+    assert (
+        "CNKI refreshed once after detail access initialization failure"
+        in attempt.evidence
+    )

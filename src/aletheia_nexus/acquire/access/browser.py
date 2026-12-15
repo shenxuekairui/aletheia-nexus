@@ -2319,13 +2319,18 @@ class BrowserSession:
                 retain_interaction(attempt, page, normalized_routes[0])
             else:
                 self._unregister_controlled_page(page)
-            if verified is not None or attempt.status in {
-                BrowserAttemptStatus.INTERACTION_REQUIRED,
-                BrowserAttemptStatus.ENTITLEMENT_REQUIRED,
-                BrowserAttemptStatus.ACCESS_DENIED,
-                BrowserAttemptStatus.UNSAFE_URL,
-                BrowserAttemptStatus.PAGE_MISMATCH,
-            }:
+            if (
+                verified is not None
+                or attempt.download_started
+                or attempt.status
+                in {
+                    BrowserAttemptStatus.INTERACTION_REQUIRED,
+                    BrowserAttemptStatus.ENTITLEMENT_REQUIRED,
+                    BrowserAttemptStatus.ACCESS_DENIED,
+                    BrowserAttemptStatus.UNSAFE_URL,
+                    BrowserAttemptStatus.PAGE_MISMATCH,
+                }
+            ):
                 return BrowserRecoveryResult(
                     doi=normalized_doi,
                     attempts=tuple(attempts),
@@ -2402,7 +2407,11 @@ class BrowserSession:
             # recovery pass. Continuing through alternate resolver/publisher
             # routes after the user has closed or abandoned the challenge can
             # repeat the same prompt and may operate on an invalidated context.
-            if attempt.status == BrowserAttemptStatus.INTERACTION_REQUIRED:
+            # A CNKI order is a side effect even if no usable bytes arrived.
+            if (
+                attempt.download_started
+                or attempt.status == BrowserAttemptStatus.INTERACTION_REQUIRED
+            ):
                 break
 
         return BrowserRecoveryResult(

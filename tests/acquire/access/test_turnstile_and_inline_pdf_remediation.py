@@ -10,6 +10,7 @@ import time
 from io import BytesIO
 from types import SimpleNamespace
 
+import pytest
 from pypdf import PdfWriter
 from websockets.sync.server import serve as ws_serve
 
@@ -772,7 +773,8 @@ def test_pdf_response_filters_reject_403_challenge_html_and_307_redirect(tmp_pat
     assert len(captured_pdfs) == 2
 
 
-def test_ws_fetch_worker_handles_attached_event_before_attach_reply(tmp_path):
+@pytest.mark.parametrize("allow_popups", [True, False])
+def test_ws_fetch_worker_handles_attached_event_before_attach_reply(tmp_path, allow_popups):
     """Edge emits Target.attachedToTarget before Target.attachToTarget RPC reply."""
     detached_sids: list[str | None] = []
     fetch_enabled_sids: list[str | None] = []
@@ -815,6 +817,8 @@ def test_ws_fetch_worker_handles_attached_event_before_attach_reply(tmp_path):
             elif method == "Target.detachFromTarget":
                 detached_sids.append(params.get("sessionId"))
                 websocket.send(json.dumps({"id": msg_id, "result": {}}))
+            elif method == "Target.setAutoAttach" and not allow_popups:
+                websocket.send(json.dumps({"id": msg_id, "error": {"code": -1}}))
             elif method == "Fetch.enable":
                 fetch_enabled_sids.append(sid)
                 websocket.send(json.dumps({"id": msg_id, "result": {}}))
@@ -847,6 +851,7 @@ def test_ws_fetch_worker_handles_attached_event_before_attach_reply(tmp_path):
             try:
                 assert fetch_ready.wait(timeout=2.0)
                 assert cap._popup_watcher_close is not None
+                assert cap.popup_capture_ready is allow_popups
                 assert "ws-main-sid" in fetch_enabled_sids
                 assert "ws-main-sid" not in detached_sids
                 assert not any(m == "Fetch.enable" for m, _ in fetch_calls)
