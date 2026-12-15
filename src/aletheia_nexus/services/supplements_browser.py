@@ -46,6 +46,7 @@ from aletheia_nexus.acquire.access.browser_route import (
     _resolve_page_challenge,
     _resource_from_bytes,
 )
+from aletheia_nexus.acquire.access.challenge import INSTITUTIONAL_ACCESS_OFFER
 from aletheia_nexus.acquire.access.models import ChallengeKind, ChallengeReport
 from aletheia_nexus.acquire.access.security import validate_browser_network_url
 from aletheia_nexus.acquire.discovery.models import FullTextCandidate
@@ -122,6 +123,19 @@ def _looks_like_pdf_url(url):
     """Do not navigate a recorded main PDF merely to find its article HTML."""
     path = unquote(urlsplit(url).path).casefold().rstrip("/")
     return path.endswith(".pdf") or bool(re.search(r"/(?:e?pdf)(?:/|$)", path))
+
+
+def _si_article_kind(page):
+    """An optional institutional button is a subscription offer for SI discovery only."""
+    report = _report_for_page(page)
+    if (
+        report.kind == ChallengeKind.SSO
+        and INSTITUTIONAL_ACCESS_OFFER in report.evidence
+        and re.search(r"/article(?:-abstract)?/", urlsplit(str(page.url)).path, re.I)
+        and not _is_sso_or_auth_url(page.url)
+    ):
+        return ChallengeKind.ENTITLEMENT
+    return report.kind
 
 
 def _public_si_discovery(html, page_url, *, doi, title, visible_text, challenge):
@@ -317,7 +331,7 @@ class SupplementBrowserTransport:
                         doi=self.doi,
                         title=self.title,
                         visible_text=visible_text,
-                        challenge=_report_for_page(page).kind,
+                        challenge=_si_article_kind(page),
                     )
                     is not None
                 )
@@ -362,7 +376,7 @@ class SupplementBrowserTransport:
             visible_text = bounded_read(
                 page, "evaluate", "document.body.innerText", timeout=3
             )
-            challenge = _report_for_page(page).kind
+            challenge = _si_article_kind(page)
             access_clear = challenge == ChallengeKind.NONE
             public = _public_si_discovery(
                 html,
@@ -391,8 +405,8 @@ class SupplementBrowserTransport:
         observed, consecutive, returned = None, 0, None
 
         def current_public_si():
-            report = _report_for_page(page)
-            if report.kind not in {
+            kind = _si_article_kind(page)
+            if kind not in {
                 ChallengeKind.AUTHENTICATION,
                 ChallengeKind.ENTITLEMENT,
             }:
@@ -412,7 +426,7 @@ class SupplementBrowserTransport:
                     doi=self.doi,
                     title=self.title,
                     visible_text=text,
-                    challenge=report.kind,
+                    challenge=kind,
                 )
                 is None
             ):

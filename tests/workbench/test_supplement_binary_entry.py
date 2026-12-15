@@ -173,6 +173,7 @@ def test_browser_download_probe_is_distinct_from_parent_and_is_cancelled(monkeyp
 
 
 def test_public_si_resolution_does_not_assert_main_authentication(monkeypatch):
+    from aletheia_nexus.acquire.access.challenge import classify_access_challenge
     from aletheia_nexus.workbench.supplements_browser import SupplementBrowserTransport
 
     html = f'<meta name="citation_doi" content="{DOI}"><a href="/files/si.pdf">Supplementary information</a>'
@@ -203,6 +204,33 @@ def test_public_si_resolution_does_not_assert_main_authentication(monkeypatch):
     )
     assert report.kind == ChallengeKind.NONE and not waited and returned is None
     assert adapter.diagnostics[-1]["main_authentication_confirmed"] is False
+
+    # An abstract may offer both institutional access to the paper and a
+    # separately downloadable supplement. A real SSO chooser must still wait.
+    page.url = "https://www.nature.com/article-abstract/example"
+    text = (
+        "Abstract. "
+        + "Text " * 40
+        + "Purchase this article. Access through your institution"
+    )
+
+    def classify():
+        return classify_access_challenge(
+            title="Article", url=page.url, visible_text=text, html=html
+        )
+
+    monkeypatch.setattr(supplements_browser, "_report_for_page", lambda _: classify())
+    assert classify().kind == ChallengeKind.SSO
+    report, _, waited, _ = adapter._resolve_article_challenge(
+        page,
+        deadline=time.monotonic() + 10,
+        return_host="www.nature.com",
+        max_bytes=10000,
+    )
+    assert report.kind == ChallengeKind.NONE and not waited
+    assert adapter.diagnostics[-1]["main_authentication_confirmed"] is False
+    text += " Choose your institution"
+    assert supplements_browser._si_article_kind(page) == ChallengeKind.SSO
 
 
 def test_manifest_coverage_probe_defers_only_additional_article_wait(monkeypatch):
