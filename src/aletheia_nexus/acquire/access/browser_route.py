@@ -703,7 +703,17 @@ def _observe_challenge_changes(
                 clear_url = None
                 continue
             failed_observations = 0
-            has_content = bool(title.strip() or visible_text.strip())
+            # A verification widget may vanish while the same interstitial
+            # reloads. Its waiting title alone must not count as a usable page.
+            waiting_title = title.strip().casefold().rstrip(".… ").strip() in {
+                "请稍候",
+                "请稍等",
+                "just a moment",
+                "please wait",
+            }
+            has_content = bool(
+                visible_text.strip() or (title.strip() and not waiting_title)
+            )
             is_pdf_route = _NATIVE_PDF in report.evidence
             if not (has_content or is_pdf_route):
                 try:

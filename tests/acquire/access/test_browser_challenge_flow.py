@@ -283,7 +283,11 @@ def test_repeated_blank_challenge_document_never_counts_as_clearance():
                 "Verify you are human",
                 "",
             ),
-            ("", "https://pubs.rsc.org/challenge", "", "<html></html>"),
+            # Some interstitials keep a localized waiting title while the
+            # verification widget reloads on the original article URL.
+            *[("请稍候…", "https://pubs.rsc.org/article", "", "<html></html>")] * 5,
+            *[("Just a moment…", "https://pubs.rsc.org/article", "", "")] * 5,
+            ("", "https://pubs.rsc.org/article", "", "<html></html>"),
         ]
     )
     initial = browser_route._report_for_page(page)

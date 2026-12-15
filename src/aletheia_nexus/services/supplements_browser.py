@@ -1213,6 +1213,26 @@ class SupplementBrowserTransport:
                     max_bytes=max_bytes,
                     http_status=getattr(response, "status", None),
                 )
+                if (
+                    human_wait
+                    and not following
+                    and any(
+                        item.kind
+                        in {ChallengeKind.BOT_CHALLENGE, ChallengeKind.CAPTCHA}
+                        for item in history
+                    )
+                ):
+                    # The widget disappeared, but the requested DOI has not
+                    # returned. Keep the original tab available for the reader.
+                    if not any(p is page for p in self._retained_pages):
+                        self._retained_pages.append(page)
+                    gate.update(
+                        page_retained=True,
+                        needs_manual_check=True,
+                        reason="POST_VERIFICATION_ARTICLE_UNCONFIRMED",
+                        message="验证后仍未确认目标论文。已保留页面，请在看到论文后继续检查。",
+                    )
+                    raise SupplementBrowserError("attachment_interaction_required")
                 for target, method in reversed(following):
                     if target not in visited and target not in pending:
                         pending.insert(0, target)
