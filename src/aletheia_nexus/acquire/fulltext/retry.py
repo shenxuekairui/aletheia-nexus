@@ -4,6 +4,7 @@ from collections.abc import Callable
 from typing import TypeVar
 
 from aletheia_nexus.acquire.fulltext.exceptions import (
+    AcquisitionCancelledError,
     AcquisitionError,
     AcquisitionNetworkError,
     AcquisitionRateLimitError,
@@ -60,7 +61,11 @@ def call_with_retry(
         try:
             return call(), attempt, time.perf_counter() - started_at
         except AcquisitionError as exc:
-            should_retry = isinstance(exc, _RETRYABLE_ERRORS) and attempt < max_attempts
+            should_retry = (
+                not isinstance(exc, AcquisitionCancelledError)
+                and isinstance(exc, _RETRYABLE_ERRORS)
+                and attempt < max_attempts
+            )
             if not should_retry:
                 raise AcquisitionRetryError(
                     exc,

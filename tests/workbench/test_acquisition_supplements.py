@@ -158,7 +158,32 @@ def test_si_discovery_failure_is_not_reported_as_absent(tmp_path, case, expected
         main.read_bytes(),
         validate_parser_input(main).sidecar_path.read_bytes(),
     )
-    assert not (tmp_path / "SI").exists()
+    # P2-04: Zero SI attachment files delivered, and SI/json/*.si-inventory.json
+    # records the discovery outcome explicitly instead of staying absent.
+    si_dir = tmp_path / "SI"
+    assert [
+        p.relative_to(si_dir).as_posix() for p in si_dir.rglob("*") if p.is_file()
+    ] == ["json/main.si-inventory.json"]
+    inv_path = Path(result["inventory_path"])
+    assert inv_path == si_dir / "json" / "main.si-inventory.json"
+    inv_payload = json.loads(inv_path.read_text("utf-8"))
+    assert inv_payload["schema"] == "aletheia-nexus/supplement-inventory/v1"
+    assert inv_payload["article_completeness"] == "UNCONFIRMED"
+    assert inv_payload["counts"]["delivered_candidates"] == 0
+    assert inv_payload["counts"]["unique_delivered_files"] == 0
+    assert inv_payload["delivery"]["status"] == "NOT_DELIVERED"
+    if expected == "FAILED":
+        assert inv_payload["discovery"]["status"] == "INCOMPLETE"
+        assert inv_payload["discovery"]["issues"]
+        assert not any(
+            s["id"] == "article" and s["status"] in {"DISCOVERED", "NOT_FOUND"}
+            for s in inv_payload["sources"]
+        )
+    else:
+        assert any(
+            s["id"] == "article" and s["status"] == "NOT_FOUND"
+            for s in inv_payload["sources"]
+        )
 
 
 def test_si_symlink_directory_rejected_before_network(tmp_path):

@@ -24,10 +24,15 @@ FILE = "https://ndownloader.figshare.com/files/456"
 
 @pytest.fixture
 def official(monkeypatch):
-    def unavailable_article(*_a, **_k):
-        raise OSError("article fixture unavailable; manifest remains usable")
+    def empty_article(*_a, **_k):
+        return SimpleNamespace(
+            text=f'<meta name="citation_doi" content="{DOI}"><p>No extra SI</p>',
+            final_url="https://pubs.acs.org/doi/" + DOI,
+            body_truncated=False,
+            redirects=(),
+        )
 
-    monkeypatch.setattr(supplements, "retrieve_page", unavailable_article)
+    monkeypatch.setattr(supplements, "retrieve_page", empty_article)
     body = pdf_bytes()
     record = {
         "id": 123,
@@ -403,7 +408,12 @@ def test_native_acquisition_registers_reuses_and_checks_manifest_before_save(
         )
 
     def article_http(*args, **kwargs):
-        raise OSError("optional article route unavailable")
+        return SimpleNamespace(
+            text=f'<meta name="citation_doi" content="{DOI}"><p>No extra SI</p>',
+            final_url="https://pubs.acs.org/doi/" + DOI,
+            body_truncated=False,
+            redirects=(),
+        )
 
     monkeypatch.setattr(supplements, "retrieve_page", article_http)
     result = supplements.acquire_supplements(main, library=library, file_fetch=download)
@@ -557,3 +567,29 @@ def test_roles_remain_distinct_and_duplicate_files_are_not_counted_twice(officia
     ]
     result = discover()
     assert [item["role"] for item in result["items"]] == ["SUPPLEMENT", "SOURCE_DATA"]
+
+
+def test_article_page_failure_with_figshare_items_marks_discovery_incomplete_and_partial(
+    official, monkeypatch, tmp_path
+):
+    main = tmp_path / "main.pdf"
+    main.write_bytes(pdf_bytes(100))
+    register_local_pdf(main, output_dir=tmp_path, title=TITLE, doi=DOI)
+
+    def failing_article(*_a, **_k):
+        raise OSError("article route down")
+
+    def download(url, *, output_dir, **_k):
+        path = Path(output_dir) / "download.part"
+        path.write_bytes(official["body"])
+        return SimpleNamespace(
+            local_path=path,
+            final_url=url,
+            sha256=hashlib.sha256(official["body"]).hexdigest(),
+        )
+
+    monkeypatch.setattr(supplements, "retrieve_page", failing_article)
+    result = supplements.acquire_supplements(main, file_fetch=download)
+    assert result["status"] == "PARTIAL"
+    assert result["inventory"]["discovery"]["status"] == "INCOMPLETE"
+    assert any(err.get("status") == "PAGE_FAILED" for err in result["errors"])

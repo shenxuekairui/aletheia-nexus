@@ -49,26 +49,43 @@ def _adapt_impl_call(target, method, args, kwargs):
     return args, kwargs, mapping if is_sync_base else None
 
 
-def _consume_result(task):
-    if not task.cancelled():
+def _consume_result(task) -> None:
+    if not task.done() or task.cancelled():
+        return
+    try:
         task.exception()
+    except (asyncio.CancelledError, asyncio.InvalidStateError):
+        pass
 
 
 async def _with_deadline(operation, seconds):
     task = asyncio.create_task(operation)
+    callback_attached = False
+    completed_normally = False
     try:
         done, _ = await asyncio.wait({task}, timeout=max(0.001, seconds))
         if task in done:
-            return task.result()
+            result = task.result()
+            completed_normally = True
+            return result
         # Do not await cancellation here: even transport cleanup must not hold
         # the caller past its read budget. Playwright aborts the protocol call.
         task.cancel()
         task.add_done_callback(_consume_result)
+        callback_attached = True
+        await asyncio.sleep(0)
+        if task.done():
+            _consume_result(task)
         raise TimeoutError("Browser observation exceeded its read deadline")
     finally:
-        if not task.done() and not task.cancelling():
-            task.cancel()
-            task.add_done_callback(_consume_result)
+        if not completed_normally:
+            if task.done():
+                _consume_result(task)
+            else:
+                if not task.cancelling():
+                    task.cancel()
+                if not callback_attached:
+                    task.add_done_callback(_consume_result)
 
 
 def bounded_read(target, method, *args, timeout=2.0, **kwargs):
@@ -163,6 +180,8 @@ def native_pdf_url(page, *, frame=None, timeout=2.0):
                 if frame is not None
                 else impl.main_frame
             )
+            if target is None:
+                return ""
             pending = [tree.get("frameTree", {})]
             documents = []
             while pending:
@@ -194,7 +213,12 @@ def native_pdf_url(page, *, frame=None, timeout=2.0):
 
     try:
         return sync(_with_deadline(observe(), timeout))
-    except Exception:
+    except Exception as exc:
+        if any(
+            cls.__name__ in {"TaskCancelled", "AcquisitionCancelledError"}
+            for cls in type(exc).__mro__
+        ):
+            raise
         # Non-Chromium contexts or a target in transition use the ordinary
         # bounded DOM observation. Failure is not evidence of a PDF or login.
         return ""

@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import os
+from copy import deepcopy
+from pathlib import Path
 from typing import Any
 
+from aletheia_nexus.services import supplement_evidence as _supplement_evidence
 from aletheia_nexus.workbench.jobs import TERMINAL
 from aletheia_nexus.workbench.task_view import (
     UNRECORDED_PAGE_LABEL,
@@ -15,6 +19,7 @@ from aletheia_nexus.workbench.task_view import (
     sanitize_ordinary_text,
     task_costs,
     task_counts,
+    task_lineage,
     task_rows,
     task_stage_text,
 )
@@ -24,7 +29,94 @@ from aletheia_nexus.workbench.web.status_registry import (
     status_spec,
 )
 
-ATTENTION_STATUSES = {"INTERACTION_REQUIRED", "PARTIAL", "FAILED", "INTERRUPTED"}
+ATTENTION_STATUSES = {
+    "INTERACTION_REQUIRED",
+    "PAUSE_REQUESTED",
+    "PAUSED",
+    "CANCEL_REQUESTED",
+    "PARTIAL",
+    "FAILED",
+    "INTERRUPTED",
+    "PERSISTENCE_INCOMPLETE",
+    "NEEDS_REVIEW",
+}
+
+
+def compute_job_progress(job: dict[str, Any]) -> dict[str, Any]:
+    """Compute bounded progress from `progress` if present, else `current_index`/`total`."""
+    status = str(job.get("status") or "")
+    raw_progress = job.get("progress")
+    if isinstance(raw_progress, dict) and (
+        raw_progress.get("total") is not None
+        or raw_progress.get("index") is not None
+        or raw_progress.get("current") is not None
+    ):
+        raw_total = (
+            raw_progress.get("total")
+            if raw_progress.get("total") is not None
+            else (job.get("total") or 0)
+        )
+        total = max(0, int(raw_total or 0))
+        raw_cur = (
+            raw_progress.get("index")
+            if raw_progress.get("index") is not None
+            else raw_progress.get("current")
+            if raw_progress.get("current") is not None
+            else (job.get("current_index") or 0)
+        )
+        current = max(0, min(int(raw_cur or 0), total)) if total > 0 else 0
+    else:
+        raw_total = job.get("total")
+        if raw_total is None:
+            items = job.get("items")
+            raw_total = len(items) if isinstance(items, list) else 0
+        total = max(0, int(raw_total or 0))
+        raw_cur = int(job.get("current_index") or 0)
+        current = max(0, min(raw_cur, total)) if total > 0 else 0
+
+    if total == 0:
+        pct = 0
+    elif status in {"COMPLETED", "DONE"}:
+        current = total
+        pct = 100
+    else:
+        pct = max(0, min(100, round(100 * current / total)))
+    return {
+        "current": current,
+        "total": total,
+        "pct": pct,
+        "text": f"{current}/{total}",
+    }
+
+
+def group_tasks_for_queue(
+    jobs: list[dict[str, Any]],
+) -> list[tuple[str, list[dict[str, Any]]]]:
+    """Group jobs into explicit lifecycle buckets without misclassifying non-terminal or cancelled jobs."""
+    attention_set = {
+        "INTERACTION_REQUIRED",
+        "FAILED",
+        "PARTIAL",
+        "INTERRUPTED",
+        "PERSISTENCE_INCOMPLETE",
+        "NEEDS_REVIEW",
+    }
+    paused_hold_set = {"PAUSED", "PAUSE_REQUESTED", "CANCEL_REQUESTED"}
+    running_set = {"RUNNING", "QUEUED"}
+    completed_set = {"COMPLETED"}
+    cancelled_set = {"CANCELLED"}
+    known = (
+        attention_set | paused_hold_set | running_set | completed_set | cancelled_set
+    )
+    buckets = [
+        ("需人工处理", [j for j in jobs if j.get("status") in attention_set]),
+        ("已暂停 / 过渡中", [j for j in jobs if j.get("status") in paused_hold_set]),
+        ("运行中", [j for j in jobs if j.get("status") in running_set]),
+        ("已完成", [j for j in jobs if j.get("status") in completed_set]),
+        ("已取消", [j for j in jobs if j.get("status") in cancelled_set]),
+        ("其他", [j for j in jobs if j.get("status") not in known]),
+    ]
+    return [(title, rows) for title, rows in buckets if rows]
 
 
 def allowed_job_controls(job: dict[str, Any] | None) -> dict[str, bool]:
@@ -38,7 +130,7 @@ def allowed_job_controls(job: dict[str, Any] | None) -> dict[str, bool]:
             "cancel": False,
             "retry_acq": False,
             "refresh_acq": False,
-            "rollback_safe": False,
+            "is_atomic_rename": False,
         }
     status = str(job.get("status") or "")
     kind = str(job.get("kind") or "")
@@ -57,8 +149,10 @@ def allowed_job_controls(job: dict[str, Any] | None) -> dict[str, bool]:
         or inter_stage == "paper_boundary"
         or inter_kind == "paper_boundary"
     )
-    can_pause = status in {"RUNNING", "QUEUED"} and not is_atomic_rename
-    can_resume = status in {"PAUSED", "PAUSE_REQUESTED"}
+    can_pause = (
+        status in {"RUNNING", "QUEUED", "INTERACTION_REQUIRED"} and not is_atomic_rename
+    )
+    can_resume = status == "PAUSED"
     can_cancel = (
         status not in TERMINAL
         and status != "CANCEL_REQUESTED"
@@ -75,6 +169,8 @@ def allowed_job_controls(job: dict[str, Any] | None) -> dict[str, bool]:
         "FAILED",
         "CANCELLED",
         "INTERRUPTED",
+        "PERSISTENCE_INCOMPLETE",
+        "NEEDS_REVIEW",
     }
     raw_params = job.get("parameters")
     has_requests = isinstance(raw_params, dict) and bool(raw_params.get("requests"))
@@ -93,22 +189,307 @@ def allowed_job_controls(job: dict[str, Any] | None) -> dict[str, bool]:
     }
 
 
+_TEMP_DIAG_STATUSES = frozenset(
+    {
+        "FOREIGN_PART_RETAINED",
+        "UNKNOWN_TEMP_ARTIFACT",
+        "TEMP_CLEANUP_DEFERRED",
+    }
+)
+
+
+def _sanitize_bound_si_text(text: str) -> str:
+    return (
+        text.replace("独立 SI 获取", "库内关联 SI 核对 / 补取")
+        .replace("独立 SI", "库内关联 SI")
+        .replace("正文保持未请求（NOT_REQUESTED）", "未重下已验证正文")
+        .replace("正文未请求（NOT_REQUESTED）", "未重下已验证正文")
+        .replace("正文保持未请求", "未重下已验证正文")
+        .replace("正文未请求", "未重下已验证正文")
+    )
+
+
+def is_bound_paper_ids_si_job(job: dict[str, Any]) -> bool:
+    """Return True for bound-library paper_ids si_acquisition jobs (distinct from standalone DOI_ONLY)."""
+    if not isinstance(job, dict) or str(job.get("kind") or "") != "si_acquisition":
+        return False
+    params = job.get("parameters")
+    params_dict = params if isinstance(params, dict) else {}
+    raw_reqs = params_dict.get("requests")
+    if isinstance(raw_reqs, (list, tuple)) and bool(raw_reqs):
+        return False
+    raw_pids = params_dict.get("paper_ids")
+    if isinstance(raw_pids, (list, tuple)) and bool(raw_pids):
+        return True
+    if str(params_dict.get("binding_mode") or "") == "library_paper_id":
+        return True
+    result = job.get("result")
+    result_dict = result if isinstance(result, dict) else {}
+    if str(result_dict.get("binding_mode") or "") == "library_paper_id":
+        return True
+    items_stream: list[Any] = []
+    if isinstance(result_dict.get("items"), list):
+        items_stream.extend(result_dict["items"])
+    if isinstance(job.get("records"), list):
+        items_stream.extend(job["records"])
+    if any(
+        isinstance(it, dict)
+        and (
+            isinstance(it.get("pdf_path"), str)
+            or isinstance(it.get("pdf"), str)
+            or isinstance(it.get("new_path"), str)
+            or (isinstance(it.get("paper_id"), str) and bool(it["paper_id"].strip()))
+            or (
+                isinstance(it.get("item_id"), str)
+                and it["item_id"].startswith("paper_")
+            )
+        )
+        for it in items_stream
+    ):
+        return True
+    top_items = job.get("items")
+    if isinstance(top_items, list) and any(
+        isinstance(it, dict)
+        and (
+            (isinstance(it.get("paper_id"), str) and bool(it["paper_id"].strip()))
+            or (isinstance(it.get("id"), str) and it["id"].startswith("paper_"))
+        )
+        for it in top_items
+    ):
+        return True
+    return False
+
+
+def _collect_temp_diagnostics(
+    *containers: dict[str, Any] | None,
+) -> list[dict[str, Any]]:
+    collected: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for cont in containers:
+        if not isinstance(cont, dict):
+            continue
+        for key in ("temp_diagnostics", "cleanup_diagnostics", "diagnostics"):
+            raw_list = cont.get(key)
+            if not isinstance(raw_list, (list, tuple)):
+                continue
+            for entry in raw_list:
+                if not isinstance(entry, dict):
+                    continue
+                st = str(entry.get("status") or entry.get("code") or "")
+                if st not in _TEMP_DIAG_STATUSES:
+                    continue
+                name = str(
+                    entry.get("filename")
+                    or entry.get("name")
+                    or entry.get("path")
+                    or ""
+                )
+                sig = (st, name)
+                if sig in seen:
+                    continue
+                seen.add(sig)
+                collected.append(deepcopy(entry))
+    return collected
+
+
 def extract_job_inventories(job: dict[str, Any]) -> list[dict[str, Any]]:
     """Collect any supplement_inventory reconciliation dicts stored in a job receipt."""
     out: list[dict[str, Any]] = []
-    if isinstance(job.get("inventory"), dict):
-        out.append(job["inventory"])
+    seen_indices: dict[tuple[Any, ...], int] = {}
+
+    def _merge_temp_diags(
+        target_inv: dict[str, Any], temp_diags: list[dict[str, Any]]
+    ) -> None:
+        if not temp_diags:
+            return
+        existing = target_inv.get("temp_diagnostics")
+        merged: list[dict[str, Any]] = (
+            [deepcopy(d) for d in existing if isinstance(d, dict)]
+            if isinstance(existing, list)
+            else []
+        )
+        seen = {
+            (
+                str(d.get("status") or d.get("code") or ""),
+                str(d.get("filename") or d.get("name") or d.get("path") or ""),
+            )
+            for d in merged
+        }
+        for td in temp_diags:
+            sig = (
+                str(td.get("status") or td.get("code") or ""),
+                str(td.get("filename") or td.get("name") or td.get("path") or ""),
+            )
+            if sig not in seen:
+                seen.add(sig)
+                merged.append(deepcopy(td))
+        target_inv["temp_diagnostics"] = merged
+
+    def _add(
+        inv: Any,
+        *,
+        container: dict[str, Any] | None = None,
+        extra_containers: tuple[dict[str, Any] | None, ...] = (),
+    ) -> None:
+        if not isinstance(inv, dict) or not inv:
+            return
+        raw_delivery = inv.get("delivery")
+        delivery: dict[str, Any] = (
+            raw_delivery if isinstance(raw_delivery, dict) else {}
+        )
+        temp_diags = _collect_temp_diagnostics(container, *extra_containers)
+        copied = False
+        if (
+            isinstance(container, dict)
+            and container.get("inventory_persisted") is False
+            and delivery.get("persisted") is not False
+        ):
+            inv = deepcopy(inv)
+            copied = True
+            deliv_copy = inv.setdefault("delivery", {})
+            if isinstance(deliv_copy, dict):
+                deliv_copy["persisted"] = False
+                if container.get("inventory_error") is not None:
+                    deliv_copy.setdefault(
+                        "persistence_error", deepcopy(container["inventory_error"])
+                    )
+            delivery = deliv_copy if isinstance(deliv_copy, dict) else delivery
+        if temp_diags:
+            if not copied:
+                inv = deepcopy(inv)
+                copied = True
+            _merge_temp_diags(inv, temp_diags)
+        raw_counts = inv.get("counts")
+        counts: dict[str, Any] = raw_counts if isinstance(raw_counts, dict) else {}
+        raw_entries = inv.get("entries")
+        entries: list[Any] = raw_entries if isinstance(raw_entries, list) else []
+        pers_err = delivery.get("persistence_error")
+        raw_disc_cand = counts.get("discovered_candidates")
+        disc_cand_count = (
+            raw_disc_cand
+            if type(raw_disc_cand) is int and raw_disc_cand >= 0
+            else len(entries)
+        )
+        raw_uniq_deliv = counts.get("unique_delivered_files")
+        uniq_deliv_count = (
+            raw_uniq_deliv if type(raw_uniq_deliv) is int and raw_uniq_deliv >= 0 else 0
+        )
+        sig = (
+            str(inv.get("doi") if isinstance(inv.get("doi"), str) else ""),
+            str(
+                delivery.get("status")
+                if isinstance(delivery.get("status"), str)
+                else ""
+            ),
+            str(
+                delivery.get("stop_reason")
+                if isinstance(delivery.get("stop_reason"), str)
+                else ""
+            ),
+            delivery.get("persisted")
+            if type(delivery.get("persisted")) is bool
+            else None,
+            str(pers_err.get("status") if isinstance(pers_err, dict) else ""),
+            disc_cand_count,
+            uniq_deliv_count,
+            tuple(
+                (
+                    str(e.get("id") or ""),
+                    str(
+                        e["delivery"].get("status")
+                        if isinstance(e.get("delivery"), dict)
+                        else ""
+                    ),
+                )
+                for e in entries
+                if isinstance(e, dict)
+            ),
+        )
+        if sig not in seen_indices:
+            seen_indices[sig] = len(out)
+            out.append(inv)
+        elif temp_diags:
+            idx = seen_indices[sig]
+            existing_inv = deepcopy(out[idx])
+            _merge_temp_diags(existing_inv, temp_diags)
+            out[idx] = existing_inv
+
     result = job.get("result")
+    res_dict = result if isinstance(result, dict) else None
+    _add(job.get("inventory"), container=job, extra_containers=(res_dict,))
+    has_result_items = isinstance(result, dict) and isinstance(
+        result.get("items"), list
+    )
     if isinstance(result, dict):
-        if isinstance(result.get("inventory"), dict):
-            out.append(result["inventory"])
-        for item in result.get("items") or []:
+        _add(result.get("inventory"), container=result, extra_containers=(job,))
+        raw_res_items = result.get("items")
+        for item in raw_res_items if isinstance(raw_res_items, list) else []:
             if isinstance(item, dict):
-                if isinstance(item.get("inventory"), dict):
-                    out.append(item["inventory"])
                 supp = item.get("supplements")
-                if isinstance(supp, dict) and isinstance(supp.get("inventory"), dict):
-                    out.append(supp["inventory"])
+                supp_dict = supp if isinstance(supp, dict) else None
+                _add(
+                    item.get("inventory"),
+                    container=item,
+                    extra_containers=(supp_dict, res_dict, job),
+                )
+                if supp_dict is not None:
+                    _add(
+                        supp_dict.get("inventory"),
+                        container=supp_dict,
+                        extra_containers=(item, res_dict, job),
+                    )
+
+    if not has_result_items:
+        latest_records: dict[object, dict[str, Any]] = {}
+        raw_recs = job.get("records")
+        for idx, rec in enumerate(raw_recs if isinstance(raw_recs, list) else []):
+            if not isinstance(rec, dict):
+                continue
+            key = rec.get("item_id", f"__idx_{idx}")
+            latest_records[key] = rec
+        for rec in latest_records.values():
+            supp = rec.get("supplements")
+            supp_dict = supp if isinstance(supp, dict) else None
+            _add(
+                rec.get("inventory"),
+                container=rec,
+                extra_containers=(supp_dict, res_dict, job),
+            )
+            if supp_dict is not None:
+                _add(
+                    supp_dict.get("inventory"),
+                    container=supp_dict,
+                    extra_containers=(rec, res_dict, job),
+                )
+            rec_res = rec.get("result")
+            if isinstance(rec_res, dict):
+                _add(
+                    rec_res.get("inventory"),
+                    container=rec_res,
+                    extra_containers=(rec, res_dict, job),
+                )
+                raw_sub_items = rec_res.get("items")
+                for sub in raw_sub_items if isinstance(raw_sub_items, list) else []:
+                    if isinstance(sub, dict):
+                        sub_supp = sub.get("supplements")
+                        sub_supp_dict = sub_supp if isinstance(sub_supp, dict) else None
+                        _add(
+                            sub.get("inventory"),
+                            container=sub,
+                            extra_containers=(
+                                sub_supp_dict,
+                                rec_res,
+                                rec,
+                                res_dict,
+                                job,
+                            ),
+                        )
+                        if sub_supp_dict is not None:
+                            _add(
+                                sub_supp_dict.get("inventory"),
+                                container=sub_supp_dict,
+                                extra_containers=(sub, rec_res, rec, res_dict, job),
+                            )
     return out
 
 
@@ -131,14 +512,36 @@ class TasksPresenter:
             st = str(job.get("status") or "")
             if status_filter == "running" and st in TERMINAL:
                 continue
+            if status_filter == "paused" and st not in {"PAUSED", "PAUSE_REQUESTED"}:
+                continue
             if status_filter == "attention" and st not in ATTENTION_STATUSES:
+                continue
+            if status_filter == "completed" and st != "COMPLETED":
+                continue
+            if status_filter == "cancelled" and st != "CANCELLED":
                 continue
             if status_filter == "done" and st not in TERMINAL:
                 continue
             if needle:
+                lineage = task_lineage(job)
                 hay = " ".join(
-                    str(job.get(k) or "")
-                    for k in ("id", "label", "kind", "stage", "current_item", "status")
+                    str(v or "")
+                    for v in (
+                        *(
+                            job.get(k)
+                            for k in (
+                                "id",
+                                "label",
+                                "kind",
+                                "stage",
+                                "current_item",
+                                "status",
+                            )
+                        ),
+                        lineage.get("resume_of"),
+                        lineage.get("lineage_root_id"),
+                        lineage.get("recovery_scope"),
+                    )
                 ).casefold()
                 if needle not in hay:
                     continue
@@ -149,24 +552,44 @@ class TasksPresenter:
         st = str(job.get("status") or "QUEUED")
         dim = job_status_dimension(job.get("kind"), st)
         spec = status_spec(dim, st)
+        lineage = task_lineage(job)
+        stage_txt = str(task_stage_text(job) or "")
+        if is_bound_paper_ids_si_job(job):
+            stage_txt = _sanitize_bound_si_text(stage_txt)
         return {
             "id": str(job.get("id") or ""),
             "label": str(job.get("label") or job.get("kind") or "未命名任务"),
             "kind": str(job.get("kind") or ""),
             "status": st,
             "status_spec": spec,
-            "stage_text": task_stage_text(job),
+            "stage_text": stage_txt,
             "stages": compute_task_stages(job),
+            "progress": compute_job_progress(job),
+            "resume_of": lineage["resume_of"],
+            "lineage_root_id": lineage["lineage_root_id"],
+            "recovery_scope": lineage["recovery_scope"],
+            "checkpoint_source": lineage["checkpoint_source"],
+            "lineage": lineage,
             "updated_at": job.get("updated_at") or "",
         }
 
     @staticmethod
     def reused_summary(kind: str | None, rows: list[dict[str, Any]]) -> str | None:
+        normalized = str(kind or "").strip().lower()
+        if normalized == "si_acquisition":
+            reused_files = sum(
+                int(r["reused_count"])
+                if type(r.get("reused_count")) is int and r["reused_count"] > 0
+                else (1 if r.get("reused") else 0)
+                for r in rows
+            )
+            if not reused_files:
+                return None
+            return f"其中 {reused_files} 份{reused_badge_label(kind)}"
         reused_count = sum(1 for r in rows if r.get("reused"))
         if not reused_count:
             return None
-        normalized = str(kind or "").strip().lower()
-        unit = "份" if normalized in {"parse", "si_acquisition"} else "篇"
+        unit = "份" if normalized == "parse" else "篇"
         return f"其中 {reused_count} {unit}{reused_badge_label(kind)}"
 
     @staticmethod
@@ -208,10 +631,14 @@ class TasksPresenter:
     @staticmethod
     def summarize_item_diagnostics(row: dict[str, Any]) -> dict[str, Any]:
         """Project structured diagnostics for a single per-paper task detail modal."""
-        raw = row.get("raw_item") if isinstance(row.get("raw_item"), dict) else {}
-        quality = row.get("quality") if isinstance(row.get("quality"), dict) else {}
-        warnings = row.get("warnings") if isinstance(row.get("warnings"), list) else []
-        errors = row.get("errors") if isinstance(row.get("errors"), list) else []
+        raw_item = row.get("raw_item")
+        raw: dict[str, Any] = raw_item if isinstance(raw_item, dict) else {}
+        raw_quality = row.get("quality")
+        quality: dict[str, Any] = raw_quality if isinstance(raw_quality, dict) else {}
+        raw_warnings = row.get("warnings")
+        warnings: list[Any] = raw_warnings if isinstance(raw_warnings, list) else []
+        raw_errors = row.get("errors")
+        errors: list[Any] = raw_errors if isinstance(raw_errors, list) else []
 
         parsed_pages = None
         total_pages = None
@@ -234,8 +661,10 @@ class TasksPresenter:
         }
         no_text_count = len(no_text_pages) if no_text_pages else len(no_text_warnings)
 
-        parser_meta = raw.get("parser") if isinstance(raw.get("parser"), dict) else {}
-        doc_meta = raw.get("document") if isinstance(raw.get("document"), dict) else {}
+        raw_parser = raw.get("parser")
+        parser_meta: dict[str, Any] = raw_parser if isinstance(raw_parser, dict) else {}
+        raw_doc = raw.get("document")
+        doc_meta: dict[str, Any] = raw_doc if isinstance(raw_doc, dict) else {}
 
         coverage = {
             "parsed_pages": parsed_pages,
@@ -369,17 +798,387 @@ class TasksPresenter:
 
     def job_details(self, job: dict[str, Any]) -> dict[str, Any]:
         rows = task_rows(job)
-        att_rows = attachment_rows(job)
+        lib = getattr(self.ctx, "library", None)
+        try:
+            att_rows = attachment_rows(job, library=lib)  # type: ignore[call-arg]
+        except TypeError as exc:
+            if "unexpected keyword argument 'library'" not in str(exc):
+                raise
+            att_rows = attachment_rows(job)
         counts = task_counts(rows)
         costs = task_costs(job)
         controls = allowed_job_controls(job)
+        lineage = task_lineage(job)
         st = str(job.get("status") or "QUEUED")
         dim = job_status_dimension(job.get("kind"), st)
+        raw_result = job.get("result")
+        result_dict: dict[str, Any] = raw_result if isinstance(raw_result, dict) else {}
+        inventories = extract_job_inventories(job)
+        is_bound_paper_ids = is_bound_paper_ids_si_job(job)
+        is_standalone_si = (
+            str(job.get("kind") or "") == "si_acquisition" and not is_bound_paper_ids
+        )
+        has_needs_review = bool(result_dict.get("needs_review")) or any(
+            r.get("status") == "NEEDS_REVIEW" for r in rows
+        )
+        already_needs_review = has_needs_review
+        needs_review_notice = (
+            (
+                "独立 SI 附件来源回执、提交冲突或归属证据异常，需要人工核对；未修改既有附件，正文保持未请求。请重新打开恢复预览核查。"
+                if is_standalone_si
+                else (
+                    "库内关联 SI 核对 / 补取（未重下正文）发现附件、来源回执或正文绑定证据异常，需要人工核对；请刷新文库或打开恢复预览核查。"
+                    if is_bound_paper_ids
+                    else "正文依据在排队或执行前发生变化，需要重新核对；请刷新文库或重新打开恢复预览。"
+                )
+            )
+            if has_needs_review
+            else None
+        )
+        has_persistence_incomplete = (
+            st == "PERSISTENCE_INCOMPLETE"
+            or bool(result_dict.get("persistence_incomplete"))
+            or any(
+                r.get("status") == "PERSISTENCE_INCOMPLETE"
+                or r.get("si_status") == "PERSISTENCE_INCOMPLETE"
+                for r in rows
+            )
+            or any(
+                isinstance(inv.get("delivery"), dict)
+                and inv["delivery"].get("persisted") is False
+                for inv in inventories
+            )
+        )
+        persistence_incomplete_notice = (
+            "已交付 SI 附件与单件回执，但批次清单（.si-inventory.json）持久化未完成；恢复目录写入权限后可从恢复入口重建清单，无需重复下载。"
+            if has_persistence_incomplete
+            else None
+        )
+        si_rebuilt = bool(result_dict.get("inventory_rebuilt")) or any(
+            bool(r.get("inventory_rebuilt")) for r in rows
+        )
+        si_needs_network = bool(result_dict.get("needs_network")) or any(
+            bool(r.get("needs_network")) for r in rows
+        )
+        si_reused_count = (
+            int(result_dict["reused_count"])
+            if type(result_dict.get("reused_count")) is int
+            else sum(int(r.get("reused_count") or 0) for r in rows)
+        )
+        si_saved_count = (
+            int(result_dict["saved_count"])
+            if type(result_dict.get("saved_count")) is int
+            else sum(int(r.get("saved_count") or 0) for r in rows)
+        )
+        si_conflict_count = (
+            int(result_dict["conflict_count"])
+            if type(result_dict.get("conflict_count")) is int
+            else sum(int(r.get("conflict_count") or 0) for r in rows)
+        )
+
+        kind = str(job.get("kind") or "")
+        live_evidence: dict[str, Any] = {
+            "checked": False,
+            "degraded": False,
+            "status": "NOT_APPLICABLE",
+            "needs_review": False,
+            "needs_recovery": False,
+            "can_retry": False,
+            "needs_network": False,
+            "issues": [],
+            "issue_codes": [],
+            "affected_count": 0,
+            "guidance": None,
+        }
+
+        def _norm_ev_path(raw: Any) -> list[str]:
+            if not isinstance(raw, str) or not raw.strip():
+                return []
+            out_keys = [os.path.normcase(os.path.normpath(raw))]
+            try:
+                res = os.path.normcase(str(Path(raw).resolve()))
+                if res not in out_keys:
+                    out_keys.append(res)
+            except OSError:
+                pass
+            return out_keys
+
+        inspect_fn = getattr(_supplement_evidence, "inspect_job_evidence", None)
+        if (
+            kind in {"acquisition", "acquire", "si_acquisition"}
+            and callable(inspect_fn)
+            and lib is not None
+            and getattr(lib, "root", None) is not None
+        ):
+            try:
+                ev_report = inspect_fn(job, library=lib)
+            except Exception:
+                ev_report = None
+            if isinstance(ev_report, dict) and ev_report.get("checked"):
+                ev_needs_review = bool(ev_report.get("needs_review"))
+                ev_needs_recovery = bool(ev_report.get("needs_recovery"))
+                issue_codes = [
+                    str(c) for c in (ev_report.get("issue_codes") or ()) if c
+                ]
+                ev_status = str(ev_report.get("status") or "COMPLETE")
+                ev_degraded = bool(
+                    ev_needs_review
+                    or ev_needs_recovery
+                    or ev_status in {"NEEDS_REVIEW", "DEGRADED", "SI_INCOMPLETE"}
+                    or issue_codes
+                )
+                safe_issues: list[dict[str, Any]] = []
+                for iss in ev_report.get("issues") or ():
+                    if isinstance(iss, dict):
+                        code = str(iss.get("code") or iss.get("issue") or "DEGRADED")
+                        raw_msg = iss.get("message") or iss.get("reason") or ""
+                        msg = sanitize_ordinary_text(
+                            raw_msg,
+                            fallback_code=code,
+                            allow_empty=True,
+                        )
+                        safe_issues.append(
+                            {
+                                "code": code,
+                                "label": status_spec("supplement", code).label,
+                                "message": msg
+                                or status_spec("supplement", code).explanation,
+                            }
+                        )
+                    elif isinstance(iss, str) and iss:
+                        safe_issues.append(
+                            {
+                                "code": iss,
+                                "label": status_spec("supplement", iss).label,
+                                "message": status_spec("supplement", iss).explanation,
+                            }
+                        )
+
+                raw_guidance = ev_report.get("guidance")
+                safe_guidance = sanitize_ordinary_text(
+                    raw_guidance,
+                    fallback_code=issue_codes[0] if issue_codes else None,
+                    allow_empty=True,
+                )
+                if ev_degraded and not safe_guidance:
+                    safe_guidance = (
+                        "当前磁盘上的独立 SI 文件、来源回执或清单已发生变化，需要重新核对或恢复；未修改既有附件，正文保持未请求。"
+                        if is_standalone_si
+                        else (
+                            "库内关联 SI 核对 / 补取（未重下正文）检测到磁盘附件、来源回执或正文绑定证据已发生变化，需要重新核对或恢复；请点击“核对证据 / 检查 SI”或恢复入口核查。"
+                            if is_bound_paper_ids
+                            else "当前磁盘上的 SI 附件、来源回执、清单或正文文件已发生变化，需要重新核对或恢复；请点击“核对证据 / 检查 SI”或恢复入口核查。"
+                        )
+                    )
+                if is_standalone_si and safe_guidance and "正文依据" in safe_guidance:
+                    safe_guidance = "当前磁盘上的独立 SI 证据已发生变化，需要人工核对；未修改既有附件，正文保持未请求。"
+
+                live_evidence = {
+                    "checked": True,
+                    "degraded": ev_degraded,
+                    "status": ev_status,
+                    "needs_review": ev_needs_review or ev_degraded,
+                    "needs_recovery": ev_needs_recovery or ev_degraded,
+                    "can_retry": bool(ev_report.get("can_retry") or ev_degraded),
+                    "needs_network": bool(ev_report.get("needs_network")),
+                    "issues": safe_issues,
+                    "issue_codes": issue_codes,
+                    "affected_count": int(ev_report.get("affected_count") or 0),
+                    "guidance": safe_guidance or None,
+                }
+
+                preserve_prior_notice = already_needs_review and st != "COMPLETED"
+                if ev_degraded:
+                    has_needs_review = True
+                    controls["retry_acq"] = True
+                    if ev_report.get("needs_network"):
+                        si_needs_network = True
+                    if safe_guidance and not preserve_prior_notice:
+                        needs_review_notice = safe_guidance
+                    if "FILE_CONFLICT" in issue_codes and si_conflict_count == 0:
+                        si_conflict_count = max(
+                            1,
+                            sum(
+                                1
+                                for v in (
+                                    ev_report.get("resolved_items_by_path") or {}
+                                ).values()
+                                if isinstance(v, dict)
+                                and (
+                                    v.get("conflict")
+                                    or v.get("file_issue") == "FILE_CONFLICT"
+                                )
+                            ),
+                        )
+
+                raw_by_path = ev_report.get("resolved_items_by_path")
+                norm_lookup: dict[str, dict[str, Any]] = {}
+                if isinstance(raw_by_path, dict):
+                    for k_path, meta in raw_by_path.items():
+                        if not isinstance(meta, dict):
+                            continue
+                        for nk in _norm_ev_path(k_path):
+                            norm_lookup.setdefault(nk, meta)
+                        for extra_key in (
+                            meta.get("resolved_path"),
+                            meta.get("historical_path"),
+                        ):
+                            for nk in _norm_ev_path(extra_key):
+                                norm_lookup.setdefault(nk, meta)
+
+                for att in att_rows:
+                    if not isinstance(att, dict):
+                        continue
+                    is_cov = str(att.get("id") or "").endswith(":coverage")
+                    res_p = att.get("resolved_path")
+                    path_exists = False
+                    if isinstance(res_p, str) and res_p:
+                        try:
+                            path_exists = Path(res_p).is_file()
+                        except OSError:
+                            path_exists = False
+                    if not is_cov:
+                        att["exists"] = path_exists
+                        att["path_exists"] = path_exists
+
+                    matched_meta: dict[str, Any] | None = None
+                    for cand_p in (
+                        att.get("resolved_path"),
+                        att.get("historical_path"),
+                        att.get("path"),
+                    ):
+                        for nk in _norm_ev_path(cand_p):
+                            if nk in norm_lookup:
+                                matched_meta = norm_lookup[nk]
+                                break
+                        if matched_meta is not None:
+                            break
+
+                    if matched_meta is not None:
+                        f_issue = matched_meta.get("file_issue")
+                        r_issue = matched_meta.get("receipt_issue")
+                        is_conflict = bool(matched_meta.get("conflict"))
+                        ev_issue = (
+                            str(f_issue)
+                            if f_issue
+                            else (
+                                str(r_issue)
+                                if r_issue
+                                else ("FILE_CONFLICT" if is_conflict else None)
+                            )
+                        )
+                        att["file_issue"] = str(f_issue) if f_issue else None
+                        att["receipt_issue"] = str(r_issue) if r_issue else None
+                        att["evidence_issue"] = ev_issue
+                        if matched_meta.get("valid") is True and not ev_issue:
+                            att["validation_status"] = "VERIFIED"
+                        else:
+                            att["validation_status"] = ev_issue or "NEEDS_REVIEW"
+                            if ev_issue:
+                                att["status"] = ev_issue
+                                att["reason"] = status_spec(
+                                    "supplement", ev_issue
+                                ).explanation
+                    elif (
+                        not is_cov
+                        and ev_degraded
+                        and att.get("status") in {"SAVED", "REUSED"}
+                    ):
+                        if not path_exists:
+                            att["file_issue"] = "MISSING_FILE"
+                            att["evidence_issue"] = "MISSING_FILE"
+                            att["validation_status"] = "MISSING_FILE"
+                            att["status"] = "MISSING_FILE"
+                            att["reason"] = status_spec(
+                                "supplement", "MISSING_FILE"
+                            ).explanation
+                        else:
+                            att["validation_status"] = "UNKNOWN"
+
+        discovery_incomplete = bool(result_dict.get("discovery_incomplete")) or (
+            live_evidence.get("checked")
+            and "DISCOVERY_INCOMPLETE" in (live_evidence.get("issue_codes") or ())
+        )
+        if not discovery_incomplete:
+            allow_fn = getattr(
+                _supplement_evidence, "discovery_allows_completion", None
+            )
+            if callable(allow_fn):
+                for inv in inventories:
+                    disc = inv.get("discovery") if isinstance(inv, dict) else None
+                    if isinstance(disc, dict) and not allow_fn(disc):
+                        discovery_incomplete = True
+                        break
+            else:
+                for inv in inventories:
+                    disc = inv.get("discovery") if isinstance(inv, dict) else None
+                    if isinstance(disc, dict) and disc.get("status") == "INCOMPLETE":
+                        discovery_incomplete = True
+                        break
+
+        if already_needs_review and st != "COMPLETED":
+            guidance = (
+                needs_review_notice
+                or live_evidence.get("guidance")
+                or persistence_incomplete_notice
+            )
+        else:
+            guidance = (
+                live_evidence.get("guidance")
+                or needs_review_notice
+                or persistence_incomplete_notice
+            )
+        stage_txt = str(task_stage_text(job) or "")
+        if is_bound_paper_ids:
+            stage_txt = _sanitize_bound_si_text(stage_txt)
+            if isinstance(needs_review_notice, str):
+                needs_review_notice = _sanitize_bound_si_text(needs_review_notice)
+            if isinstance(guidance, str):
+                guidance = _sanitize_bound_si_text(guidance)
+            if isinstance(live_evidence.get("guidance"), str):
+                live_evidence["guidance"] = _sanitize_bound_si_text(
+                    live_evidence["guidance"]
+                )
+            for iss in live_evidence.get("issues") or ():
+                if isinstance(iss, dict):
+                    for ikey in ("label", "message"):
+                        if isinstance(iss.get(ikey), str):
+                            iss[ikey] = _sanitize_bound_si_text(iss[ikey])
+            for att in att_rows:
+                if isinstance(att, dict) and isinstance(att.get("reason"), str):
+                    att["reason"] = _sanitize_bound_si_text(att["reason"])
+            sanitized_rows: list[dict[str, Any]] = []
+            for row in rows:
+                if isinstance(row, dict):
+                    rcopy = dict(row)
+                    for rkey in ("phase", "reason", "detail", "message"):
+                        if isinstance(rcopy.get(rkey), str):
+                            rcopy[rkey] = _sanitize_bound_si_text(rcopy[rkey])
+                    if isinstance(rcopy.get("historical_notes"), list):
+                        clean_notes: list[Any] = []
+                        for note in rcopy["historical_notes"]:
+                            if isinstance(note, dict):
+                                ncopy = dict(note)
+                                for nkey in ("label", "detail"):
+                                    if isinstance(ncopy.get(nkey), str):
+                                        ncopy[nkey] = _sanitize_bound_si_text(
+                                            ncopy[nkey]
+                                        )
+                                clean_notes.append(ncopy)
+                            else:
+                                clean_notes.append(note)
+                        rcopy["historical_notes"] = clean_notes
+                    sanitized_rows.append(rcopy)
+                else:
+                    sanitized_rows.append(row)
+            rows = sanitized_rows
         return {
             "job": job,
             "status_spec": status_spec(dim, st),
-            "stage_text": task_stage_text(job),
+            "stage_text": stage_txt,
             "stages": compute_task_stages(job),
+            "progress": compute_job_progress(job),
+            "lineage": lineage,
             "controls": controls,
             "rows": rows,
             "reused_summary": self.reused_summary(job.get("kind"), rows),
@@ -387,7 +1186,21 @@ class TasksPresenter:
             "counts": counts,
             "costs": costs,
             "browser_cards": browser_connection_summaries(job),
-            "inventories": extract_job_inventories(job),
+            "inventories": inventories,
+            "needs_review": has_needs_review,
+            "needs_review_notice": needs_review_notice,
+            "persistence_incomplete": has_persistence_incomplete,
+            "persistence_incomplete_notice": persistence_incomplete_notice,
+            "inventory_rebuilt": si_rebuilt,
+            "needs_network": si_needs_network,
+            "reused_count": si_reused_count,
+            "saved_count": si_saved_count,
+            "conflict_count": si_conflict_count,
+            "discovery_incomplete": discovery_incomplete,
+            "live_evidence": live_evidence,
+            "guidance": guidance,
+            "is_bound_paper_ids": is_bound_paper_ids,
+            "is_standalone_si": is_standalone_si,
         }
 
     def validate_and_control(self, job_id: str, action: str) -> dict[str, Any]:

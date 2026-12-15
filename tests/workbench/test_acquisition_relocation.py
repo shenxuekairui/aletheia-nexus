@@ -162,7 +162,16 @@ def test_three_articles_share_si_and_rename_preserves_official_source_receipt(tm
     )
     assert Path(updated["sidecar_path"]).read_bytes() == before_source
     assert receipt.read_bytes() == before_receipt
-    assert si_inventory.read_bytes() == before_inventory
+    assert not si_inventory.exists()
+    new_si_inventory = (
+        library.root
+        / "已整理"
+        / "SI"
+        / "json"
+        / f"{Path(updated['pdf_path']).stem}.si-inventory.json"
+    )
+    assert new_si_inventory.is_file()
+    assert new_si_inventory.read_bytes() == before_inventory
     result = acquire_supplements(
         updated["pdf_path"],
         library=library,

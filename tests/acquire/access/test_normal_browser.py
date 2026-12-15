@@ -134,6 +134,16 @@ def test_normal_runtime_selection_is_explicit_or_safe_default(
     )
     monkeypatch.setattr(
         launcher,
+        "safe_installed_browser",
+        lambda *args, **kwargs: (
+            ("chrome", paths["installed"])
+            if source in {"explicit", "installed"}
+            else None
+        ),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        launcher,
         "fixed_portable_browser",
         lambda: paths["portable"] if source == "portable" else None,
     )
@@ -251,8 +261,11 @@ def test_loopback_port_selection_skips_an_occupied_port():
 
 
 class _Page:
-    url = "about:blank"
-    closed = False
+    def __init__(self):
+        self.url = "about:blank"
+        self.closed = False
+        self.routes = []
+        self.unroutes = []
 
     def is_closed(self):
         return self.closed
@@ -262,6 +275,12 @@ class _Page:
 
     def on(self, *args):
         pass
+
+    def route(self, pattern, handler):
+        self.routes.append((pattern, handler))
+
+    def unroute(self, pattern, handler):
+        self.unroutes.append((pattern, handler))
 
 
 class _Context:
@@ -292,10 +311,12 @@ class _Manager:
     def __init__(self, *, version="155.0.1", fail_attach=False):
         self.context = _Context()
         self.calls = []
+        self.connect_kwargs = []
         self.closed = False
 
         def connect(endpoint, **kwargs):
             self.calls.append(endpoint)
+            self.connect_kwargs.append(kwargs)
             if fail_attach:
                 raise RuntimeError("private credentials must not enter diagnostics")
             return SimpleNamespace(contexts=[self.context], version=version)
@@ -364,8 +385,14 @@ def test_session_launches_normal_and_preserves_window_on_exit(
         assert session._attached_external
     assert len(launches) == 1
     assert launches[0][1]["use_system_proxy"] is (not network)
-    assert manager.context.routes  # URL guard preserved
-    assert len(attempts) == 2 and all(p.closed for p in attempts)
+    assert manager.connect_kwargs and all(
+        kw.get("no_defaults") is True for kw in manager.connect_kwargs
+    )
+    assert manager.context.routes == []  # no global context route on external CDP
+    assert manager.context.pages[0].routes == []  # pre-existing tab untouched
+    assert len(attempts) == 2 and all(
+        p.closed and len(p.routes) == 1 and len(p.unroutes) == 1 for p in attempts
+    )  # per-owned-page URL guard preserved and torn down
     assert not manager.context.closed and not manager.context.pages[0].closed
     assert manager.closed
     launcher.ProfileLease(session.profile_dir).close()
@@ -565,8 +592,16 @@ def test_explicit_cdp_bypasses_normal_launch_and_profile_lease(monkeypatch, tmp_
     with browser.BrowserSession(config) as session:
         session._ensure_started()
         assert session._normal_lease is None
-        assert len(manager.context.routes) == 1
-        pattern, guard = manager.context.routes[0]
+        assert manager.connect_kwargs == [
+            {"timeout": config.navigation_timeout * 1000, "no_defaults": True}
+        ]
+        assert manager.context.routes == []  # no global context route
+        assert (
+            manager.context.pages[0].routes == []
+        )  # unrelated pre-existing tab untouched
+        owned_page = session.new_background_page()
+        assert len(owned_page.routes) == 1
+        pattern, guard = owned_page.routes[0]
         assert pattern == "**/*"
 
         for bad_url in (
@@ -594,6 +629,7 @@ def test_explicit_cdp_bypasses_normal_launch_and_profile_lease(monkeypatch, tmp_
             )
         )
         assert continued == [True] and not aborted
+    assert len(owned_page.unroutes) == 1
     assert manager.calls == [config.cdp_endpoint]
     assert manager.closed and not manager.context.closed
 
@@ -620,28 +656,19 @@ def test_external_cdp_close_unguards_adopted_and_created_pages_without_closing_u
         BrowserAccessConfig(profile_root=tmp_path, cdp_endpoint="http://127.0.0.1:9222")
     ) as session:
         context = session._ensure_started()
-        assert len(context.routes) == 1
-        guard = context.routes[0][1]
-        session._register_controlled_page(adopted_tab, adopted=True)
+        assert context.routes == []  # never installs global context route
+        session.register_controlled_page(adopted_tab, adopted=True)
+        created_tab = session.new_background_page()
 
-        # Unrelated user tab passes via fallback/continue without blocking.
-        user_events = []
-        guard(
-            SimpleNamespace(
-                request=SimpleNamespace(
-                    url="http://127.0.0.1:4100/api",
-                    frame=SimpleNamespace(page=user_tab),
-                ),
-                fallback=lambda: user_events.append("fallback"),
-                continue_=lambda: user_events.append("continue"),
-                abort=lambda reason: user_events.append(("abort", reason)),
-            )
-        )
-        assert user_events == ["fallback"]
+        # Unrelated user tab receives zero route hooks or interceptions.
+        assert user_tab.routes == []
 
-        # Adopted tab is protected against private network / file://.
+        # Adopted tab is protected per-page against private network / file://.
+        assert len(adopted_tab.routes) == 1
+        assert len(created_tab.routes) == 1
+        adopted_guard = adopted_tab.routes[0][1]
         adopted_events = []
-        guard(
+        adopted_guard(
             SimpleNamespace(
                 request=SimpleNamespace(
                     url="http://127.0.0.1:4100/api",
@@ -654,7 +681,25 @@ def test_external_cdp_close_unguards_adopted_and_created_pages_without_closing_u
         )
         assert adopted_events == [("abort", "blockedbyclient")]
 
-    assert len(unrouted) == 1
+        # Created tab permits safe HTTPS publisher URLs.
+        created_events = []
+        created_tab.routes[0][1](
+            SimpleNamespace(
+                request=SimpleNamespace(
+                    url="https://publisher.example/article",
+                    frame=SimpleNamespace(page=created_tab),
+                ),
+                fallback=lambda: created_events.append("fallback"),
+                continue_=lambda: created_events.append("continue"),
+                abort=lambda reason: created_events.append(("abort", reason)),
+            )
+        )
+        assert created_events == ["fallback"]
+
+    assert unrouted == []
+    assert user_tab.routes == [] and user_tab.unroutes == []
+    assert len(adopted_tab.unroutes) == 1
+    assert len(created_tab.unroutes) == 1
     assert user_tab.closed is False
     assert adopted_tab.closed is False
     assert not manager.context.closed

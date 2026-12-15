@@ -7,10 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from aletheia_nexus.acquire.access.browser import (
-    BrowserCapabilityUnavailable,
-    BrowserSession,
-)
+from aletheia_nexus.acquire.access.browser import BrowserSession
 from aletheia_nexus.workbench.jobs import TaskManager
 
 
@@ -171,8 +168,14 @@ def test_cancel_wins_over_simultaneous_event_pump_error(tmp_path, paused):
         manager.close(wait=True)
 
 
-def test_session_event_pump_only_waits_on_a_live_page_and_checks_owner_thread():
+def test_session_event_pump_only_waits_on_a_live_page_and_checks_owner_thread(
+    monkeypatch,
+):
     waits = []
+    sleeps = []
+    monkeypatch.setattr(
+        "aletheia_nexus.acquire.access.browser.time.sleep", sleeps.append
+    )
     session = BrowserSession()
     closed = SimpleNamespace(is_closed=lambda: True)
     page = SimpleNamespace(is_closed=lambda: False, wait_for_timeout=waits.append)
@@ -180,6 +183,7 @@ def test_session_event_pump_only_waits_on_a_live_page_and_checks_owner_thread():
     session._event_thread_id = get_ident()
     session.pump_events(0.025)
     assert waits == [25]
+    assert sleeps == []
 
     errors = []
 
@@ -195,8 +199,11 @@ def test_session_event_pump_only_waits_on_a_live_page_and_checks_owner_thread():
     assert len(errors) == 1 and isinstance(errors[0], RuntimeError)
     assert waits == [25]
     session._context.pages = [closed]
-    with pytest.raises(BrowserCapabilityUnavailable, match="no live page"):
-        session.pump_events(0.01)
+    # P1-03: when no live page remains in the context, pump_events falls back
+    # cleanly to time.sleep instead of crashing the PAUSED/waiting worker.
+    session.pump_events(0.01)
+    assert waits == [25]
+    assert sleeps == [0.01]
 
 
 def test_dormant_event_pump_never_starts_a_browser(monkeypatch):

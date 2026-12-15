@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import math
+import os
 from copy import deepcopy
 from dataclasses import fields
 from pathlib import Path
+from typing import Any
 
 
 def acquisition_workflow_preferences(value=None, *, translation_defaults=None):
@@ -221,16 +224,51 @@ class _PostprocessContext:
 
 
 def acquisition_worker(
-    ctx, requests, options, postprocess, *, checkpoint_path=None, refresh=False
+    ctx,
+    requests,
+    options,
+    postprocess,
+    *,
+    checkpoint_path=None,
+    refresh=False,
+    recovery_scope: str | None = None,
+    main_bindings: dict[str, dict] | None = None,
+    checkpoint_source: str | Path | None = None,
+    checkpoint_source_sha256: str | None = None,
 ):
     """One application path for initial acquisition and reviewed recovery."""
+    from .acquisition import _accepts_kwarg
+    from .acquisition_recovery import validate_recovery_scope
+
     if type(refresh) is not bool:
         raise ValueError("refresh must be boolean")
+    recovery_scope = validate_recovery_scope(recovery_scope)
+    if recovery_scope == "inventory_repair":
+        raise ValueError(
+            "仅重建本地 SI 清单（inventory_repair）仅适用于独立 SI 任务，不能用于绑定正文获取任务。"
+        )
+    if main_bindings is not None and not isinstance(main_bindings, dict):
+        raise ValueError("正文绑定信息（main_bindings）必须是映射字典。")
+    if recovery_scope == "si_only":
+        if isinstance(options, dict) and not bool(options.get("include_si", True)):
+            raise ValueError(
+                "仅补取 SI（si_only）必须启用补充材料获取（include_si=True）；当前参数已关闭 SI，已拒绝空操作提交。"
+            )
+        if refresh:
+            raise ValueError(
+                "仅补取 SI（si_only）不能与强制刷新（refresh=True）同时使用。"
+            )
+    if recovery_scope in {"all", "selected_subset"} and main_bindings:
+        if isinstance(options, dict) and not bool(options.get("include_si", True)):
+            raise ValueError(
+                "所选恢复条目包含仅缺 SI 论文，但当前未启用同步获取 SI；请开启 SI 或仅选择正文失败项。"
+            )
     requests, options, postprocess = (
         deepcopy(requests),
         deepcopy(options),
         deepcopy(postprocess),
     )
+    frozen_bindings = deepcopy(main_bindings) if main_bindings is not None else None
 
     def worker(context):
         from .acquisition import normalize_request
@@ -240,12 +278,14 @@ def acquisition_worker(
 
         if context is not None:
             context = _AcquisitionProgressContext(context, len(requests))
-        reports = {"translation": [], "organization": [], "parsing": []}
+        reports: dict[str, list[dict]] = {
+            "translation": [],
+            "organization": [],
+            "parsing": [],
+        }
         budget, budget_path = None, None
         warnings = []
         partial = False
-
-        post_context = _PostprocessContext(context) if context is not None else None
 
         def record(row):
             if hasattr(context, "record"):
@@ -256,6 +296,8 @@ def acquisition_worker(
                 )
 
         def update_paths(row, paper_id):
+            from aletheia_nexus.content.gate import sha256_file
+
             current = ctx.library.get(paper_id)
             if not current:
                 return
@@ -279,13 +321,50 @@ def acquisition_worker(
                         "original_retrieval_path", attachment.get("path")
                     )
                     attachment["path"] = attached["path"]
+                    # A rename publishes a copy of the receipt alongside the
+                    # new SI file. Keep the acquisition path as history, but
+                    # expose the current record to callers and disk checks.
+                    prior = attachment.get("source_record")
+                    relocated = attached.get("source")
+                    if (
+                        isinstance(prior, str)
+                        and prior
+                        and isinstance(relocated, str)
+                        and relocated != prior
+                    ):
+                        try:
+                            old_record = ctx.library.path(prior, existing=True)
+                            new_record = ctx.library.path(relocated, existing=True)
+                            if sha256_file(old_record) == sha256_file(new_record):
+                                attachment.setdefault("original_source_record", prior)
+                                attachment["source_record"] = str(new_record)
+                        except (OSError, ValueError):
+                            # Preserve conflicting evidence for the post-rename audit.
+                            continue
             if current.get("attachments"):
                 supplements["si_directory"] = str(
                     Path(current["pdf_path"]).parent / "SI"
                 )
+            new_inv = (
+                Path(current["pdf_path"]).parent
+                / "SI"
+                / "json"
+                / f"{Path(current['pdf_path']).stem}.si-inventory.json"
+            )
+            old_inv = supplements.get("inventory_path")
+            if old_inv and not supplements.get("original_inventory_path"):
+                supplements["original_inventory_path"] = old_inv
+            if new_inv.is_file():
+                supplements["inventory_path"] = str(new_inv)
 
-        def process_item(row):
+        def process_item(row, *, item_context=None):
             nonlocal budget, budget_path, partial
+            active_context = item_context or context
+            active_post_context = (
+                _PostprocessContext(active_context)
+                if active_context is not None
+                else None
+            )
             if row.get("status") != "VERIFIED":
                 return row
             paper = next(
@@ -308,9 +387,9 @@ def acquisition_worker(
                 return row
             paper_id = paper["id"]
             row["paper_id"] = paper_id
-            if hasattr(context, "checkpoint"):
-                context.checkpoint()
-            context.progress(
+            if hasattr(active_context, "checkpoint"):
+                active_context.checkpoint()
+            active_context.progress(
                 stage="逐篇整理已入库论文",
                 task_phase="postprocess",
                 item=row,
@@ -319,7 +398,7 @@ def acquisition_worker(
 
             def step(name, operation):
                 nonlocal partial
-                context.progress(postprocess_stage=name)
+                active_context.progress(postprocess_stage=name)
                 try:
                     result = operation()
                 except TaskCancelled:
@@ -343,29 +422,90 @@ def acquisition_worker(
                     return {"status": "COMPLETED", "items": [], "calls": []}
                 if budget is None:
                     budget, budget_path = ctx.translation.create_budget(
-                        configuration.get("options"), context=post_context
+                        configuration.get("options"), context=active_post_context
                     )
                 return ctx.translation.translate(
                     [paper_id],
                     configuration.get("options"),
                     consent=bool(configuration.get("consent")),
-                    context=post_context,
+                    context=active_post_context,
                     budget=budget,
                 )
 
             step("translation", translate)
             template = postprocess.get("template")
-            preserve = set(postprocess.get("preserve_existing_names_for", []))
+            preserve = {
+                str(entry).strip()
+                for entry in postprocess.get("preserve_existing_names_for", ())
+                if entry is not None and str(entry).strip()
+            }
             request = row.get("request") or {}
+            preserve_candidates = set()
+            if request:
+                req_model = normalize_request(request)
+                preserve_candidates.add(req_model.key)
+                preserve_candidates.add(req_model.batch_key)
+                if req_model.doi:
+                    preserve_candidates.add(req_model.doi)
+                    preserve_candidates.add(req_model.doi.casefold())
+            if row.get("id"):
+                preserve_candidates.add(str(row["id"]).strip())
+            if paper.get("doi"):
+                preserve_candidates.add(str(paper["doi"]).strip())
+                preserve_candidates.add(str(paper["doi"]).strip().casefold())
+            for raw_path in (
+                row.get("pdf_path"),
+                row.get("pdf"),
+                paper.get("pdf_path"),
+            ):
+                if raw_path:
+                    preserve_candidates.add(str(raw_path))
+                    try:
+                        preserve_candidates.add(str(Path(raw_path).resolve()))
+                    except OSError:
+                        pass
+            if paper_id:
+                preserve_candidates.add(str(paper_id))
+            skip_rename_for_si_only = recovery_scope == "si_only" or bool(
+                frozen_bindings and (preserve_candidates & set(frozen_bindings.keys()))
+            )
+            pre_rename_basis: str | None = (
+                paper.get("identity_basis")
+                if isinstance(paper, dict)
+                and isinstance(paper.get("identity_basis"), str)
+                and paper.get("identity_basis")
+                else None
+            )
             if (
-                template
+                pre_rename_basis is None
+                and isinstance(row.get("pdf"), str)
+                and row.get("pdf")
+            ):
+                try:
+                    from aletheia_nexus.content.gate import (
+                        validate_parser_input as _pre_validate_parser_input,
+                    )
+
+                    pre_checked = _pre_validate_parser_input(
+                        row["pdf"], sidecar_path=row.get("sidecar")
+                    )
+                    if (
+                        isinstance(pre_checked.identity_basis, str)
+                        and pre_checked.identity_basis
+                    ):
+                        pre_rename_basis = pre_checked.identity_basis
+                except (OSError, ValueError):
+                    pre_rename_basis = None
+            if (
+                not skip_rename_for_si_only
+                and template
                 and not request.get("filename")
-                and (not preserve or normalize_request(request).key not in preserve)
+                and not (preserve & preserve_candidates)
             ):
 
                 def rename():
-                    context.checkpoint()
-                    context.progress(stage="自动命名当前正文与关联SI")
+                    active_context.checkpoint()
+                    active_context.progress(stage="自动命名当前正文与关联SI")
                     preview = ctx.library.preview_rename(
                         [paper_id], template, missing_translation="fallback"
                     )
@@ -376,6 +516,145 @@ def acquisition_worker(
 
                 step("organization", rename)
             update_paths(row, paper_id)
+            org_details = details.get("organization")
+            if (
+                isinstance(org_details, dict)
+                and org_details.get("status") in {"COMPLETED", "PARTIAL"}
+                and (
+                    getattr(ctx.library, "root", None) is not None
+                    or isinstance(org_details.get("moves"), list)
+                )
+            ):
+                from aletheia_nexus.content.gate import validate_parser_input
+                from aletheia_nexus.services.supplement_evidence import (
+                    verify_bound_supplements,
+                )
+
+                expected_basis = pre_rename_basis or "acquisition_verified"
+                post_rename_source = None
+                post_rename_ok = True
+                try:
+                    post_rename_source = validate_parser_input(
+                        row["pdf"], sidecar_path=row.get("sidecar")
+                    )
+                    if (
+                        post_rename_source.document_role != "ARTICLE"
+                        or post_rename_source.identity_basis != expected_basis
+                    ):
+                        post_rename_ok = False
+                    elif (
+                        isinstance(row.get("pdf_sha256"), str)
+                        and row["pdf_sha256"]
+                        and post_rename_source.pdf_sha256 != row["pdf_sha256"]
+                    ):
+                        post_rename_ok = False
+                    else:
+                        lib_cur = ctx.library.get(paper_id)
+                        if not isinstance(lib_cur, dict) or (
+                            Path(lib_cur["pdf_path"]).resolve()
+                            != post_rename_source.pdf_path.resolve()
+                            or lib_cur.get("pdf_sha256")
+                            != post_rename_source.pdf_sha256
+                        ):
+                            post_rename_ok = False
+                except (OSError, ValueError):
+                    post_rename_ok = False
+                if not post_rename_ok or post_rename_source is None:
+                    partial = True
+                    row["status"] = "NEEDS_REVIEW"
+                    row["main_status"] = "NEEDS_REVIEW"
+                    row["needs_review"] = True
+                    row["reason_code"] = "post_rename_evidence_mismatch"
+                    row["reason"] = (
+                        "自动更名或移动后，正文 PDF、来源记录或文库索引核验不一致，需要人工核对。"
+                    )
+                    details["organization"] = {
+                        **details["organization"],
+                        "status": "FAILED",
+                    }
+                    post_rename_source = None
+
+                if (
+                    post_rename_source is not None
+                    and options.get("include_si")
+                    and isinstance(row.get("supplements"), dict)
+                ):
+                    supp_after = row["supplements"]
+                    has_si_after = (
+                        "inventory_path" in supp_after
+                        or "inventory_persisted" in supp_after
+                        or any(
+                            isinstance(it, dict)
+                            and isinstance(it.get("source_record"), str)
+                            and bool(it.get("source_record"))
+                            for it in (supp_after.get("items") or ())
+                        )
+                    )
+                    if has_si_after:
+                        post_si_ev = verify_bound_supplements(
+                            post_rename_source,
+                            supp_after,
+                            library=ctx.library,
+                            root=getattr(ctx.library, "root", None)
+                            or post_rename_source.pdf_path.parent,
+                            include_si=True,
+                        )
+                        if post_si_ev["category"] != "COMPLETE" and (
+                            row.get("si_status") in {"COMPLETED", "SI_NOT_FOUND"}
+                            or post_si_ev["category"] == "NEEDS_REVIEW"
+                        ):
+                            partial = True
+                            if post_si_ev["category"] == "NEEDS_REVIEW":
+                                row["status"] = "NEEDS_REVIEW"
+                                row["main_status"] = "VERIFIED"
+                                row["si_status"] = "NEEDS_REVIEW"
+                                row["needs_review"] = True
+                                if post_si_ev.get("evidence_issue") is not None:
+                                    row["evidence_issue"] = post_si_ev.get(
+                                        "evidence_issue"
+                                    )
+                                row["reason_code"] = (
+                                    post_si_ev.get("reason_code")
+                                    or "si_evidence_needs_review"
+                                )
+                                row["reason"] = (
+                                    post_si_ev.get("reason")
+                                    or "更名移动后 SI 证据或清单不一致，请人工核对。"
+                                )
+                                supp_after["status"] = "NEEDS_REVIEW"
+                                supp_after["needs_review"] = True
+                                supp_after["resolved_items"] = (
+                                    post_si_ev.get("resolved_items") or []
+                                )
+                                details["organization"] = {
+                                    **details["organization"],
+                                    "status": "FAILED",
+                                    "post_rename_verification": post_si_ev,
+                                }
+                            else:
+                                new_si = str(post_si_ev.get("si_status") or "")
+                                if new_si in {"COMPLETED", "SI_NOT_FOUND", ""}:
+                                    new_si = (
+                                        "PARTIAL"
+                                        if row.get("si_status") == "COMPLETED"
+                                        else "FAILED"
+                                    )
+                                row["si_status"] = new_si
+                                row["needs_review"] = True
+                                if post_si_ev.get("evidence_issue") is not None:
+                                    row["evidence_issue"] = post_si_ev.get(
+                                        "evidence_issue"
+                                    )
+                                supp_after["status"] = new_si
+                                supp_after["needs_review"] = True
+                                supp_after["resolved_items"] = (
+                                    post_si_ev.get("resolved_items") or []
+                                )
+                                details["organization"] = {
+                                    **details["organization"],
+                                    "status": "PARTIAL",
+                                    "post_rename_verification": post_si_ev,
+                                }
             record(row)  # Persist new locators before parsing or cancellation.
             collection = postprocess.get("collection")
             if collection:
@@ -391,7 +670,7 @@ def acquisition_worker(
             if postprocess.get("auto_parse"):
 
                 def parse():
-                    context.checkpoint()
+                    active_context.checkpoint()
                     parse_options = deepcopy(postprocess.get("parse_options"))
                     if parse_options is None:
                         warning = "历史任务未记录解析配置；本次仅使用内置解析默认，不读取运行中的全局设置。"
@@ -400,7 +679,7 @@ def acquisition_worker(
                     return ctx.research.parse(
                         [paper_id],
                         options=parse_options,
-                        context=post_context,
+                        context=active_post_context,
                         include_si=options["include_si"],
                     )
 
@@ -416,11 +695,11 @@ def acquisition_worker(
             )
             return row
 
-        def on_item(value):
+        def on_item(value, *, context=None):
             nonlocal partial
             row = deepcopy(value)
             try:
-                return process_item(row)
+                return process_item(row, item_context=context)
             except TaskCancelled:
                 record(row)
                 raise
@@ -433,6 +712,23 @@ def acquisition_worker(
                 record(row)
                 return row
 
+        run_kwargs: dict[str, object] = {}
+        if recovery_scope is not None or _accepts_kwarg(
+            ctx.acquisition.run, "recovery_scope"
+        ):
+            run_kwargs["recovery_scope"] = recovery_scope
+        if frozen_bindings is not None or _accepts_kwarg(
+            ctx.acquisition.run, "main_bindings"
+        ):
+            run_kwargs["main_bindings"] = frozen_bindings
+        if checkpoint_source is not None and _accepts_kwarg(
+            ctx.acquisition.run, "checkpoint_source"
+        ):
+            run_kwargs["checkpoint_source"] = checkpoint_source
+        if checkpoint_source_sha256 is not None and _accepts_kwarg(
+            ctx.acquisition.run, "checkpoint_source_sha256"
+        ):
+            run_kwargs["checkpoint_source_sha256"] = checkpoint_source_sha256
         report = ctx.acquisition.run(
             requests,
             options,
@@ -440,6 +736,7 @@ def acquisition_worker(
             checkpoint_path=checkpoint_path,
             on_item=on_item,
             refresh=refresh,
+            **run_kwargs,
         )
         for name, values in reports.items():
             if not values:
@@ -474,6 +771,26 @@ def acquisition_worker(
             report.setdefault("warnings", []).extend(warnings)
         if partial and report.get("status") == "COMPLETED":
             report["status"] = "PARTIAL"
+        if report.get("needs_review"):
+            review_stage = "需要重新核对；未自动重新下载正文"
+            report.setdefault("stage", review_stage)
+            if context is not None and hasattr(context, "progress"):
+                context.progress(
+                    len(requests),
+                    len(requests),
+                    stage=review_stage,
+                )
+        elif report.get("persistence_incomplete"):
+            persist_stage = (
+                "已保存 SI 附件，但批次清单持久化未完成；恢复权限后可重建清单"
+            )
+            report.setdefault("stage", persist_stage)
+            if context is not None and hasattr(context, "progress"):
+                context.progress(
+                    len(requests),
+                    len(requests),
+                    stage=persist_stage,
+                )
         return report
 
     return worker
@@ -506,7 +823,7 @@ def import_papers_worker(
     )
 
     def worker(context):
-        rows = []
+        rows: list[dict] = []
         for index, incoming in enumerate(paths):
             context.checkpoint()
             context.progress(
@@ -631,7 +948,17 @@ class AcquisitionPostprocessor:
         return translate_missing_english(self.ctx, ids, configuration, context)
 
     def worker(
-        self, requests, options, postprocess, *, checkpoint_path=None, refresh=False
+        self,
+        requests,
+        options,
+        postprocess,
+        *,
+        checkpoint_path=None,
+        refresh=False,
+        recovery_scope: str | None = None,
+        main_bindings: dict[str, dict] | None = None,
+        checkpoint_source: str | Path | None = None,
+        checkpoint_source_sha256: str | None = None,
     ):
         return acquisition_worker(
             self.ctx,
@@ -640,6 +967,10 @@ class AcquisitionPostprocessor:
             postprocess,
             checkpoint_path=checkpoint_path,
             refresh=refresh,
+            recovery_scope=recovery_scope,
+            main_bindings=main_bindings,
+            checkpoint_source=checkpoint_source,
+            checkpoint_source_sha256=checkpoint_source_sha256,
         )
 
 
@@ -651,12 +982,14 @@ def reacquire_supplements_for_papers(
     browser_profile: str | None = None,
     max_files: int = 20,
     max_bytes: int = 100 * 1024 * 1024,
+    timeout: float | None = None,
     interaction_timeout: float = 0,
     auto_resume_interaction: bool = True,
+    allow_fake_ip: bool | None = None,
     context=None,
 ) -> dict:
     """Re-acquire SI for already-imported library papers into their shared SI/ folder."""
-    from contextlib import nullcontext
+    from contextlib import AbstractContextManager, nullcontext
 
     from aletheia_nexus.acquire.access.browser import (
         BrowserSession,
@@ -668,6 +1001,7 @@ def reacquire_supplements_for_papers(
     from aletheia_nexus.content.gate import validate_parser_input
 
     from . import supplements
+    from .acquisition import _call_checkpoint, _PumpBoundContext
     from .defaults import ui_acquisition_defaults
     from .jobs import TaskCancelled
 
@@ -675,10 +1009,21 @@ def reacquire_supplements_for_papers(
         raise ValueError("include_peer_review must be boolean")
     if type(auto_resume_interaction) is not bool:
         raise ValueError("auto_resume_interaction must be boolean")
+    if allow_fake_ip is not None and type(allow_fake_ip) is not bool:
+        raise ValueError("allow_fake_ip must be boolean")
     if type(max_files) is not int or not 1 <= max_files <= 100:
         raise ValueError("SI file limit must be 1..100")
     if type(max_bytes) is not int or max_bytes < 1:
         raise ValueError("max_bytes must be a positive integer")
+    if timeout is not None and (
+        isinstance(timeout, bool)
+        or not isinstance(timeout, (int, float))
+        or not math.isfinite(timeout)
+        or timeout <= 0
+    ):
+        raise ValueError(
+            "补充材料（SI）获取超时时间（timeout）必须为大于零的有限数值。"
+        )
     if (
         isinstance(interaction_timeout, bool)
         or not isinstance(interaction_timeout, (int, float))
@@ -709,23 +1054,23 @@ def reacquire_supplements_for_papers(
     )
     if settings_acq is None:
         acq_obj = getattr(ctx, "acquisition", None)
-        if isinstance(getattr(acq_obj, "defaults", None), dict):
-            settings_acq = acq_obj.defaults
+        acq_defaults = getattr(acq_obj, "defaults", None)
+        if isinstance(acq_defaults, dict):
+            settings_acq = acq_defaults
     use_browser = browser_profile is not None or (
         isinstance(settings_acq, dict)
         and bool(settings_acq.get("browser_enabled"))
         and not bool(settings_acq.get("public_only"))
     )
 
+    session_cm: AbstractContextManager[Any]
     if use_browser:
         valid_fields = {f.name for f in fields(BrowserAccessConfig)}
-        defaults_browser = ui_acquisition_defaults()["browser"]
-        raw_browser = (
-            settings_acq.get("browser")
-            if isinstance(settings_acq, dict)
-            and isinstance(settings_acq.get("browser"), dict)
-            else {}
+        defaults_browser: dict = dict(ui_acquisition_defaults()["browser"])
+        raw_browser_val = (
+            settings_acq.get("browser") if isinstance(settings_acq, dict) else None
         )
+        raw_browser: dict = raw_browser_val if isinstance(raw_browser_val, dict) else {}
         browser_opts = {
             k: v
             for k, v in {**defaults_browser, **raw_browser}.items()
@@ -742,15 +1087,42 @@ def reacquire_supplements_for_papers(
     else:
         session_cm = nullcontext(None)
 
+    effective_allow_fake_ip = (
+        allow_fake_ip
+        if allow_fake_ip is not None
+        else (
+            bool(settings_acq.get("allow_fake_ip", False))
+            if isinstance(settings_acq, dict)
+            else False
+        )
+    )
+    effective_timeout = (
+        float(timeout)
+        if timeout is not None
+        else (
+            float(settings_acq["timeout"])
+            if isinstance(settings_acq, dict)
+            and settings_acq.get("timeout") is not None
+            else 30.0
+        )
+    )
     total = len(prepared)
     items = []
     with session_cm as session:
+        session_pump = (
+            getattr(session, "pump_events", None) if session is not None else None
+        )
+        pumped_context = (
+            _PumpBoundContext(context, session_pump)
+            if context is not None and callable(session_pump)
+            else context
+        )
         if context is not None:
-            context.checkpoint()
+            _call_checkpoint(context, session_pump)
             context.progress(0, total, stage="独立 SI 获取")
         for index, paper_id in enumerate(prepared, 1):
             if context is not None:
-                context.checkpoint()
+                _call_checkpoint(context, session_pump)
             paper = ctx.library.get(paper_id)
             if paper is None:
                 if context is not None:
@@ -892,11 +1264,77 @@ def reacquire_supplements_for_papers(
                     browser_session=session,
                     max_files=max_files,
                     max_bytes=max_bytes,
-                    context=context,
+                    timeout=effective_timeout,
+                    context=pumped_context,
                     auto_resume_interaction=auto_resume_interaction,
                     interaction_timeout=interaction_timeout,
+                    **({"allow_fake_ip": True} if effective_allow_fake_ip else {}),
                 )
-            except TaskCancelled:
+            except TaskCancelled as exc:
+                if context is not None:
+                    persisted_flag = getattr(exc, "inventory_persisted", None)
+                    persistence_error = getattr(exc, "si_persistence_error", None)
+                    exc_inventory = getattr(exc, "inventory", None)
+                    if persisted_flag is False or persistence_error is not None:
+                        err_entry = (
+                            dict(persistence_error)
+                            if isinstance(persistence_error, dict)
+                            else {
+                                "status": "SI_INVENTORY_WRITE_FAILED",
+                                "error": "OSError",
+                            }
+                        )
+                        context.record(
+                            paper_id,
+                            "CANCELLED",
+                            doi=main.doi,
+                            title=paper_title,
+                            pdf_path=str(main.pdf_path),
+                            inventory_path=None,
+                            inventory_persisted=False,
+                            inventory_error=err_entry,
+                            inventory=exc_inventory
+                            if isinstance(exc_inventory, dict)
+                            else None,
+                            errors=[err_entry],
+                            diagnostics=[dict(err_entry)],
+                            main_status_unchanged=True,
+                        )
+                    else:
+                        inv_path = (
+                            main.pdf_path.parent
+                            / "SI"
+                            / "json"
+                            / f"{main.pdf_path.stem}.si-inventory.json"
+                        )
+                        inv_data = None
+                        if inv_path.is_file() and not (
+                            inv_path.is_symlink()
+                            or (
+                                hasattr(inv_path, "is_junction")
+                                and inv_path.is_junction()
+                            )
+                        ):
+                            try:
+                                inv_data = json.loads(inv_path.read_text("utf-8"))
+                            except (OSError, UnicodeError, json.JSONDecodeError):
+                                inv_data = None
+                        if inv_data is None and isinstance(exc_inventory, dict):
+                            inv_data = exc_inventory
+                        context.record(
+                            paper_id,
+                            "CANCELLED",
+                            doi=main.doi,
+                            title=paper_title,
+                            pdf_path=str(main.pdf_path),
+                            inventory_path=str(inv_path)
+                            if inv_data is not None and inv_path.is_file()
+                            else None,
+                            inventory_persisted=inv_data is not None
+                            and inv_path.is_file(),
+                            inventory=inv_data,
+                            main_status_unchanged=True,
+                        )
                 raise
             except Exception as exc:
                 si = {
@@ -925,19 +1363,223 @@ def reacquire_supplements_for_papers(
                 context.progress(index, total, stage="独立 SI 获取", item=row)
             items.append(row)
 
+    from aletheia_nexus.services.supplement_evidence import verify_bound_supplements
+
+    for row in items:
+        orig_row_status = row.get("status")
+        if orig_row_status not in {
+            "COMPLETED",
+            "SI_NOT_FOUND",
+            "PARTIAL",
+            "PERSISTENCE_INCOMPLETE",
+        }:
+            continue
+        raw_pid = row.get("paper_id")
+        if not isinstance(raw_pid, str) or not raw_pid:
+            continue
+        paper_cur = ctx.library.get(raw_pid)
+        if not isinstance(paper_cur, dict):
+            row["status"] = "NEEDS_REVIEW"
+            row["needs_review"] = True
+            row["reason"] = "批次结束核验发现关联正文在文库中缺失，需要人工核对。"
+            if context is not None:
+                context.record(
+                    raw_pid,
+                    row["status"],
+                    result=row,
+                    doi=row.get("doi"),
+                    title=row.get("title"),
+                )
+            continue
+        main_valid_cur = True
+        main_cur = None
+        try:
+            main_cur = validate_parser_input(
+                paper_cur["pdf_path"],
+                requested_doi=row.get("doi"),
+                sidecar_path=paper_cur.get("sidecar_path"),
+            )
+            if main_cur.document_role != "ARTICLE":
+                main_valid_cur = False
+            elif (
+                isinstance(paper_cur.get("pdf_sha256"), str)
+                and paper_cur["pdf_sha256"]
+                and main_cur.pdf_sha256 != paper_cur["pdf_sha256"]
+            ):
+                main_valid_cur = False
+            elif (
+                isinstance(paper_cur.get("identity_basis"), str)
+                and paper_cur["identity_basis"]
+                and main_cur.identity_basis != paper_cur["identity_basis"]
+            ):
+                main_valid_cur = False
+        except (OSError, ValueError):
+            main_valid_cur = False
+        if not main_valid_cur or main_cur is None:
+            row["status"] = "NEEDS_REVIEW"
+            row["needs_review"] = True
+            row["reason"] = "批次结束核验发现关联正文或来源记录发生变化，需要人工核对。"
+            if context is not None:
+                context.record(
+                    raw_pid,
+                    row["status"],
+                    result=row,
+                    doi=row.get("doi"),
+                    title=row.get("title"),
+                )
+            continue
+        has_si_ev = (
+            "inventory_path" in row
+            or "inventory_persisted" in row
+            or any(
+                isinstance(it, dict)
+                and isinstance(it.get("source_record"), str)
+                and bool(it.get("source_record"))
+                for it in (row.get("items") or ())
+            )
+        )
+        if has_si_ev:
+            ev_cur = verify_bound_supplements(
+                main_cur,
+                row,
+                library=ctx.library,
+                root=getattr(ctx.library, "root", None) or main_cur.pdf_path.parent,
+                include_si=True,
+            )
+            ev_issue_cur = ev_cur.get("evidence_issue")
+            disk_degraded_cur = ev_issue_cur in {
+                "MISSING_FILE",
+                "CORRUPT_FILE",
+                "FILE_CONFLICT",
+                "MISSING_RECEIPT",
+                "INVALID_RECEIPT",
+                "PARENT_MISMATCH",
+                "MISSING_INVENTORY",
+                "INVALID_INVENTORY",
+                "INVENTORY_MISMATCH",
+                "UNPROVEN_COMMIT_ARTIFACT",
+                "LIBRARY_CONFLICT",
+                "LIBRARY_MISSING_ATTACHMENT",
+            }
+            if ev_cur["category"] != "COMPLETE" and (
+                ev_cur["category"] == "NEEDS_REVIEW"
+                or orig_row_status in {"COMPLETED", "SI_NOT_FOUND"}
+                or disk_degraded_cur
+            ):
+                resolved_cur = ev_cur.get("resolved_items") or []
+                inv_by_sr = {}
+                inv_by_path = {}
+                for ri in resolved_cur:
+                    if not isinstance(ri, dict) or ri.get("valid") is not False:
+                        continue
+                    if isinstance(ri.get("source_record"), str) and ri["source_record"]:
+                        inv_by_sr[
+                            os.path.normcase(str(Path(ri["source_record"]).resolve()))
+                        ] = ri
+                    for pkey in ("resolved_path", "historical_path", "path"):
+                        pval = ri.get(pkey)
+                        if isinstance(pval, str) and pval:
+                            inv_by_path[os.path.normcase(str(Path(pval).resolve()))] = (
+                                ri
+                            )
+                if isinstance(row.get("items"), list):
+                    for idx_att, att in enumerate(row["items"]):
+                        if not isinstance(att, dict) or att.get("status") not in {
+                            "SAVED",
+                            "REUSED",
+                        }:
+                            continue
+                        matched_ri = None
+                        if (
+                            isinstance(att.get("source_record"), str)
+                            and att["source_record"]
+                        ):
+                            matched_ri = inv_by_sr.get(
+                                os.path.normcase(
+                                    str(Path(att["source_record"]).resolve())
+                                )
+                            )
+                        if (
+                            matched_ri is None
+                            and isinstance(att.get("path"), str)
+                            and att["path"]
+                        ):
+                            matched_ri = inv_by_path.get(
+                                os.path.normcase(str(Path(att["path"]).resolve()))
+                            )
+                        if matched_ri is not None:
+                            r_iss = matched_ri.get("receipt_issue")
+                            f_iss = matched_ri.get("file_issue")
+                            if r_iss is not None or f_iss == "FILE_CONFLICT":
+                                row["items"][idx_att] = {
+                                    **att,
+                                    "status": "NEEDS_REVIEW",
+                                    "reason": r_iss or f_iss,
+                                    "needs_review": True,
+                                }
+                            else:
+                                row["items"][idx_att] = {
+                                    **att,
+                                    "status": "FAILED",
+                                    "error": f_iss or "EVIDENCE_INVALID",
+                                }
+                if ev_cur["category"] == "NEEDS_REVIEW":
+                    row["status"] = "NEEDS_REVIEW"
+                    row["needs_review"] = True
+                    if ev_issue_cur is not None:
+                        row["evidence_issue"] = ev_issue_cur
+                    row["reason_code"] = (
+                        ev_cur.get("reason_code") or "si_evidence_needs_review"
+                    )
+                    row["reason"] = (
+                        ev_cur.get("reason")
+                        or "批次结束核验发现 SI 证据冲突或回执缺失，请人工核对。"
+                    )
+                    row["resolved_items"] = resolved_cur
+                else:
+                    new_st = str(ev_cur.get("si_status") or "")
+                    if new_st in {"COMPLETED", "SI_NOT_FOUND", ""}:
+                        new_st = (
+                            "PARTIAL" if orig_row_status == "COMPLETED" else "FAILED"
+                        )
+                    row["status"] = new_st
+                    row["needs_review"] = True
+                    if ev_issue_cur is not None:
+                        row["evidence_issue"] = ev_issue_cur
+                    row["resolved_items"] = resolved_cur
+                if context is not None:
+                    context.record(
+                        raw_pid,
+                        row["status"],
+                        result=row,
+                        doi=row.get("doi"),
+                        title=row.get("title"),
+                    )
+
     statuses = [item["status"] for item in items]
     any_saved = any(
         entry.get("status") in {"SAVED", "REUSED"}
         for item in items
         for entry in item.get("items", [])
     )
+    persistence_incomplete_items = [
+        item
+        for item in items
+        if item.get("status") == "PERSISTENCE_INCOMPLETE"
+        or item.get("inventory_persisted") is False
+    ]
     if all(s == "SI_NOT_FOUND" for s in statuses):
         overall = "SI_NOT_FOUND"
     elif all(s == "SKIPPED" for s in statuses):
         overall = "SKIPPED"
-    elif all(s in {"COMPLETED", "SI_NOT_FOUND"} for s in statuses):
+    elif (
+        all(s in {"COMPLETED", "SI_NOT_FOUND"} for s in statuses)
+        and not persistence_incomplete_items
+    ):
         overall = "COMPLETED"
-    elif any_saved or any(s in {"COMPLETED", "PARTIAL"} for s in statuses):
+    elif any_saved or any(
+        s in {"COMPLETED", "PARTIAL", "PERSISTENCE_INCOMPLETE"} for s in statuses
+    ):
         overall = "PARTIAL"
     elif any(s == "INTERACTION_REQUIRED" for s in statuses):
         overall = "INTERACTION_REQUIRED"
@@ -947,11 +1589,37 @@ def reacquire_supplements_for_papers(
             if any(s == "SKIPPED_TOO_LARGE" for s in statuses)
             else "SKIPPED"
         )
+    elif items and all(s == "NEEDS_REVIEW" for s in statuses):
+        overall = "NEEDS_REVIEW"
     else:
         overall = "FAILED"
+    warnings: list[str] = []
+    if persistence_incomplete_items:
+        saved_count = sum(
+            1
+            for item in persistence_incomplete_items
+            for entry in item.get("items", [])
+            if isinstance(entry, dict) and entry.get("status") in {"SAVED", "REUSED"}
+        )
+        err_types = [
+            str((item.get("inventory_error") or {}).get("error"))
+            for item in persistence_incomplete_items
+            if isinstance(item.get("inventory_error"), dict)
+            and (item.get("inventory_error") or {}).get("error")
+        ]
+        err_desc = "、".join(dict.fromkeys(err_types)) or "SI_INVENTORY_WRITE_FAILED"
+        warnings.append(
+            f"已保存 {saved_count} 份 SI 附件与单件回执，但 {len(persistence_incomplete_items)} 篇论文的批次清单持久化未完成（{err_desc}）；恢复写入权限后可从恢复入口重建清单，无需重复下载。"
+        )
     return {
         "status": overall,
         "items": items,
         "total": total,
+        "persistence_incomplete": bool(persistence_incomplete_items),
+        "needs_review": any(
+            item.get("status") == "NEEDS_REVIEW" or bool(item.get("needs_review"))
+            for item in items
+        ),
+        "warnings": warnings,
         "main_status_unchanged": True,
     }

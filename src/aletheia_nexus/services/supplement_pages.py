@@ -5,9 +5,11 @@ from __future__ import annotations
 import hashlib
 from contextlib import contextmanager
 from types import SimpleNamespace
+from typing import Any
 
 import httpx
 
+from aletheia_nexus.acquire.fulltext.exceptions import AcquisitionCancelledError
 from aletheia_nexus.acquire.fulltext.resolution.transport import retrieve_page
 from aletheia_nexus.core.urls import redact_url_for_record
 
@@ -22,7 +24,11 @@ class _BinaryDirectoryResponse(Exception):
 def expand_supplement_pages(discovery, *, fetch, doi, title, timeout):
     from .supplements import _official_link, discover_attachments
 
-    files, errors, diagnostics, seen, sources = [], [], [], set(), []
+    files: list[dict[str, Any]] = []
+    errors: list[dict[str, Any]] = []
+    diagnostics: list[dict[str, Any]] = []
+    seen: set[Any] = set()
+    sources: list[dict[str, Any]] = []
 
     def exclusions(page):
         for item in page.get("excluded", []):
@@ -30,6 +36,7 @@ def expand_supplement_pages(discovery, *, fetch, doi, title, timeout):
             if item.get("role") and item["reason"] in {
                 "attachment_extension_not_supported",
                 "publisher_attachment_identity_mismatch",
+                "attachment_host_not_covered",
             }:
                 errors.append({"status": "UNHANDLED_ATTACHMENT", **item})
 
@@ -215,6 +222,10 @@ def expand_supplement_pages(discovery, *, fetch, doi, title, timeout):
                         }
                     )
         except Exception as exc:
+            from aletheia_nexus.workbench.jobs import TaskCancelled
+
+            if isinstance(exc, (TaskCancelled, AcquisitionCancelledError)):
+                raise
             record_source(
                 sources,
                 key,

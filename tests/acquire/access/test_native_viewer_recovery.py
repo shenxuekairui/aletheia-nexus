@@ -324,3 +324,125 @@ def test_native_save_recovery_does_not_override_confirmed_access_boundary(
     )
     assert result.status != BrowserAttemptStatus.VERIFIED
     assert result.challenge_history[-1] == report
+
+
+def test_normal_mode_trigger_pdf_viewer_save_recovers_inline_pdf_via_capture_and_network(
+    tmp_path,
+):
+    import hashlib
+
+    from an_testkit.browser_fakes import _pdf_bytes
+
+    from aletheia_nexus.acquire.access.browser_engine.downloads import (
+        _InlinePdfCapture,
+    )
+    from aletheia_nexus.acquire.access.browser_engine.viewer import (
+        NativeViewerDownloadError,
+        trigger_pdf_viewer_save,
+    )
+
+    pdf_bytes = _pdf_bytes()
+    pdf_sha = hashlib.sha256(pdf_bytes).hexdigest()
+    stage = tmp_path / "inline-stage"
+    stage.mkdir()
+    inline_file = stage / "inline-1.pdf"
+    inline_file.write_bytes(pdf_bytes)
+
+    capture = SimpleNamespace(
+        session=SimpleNamespace(),
+        staging_dir=stage,
+        supports_native_viewer_save=False,
+        inline_pdf_started=True,
+        too_large_detected=False,
+        wait_inline_pdf=lambda p, timeout, **kw: (inline_file, p.url),
+        inline_pdf_sha256=lambda p: pdf_sha,
+        close=lambda **kw: None,
+    )
+    page = SimpleNamespace(
+        url="https://publisher.example/article.pdf",
+        wait_for_timeout=lambda *a: None,
+    )
+    context = SimpleNamespace(
+        new_cdp_session=lambda _p: SimpleNamespace(
+            send=lambda method, params=None: (
+                {"targetInfo": {"targetId": "owned"}}
+                if method == "Target.getTargetInfo"
+                else {"frameTree": {"frame": {"id": "owned-frame"}}}
+            ),
+            detach=lambda: None,
+        )
+    )
+
+    saved = trigger_pdf_viewer_save(
+        context,
+        page,
+        doi="10.1000/normal-inline",
+        output_dir=tmp_path,
+        expected_title=None,
+        timeout=1.0,
+        max_bytes=1024 * 1024,
+        owned_page_only=True,
+        native_capture=capture,
+        owned_frame_ids={"owned-frame"},
+        download_wait=lambda *a: None,
+    )
+    assert saved == (inline_file, stage)
+
+    # Network hook fallback on owned page works when native_capture had no inline item.
+    net_stage = tmp_path / "net-stage"
+    net_stage.mkdir()
+    net_file = net_stage / "net.pdf"
+    net_file.write_bytes(pdf_bytes)
+    net_capture = SimpleNamespace(
+        session=SimpleNamespace(),
+        staging_dir=stage,
+        supports_native_viewer_save=False,
+        inline_pdf_started=False,
+        too_large_detected=False,
+        close=lambda **kw: None,
+    )
+    page._an_capture_inline_pdf = lambda *, output_dir, max_bytes: (
+        net_file,
+        net_stage,
+        page.url,
+        pdf_sha,
+    )
+    saved_net = trigger_pdf_viewer_save(
+        context,
+        page,
+        doi="10.1000/normal-inline",
+        output_dir=tmp_path,
+        expected_title=None,
+        timeout=1.0,
+        max_bytes=1024 * 1024,
+        owned_page_only=True,
+        native_capture=net_capture,
+        owned_frame_ids={"owned-frame"},
+        download_wait=lambda *a: None,
+    )
+    assert saved_net == (net_file, net_stage)
+
+    # Oversized inline PDF raises NativeDownloadSizeLimit on owned_page_only.
+    big_capture = SimpleNamespace(
+        session=SimpleNamespace(),
+        staging_dir=stage,
+        supports_native_viewer_save=False,
+        inline_pdf_started=False,
+        too_large_detected=True,
+        close=lambda **kw: None,
+    )
+    with pytest.raises(NativeViewerDownloadError, match="NativeDownloadSizeLimit"):
+        trigger_pdf_viewer_save(
+            context,
+            page,
+            doi="10.1000/normal-inline",
+            output_dir=tmp_path,
+            expected_title=None,
+            timeout=1.0,
+            max_bytes=1024 * 1024,
+            owned_page_only=True,
+            native_capture=big_capture,
+            owned_frame_ids={"owned-frame"},
+            download_wait=lambda *a: None,
+        )
+    assert _InlinePdfCapture.__name__ == "_InlinePdfCapture"

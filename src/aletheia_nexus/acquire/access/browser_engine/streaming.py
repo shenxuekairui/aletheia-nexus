@@ -82,18 +82,28 @@ _CLOSE = """({key}) => {
 }"""
 
 
-def stream_browser_file(page, url, *, output_dir, max_bytes, timeout, allowed_url):
+def stream_browser_file(
+    page, url, *, output_dir, max_bytes, timeout, allowed_url, cancel_check=None
+):
     """Caller must own the page and enforce normal request/redirect guards.
 
     A partial 206 response is never a complete file. Do not reconstruct media
     playback ranges: request the full response and require EOF and known length.
     Browser credentials stay inside the browser; never export cookies/headers.
     """
+
+    def _check_cancelled() -> None:
+        if callable(cancel_check) and cancel_check():
+            from aletheia_nexus.workbench.jobs import TaskCancelled
+
+            raise TaskCancelled("cancelled_during_browser_stream")
+
     key = uuid4().hex
     started = time.monotonic()
     deadline = started + timeout
     temporary = None
     try:
+        _check_cancelled()
         meta = bounded_read(
             page,
             "evaluate",
@@ -125,6 +135,7 @@ def stream_browser_file(page, url, *, output_dir, max_bytes, timeout, allowed_ur
         ) as handle:
             temporary = Path(handle.name)
             while True:
+                _check_cancelled()
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise TimeoutError("browser_stream_timeout")

@@ -992,3 +992,227 @@ def test_failed_job_still_reaches_failed_and_preserves_cause_when_logger_raises(
         assert "simulated logger crash" not in json.dumps(receipt, ensure_ascii=False)
     finally:
         jobs.close(wait=True)
+
+
+def test_submit_accepts_pregenerated_job_id_and_rejects_invalid_or_duplicate(tmp_path):
+    manager = TaskManager(tmp_path)
+    try:
+        j1 = manager.submit(
+            "acquisition",
+            "pregen-1",
+            ["10.1000/pregen"],
+            lambda _ctx: {"status": "COMPLETED"},
+            job_id="custom_job_001",
+        )
+        assert j1["id"] == "custom_job_001"
+        assert (tmp_path / "tasks" / "custom_job_001.json").is_file()
+        receipt = wait_job(manager, "custom_job_001")
+        assert receipt["status"] == "COMPLETED"
+
+        with pytest.raises(ValueError, match="duplicate job_id"):
+            manager.submit(
+                "acquisition",
+                "dup",
+                [],
+                lambda _ctx: {"status": "COMPLETED"},
+                job_id="custom_job_001",
+            )
+        for bad_id in ("", " ", "../escape", "sub/dir", ".."):
+            with pytest.raises(ValueError, match="invalid job_id"):
+                manager.submit(
+                    "acquisition",
+                    "bad",
+                    [],
+                    lambda _ctx: {"status": "COMPLETED"},
+                    job_id=bad_id,
+                )
+        with pytest.raises(ValueError, match="resume_of cannot reference self"):
+            manager.submit(
+                "acquisition",
+                "self-ref",
+                [],
+                lambda _ctx: {"status": "COMPLETED"},
+                job_id="self_001",
+                resume_of="self_001",
+            )
+    finally:
+        manager.close(wait=True)
+
+
+def test_materials_lock_surfaces_queued_stage_without_preempting_active_job(tmp_path):
+    manager = TaskManager(tmp_path, max_workers=2)
+    j1_started, j1_release = Event(), Event()
+    j2_started = Event()
+    try:
+
+        def worker1(context):
+            j1_started.set()
+            assert j1_release.wait(5)
+            return {"status": "COMPLETED"}
+
+        def worker2(context):
+            j2_started.set()
+            return {"status": "COMPLETED"}
+
+        j1 = manager.submit("acquisition", "active-job", ["10.1000/1"], worker1)
+        assert j1_started.wait(2)
+        j2 = manager.submit("acquisition", "queued-job", ["10.1000/2"], worker2)
+
+        deadline = time.monotonic() + 2.0
+        snap2 = manager.get(j2["id"])
+        while (
+            time.monotonic() < deadline
+            and snap2.get("waiting_reason") != "materials_lock"
+        ):
+            time.sleep(0.02)
+            snap2 = manager.get(j2["id"])
+
+        assert snap2["status"] == "QUEUED"
+        assert snap2["waiting_reason"] == "materials_lock"
+        assert "排队等待" in (snap2.get("stage") or "")
+        assert "不" in (snap2.get("stage") or "")
+        assert not j2_started.is_set()
+        assert manager.get(j1["id"])["status"] == "RUNNING"
+
+        j1_release.set()
+        r1 = wait_job(manager, j1["id"])
+        r2 = wait_job(manager, j2["id"])
+        assert r1["status"] == "COMPLETED"
+        assert r2["status"] == "COMPLETED"
+        assert r2.get("waiting_reason") is None
+    finally:
+        j1_release.set()
+        manager.close(wait=True)
+
+
+def test_multi_hop_resume_of_persists_across_task_manager_reload(tmp_path):
+    manager = TaskManager(tmp_path)
+    try:
+        j1 = manager.submit(
+            "acquisition",
+            "hop-1",
+            ["10.1000/hop"],
+            lambda _ctx: {"status": "PARTIAL"},
+            job_id="hop1",
+        )
+        wait_job(manager, j1["id"])
+        j2 = manager.submit(
+            "acquisition",
+            "hop-2",
+            ["10.1000/hop"],
+            lambda _ctx: {"status": "FAILED"},
+            resume_of=j1["id"],
+            job_id="hop2",
+        )
+        wait_job(manager, j2["id"])
+        j3 = manager.submit(
+            "acquisition",
+            "hop-3",
+            ["10.1000/hop"],
+            lambda _ctx: {"status": "COMPLETED"},
+            resume_of=j2["id"],
+            job_id="hop3",
+        )
+        wait_job(manager, j3["id"])
+    finally:
+        manager.close(wait=True)
+
+    reloaded = TaskManager(tmp_path)
+    try:
+        assert reloaded.get("hop1")["resume_of"] is None
+        assert reloaded.get("hop2")["resume_of"] == "hop1"
+        assert reloaded.get("hop3")["resume_of"] == "hop2"
+    finally:
+        reloaded.close(wait=True)
+
+
+def test_cancel_while_paused_in_interaction_survives_save_permission_error(
+    tmp_path, monkeypatch
+):
+    from aletheia_nexus.workbench import jobs as jobs_mod
+
+    manager = TaskManager(tmp_path)
+    entered_poll = Event()
+    orig_atomic_json = jobs_mod.atomic_json
+    fail_on_cancel_interaction = {"active": False}
+
+    def flaky_atomic_json(path, payload):
+        if fail_on_cancel_interaction["active"] and (
+            payload.get("interaction_resolution") == "cancelled"
+            or (
+                payload.get("last_interaction") is not None
+                and payload.get("last_interaction", {}).get("resolution") == "cancelled"
+                and payload.get("status") == "CANCEL_REQUESTED"
+            )
+        ):
+            raise PermissionError(13, "WinError 5 simulated access denied")
+        return orig_atomic_json(path, payload)
+
+    monkeypatch.setattr(jobs_mod, "atomic_json", flaky_atomic_json)
+    try:
+
+        def worker(context):
+            context.begin_interaction({"source": "cnki", "auto_monitoring": True})
+            entered_poll.set()
+            while True:
+                context.poll_interaction(pump=lambda s: time.sleep(min(s, 0.02)))
+                time.sleep(0.01)
+
+        job = manager.submit(
+            "acquisition", "paused-interaction-cancel", ["10.1000/p"], worker
+        )
+        assert entered_poll.wait(2)
+        wait_for(manager, job["id"], {"INTERACTION_REQUIRED"})
+        manager.control(job["id"], "pause")
+        wait_for(manager, job["id"], {"PAUSED"})
+
+        fail_on_cancel_interaction["active"] = True
+        manager.control(job["id"], "cancel")
+        receipt = wait_for(manager, job["id"], {"CANCELLED", "FAILED"})
+        assert receipt["status"] == "CANCELLED"
+        assert receipt.get("error") is None
+        assert receipt["interaction"] is None
+        assert receipt["last_interaction"]["resolution"] == "cancelled"
+    finally:
+        fail_on_cancel_interaction["active"] = False
+        manager.close(wait=True)
+
+
+def test_task_cancelled_finalize_survives_save_oserror_without_becoming_failed(
+    tmp_path, monkeypatch
+):
+    manager = TaskManager(tmp_path)
+    started = Event()
+    orig_save = manager._save
+    fail_cancelled_save = {"active": False}
+
+    def flaky_save(receipt):
+        if fail_cancelled_save["active"] and receipt.get("status") == "CANCELLED":
+            raise PermissionError(13, "WinError 5 simulated finalize lock")
+        return orig_save(receipt)
+
+    monkeypatch.setattr(manager, "_save", flaky_save)
+    try:
+
+        def worker(context):
+            context.begin_interaction({"source": "publisher", "auto_monitoring": False})
+            started.set()
+            while True:
+                context.poll_interaction(pump=lambda s: time.sleep(min(s, 0.02)))
+                time.sleep(0.01)
+
+        job = manager.submit(
+            "acquisition", "cancel-finalize-oserror", ["10.1000/c"], worker
+        )
+        assert started.wait(2)
+        wait_for(manager, job["id"], {"INTERACTION_REQUIRED"})
+        fail_cancelled_save["active"] = True
+        manager.control(job["id"], "cancel")
+        receipt = wait_for(manager, job["id"], {"CANCELLED", "FAILED"})
+        assert receipt["status"] == "CANCELLED"
+        assert receipt.get("error") is None
+        assert receipt["interaction"] is None
+        assert receipt["last_interaction"]["resolution"] == "cancelled"
+    finally:
+        fail_cancelled_save["active"] = False
+        manager.close(wait=True)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
@@ -20,7 +21,11 @@ from aletheia_nexus.workbench.web.components.si_inventory_panel import (
 from aletheia_nexus.workbench.web.components.stage_progress import render_stage_progress
 from aletheia_nexus.workbench.web.components.status_chip import status_chip
 from aletheia_nexus.workbench.web.presenters.acquire_presenter import AcquirePresenter
-from aletheia_nexus.workbench.web.presenters.tasks_presenter import TasksPresenter
+from aletheia_nexus.workbench.web.presenters.tasks_presenter import (
+    ATTENTION_STATUSES,
+    TasksPresenter,
+    group_tasks_for_queue,
+)
 
 
 def render_tasks_page(app_ctx, query_params=None) -> None:
@@ -33,14 +38,30 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
     init_filter = str(qp.get("filter") or "all")
     if init_filter == "interaction":
         init_filter = "attention"
-    if init_filter not in {"all", "running", "attention", "done"}:
+    if init_filter not in {
+        "all",
+        "running",
+        "paused",
+        "attention",
+        "completed",
+        "cancelled",
+        "done",
+    }:
         init_filter = "all"
+
+    req_job_id = str(qp.get("job") or "")
+    initial_jobs = list(app_ctx.hub.latest_snapshot().get("jobs") or [])
+    if not initial_jobs or (
+        req_job_id
+        and not any(str(j.get("id") or "") == req_job_id for j in initial_jobs)
+    ):
+        initial_jobs = list(ctx.jobs.list())
 
     state: dict[str, Any] = {
         "filter": init_filter,
         "query": str(qp.get("q") or ""),
-        "selected_id": str(qp.get("job") or "") or None,
-        "jobs": list(app_ctx.hub.latest_snapshot().get("jobs") or ctx.jobs.list()),
+        "selected_id": req_job_id or None,
+        "jobs": initial_jobs,
         "rows_page": 1,
         "rows_show_all": False,
         "att_page": 1,
@@ -151,6 +172,13 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                     if row.get("reason"):
                         ui.label(row["reason"]).classes("font-medium")
                     meta_bits = []
+                    if kind == "si_acquisition":
+                        if row.get("reused_count"):
+                            meta_bits.append(f"已复用 {row['reused_count']} 份")
+                        if row.get("inventory_rebuilt"):
+                            meta_bits.append("已重建本地 SI 清单")
+                        if row.get("needs_network"):
+                            meta_bits.append("仍需联网核对")
                     if row.get("source"):
                         meta_bits.append(f"来源：{row['source']}")
                     if row.get("attempts") is not None:
@@ -299,12 +327,7 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
             )
             state["selected_id"] = str(selected_job.get("id"))
 
-        attention_count = sum(
-            1
-            for j in jobs
-            if j.get("status")
-            in {"INTERACTION_REQUIRED", "FAILED", "PARTIAL", "INTERRUPTED"}
-        )
+        attention_count = sum(1 for j in jobs if j.get("status") in ATTENTION_STATUSES)
 
         container.clear()
         with container:
@@ -321,7 +344,9 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                         for key, label in (
                             ("all", "全部"),
                             ("running", "运行中"),
+                            ("paused", "已暂停"),
                             ("attention", "需处理"),
+                            ("completed", "已完成"),
                             ("done", "历史"),
                         ):
                             seg_cls = "an-seg-btn" + (
@@ -391,50 +416,12 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                             "research": "研究",
                             "research_plan": "规划",
                             "rename": "重命名",
+                            "organization_rename": "重命名",
+                            "organize": "整理",
                             "rollback": "回滚",
                             "input_normalization": "输入整理",
                         }
-                        buckets = [
-                            (
-                                "需人工处理",
-                                [
-                                    j
-                                    for j in filtered
-                                    if j.get("status")
-                                    in {
-                                        "INTERACTION_REQUIRED",
-                                        "FAILED",
-                                        "PARTIAL",
-                                        "INTERRUPTED",
-                                    }
-                                ],
-                            ),
-                            (
-                                "运行中",
-                                [
-                                    j
-                                    for j in filtered
-                                    if j.get("status") in {"RUNNING", "QUEUED"}
-                                ],
-                            ),
-                            (
-                                "已完成",
-                                [
-                                    j
-                                    for j in filtered
-                                    if j.get("status")
-                                    not in {
-                                        "INTERACTION_REQUIRED",
-                                        "FAILED",
-                                        "PARTIAL",
-                                        "INTERRUPTED",
-                                        "RUNNING",
-                                        "QUEUED",
-                                    }
-                                ],
-                            ),
-                        ]
-                        non_empty_buckets = [(g, rows) for g, rows in buckets if rows]
+                        non_empty_buckets = group_tasks_for_queue(filtered)
                         show_group_headers = (
                             len(non_empty_buckets) > 1 or len(filtered) > 2
                         )
@@ -451,41 +438,17 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                                 kind_lbl = kind_labels.get(
                                     str(j.get("kind") or ""), "任务"
                                 )
-                                progress = j.get("progress") or {}
-                                pct = (
-                                    100
-                                    if st in {"COMPLETED", "DONE"}
-                                    else (
-                                        int(
-                                            max(
-                                                12,
-                                                min(
-                                                    92,
-                                                    round(
-                                                        100
-                                                        * int(
-                                                            progress.get("index") or 1
-                                                        )
-                                                        / max(
-                                                            1,
-                                                            int(
-                                                                progress.get("total")
-                                                                or 1
-                                                            ),
-                                                        )
-                                                    ),
-                                                ),
-                                            )
-                                        )
-                                        if progress.get("total")
-                                        else (
-                                            48 if st == "INTERACTION_REQUIRED" else 28
-                                        )
-                                    )
-                                )
+                                prog = card["progress"]
+                                pct = int(prog["pct"])
                                 bar_cls = "an-queue-mini-bar" + (
                                     " is-human"
-                                    if st == "INTERACTION_REQUIRED"
+                                    if st
+                                    in {
+                                        "INTERACTION_REQUIRED",
+                                        "PAUSED",
+                                        "PAUSE_REQUESTED",
+                                        "CANCEL_REQUESTED",
+                                    }
                                     else (
                                         " is-done"
                                         if st in {"COMPLETED", "DONE"}
@@ -522,9 +485,21 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                                     ui.label(card["label"]).classes(
                                         "text-[13px] font-semibold leading-snug text-left line-clamp-2 w-full"
                                     )
-                                    ui.label(card["stage_text"]).classes(
-                                        "an-muted text-[11px] line-clamp-1 leading-snug w-full text-left"
-                                    )
+                                    with ui.row().classes(
+                                        "w-full items-center justify-between gap-1.5 flex-nowrap"
+                                    ):
+                                        ui.label(card["stage_text"]).classes(
+                                            "an-muted text-[11px] line-clamp-1 leading-snug grow min-w-0 text-left"
+                                        )
+                                        ui.label(f"{prog['text']} · {pct}%").classes(
+                                            "an-muted text-[11px] an-tabular shrink-0"
+                                        )
+                                    if card.get("resume_of"):
+                                        ui.label(
+                                            f"恢复自 #{str(card['resume_of'])[:8]}"
+                                        ).classes(
+                                            "an-muted text-[10px] an-mono text-left w-full"
+                                        )
                                     with ui.element("div").classes(bar_cls):
                                         ui.element("span").style(f"width: {pct}%")
 
@@ -581,6 +556,9 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                                                 "aria-hidden=true"
                                             )
                                             ui.label(f"#{jid[:8]}")
+                                        ui.label(
+                                            f"进度 {details['progress']['text']}（{details['progress']['pct']}%）"
+                                        ).classes("an-count-pill an-tabular")
                                         ui.label(details["stage_text"]).classes(
                                             "an-muted text-xs"
                                         )
@@ -589,7 +567,159 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                                     details["status_spec"].code,
                                 )
 
+                            lineage = details["lineage"]
+                            if lineage.get("has_lineage"):
+                                with ui.element("div").classes(
+                                    "an-inset-panel w-full flex flex-wrap items-center gap-2 text-xs"
+                                ):
+                                    ui.label("恢复谱系").classes(
+                                        "font-semibold shrink-0"
+                                    )
+                                    if lineage.get("resume_of"):
+                                        parent_id = str(lineage["resume_of"])
+                                        has_parent = any(
+                                            str(item.get("id") or "") == parent_id
+                                            for item in jobs
+                                        )
+                                        if has_parent:
+                                            ui.button(
+                                                f"父任务 #{parent_id[:8]}",
+                                                icon="call_split",
+                                                on_click=lambda pid=parent_id: (
+                                                    state.update(
+                                                        selected_id=pid,
+                                                        filter="all",
+                                                        rows_page=1,
+                                                        rows_show_all=False,
+                                                        att_page=1,
+                                                        att_show_all=False,
+                                                    ),
+                                                    render_body(),
+                                                ),
+                                            ).props(
+                                                "flat dense size=sm color=primary"
+                                            ).tooltip(f"点击跳转到父任务：{parent_id}")
+                                        else:
+                                            ui.label(
+                                                f"父任务：#{parent_id[:8]}"
+                                            ).classes("an-meta-pill an-mono").tooltip(
+                                                parent_id
+                                            )
+                                    if lineage.get("lineage_root_id"):
+                                        root_id = str(lineage["lineage_root_id"])
+                                        ui.label(f"谱系根任务：#{root_id[:8]}").classes(
+                                            "an-meta-pill an-mono"
+                                        ).tooltip(root_id)
+                                    if lineage.get("recovery_scope_label"):
+                                        ui.label(
+                                            f"恢复范围：{lineage['recovery_scope_label']}"
+                                        ).classes("an-meta-pill").tooltip(
+                                            str(lineage.get("recovery_scope") or "")
+                                        )
+                                    if lineage.get("checkpoint_source"):
+                                        ckpt_src = str(lineage["checkpoint_source"])
+                                        ui.label(
+                                            f"检查点来源：{Path(ckpt_src).name}"
+                                        ).classes("an-meta-pill an-mono").tooltip(
+                                            ckpt_src
+                                        )
+
                             render_stage_progress(job_obj)
+
+                            if details.get("needs_review") or (
+                                isinstance(details.get("live_evidence"), dict)
+                                and details["live_evidence"].get("degraded")
+                            ):
+                                with ui.element("div").classes(
+                                    "an-warn-banner w-full flex flex-col gap-1.5 text-xs"
+                                ):
+                                    with ui.row().classes(
+                                        "items-center gap-2 flex-wrap"
+                                    ):
+                                        ui.icon("rate_review", size="18px").props(
+                                            "aria-hidden=true"
+                                        )
+                                        ui.label(
+                                            details.get("guidance")
+                                            or details.get("needs_review_notice")
+                                            or (
+                                                "独立 SI 附件来源回执、提交冲突或归属证据需要人工核对；正文保持未请求。"
+                                                if details.get("is_standalone_si")
+                                                else (
+                                                    "库内关联 SI 核对 / 补取（未重下正文）发现附件、来源回执或正文绑定证据需要人工核对；请核对文件或打开恢复预览。"
+                                                    if details.get("is_bound_paper_ids")
+                                                    else "正文或 SI 证据已发生变化，需要重新核对；请核对文件或打开恢复预览。"
+                                                )
+                                            )
+                                        ).classes("font-medium")
+                                    live_ev = details.get("live_evidence")
+                                    if isinstance(live_ev, dict) and live_ev.get(
+                                        "issue_codes"
+                                    ):
+                                        with ui.row().classes("gap-1 flex-wrap pl-6"):
+                                            for code in live_ev["issue_codes"][:5]:
+                                                status_chip("supplement", code)
+
+                            if job_obj.get("kind") == "si_acquisition" and (
+                                details.get("inventory_rebuilt")
+                                or details.get("needs_network")
+                                or details.get("reused_count")
+                                or details.get("saved_count")
+                                or details.get("conflict_count")
+                            ):
+                                si_bits: list[str] = []
+                                if details.get("is_bound_paper_ids"):
+                                    si_bits.append(
+                                        "库内关联 SI 核对 / 补取（未重下正文）"
+                                    )
+                                if details.get("saved_count"):
+                                    si_bits.append(
+                                        f"新保存 {details['saved_count']} 份"
+                                    )
+                                if details.get("reused_count"):
+                                    si_bits.append(
+                                        f"已复用 {details['reused_count']} 份"
+                                    )
+                                if details.get("conflict_count"):
+                                    si_bits.append(
+                                        f"文件冲突 {details['conflict_count']} 项（已保留原件）"
+                                    )
+                                if details.get("inventory_rebuilt"):
+                                    si_bits.append("已重建本地 SI 清单")
+                                if details.get("needs_network"):
+                                    si_bits.append(
+                                        "存量已恢复、仍需联网核对"
+                                        if (
+                                            details.get("reused_count")
+                                            or details.get("inventory_rebuilt")
+                                        )
+                                        else "仍需联网核对"
+                                    )
+                                if not details.get("is_bound_paper_ids"):
+                                    si_bits.append("正文未请求（NOT_REQUESTED）")
+                                ui.label(" · ".join(si_bits)).classes(
+                                    (
+                                        "an-warn-banner"
+                                        if (
+                                            details.get("needs_network")
+                                            or details.get("conflict_count")
+                                        )
+                                        else "an-info-banner"
+                                    )
+                                    + " w-full text-xs"
+                                )
+
+                            if details.get("persistence_incomplete"):
+                                with ui.element("div").classes(
+                                    "an-warn-banner w-full flex items-center gap-2 text-xs"
+                                ):
+                                    ui.icon("save_as", size="18px").props(
+                                        "aria-hidden=true"
+                                    )
+                                    ui.label(
+                                        details.get("persistence_incomplete_notice")
+                                        or "已交付 SI 附件与单件回执，但批次清单持久化未完成；恢复权限后可从恢复入口重建清单，无需重复下载。"
+                                    ).classes("font-medium")
 
                             # Safe control actions
                             def run_control(act: str):
@@ -632,6 +762,20 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                                             f"/acquire?retry={r}"
                                         ),
                                     ).props("outline dense")
+                                if (
+                                    job_obj.get("kind")
+                                    in {"acquisition", "acquire", "si_acquisition"}
+                                    and job_obj.get("status") == "COMPLETED"
+                                ):
+                                    ui.button(
+                                        "核对证据 / 检查 SI",
+                                        icon="fact_check",
+                                        on_click=lambda r=jid: ui.navigate.to(
+                                            f"/acquire?retry={r}"
+                                        ),
+                                    ).props("outline dense").tooltip(
+                                        "重新核对当前磁盘文件、来源回执与清单；仅补齐缺失或重查 SI，不重新下载已验证正文"
+                                    )
                                 if controls.get("refresh_acq"):
                                     ui.button(
                                         "重新获取（忽略缓存）",
@@ -663,6 +807,7 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                         render_interaction_console(
                             ctx,
                             job_obj,
+                            controls=controls,
                             on_control=lambda _: (
                                 state.update(jobs=ctx.jobs.list()),
                                 render_body(),
@@ -849,6 +994,29 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                                             if att.get("reason"):
                                                 ui.label(att["reason"]).classes(
                                                     "an-muted text-[11px]"
+                                                )
+                                            if att.get("resolved_path"):
+                                                ui.label(
+                                                    f"当前路径：{att['resolved_path']}"
+                                                ).classes(
+                                                    "an-muted text-[11px] break-all"
+                                                )
+                                            elif att.get("historical_path"):
+                                                ui.label(
+                                                    f"历史路径（当前位置未找到文件）：{att['historical_path']}"
+                                                ).classes(
+                                                    "an-muted text-[11px] break-all"
+                                                )
+                                            if (
+                                                att.get("resolved_path")
+                                                and att.get("historical_path")
+                                                and att["historical_path"]
+                                                != att["resolved_path"]
+                                            ):
+                                                ui.label(
+                                                    f"历史路径：{att['historical_path']}"
+                                                ).classes(
+                                                    "an-muted text-[10px] break-all"
                                                 )
                                         status_chip("supplement", att["status"])
                                 if att_paged["total"] > att_paged["page_size"]:

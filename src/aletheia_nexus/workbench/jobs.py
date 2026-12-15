@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import json
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
-from threading import Condition, Lock, RLock
+from threading import Condition, Event, Lock, RLock
+from typing import Any
 from uuid import uuid4
 
 from aletheia_nexus.core.logging_utils import (
@@ -61,6 +63,144 @@ def _archive_interaction(receipt, resolution, control=None):
     }
 
 
+_SI_PROJECTION_STATUSES = {
+    "SAVED",
+    "REUSED",
+    "FAILED",
+    "CANCELLED",
+    "INTERACTION_REQUIRED",
+    "SKIPPED_TOO_LARGE",
+    "REFERENCE_ONLY",
+    "SKIPPED",
+}
+
+
+def _items_from_inventory_entries(inventory: dict) -> list[dict]:
+    items = []
+    for entry in inventory.get("entries") or ():
+        if not isinstance(entry, dict):
+            continue
+        delivery = entry.get("delivery")
+        if not isinstance(delivery, dict):
+            continue
+        status = delivery.get("status")
+        if status not in _SI_PROJECTION_STATUSES:
+            continue
+        item = {
+            "status": status,
+            "role": entry.get("role", "SUPPLEMENT"),
+            "label": entry.get("label"),
+            "url": entry.get("source_url", ""),
+            "path": delivery.get("path", ""),
+        }
+        for key in (
+            "sha256",
+            "source_record",
+            "size_bytes",
+            "limit_bytes",
+            "parseable",
+            "unparseable_reason",
+            "integrity_depth",
+        ):
+            if key in delivery:
+                item[key] = delivery[key]
+        reason = delivery.get("error") or delivery.get("reason")
+        if reason is not None:
+            item["error"] = reason
+        items.append(item)
+    return items
+
+
+def _project_cancelled_partial_result(receipt: dict) -> dict | None:
+    records = receipt.get("records")
+    if not isinstance(records, list) or not records:
+        return None
+    has_partial_si = any(
+        isinstance(rec, dict)
+        and (
+            isinstance(rec.get("inventory"), dict)
+            or isinstance(rec.get("supplements"), dict)
+            or (
+                isinstance(rec.get("result"), dict)
+                and (
+                    isinstance(rec["result"].get("inventory"), dict)
+                    or isinstance(rec["result"].get("items"), list)
+                )
+            )
+            or "main_status" in rec
+            or "si_status" in rec
+        )
+        for rec in records
+    )
+    if not has_partial_si:
+        return None
+    latest: dict[object, dict] = {}
+    for index, rec in enumerate(records):
+        if not isinstance(rec, dict):
+            continue
+        key = rec.get("item_id", f"__idx_{index}")
+        latest[key] = rec
+    independent_si = receipt.get("kind") == "si_acquisition"
+    projected_items: list[dict] = []
+    for rec in latest.values():
+        if independent_si:
+            raw_nested = rec.get("result")
+            nested: dict[str, Any] = raw_nested if isinstance(raw_nested, dict) else {}
+            entry = {
+                **deepcopy(nested),
+                **{
+                    k: deepcopy(v)
+                    for k, v in rec.items()
+                    if k not in {"item_id", "at", "result"}
+                },
+            }
+            inv = entry.get("inventory")
+            if "items" not in entry and isinstance(inv, dict):
+                entry["items"] = _items_from_inventory_entries(inv)
+            if "doi" not in entry and isinstance(inv, dict) and inv.get("doi"):
+                entry["doi"] = inv["doi"]
+            projected_items.append(entry)
+        else:
+            supp = (
+                deepcopy(rec["supplements"])
+                if isinstance(rec.get("supplements"), dict)
+                else None
+            )
+            inv = (
+                supp.get("inventory")
+                if isinstance(supp, dict) and isinstance(supp.get("inventory"), dict)
+                else (
+                    deepcopy(rec["inventory"])
+                    if isinstance(rec.get("inventory"), dict)
+                    else None
+                )
+            )
+            if supp is None and inv is not None:
+                supp = {
+                    "status": rec.get("si_status") or "CANCELLED",
+                    "inventory": inv,
+                }
+            if (
+                isinstance(supp, dict)
+                and not supp.get("items")
+                and isinstance(inv, dict)
+            ):
+                supp["items"] = _items_from_inventory_entries(inv)
+            entry = {
+                k: deepcopy(v)
+                for k, v in rec.items()
+                if k not in {"item_id", "at", "inventory"}
+            }
+            if "id" not in entry and rec.get("item_id") is not None:
+                entry["id"] = rec["item_id"]
+            if supp is not None:
+                entry["supplements"] = supp
+            projected_items.append(entry)
+    if not projected_items:
+        return None
+    return {"status": "CANCELLED", "items": projected_items}
+
+
 class TaskCancelled(RuntimeError):
     pass
 
@@ -68,6 +208,13 @@ class TaskCancelled(RuntimeError):
 class TaskContext:
     def __init__(self, manager: TaskManager, job_id: str):
         self.manager, self.job_id = manager, job_id
+
+    @property
+    def cancel_event(self) -> Event:
+        return self.manager._cancel_event(self.job_id)
+
+    def register_cancel_hook(self, callback):
+        return self.manager._register_cancel_hook(self.job_id, callback)
 
     @property
     def cancelled(self) -> bool:
@@ -110,9 +257,17 @@ class TaskContext:
                     waiting = (
                         manager._receipts[self.job_id].get("interaction") is not None
                     )
+                    queued_for_resource = (
+                        manager._receipts[self.job_id].get("waiting_reason")
+                        == "materials_lock"
+                    )
                     manager._update(
                         self.job_id,
-                        status="INTERACTION_REQUIRED" if waiting else "RUNNING",
+                        status=(
+                            "INTERACTION_REQUIRED"
+                            if waiting
+                            else ("QUEUED" if queued_for_resource else "RUNNING")
+                        ),
                         stage=control.pop("stage_before_pause", previous_stage),
                     )
                     return
@@ -206,6 +361,18 @@ class TaskContext:
                 status = "RUNNING"
             manager._update(self.job_id, status=status, **values)
 
+    def _finish_cancelled_interaction(self) -> None:
+        try:
+            self.finish_interaction("cancelled")
+        except OSError as exc:
+            self.manager._log_job_event(
+                "task_receipt_save_failed",
+                self.job_id,
+                level="WARNING",
+                error_code=type(exc).__name__,
+                details={"phase": "finish_interaction_cancelled"},
+            )
+
     def poll_interaction(self, *, pump=None) -> str | None:
         """Cooperate with controls; a recheck request never proves verification.
 
@@ -237,7 +404,7 @@ class TaskContext:
                         return "continue"
                     return None
         except TaskCancelled:
-            self.finish_interaction("cancelled")
+            self._finish_cancelled_interaction()
             raise
 
     def wait_interaction(self, details, timeout=None, *, pump=None) -> str:
@@ -255,7 +422,7 @@ class TaskContext:
             with manager._condition:
                 control = manager._controls[self.job_id]
                 if control["cancel"]:
-                    self.finish_interaction("cancelled")
+                    self._finish_cancelled_interaction()
                     raise TaskCancelled("cancelled_during_interaction")
                 if control["continue"] or control["skip"]:
                     action = "skip" if control["skip"] else "continue"
@@ -280,7 +447,7 @@ class TaskContext:
             except Exception as exc:
                 with manager._condition:
                     if control["cancel"]:
-                        self.finish_interaction("cancelled")
+                        self._finish_cancelled_interaction()
                         raise TaskCancelled("cancelled_during_interaction") from None
                     self.finish_interaction("event_processing_failed")
                     manager._update(
@@ -305,7 +472,12 @@ class TaskManager:
         # Existing engines are synchronous and do not share the library's file
         # transaction lock. Queue their material access against physical moves.
         self._materials = Lock()
-        self._receipts, self._controls, self._futures = {}, {}, {}
+        self._receipts: dict[str, dict[str, Any]] = {}
+        self._controls: dict[str, dict[str, Any]] = {}
+        self._futures: dict[str, Any] = {}
+        self._cancel_events: dict[str, Event] = {}
+        self._cancel_hooks: dict[str, dict[int, Callable[[], object]]] = {}
+        self._hook_seq = 0
         self._pool = ThreadPoolExecutor(
             max_workers=max_workers, thread_name_prefix="an-workbench"
         )
@@ -317,7 +489,7 @@ class TaskManager:
                     continue
                 receipt = json.loads(path.read_text(encoding="utf-8"))
                 if relocations:
-                    receipt = relocate_values(receipt, relocations)
+                    receipt = safe_data(relocate_values(receipt, relocations))
                 if receipt.get("schema") != "aletheia-nexus/workbench-task/v1":
                     continue
                 if receipt["id"] + ".json" != path.name:
@@ -361,6 +533,7 @@ class TaskManager:
                     )
                     receipt.update(_archive_interaction(receipt, "interrupted"))
                     receipt["events"].append({"at": now(), "status": "INTERRUPTED"})
+                    receipt = safe_data(receipt)
                     self._save(receipt)
                 self._receipts[receipt["id"]] = receipt
             except (ValueError, KeyError, OSError):
@@ -397,9 +570,9 @@ class TaskManager:
 
     def _save(self, receipt):
         receipt["updated_at"] = now()
-        atomic_json(self.directory / (receipt["id"] + ".json"), safe_data(receipt))
+        atomic_json(self.directory / (receipt["id"] + ".json"), receipt)
 
-    def _update(self, job_id, **values):
+    def _apply_update(self, job_id, **values):
         with self._condition:
             receipt = self._receipts[job_id]
             if "status" in values and values["status"] != receipt["status"]:
@@ -411,24 +584,55 @@ class TaskManager:
                     )
                 )
             receipt.update(safe_data(values))
+            return receipt
+
+    def _update(self, job_id, **values):
+        with self._condition:
+            receipt = self._apply_update(job_id, **values)
             self._save(receipt)
 
     def submit(
-        self, kind, label, items, worker, *, parameters=None, resume_of=None
+        self,
+        kind,
+        label,
+        items,
+        worker,
+        *,
+        parameters=None,
+        resume_of=None,
+        job_id: str | None = None,
     ) -> dict:
         with self._condition:
             if self.storage_blocked:
                 raise ValueError("存储位置正在切换，请完成后重新启动工作台")
             if self._closed:
                 raise RuntimeError("task manager is closed")
+            if resume_of is not None and resume_of == job_id:
+                raise ValueError("resume_of cannot reference self")
             if resume_of is not None and resume_of not in self._receipts:
                 raise ValueError("unknown previous task")
-            job_id = uuid4().hex
+            if job_id is None:
+                job_id = uuid4().hex
+            else:
+                if (
+                    not isinstance(job_id, str)
+                    or not job_id.strip()
+                    or job_id in {".", ".."}
+                    or any(c in job_id for c in ("/", "\\", "\x00"))
+                    or any(ord(c) < 32 for c in job_id)
+                ):
+                    raise ValueError("invalid job_id")
+                if (
+                    self.directory / (job_id + ".json")
+                ).resolve().parent != self.directory.resolve():
+                    raise ValueError("invalid job_id")
+                if job_id in self._receipts:
+                    raise ValueError("duplicate job_id")
             receipt = {
                 "schema": "aletheia-nexus/workbench-task/v1",
                 "id": job_id,
                 "kind": kind,
-                "label": label,
+                "label": safe_data(label),
                 "items": safe_data(items),
                 "parameters": safe_data(parameters or {}),
                 "resume_of": resume_of,
@@ -446,6 +650,8 @@ class TaskManager:
                 "skip": False,
                 "continue": False,
             }
+            self._cancel_events[job_id] = Event()
+            self._cancel_hooks[job_id] = {}
             self._save(receipt)
             self._futures[job_id] = self._pool.submit(self._run, job_id, worker)
             return deepcopy(receipt)
@@ -466,14 +672,28 @@ class TaskManager:
                 "organize",
                 "rollback",
             }:
-                while not self._materials.acquire(timeout=0.25):
-                    context.checkpoint()
+                if not self._materials.acquire(blocking=False):
+                    with self._condition:
+                        control = self._controls[job_id]
+                        if not control["pause"] and not control["cancel"]:
+                            self._update(
+                                job_id,
+                                stage="排队等待文献库与浏览器资源空闲（不会抢占正在运行的任务）",
+                                waiting_reason="materials_lock",
+                            )
+                    while not self._materials.acquire(timeout=0.25):
+                        context.checkpoint()
                 owns_materials = True
                 context.checkpoint()
-            self._update(job_id, status="RUNNING")
+            running_updates: dict[str, Any] = {"status": "RUNNING"}
+            with self._condition:
+                if self._receipts[job_id].get("waiting_reason") == "materials_lock":
+                    running_updates["waiting_reason"] = None
+                    running_updates["stage"] = None
+            self._update(job_id, **running_updates)
             result = worker(context)
             if callable(result):
-                error = {
+                callable_error = {
                     "type": "ValueError",
                     "code": "worker_returned_callable",
                     "cause_type": "ValueError",
@@ -486,17 +706,138 @@ class TaskManager:
                         "job_failed",
                         job_id,
                         error_code="worker_returned_callable",
-                        root_cause=error,
+                        root_cause=callable_error,
                     )
                 except Exception:
                     pass
-                self._update(job_id, status="FAILED", finished_at=now(), error=error)
+                self._update(
+                    job_id, status="FAILED", finished_at=now(), error=callable_error
+                )
                 return
             # A cancellation requested during an indivisible operation does not
             # undo a completed file transaction or hide delivered results.
             with self._condition:
                 statuses = {r["status"] for r in self._receipts[job_id]["records"]}
             state = result.get("status") if isinstance(result, dict) else None
+            _incomplete_si_tokens = {
+                "SI_INCOMPLETE",
+                "FILE_LIMIT",
+                "DISCOVERY_INCOMPLETE",
+                "FILE_CONFLICT",
+            }
+            _progress_tokens = {
+                "VERIFIED",
+                "COMPLETED",
+                "PARTIAL",
+                "PERSISTENCE_INCOMPLETE",
+                "REGISTERED",
+                "SAVED",
+                "REUSED",
+            }
+
+            def _has_result_progress(res_obj: object) -> bool:
+                if statuses & _progress_tokens:
+                    return True
+                if not isinstance(res_obj, dict):
+                    return False
+                if (
+                    int(res_obj.get("saved_count") or 0) > 0
+                    or int(res_obj.get("reused_count") or 0) > 0
+                ):
+                    return True
+                for it in res_obj.get("items") or ():
+                    if not isinstance(it, dict):
+                        continue
+                    if it.get("status") in _progress_tokens:
+                        return True
+                    if any(
+                        isinstance(att, dict)
+                        and att.get("status") in {"SAVED", "REUSED"}
+                        for att in (it.get("items") or ())
+                    ):
+                        return True
+                    supp_it = it.get("supplements")
+                    if isinstance(supp_it, dict) and any(
+                        isinstance(att, dict)
+                        and att.get("status") in {"SAVED", "REUSED"}
+                        for att in (supp_it.get("items") or ())
+                    ):
+                        return True
+                return False
+
+            def _result_discovery_complete(res_obj: object) -> bool:
+                if not isinstance(res_obj, dict):
+                    return True
+                if res_obj.get("discovery_incomplete"):
+                    return False
+                from aletheia_nexus.services.supplement_evidence import (
+                    discovery_allows_completion,
+                )
+
+                top_inv = res_obj.get("inventory")
+                if isinstance(top_inv, dict) and isinstance(
+                    top_inv.get("discovery"), dict
+                ):
+                    if not discovery_allows_completion(top_inv):
+                        return False
+                for it in res_obj.get("items") or ():
+                    if not isinstance(it, dict):
+                        continue
+                    if it.get("discovery_incomplete"):
+                        return False
+                    it_inv = it.get("inventory")
+                    if isinstance(it_inv, dict) and isinstance(
+                        it_inv.get("discovery"), dict
+                    ):
+                        if not discovery_allows_completion(it_inv):
+                            return False
+                    it_supp = it.get("supplements")
+                    if isinstance(it_supp, dict):
+                        if it_supp.get("discovery_incomplete"):
+                            return False
+                        supp_inv = it_supp.get("inventory")
+                        if isinstance(supp_inv, dict) and isinstance(
+                            supp_inv.get("discovery"), dict
+                        ):
+                            if not discovery_allows_completion(supp_inv):
+                                return False
+                return True
+
+            def _result_has_needs_review(res_obj: object) -> bool:
+                if state == "NEEDS_REVIEW" or bool(
+                    statuses & {"NEEDS_REVIEW", "FILE_CONFLICT"}
+                ):
+                    return True
+                if not isinstance(res_obj, dict):
+                    return False
+                if res_obj.get("needs_review"):
+                    return True
+                for it in res_obj.get("items") or ():
+                    if not isinstance(it, dict):
+                        continue
+                    if (
+                        it.get("needs_review")
+                        or it.get("status") in {"NEEDS_REVIEW", "FILE_CONFLICT"}
+                        or it.get("si_status") in {"NEEDS_REVIEW", "FILE_CONFLICT"}
+                    ):
+                        return True
+                    supp_it = it.get("supplements")
+                    if isinstance(supp_it, dict) and (
+                        supp_it.get("needs_review")
+                        or supp_it.get("status") in {"NEEDS_REVIEW", "FILE_CONFLICT"}
+                    ):
+                        return True
+                return False
+
+            needs_review = _result_has_needs_review(result)
+            if (
+                needs_review
+                and isinstance(result, dict)
+                and not result.get("needs_review")
+            ):
+                result = {**result, "needs_review": True}
+            discovery_ok = _result_discovery_complete(result)
+
             if (
                 self._receipts[job_id]["kind"] == "si_acquisition"
                 and state == "INTERACTION_REQUIRED"
@@ -509,26 +850,86 @@ class TaskManager:
                 state = "FAILED"
             elif state == "SKIPPED_TOO_LARGE":
                 state = "PARTIAL"
+            elif state == "PERSISTENCE_INCOMPLETE":
+                state = "PARTIAL"
+            elif state == "NEEDS_REVIEW":
+                state = "PARTIAL" if _has_result_progress(result) else "FAILED"
+            elif state in _incomplete_si_tokens:
+                state = "PARTIAL" if _has_result_progress(result) else "FAILED"
+            elif state == "SI_NOT_FOUND":
+                if discovery_ok:
+                    state = "COMPLETED"
+                else:
+                    state = "PARTIAL" if _has_result_progress(result) else "FAILED"
             elif state == "ROLLED_BACK":
                 state = (
                     "COMPLETED"
                     if self._receipts[job_id]["kind"] == "rollback"
                     else "FAILED"
                 )
+            if state == "COMPLETED" and (
+                statuses
+                & ({"PERSISTENCE_INCOMPLETE", "NEEDS_REVIEW"} | _incomplete_si_tokens)
+                or needs_review
+                or not discovery_ok
+                or (isinstance(result, dict) and result.get("persistence_incomplete"))
+            ):
+                state = "PARTIAL" if _has_result_progress(result) else "FAILED"
             if state not in {"COMPLETED", "PARTIAL", "FAILED", "CANCELLED"}:
-                state = (
-                    "PARTIAL"
-                    if statuses & {"FAILED", "SKIPPED", "SKIPPED_TOO_LARGE", "PARTIAL"}
-                    else "COMPLETED"
-                )
-            self._update(job_id, status=state, result=result, finished_at=now())
+                if state in _incomplete_si_tokens:
+                    state = "PARTIAL" if _has_result_progress(result) else "FAILED"
+                else:
+                    state = (
+                        "PARTIAL"
+                        if (
+                            statuses
+                            & (
+                                {
+                                    "FAILED",
+                                    "SKIPPED",
+                                    "SKIPPED_TOO_LARGE",
+                                    "PARTIAL",
+                                    "PERSISTENCE_INCOMPLETE",
+                                    "NEEDS_REVIEW",
+                                }
+                                | _incomplete_si_tokens
+                            )
+                            or needs_review
+                            or not discovery_ok
+                        )
+                        else "COMPLETED"
+                    )
+            finish_updates: dict[str, Any] = {
+                "status": state,
+                "result": result,
+                "finished_at": now(),
+            }
+            if needs_review:
+                finish_updates["needs_review"] = True
+            self._update(job_id, **finish_updates)
         except TaskCancelled:
-            self._update(
-                job_id,
-                status="CANCELLED",
-                finished_at=now(),
-                stage="已在安全边界取消；已完成结果保留",
-            )
+            with self._condition:
+                current_receipt = self._receipts[job_id]
+                cancel_updates: dict[str, Any] = {
+                    "status": "CANCELLED",
+                    "finished_at": now(),
+                    "stage": "已在安全边界取消；已完成结果保留",
+                }
+                if current_receipt.get("result") is None:
+                    projected = _project_cancelled_partial_result(current_receipt)
+                    if projected is not None:
+                        cancel_updates["result"] = projected
+                receipt = self._apply_update(job_id, **cancel_updates)
+                try:
+                    self._save(receipt)
+                except OSError as exc:
+                    self._log_job_event(
+                        "task_receipt_save_failed",
+                        job_id,
+                        level="WARNING",
+                        error_code=type(exc).__name__,
+                        details={"phase": "task_cancelled_finalize"},
+                    )
         except Exception as exc:
             error: dict | None = None
             try:
@@ -568,8 +969,43 @@ class TaskManager:
                 error=error,
             )
         finally:
+            with self._condition:
+                self._cancel_hooks.pop(job_id, None)
             if owns_materials:
                 self._materials.release()
+
+    def _cancel_event(self, job_id: str) -> Event:
+        with self._condition:
+            return self._cancel_events.setdefault(job_id, Event())
+
+    def _register_cancel_hook(
+        self, job_id: str, callback: Callable[[], object]
+    ) -> Callable[[], None]:
+        token = 0
+        already_cancelled = False
+        with self._condition:
+            controls = self._controls.get(job_id) or {}
+            ev = self._cancel_events.setdefault(job_id, Event())
+            if self._closed or controls.get("cancel") or ev.is_set():
+                already_cancelled = True
+            else:
+                self._hook_seq += 1
+                token = self._hook_seq
+                self._cancel_hooks.setdefault(job_id, {})[token] = callback
+        if already_cancelled:
+            try:
+                callback()
+            except Exception:
+                pass
+            return lambda: None
+
+        def unregister() -> None:
+            with self._condition:
+                hooks = self._cancel_hooks.get(job_id)
+                if hooks is not None:
+                    hooks.pop(token, None)
+
+        return unregister
 
     def list(self) -> list[dict]:
         with self._condition:
@@ -584,6 +1020,7 @@ class TaskManager:
             return deepcopy(self._receipts[job_id])
 
     def control(self, job_id: str, action: str) -> dict:
+        hooks_to_run = []
         with self._condition:
             receipt = self._receipts[job_id]
             if receipt["status"] in TERMINAL:
@@ -595,7 +1032,7 @@ class TaskManager:
                 if not controls["pause"]:
                     controls["stage_before_pause"] = receipt.get("stage")
                 controls["pause"] = True
-                self._update(
+                self._apply_update(
                     job_id,
                     status="PAUSE_REQUESTED",
                     stage="将在当前操作结束后的安全边界暂停",
@@ -607,7 +1044,7 @@ class TaskManager:
                     and receipt.get("interaction") is not None
                     and receipt["status"] in {"PAUSED", "PAUSE_REQUESTED"}
                 ):
-                    self._update(
+                    self._apply_update(
                         job_id,
                         status="INTERACTION_REQUIRED",
                         stage=controls.get("stage_before_pause"),
@@ -616,7 +1053,9 @@ class TaskManager:
                 from .task_view import task_stage_text
 
                 controls["cancel"] = True
-                self._update(
+                self._cancel_events.setdefault(job_id, Event()).set()
+                hooks_to_run = list((self._cancel_hooks.get(job_id) or {}).values())
+                self._apply_update(
                     job_id,
                     status="CANCEL_REQUESTED",
                     stage=task_stage_text({**receipt, "status": "CANCEL_REQUESTED"}),
@@ -626,16 +1065,44 @@ class TaskManager:
             else:
                 raise ValueError("unsupported task control")
             receipt["events"].append({"at": now(), "action": action})
-            self._save(receipt)
-            self._condition.notify_all()
-            return deepcopy(receipt)
+            try:
+                self._save(receipt)
+            except OSError as exc:
+                if action != "cancel":
+                    raise
+                self._log_job_event(
+                    "task_receipt_save_failed",
+                    job_id,
+                    level="WARNING",
+                    error_code=type(exc).__name__,
+                    details={"phase": "control_cancel"},
+                )
+            finally:
+                self._condition.notify_all()
+            snapshot = deepcopy(receipt)
+        for hook in hooks_to_run:
+            try:
+                hook()
+            except Exception:
+                pass
+        return snapshot
 
     def close(self, wait=False):
         with self._condition:
             self._closed = True
             for controls in self._controls.values():
                 controls["cancel"] = True
+            for ev in self._cancel_events.values():
+                ev.set()
+            hooks_to_run = [
+                hook for hooks in self._cancel_hooks.values() for hook in hooks.values()
+            ]
             self._condition.notify_all()
+        for hook in hooks_to_run:
+            try:
+                hook()
+            except Exception:
+                pass
         self._pool.shutdown(wait=wait, cancel_futures=False)
         # Retain ownership until workers actually terminate, even after UI close.
         if wait or all(f.done() for f in self._futures.values()):

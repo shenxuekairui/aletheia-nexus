@@ -19,6 +19,9 @@ from aletheia_nexus.workbench.web.components.organization_drawer import (
 )
 from aletheia_nexus.workbench.web.components.parse_dialog import open_parse_dialog
 from aletheia_nexus.workbench.web.components.rename_drawer import open_rename_dialog
+from aletheia_nexus.workbench.web.components.si_inventory_panel import (
+    render_si_inventory_panel,
+)
 from aletheia_nexus.workbench.web.components.status_chip import status_chip
 from aletheia_nexus.workbench.web.components.translation_dialog import (
     open_translation_dialog,
@@ -118,10 +121,17 @@ def render_library_page(app_ctx, query_params=None) -> None:
                 status_chip(
                     "supplement",
                     details["si_spec"].code,
-                    custom_label=f"{len(details.get('attachments', []))} 份"
-                    if details.get("attachments")
-                    else "暂无",
+                    custom_label=details.get("si_custom_label")
+                    or details["si_spec"].label,
                 )
+            if details.get("si_completeness_notice"):
+                banner_cls = (
+                    "an-warn-banner w-full text-xs"
+                    if details.get("si_status_code")
+                    in {"NEEDS_REVIEW", "FAILED", "PARTIAL"}
+                    else "an-info-banner w-full text-xs"
+                )
+                ui.label(str(details["si_completeness_notice"])).classes(banner_cls)
             with ui.element("div").classes("an-inset-panel w-full flex flex-col gap-1"):
                 ui.label(f"原题：{details.get('title_original') or '—'}").classes(
                     "text-xs an-muted"
@@ -273,17 +283,47 @@ def render_library_page(app_ctx, query_params=None) -> None:
                     "font-semibold text-sm mt-2"
                 )
                 for att in details["attachments"]:
-                    with ui.row().classes("w-full items-center justify-between py-1"):
+                    att_degraded = (
+                        att.get("exists") is False
+                        or att.get("valid") is False
+                        or (
+                            att.get("source_status") is not None
+                            and att.get("source_status") != "PRESENT"
+                        )
+                        or (
+                            att.get("integrity_status") is not None
+                            and att.get("integrity_status") != "VERIFIED"
+                        )
+                    )
+                    with ui.row().classes(
+                        "w-full items-center justify-between gap-2 py-1"
+                    ):
                         ui.label(
                             f"{att.get('role')} · {att.get('filename') or att.get('path')}"
                         ).classes("text-xs truncate grow")
+                        if att_degraded:
+                            issue_code = str(
+                                att.get("integrity_status")
+                                or (
+                                    "MISSING_FILE"
+                                    if att.get("exists") is False
+                                    else "MISSING_RECEIPT"
+                                )
+                            )
+                            status_chip("supplement", issue_code)
                         try:
                             href = app_ctx.files.register(att["path"])
-                            ui.link("打开文件", href, new_tab=True).classes("text-xs")
+                            ui.link("打开文件", href, new_tab=True).classes(
+                                "text-xs shrink-0"
+                            )
                         except ValueError:
-                            ui.label("文件待核对").classes("text-xs an-muted")
-            with ui.row().classes("w-full justify-between items-center mt-2"):
-                with ui.row().classes("gap-2"):
+                            ui.label("文件待核对").classes("text-xs an-muted shrink-0")
+            if details.get("si_inventory"):
+                render_si_inventory_panel(details["si_inventory"])
+            with ui.row().classes(
+                "w-full justify-between items-center mt-2 flex-wrap gap-2"
+            ):
+                with ui.row().classes("gap-2 flex-wrap"):
                     ui.button(
                         "加入选材篮",
                         icon="playlist_add",
@@ -294,6 +334,34 @@ def render_library_page(app_ctx, query_params=None) -> None:
                             )
                         ),
                     ).props("outline")
+                    if details.get("doi") and details["source_spec"].code not in {
+                        "missing",
+                        "hash_mismatch",
+                    }:
+
+                        def _launch_si_repair(target_pid: str = paper_id) -> None:
+                            job = presenter.submit_bound_si_reacquire(target_pid)
+                            dialog.close()
+                            ui.notify(
+                                f"已提交仅核对 / 补取 SI 任务（不重下正文）：{job.get('label', job.get('id'))}",
+                                type="positive",
+                            )
+                            ui.navigate.to(
+                                f"/tasks?job={quote(str(job.get('id') or ''))}"
+                            )
+
+                        ui.button(
+                            "核对 / 补取 SI（仅 SI）",
+                            icon="fact_check",
+                            on_click=action_guard(_launch_si_repair),
+                        ).props(
+                            "outline color=warning"
+                            if details.get("si_status_code")
+                            in {"NEEDS_REVIEW", "FAILED", "PARTIAL", "SI_INCOMPLETE"}
+                            else "outline color=primary"
+                        ).tooltip(
+                            "基于已验证正文核对并补齐共享 SI/ 附件，绝不重新下载正文 PDF"
+                        )
                     try:
                         pdf_href = app_ctx.files.register(details["pdf_path"])
                         ui.link("在新标签页打开正文 PDF", pdf_href, new_tab=True)
@@ -674,11 +742,14 @@ def render_library_page(app_ctx, query_params=None) -> None:
                 status_chip(
                     "supplement",
                     details["si_spec"].code,
-                    custom_label=f"{len(details.get('attachments', []))} 份"
-                    if details.get("attachments")
-                    else "暂无",
+                    custom_label=details.get("si_custom_label")
+                    or details["si_spec"].label,
                 )
                 status_chip("parse", details["parse_spec"].code, show_dimension=False)
+            if details.get("si_completeness_notice"):
+                ui.label(str(details["si_completeness_notice"])).classes(
+                    "text-[11px] an-muted leading-snug"
+                )
 
             with ui.column().classes(
                 "w-full gap-1.5 text-xs pt-1 p-3 rounded-xl bg-[var(--an-bg-subtle)] border border-[var(--an-border-hairline)]"
@@ -735,6 +806,9 @@ def render_library_page(app_ctx, query_params=None) -> None:
                         except ValueError:
                             pass
 
+            if details.get("si_inventory"):
+                render_si_inventory_panel(details["si_inventory"])
+
             with ui.column().classes(
                 "w-full gap-2 pt-2 border-t border-[var(--an-border-hairline)]"
             ):
@@ -755,6 +829,31 @@ def render_library_page(app_ctx, query_params=None) -> None:
                         )
                     ),
                 ).props("outline dense").classes("an-btn-soft-primary w-full")
+                if details.get("doi") and details["source_spec"].code not in {
+                    "missing",
+                    "hash_mismatch",
+                }:
+
+                    def _launch_inspector_si_repair(target_pid: str = str(pid)) -> None:
+                        job = presenter.submit_bound_si_reacquire(target_pid)
+                        ui.notify(
+                            f"已提交仅核对 / 补取 SI 任务（不重下正文）：{job.get('label', job.get('id'))}",
+                            type="positive",
+                        )
+                        ui.navigate.to(f"/tasks?job={quote(str(job.get('id') or ''))}")
+
+                    ui.button(
+                        "核对 / 补取 SI（仅 SI）",
+                        icon="fact_check",
+                        on_click=action_guard(_launch_inspector_si_repair),
+                    ).props(
+                        "outline dense color=warning"
+                        if details.get("si_status_code")
+                        in {"NEEDS_REVIEW", "FAILED", "PARTIAL", "SI_INCOMPLETE"}
+                        else "outline dense"
+                    ).classes("w-full").tooltip(
+                        "基于已验证正文核对并补齐共享 SI/ 附件，绝不重新下载正文 PDF"
+                    )
                 with ui.row().classes("w-full gap-2"):
                     ui.button(
                         "编辑详情 / 传 SI",

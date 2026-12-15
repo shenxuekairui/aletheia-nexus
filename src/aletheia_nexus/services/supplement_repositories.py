@@ -13,9 +13,11 @@ import re
 import unicodedata
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
+from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit, urlunsplit
 from xml.etree import ElementTree
 
+from aletheia_nexus.acquire.fulltext.exceptions import AcquisitionCancelledError
 from aletheia_nexus.acquire.fulltext.resolution.parser import parse_html
 from aletheia_nexus.acquire.fulltext.transport import retrieve_to_temp
 from aletheia_nexus.core.identifiers.doi import normalize_doi
@@ -118,13 +120,34 @@ def _object(value, prefix):
     )
 
 
-def _read(url, directory, maximum, timeout):
+def _read(
+    url,
+    directory,
+    maximum,
+    timeout,
+    *,
+    allow_fake_ip: bool = False,
+    cancel_check=None,
+    cancel_event=None,
+    register_cancel_hook=None,
+):
+    if type(allow_fake_ip) is not bool:
+        raise ValueError("allow_fake_ip must be boolean")
+    extra_kwargs = {}
+    if cancel_check is not None:
+        extra_kwargs["cancel_check"] = cancel_check
+    if cancel_event is not None:
+        extra_kwargs["cancel_event"] = cancel_event
+    if register_cancel_hook is not None:
+        extra_kwargs["register_cancel_hook"] = register_cancel_hook
     resource = retrieve_to_temp(
         url,
         output_dir=directory,
         max_bytes=maximum,
         timeout=timeout,
         max_redirects=2,
+        allow_fake_ip=allow_fake_ip,
+        **extra_kwargs,
     )
     try:
         # The shared transport checks every redirect for public network safety.
@@ -213,6 +236,10 @@ def discover_pmc_attachments(
     timeout: float = 20,
     max_metadata_bytes: int = 1024 * 1024,
     max_xml_bytes: int = 5 * 1024 * 1024,
+    allow_fake_ip: bool = False,
+    cancel_check=None,
+    cancel_event=None,
+    register_cancel_hook=None,
 ) -> dict:
     """Return DOI/JATS-bound links, without fetching or registering attachments.
 
@@ -220,6 +247,8 @@ def discover_pmc_attachments(
     PDF gate. Only its actual official PMC Cloud article-version origin enables
     this route. Missing/ambiguous identities fail independently of main status.
     """
+    if type(allow_fake_ip) is not bool:
+        raise ValueError("allow_fake_ip must be boolean")
     if not isinstance(source_record, dict) or not (prefix := _prefix(source_record)):
         return {"status": "NOT_SUPPORTED", "items": [], "errors": []}
     return discover_pmc_version_attachments(
@@ -230,6 +259,10 @@ def discover_pmc_attachments(
         max_metadata_bytes=max_metadata_bytes,
         max_xml_bytes=max_xml_bytes,
         source_record=source_record,
+        allow_fake_ip=allow_fake_ip,
+        cancel_check=cancel_check,
+        cancel_event=cancel_event,
+        register_cancel_hook=register_cancel_hook,
     )
 
 
@@ -243,8 +276,14 @@ def discover_pmc_version_attachments(
     max_xml_bytes=5 * 1024 * 1024,
     source_record=None,
     evidence_fetch=None,
+    allow_fake_ip: bool = False,
+    cancel_check=None,
+    cancel_event=None,
+    register_cancel_hook=None,
 ):
     """Official metadata/JATS identity, without claiming a main PDF was fetched."""
+    if type(allow_fake_ip) is not bool:
+        raise ValueError("allow_fake_ip must be boolean")
     if not isinstance(prefix, str) or not re.fullmatch(
         r"PMC[1-9]\d*\.[1-9]\d*", prefix
     ):
@@ -255,6 +294,15 @@ def discover_pmc_version_attachments(
         "version_prefix": prefix,
         "main_pdf_verified": source_record is not None,
     }
+    from aletheia_nexus.workbench.jobs import TaskCancelled
+
+    def _check_cancelled() -> None:
+        if (cancel_event is not None and cancel_event.is_set()) or (
+            callable(cancel_check) and cancel_check()
+        ):
+            raise TaskCancelled("cancelled_during_pmc_discovery")
+
+    _check_cancelled()
     failed_checks = []
     try:
         doi = normalize_doi(doi)
@@ -279,7 +327,30 @@ def discover_pmc_version_attachments(
             ):
                 raise ValueError("官方 PMC 附件的请求题名与已验证正文原题不一致")
         with TemporaryDirectory(prefix="aletheia-pmc-si-") as directory:
-            read = evidence_fetch or _read
+            if evidence_fetch is None:
+                if (
+                    allow_fake_ip
+                    or cancel_check is not None
+                    or cancel_event is not None
+                    or register_cancel_hook is not None
+                ):
+
+                    def read(url, temp_dir, maximum, read_timeout):
+                        return _read(
+                            url,
+                            temp_dir,
+                            maximum,
+                            read_timeout,
+                            allow_fake_ip=allow_fake_ip,
+                            cancel_check=cancel_check,
+                            cancel_event=cancel_event,
+                            register_cancel_hook=register_cancel_hook,
+                        )
+                else:
+                    read = _read
+            else:
+                read = evidence_fetch
+            _check_cancelled()
             data, metadata_evidence = read(page, directory, max_metadata_bytes, timeout)
             metadata = json.loads(data.decode("utf-8"))
             if not isinstance(metadata, dict):
@@ -307,6 +378,7 @@ def discover_pmc_version_attachments(
             name, xml_url, xml_md5 = _object(metadata.get("xml_url"), prefix)
             if name != prefix + ".xml":
                 raise ValueError("官方 PMC 元数据的文档地址与正文版本不一致")
+            _check_cancelled()
             xml, xml_evidence = read(xml_url, directory, max_xml_bytes, timeout)
             if hashlib.md5(xml).hexdigest() != xml_md5:
                 raise ValueError("官方 PMC 文档内容与官方文件清单的校验值不一致")
@@ -326,7 +398,7 @@ def discover_pmc_version_attachments(
         # Index names once, without authorizing any URL. Keep all candidates,
         # including duplicates/wrong origins: only the explicit JATS filename
         # selects entries for the unchanged strict _object gate below.
-        media_by_name = {}
+        media_by_name: dict[str, list[str]] = {}
         for value in media:
             if not isinstance(value, str):
                 continue
@@ -338,7 +410,9 @@ def discover_pmc_version_attachments(
         # Reuse existing role and extension policy without a second downloader.
         from .supplements import _SUFFIXES, attachment_role
 
-        items, errors, seen = [], [], set()
+        items: list[dict[str, Any]] = []
+        errors: list[dict[str, Any]] = []
+        seen: set[Any] = set()
         empty_placeholders, resolved_contexts, diagnostics = [], set(), []
         scanned, scanned_nodes, truncated = 0, 0, False
         for node, context in _supplement_nodes(article):
@@ -424,6 +498,8 @@ def discover_pmc_version_attachments(
                     if items[-1]["role"] in {"SUPPLEMENT", "SOURCE_DATA"}:
                         resolved_contexts.add(context)
                 except (OSError, ValueError, RuntimeError) as exc:
+                    if isinstance(exc, (AcquisitionCancelledError, TaskCancelled)):
+                        raise
                     errors.append({"status": "FAILED", "error": str(exc), "page": page})
             if truncated:
                 break
@@ -498,6 +574,8 @@ def discover_pmc_version_attachments(
         TypeError,
         ElementTree.ParseError,
     ) as exc:
+        if isinstance(exc, (AcquisitionCancelledError, TaskCancelled)):
+            raise
         return {
             "status": "FAILED",
             "items": [],
