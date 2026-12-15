@@ -139,6 +139,7 @@ def _normalize_bound_preview_options(raw_opts: Any) -> dict[str, Any]:
                 opts["browser"] = browser_cfg
             browser_cfg.setdefault("profile_name", bs.strip())
     opts.pop("include_peer_review", None)
+    opts.pop("local_repair_only", None)
     return opts
 
 
@@ -1067,6 +1068,7 @@ class AcquirePresenter:
             not in {
                 "refresh",
                 "force_recheck_si",
+                "local_repair_only",
                 "source_job_id",
                 "recovery_scope",
                 "checkpoint_source",

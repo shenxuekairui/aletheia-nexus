@@ -487,7 +487,7 @@ class TaskManager:
                     continue
                 receipt = json.loads(path.read_text(encoding="utf-8"))
                 if relocations:
-                    receipt = relocate_values(receipt, relocations)
+                    receipt = safe_data(relocate_values(receipt, relocations))
                 if receipt.get("schema") != "aletheia-nexus/workbench-task/v1":
                     continue
                 if receipt["id"] + ".json" != path.name:
@@ -531,6 +531,7 @@ class TaskManager:
                     )
                     receipt.update(_archive_interaction(receipt, "interrupted"))
                     receipt["events"].append({"at": now(), "status": "INTERRUPTED"})
+                    receipt = safe_data(receipt)
                     self._save(receipt)
                 self._receipts[receipt["id"]] = receipt
             except (ValueError, KeyError, OSError):
@@ -567,7 +568,7 @@ class TaskManager:
 
     def _save(self, receipt):
         receipt["updated_at"] = now()
-        atomic_json(self.directory / (receipt["id"] + ".json"), safe_data(receipt))
+        atomic_json(self.directory / (receipt["id"] + ".json"), receipt)
 
     def _apply_update(self, job_id, **values):
         with self._condition:
@@ -630,7 +631,7 @@ class TaskManager:
                 "schema": "aletheia-nexus/workbench-task/v1",
                 "id": job_id,
                 "kind": kind,
-                "label": label,
+                "label": safe_data(label),
                 "items": safe_data(items),
                 "parameters": safe_data(parameters or {}),
                 "resume_of": resume_of,

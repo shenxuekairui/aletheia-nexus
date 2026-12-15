@@ -333,7 +333,8 @@ def render_library_page(app_ctx, query_params=None) -> None:
                             on_click=action_guard(_launch_si_repair),
                         ).props(
                             "outline color=warning"
-                            if details.get("si_status_code") in {"NEEDS_REVIEW", "FAILED", "PARTIAL"}
+                            if details.get("si_status_code")
+                            in {"NEEDS_REVIEW", "FAILED", "PARTIAL", "SI_INCOMPLETE"}
                             else "outline color=primary"
                         ).tooltip("基于已验证正文核对并补齐共享 SI/ 附件，绝不重新下载正文 PDF")
                     try:
@@ -818,7 +819,8 @@ def render_library_page(app_ctx, query_params=None) -> None:
                         on_click=action_guard(_launch_inspector_si_repair),
                     ).props(
                         "outline dense color=warning"
-                        if details.get("si_status_code") in {"NEEDS_REVIEW", "FAILED", "PARTIAL"}
+                        if details.get("si_status_code")
+                        in {"NEEDS_REVIEW", "FAILED", "PARTIAL", "SI_INCOMPLETE"}
                         else "outline dense"
                     ).classes("w-full").tooltip("基于已验证正文核对并补齐共享 SI/ 附件，绝不重新下载正文 PDF")
                 with ui.row().classes("w-full gap-2"):

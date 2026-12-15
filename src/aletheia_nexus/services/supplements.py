@@ -2424,10 +2424,7 @@ def _known_attachment(
     if not directory.is_dir():
         return None
     url_key = hashlib.sha256(attachment["url"].encode()).hexdigest()
-    receipts = [
-        (receipt_path, directory / receipt_path.name.removesuffix(".attachment.json"))
-        for receipt_path in (directory / "json").glob("*.attachment.json")
-    ]
+    receipts: list[tuple[Path, Path]] = []
     # Library locators remain valid after safe rename/category moves, while the
     # original attachment-source receipt stays immutable at its historical path.
     if library is not None and hasattr(library, "scan"):
@@ -2459,6 +2456,10 @@ def _known_attachment(
                     except (OSError, ValueError):
                         continue
             break
+    receipts.extend(
+        (receipt_path, directory / receipt_path.name.removesuffix(".attachment.json"))
+        for receipt_path in (directory / "json").glob("*.attachment.json")
+    )
 
     records_dir = directory / "json"
     dir_root = _normalize_resolved(directory.resolve())
@@ -4805,10 +4806,21 @@ def _acquire_supplements(
                                 b_src_path = Path(b_src_raw)
                                 if not b_src_path.is_absolute() and getattr(library, "root", None) is not None:
                                     b_src_path = Path(library.root) / b_src_path
-                                b_src_mismatch = (
-                                    str(_normalize_resolved(b_src_path.resolve())).casefold()
-                                    != str(_normalize_resolved(Path(it["source_record"]).resolve())).casefold()
-                                )
+                                it_src_path = Path(it["source_record"])
+                                b_src_key = str(_normalize_resolved(b_src_path.resolve())).casefold()
+                                it_src_key = str(_normalize_resolved(it_src_path.resolve())).casefold()
+                                if b_src_key != it_src_key:
+                                    if (
+                                        not _is_symlink_or_junction(b_src_path)
+                                        and not _is_symlink_or_junction(it_src_path)
+                                        and b_src_path.is_file()
+                                        and it_src_path.is_file()
+                                        and any(_safe_within(b_src_path, r) for r in settlement_roots)
+                                        and sha256_file(b_src_path) == sha256_file(it_src_path)
+                                    ):
+                                        b_src_mismatch = False
+                                    else:
+                                        b_src_mismatch = True
                             except OSError:
                                 b_src_mismatch = True
                         if (

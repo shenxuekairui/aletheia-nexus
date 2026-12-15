@@ -692,3 +692,71 @@ def test_p1_02_inspect_job_evidence_main_only_not_requested_stays_verified(tmp_p
     assert ev["needs_recovery"] is False
     assert ev["can_retry"] is False
     assert ev["issue_codes"] == []
+
+
+def test_p1_02_relocated_receipt_copy_validates_with_and_without_library(tmp_path, monkeypatch):
+    """Cross-folder rename copies .attachment.json while keeping .si-inventory.json untouched; verify_bound_supplements stays COMPLETE."""
+    from an_testkit.library import make_verified_paper
+
+    from aletheia_nexus.content.gate import sha256_file, validate_parser_input
+    from aletheia_nexus.services import supplement_repositories
+    from aletheia_nexus.services.supplement_evidence import verify_bound_supplements
+    from aletheia_nexus.services.supplements import acquire_supplements
+    from aletheia_nexus.workbench.library import LibraryService
+
+    monkeypatch.setattr(
+        supplement_repositories,
+        "discover_pmc_attachments",
+        lambda *_a, **_k: {"status": "NOT_FOUND", "items": [], "errors": []},
+    )
+    doi = "10.1000/relocated-receipt-copy"
+    page_url = "https://www.nature.com/articles/relocated-receipt-copy"
+    lib_dir = tmp_path / "lib"
+    paper = make_verified_paper(lib_dir, doi=doi, title="Relocated Receipt", folder="Raw")
+    lib = LibraryService(lib_dir)
+    lib.scan()
+    main_pdf = Path(paper["pdf_path"])
+
+    html = f'<meta name="citation_doi" content="{doi}"><a href="/files/si1.csv">Supplementary Data 1</a>'
+    res = acquire_supplements(
+        main_pdf,
+        library=lib,
+        page_urls=[page_url],
+        page_fetch=lambda *_a, **_k: SimpleNamespace(text=html, final_url=page_url, body_truncated=False),
+        file_fetch=lambda url, *, output_dir, **_k: (
+            (lambda p: (p.write_bytes(b"k,v\n1,2\n"), SimpleNamespace(local_path=p, final_url=url, sha256=sha256_file(p)))[1])(
+                Path(output_dir) / "si1.csv"
+            )
+        ),
+    )
+    assert res["status"] == "COMPLETED"
+    row = lib.scan()["items"][0]
+    old_receipt = Path(res["items"][0]["source_record"])
+
+    # Simulate cross-folder rename: move main + SI + inventory cleanly, copy receipt to <new_dir>/SI/json/<new_si>.attachment.json,
+    # keep old receipt untouched and .si-inventory.json bytes untouched (still referencing old_receipt)
+    preview = lib.preview_rename([row["id"]], "Moved_Study", folder="Organized")
+    assert preview["executable"] == 1
+    exec_res = lib.execute_rename(preview)
+    assert exec_res["status"] == "COMPLETED"
+    moved_row = lib.scan(ids=[row["id"]])["items"][0]
+    moved_pdf = Path(moved_row["pdf_path"])
+    moved_main = validate_parser_input(moved_pdf)
+    new_receipt = Path(moved_row["attachments"][0]["source"])
+    assert old_receipt.exists() and new_receipt.exists() and old_receipt != new_receipt
+    assert sha256_file(old_receipt) == sha256_file(new_receipt)
+
+    # 1. With library=None and root=moved_pdf.parent (old_receipt is outside root) -> COMPLETE via relocated receipt fallback
+    ev_nolib = verify_bound_supplements(moved_main, res, library=None, root=moved_pdf.parent, include_si=True)
+    assert ev_nolib["category"] == "COMPLETE", ev_nolib
+
+    # 2. With library=lib and historical res pointing to old_receipt while library points to new_receipt -> COMPLETE
+    ev_lib = verify_bound_supplements(moved_main, res, library=lib, root=lib.root, include_si=True)
+    assert ev_lib["category"] == "COMPLETE", ev_lib
+
+    # 3. If relocated receipt copy differs in bytes (extra whitespace/mutation) -> LIBRARY_CONFLICT still triggers
+    orig_bytes = new_receipt.read_bytes()
+    new_receipt.write_bytes(orig_bytes + b"\n")
+    ev_diff = verify_bound_supplements(moved_main, res, library=lib, root=lib.root, include_si=True)
+    assert ev_diff["category"] == "NEEDS_REVIEW"
+    assert ev_diff["evidence_issue"] == "LIBRARY_CONFLICT"

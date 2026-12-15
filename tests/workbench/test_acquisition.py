@@ -1139,3 +1139,194 @@ def test_r4_batch_end_live_reverification_catches_earlier_paper_degradation(
     assert by_doi_b["10.1000/batch-si1"]["status"] == "VERIFIED"
     assert by_doi_b["10.1000/batch-si1"]["si_status"] != "COMPLETED"
     assert by_doi_b["10.1000/batch-si1"]["needs_review"] is True
+
+
+
+def test_r4_challenger1_batch_end_verifies_partial_si_receipt_degradation(
+    tmp_path, monkeypatch
+):
+    import json
+
+    from an_testkit.pdf import pdf_bytes
+
+    from aletheia_nexus.acquire.access import batch
+    from aletheia_nexus.acquire.access.batch import MaximizedAcquisitionStatus
+    from aletheia_nexus.content.gate import validate_parser_input
+    from aletheia_nexus.core.artifact_paths import acquisition_sidecar_path
+    from aletheia_nexus.services import supplements as sup_mod
+    from aletheia_nexus.services.library import LibraryService, sha256_file
+    from aletheia_nexus.services.supplements import _receipt_path
+    from aletheia_nexus.workbench.acquisition import AcquisitionService
+
+    lib = LibraryService(tmp_path / "lib", reference_roots=[tmp_path / "ws"])
+    svc = AcquisitionService(lib.root, tmp_path / "ws", library=lib)
+    p1_rc_holder: list[Path] = []
+
+    def fake_acq(value, *, output_dir, **_):
+        req = value
+        dest = Path(output_dir) / (req.folder or "")
+        dest.mkdir(parents=True, exist_ok=True)
+        slug = req.doi.rsplit("/", 1)[1]
+        pdf = dest / f"{slug}.pdf"
+        pdf.write_bytes(pdf_bytes(title=slug))
+        sc = acquisition_sidecar_path(pdf)
+        sc.parent.mkdir(parents=True, exist_ok=True)
+        sc.write_text(
+            json.dumps(
+                {
+                    "schema": "aletheia-nexus/acquisition-record/v1",
+                    "status": "VERIFIED",
+                    "target": {"doi": req.doi, "expected_title": slug},
+                    "retrieval": {"sha256": sha256_file(pdf)},
+                    "pdf_validation": {"valid_pdf": True, "page_count": 1},
+                    "identity_validation": {"status": "MATCH", "document_role": "ARTICLE"},
+                }
+            ),
+            encoding="utf-8",
+        )
+        return SimpleNamespace(
+            status=MaximizedAcquisitionStatus.VERIFIED,
+            doi=req.doi,
+            verified_path=pdf,
+            verified_result=None,
+            message="verified",
+            base_result=None,
+            elsevier_attempt=None,
+            browser_attempts=(),
+        )
+
+    def fake_si(main_pdf_path, *, library=None, **_):
+        mp = Path(main_pdf_path)
+        if mp.stem.endswith("part2") and p1_rc_holder:
+            # Degrade Paper 1's .attachment.json receipt while Paper 2 runs
+            p1_rc_holder[0].unlink()
+        src_obj = validate_parser_input(mp)
+        si_dir = mp.parent / "SI"
+        si_json = si_dir / "json"
+        si_json.mkdir(parents=True, exist_ok=True)
+        si_file = si_dir / f"{mp.stem}__SI-01.csv"
+        si_file.write_text("k,v\n1,2\n", encoding="utf-8")
+        si_sha = sha256_file(si_file)
+        rc = _receipt_path(si_file)
+        rc.write_text(
+            json.dumps(
+                {
+                    "schema": "aletheia-nexus/attachment-source/v1",
+                    "role": "SUPPLEMENT",
+                    "sha256": si_sha,
+                    "parent": {
+                        "doi": src_obj.doi,
+                        "pdf_sha256": src_obj.pdf_sha256,
+                        "article_id": src_obj.article_id,
+                        "sidecar_sha256": src_obj.sidecar_sha256,
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        if library is not None:
+            library.register_attachment(mp, si_file, role="SUPPLEMENT", source_record=rc)
+        inv_p = si_json / f"{mp.stem}.si-inventory.json"
+        if mp.stem.endswith("part1"):
+            p1_rc_holder.append(rc)
+            inv_obj = {
+                "schema": "aletheia-nexus/supplement-inventory/v1",
+                "doi": src_obj.doi,
+                "parent_sha256": src_obj.pdf_sha256,
+                "discovery": {"status": "CHECKED", "issues": []},
+                "delivery": {
+                    "status": "PARTIAL",
+                    "all_selected_candidates_delivered": False,
+                },
+                "counts": {"discovered_candidates": 2, "unique_delivered_files": 1},
+                "sources": [{"id": "article", "status": "DISCOVERED"}],
+                "entries": [
+                    {
+                        "id": "e1",
+                        "role": "SUPPLEMENT",
+                        "delivery": {
+                            "status": "SAVED",
+                            "path": str(si_file),
+                            "sha256": si_sha,
+                            "source_record": str(rc),
+                        },
+                    },
+                    {
+                        "id": "e2",
+                        "role": "SUPPLEMENT",
+                        "delivery": {"status": "FAILED"},
+                    },
+                ],
+            }
+            inv_p.write_text(json.dumps(inv_obj), encoding="utf-8")
+            return {
+                "status": "PARTIAL",
+                "items": [
+                    {
+                        "status": "SAVED",
+                        "role": "SUPPLEMENT",
+                        "path": str(si_file),
+                        "sha256": si_sha,
+                        "source_record": str(rc),
+                    },
+                    {"status": "FAILED", "role": "SUPPLEMENT", "error": "NETWORK_ERROR"},
+                ],
+                "inventory_path": str(inv_p),
+                "inventory_persisted": True,
+                "inventory": inv_obj,
+                "errors": [{"status": "FAILED"}],
+                "truncated": False,
+            }
+        inv_obj = {
+            "schema": "aletheia-nexus/supplement-inventory/v1",
+            "doi": src_obj.doi,
+            "parent_sha256": src_obj.pdf_sha256,
+            "discovery": {"status": "CHECKED", "issues": []},
+            "delivery": {"status": "COMPLETED", "all_selected_candidates_delivered": True},
+            "counts": {"discovered_candidates": 1, "unique_delivered_files": 1},
+            "sources": [{"id": "article", "status": "DISCOVERED"}],
+            "entries": [
+                {
+                    "id": "e1",
+                    "role": "SUPPLEMENT",
+                    "delivery": {
+                        "status": "SAVED",
+                        "path": str(si_file),
+                        "sha256": si_sha,
+                        "source_record": str(rc),
+                    },
+                }
+            ],
+        }
+        inv_p.write_text(json.dumps(inv_obj), encoding="utf-8")
+        return {
+            "status": "COMPLETED",
+            "items": [
+                {
+                    "status": "SAVED",
+                    "role": "SUPPLEMENT",
+                    "path": str(si_file),
+                    "sha256": si_sha,
+                    "source_record": str(rc),
+                }
+            ],
+            "inventory_path": str(inv_p),
+            "inventory_persisted": True,
+            "inventory": inv_obj,
+            "errors": [],
+            "truncated": False,
+        }
+
+    monkeypatch.setattr(batch, "_acquire_item", fake_acq)
+    monkeypatch.setattr(sup_mod, "acquire_supplements", fake_si)
+    res = svc.run(
+        [{"doi": "10.1000/c1-part1", "folder": "C1"}, {"doi": "10.1000/c1-part2", "folder": "C1"}],
+        {"public_only": True, "browser_enabled": False, "include_si": True, "bulk_interval": 0},
+        None,
+    )
+    by_doi = {it["request"]["doi"]: it for it in res["items"]}
+    assert res["needs_review"] is True
+    assert by_doi["10.1000/c1-part1"]["status"] == "NEEDS_REVIEW"
+    assert by_doi["10.1000/c1-part1"]["si_status"] == "NEEDS_REVIEW"
+    assert by_doi["10.1000/c1-part1"]["needs_review"] is True
+    assert by_doi["10.1000/c1-part1"]["supplements"]["items"][0]["status"] == "NEEDS_REVIEW"

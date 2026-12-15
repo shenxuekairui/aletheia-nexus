@@ -1507,3 +1507,142 @@ def test_r4_reacquire_supplements_for_papers_batch_end_verifies_earlier_papers(
     by_id = {it["paper_id"]: it for it in out["items"]}
     assert by_id[p1["id"]]["needs_review"] is True
     assert by_id[p2["id"]]["status"] == "COMPLETED"
+
+
+
+def test_r4_challenger1_reacquire_batch_end_catches_partial_main_and_si_degradation(
+    tmp_path, monkeypatch
+):
+    import json
+
+    from an_testkit.library import make_verified_paper
+
+    from aletheia_nexus.acquire.access import browser as browser_mod
+    from aletheia_nexus.content.gate import sha256_file, validate_parser_input
+    from aletheia_nexus.services.supplements import _receipt_path
+    from aletheia_nexus.workbench import supplements as sup_mod
+    from aletheia_nexus.workbench.acquisition_workflow import (
+        reacquire_supplements_for_papers,
+    )
+
+    class FakeSession:
+        def __init__(self, config):
+            self.config = config
+            self.connection_diagnostic = None
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+        def pump_events(self, seconds=0.25):
+            return None
+
+    monkeypatch.setattr(browser_mod, "BrowserSession", FakeSession)
+
+    # Subcase A: p1 returns PARTIAL, p2 tampers p1's main PDF on disk
+    lib_a = LibraryService(tmp_path / "lib_a")
+    p1_a = make_verified_paper(lib_a, doi="10.1000/c1-reacq-main1", title="C1 Main 1", folder="A")
+    p2_a = make_verified_paper(lib_a, doi="10.1000/c1-reacq-main2", title="C1 Main 2", folder="A")
+    recorded_a: list[tuple[str, str]] = []
+
+    def fake_si_a(main_pdf, **_):
+        mp = Path(main_pdf)
+        if mp.resolve() == Path(p2_a["pdf_path"]).resolve():
+            Path(p1_a["pdf_path"]).write_bytes(b"tampered_main_pdf")
+            return {"status": "SI_NOT_FOUND", "items": [], "errors": []}
+        return {"status": "PARTIAL", "items": [], "errors": [{"status": "NETWORK_ERROR"}]}
+
+    monkeypatch.setattr(sup_mod, "acquire_supplements", fake_si_a)
+    ctx_a = SimpleNamespace(library=lib_a)
+    rec_ctx_a = SimpleNamespace(
+        checkpoint=lambda **_: None,
+        should_skip=lambda *_: False,
+        progress=lambda *a, **k: None,
+        record=lambda pid, st, **kw: recorded_a.append((pid, st)),
+    )
+    out_a = reacquire_supplements_for_papers(ctx_a, [p1_a["id"], p2_a["id"]], context=rec_ctx_a)
+    assert out_a["needs_review"] is True
+    by_id_a = {it["paper_id"]: it for it in out_a["items"]}
+    assert by_id_a[p1_a["id"]]["status"] == "NEEDS_REVIEW"
+    assert by_id_a[p1_a["id"]]["needs_review"] is True
+    assert recorded_a[-1] == (p1_a["id"], "NEEDS_REVIEW")
+
+    # Subcase B: p1 returns PARTIAL with saved SI receipt, p2 deletes p1's receipt
+    lib_b = LibraryService(tmp_path / "lib_b")
+    p1_b = make_verified_paper(lib_b, doi="10.1000/c1-reacq-si1", title="C1 SI 1", folder="B")
+    p2_b = make_verified_paper(lib_b, doi="10.1000/c1-reacq-si2", title="C1 SI 2", folder="B")
+    p1_rc_b: list[Path] = []
+
+    def fake_si_b(main_pdf, *, library=None, **_):
+        mp = Path(main_pdf)
+        if mp.resolve() == Path(p2_b["pdf_path"]).resolve() and p1_rc_b:
+            p1_rc_b[0].unlink()
+            return {"status": "SI_NOT_FOUND", "items": [], "errors": []}
+        src_obj = validate_parser_input(mp)
+        si_dir = mp.parent / "SI"
+        si_json = si_dir / "json"
+        si_json.mkdir(parents=True, exist_ok=True)
+        si_file = si_dir / f"{mp.stem}__SI-01.csv"
+        si_file.write_text("k,v\n1,2\n", encoding="utf-8")
+        sha = sha256_file(si_file)
+        rc = _receipt_path(si_file)
+        rc.write_text(
+            json.dumps(
+                {
+                    "schema": "aletheia-nexus/attachment-source/v1",
+                    "role": "SUPPLEMENT",
+                    "sha256": sha,
+                    "parent": {
+                        "doi": src_obj.doi,
+                        "pdf_sha256": src_obj.pdf_sha256,
+                        "article_id": src_obj.article_id,
+                        "sidecar_sha256": src_obj.sidecar_sha256,
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        if library is not None:
+            library.register_attachment(mp, si_file, role="SUPPLEMENT", source_record=rc)
+        inv_p = si_json / f"{mp.stem}.si-inventory.json"
+        inv_obj = {
+            "schema": "aletheia-nexus/supplement-inventory/v1",
+            "doi": src_obj.doi,
+            "parent_sha256": src_obj.pdf_sha256,
+            "discovery": {"status": "CHECKED", "issues": []},
+            "delivery": {"status": "PARTIAL", "all_selected_candidates_delivered": False},
+            "counts": {"discovered_candidates": 2, "unique_delivered_files": 1},
+            "sources": [{"id": "article", "status": "DISCOVERED"}],
+            "entries": [
+                {
+                    "id": "e1",
+                    "role": "SUPPLEMENT",
+                    "delivery": {"status": "SAVED", "path": str(si_file), "sha256": sha, "source_record": str(rc)},
+                },
+                {"id": "e2", "role": "SUPPLEMENT", "delivery": {"status": "FAILED"}},
+            ],
+        }
+        inv_p.write_text(json.dumps(inv_obj), encoding="utf-8")
+        p1_rc_b.append(rc)
+        return {
+            "status": "PARTIAL",
+            "items": [
+                {"status": "SAVED", "role": "SUPPLEMENT", "path": str(si_file), "sha256": sha, "source_record": str(rc)},
+                {"status": "FAILED", "role": "SUPPLEMENT", "error": "NETWORK_ERROR"},
+            ],
+            "inventory_path": str(inv_p),
+            "inventory_persisted": True,
+            "inventory": inv_obj,
+            "errors": [{"status": "FAILED"}],
+            "truncated": False,
+        }
+
+    monkeypatch.setattr(sup_mod, "acquire_supplements", fake_si_b)
+    out_b = reacquire_supplements_for_papers(SimpleNamespace(library=lib_b), [p1_b["id"], p2_b["id"]])
+    assert out_b["needs_review"] is True
+    by_id_b = {it["paper_id"]: it for it in out_b["items"]}
+    assert by_id_b[p1_b["id"]]["status"] == "NEEDS_REVIEW"
+    assert by_id_b[p1_b["id"]]["needs_review"] is True
+    assert by_id_b[p1_b["id"]]["items"][0]["status"] == "NEEDS_REVIEW"

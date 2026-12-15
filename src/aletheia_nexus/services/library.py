@@ -2241,15 +2241,40 @@ class LibraryService:
                     if role == "ARTICLE" and file_hash != row["pdf_sha256"]:
                         raise ValueError("main PDF hash does not match source evidence")
                     if role != "ARTICLE":
-                        expected = next(
-                            a["sha256"]
+                        matched_att = next(
+                            a
                             for a in row["attachments"]
                             if Path(a["path"]) == original
                         )
+                        expected = matched_att["sha256"]
                         if file_hash != expected:
                             raise ValueError(
                                 "attachment hash does not match its registry"
                             )
+                        raw_att_src = matched_att.get("source")
+                        if isinstance(raw_att_src, str) and raw_att_src:
+                            att_rec = self.path(raw_att_src)
+                            if (
+                                (att_rec.exists() or att_rec.is_symlink())
+                                and att_rec.name.endswith(".attachment.json")
+                            ):
+                                self.path(att_rec, existing=True)
+                                new_att_rec = (
+                                    final.parent
+                                    / "json"
+                                    / f"{final.name}.attachment.json"
+                                )
+                                self.path(new_att_rec)
+                                if _key(att_rec) != _key(new_att_rec):
+                                    item["moves"].append(
+                                        {
+                                            "source": str(att_rec),
+                                            "target": str(new_att_rec),
+                                            "sha256": sha256_file(att_rec),
+                                            "role": "ATTACHMENT_RECORD",
+                                            "preserve_source": True,
+                                        }
+                                    )
                     item["moves"].append(
                         {
                             "source": str(original),
@@ -2428,17 +2453,31 @@ class LibraryService:
                 if sha256_file(source) != move["sha256"]:
                     raise ValueError("source changed after preview: " + str(source))
                 if target.exists() and _key(source) != _key(target):
-                    raise FileExistsError(target)
-                if target.parent.exists() and any(
-                    _key(p) == _key(target) and _key(p) != _key(source)
-                    for p in target.parent.iterdir()
+                    if (
+                        move.get("preserve_source")
+                        and target.is_file()
+                        and not target.is_symlink()
+                        and sha256_file(target) == move["sha256"]
+                    ):
+                        move["reuse_existing"] = True
+                    else:
+                        raise FileExistsError(target)
+                if (
+                    not move.get("reuse_existing")
+                    and target.parent.exists()
+                    and any(
+                        _key(p) == _key(target) and _key(p) != _key(source)
+                        for p in target.parent.iterdir()
+                    )
                 ):
                     raise FileExistsError("case-insensitive target collision")
                 move["stage"] = str(
                     source.parent / (".an-move-" + operation_id + "-" + uuid4().hex)
                 )
                 move["state"] = "ORIGINAL"
-            risks = self._reference_risks([m["source"] for m in moves])
+            risks = self._reference_risks(
+                [m["source"] for m in moves if not m.get("preserve_source")]
+            )
             if risks:
                 raise ValueError(
                     "references changed after preview: " + ", ".join(risks[:8])
@@ -2457,13 +2496,24 @@ class LibraryService:
             _write(journal_path, journal)
             try:
                 for move in moves:
+                    if move.get("reuse_existing"):
+                        move["state"] = "MOVED"
+                        _write(journal_path, journal)
+                        continue
                     # "STAGING" permits recovery if termination occurs after os.rename.
                     move["state"] = "STAGING"
                     _write(journal_path, journal)
-                    os.rename(move["source"], move["stage"])
+                    if move.get("preserve_source"):
+                        shutil.copyfile(move["source"], move["stage"])
+                        if sha256_file(Path(move["stage"])) != move["sha256"]:
+                            raise ValueError("file changed during copy staging")
+                    else:
+                        os.rename(move["source"], move["stage"])
                     move["state"] = "STAGED"
                     _write(journal_path, journal)
                 for move in moves:
+                    if move.get("reuse_existing"):
+                        continue
                     target = Path(move["target"])
                     target.parent.mkdir(parents=True, exist_ok=True)
                     self.path(target)
@@ -2501,6 +2551,11 @@ class LibraryService:
                             and _key(self.path(attachment["sidecar"])) == move_source_key
                         ):
                             attachment["sidecar"] = self._relative(move["target"])
+                        if (
+                            attachment.get("source")
+                            and _key(self.path(attachment["source"])) == move_source_key
+                        ):
+                            attachment["source"] = self._relative(move["target"])
                 _write(self.state_path, state)
                 journal.update(status="COMPLETED", completed_at=_now())
                 _write(journal_path, journal)
@@ -2514,8 +2569,11 @@ class LibraryService:
     def _rollback(self, journal, journal_path):
         try:
             # Preflight the entire rollback before changing any bytes.
-            recovery = []
+            recovery: list[tuple[dict[str, Any], Path | None, list[Path]]] = []
             for move in reversed(journal["moves"]):
+                if move.get("reuse_existing"):
+                    recovery.append((move, None, []))
+                    continue
                 original = self.path(move["source"])
                 stage, target = self.path(move["stage"]), self.path(move["target"])
                 present = [p for p in (stage, target) if p.exists() and p != original]
@@ -2559,7 +2617,7 @@ class LibraryService:
                         state["papers"][item["id"]][key] = deepcopy(old.get(key))
             for attachment_id, old in before["attachments"].items():
                 if attachment_id in state["attachments"]:
-                    for key in ("path", "sidecar"):
+                    for key in ("path", "sidecar", "source"):
                         state["attachments"][attachment_id][key] = old.get(key)
             _write(self.state_path, state)
             journal.update(status="ROLLED_BACK", rolled_back_at=_now())

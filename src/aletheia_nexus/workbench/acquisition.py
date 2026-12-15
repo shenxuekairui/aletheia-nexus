@@ -2350,9 +2350,11 @@ class AcquisitionService:
                 row["phase"] = "需要重新核对"
                 continue
 
-            if options["include_si"] and row.get("si_status") in {
-                "COMPLETED",
-                "SI_NOT_FOUND",
+            orig_si_status = row.get("si_status")
+            if options["include_si"] and orig_si_status not in {
+                None,
+                "NOT_REQUESTED",
+                "NOT_ATTEMPTED",
             }:
                 supp = row.get("supplements")
                 if isinstance(supp, dict):
@@ -2382,14 +2384,85 @@ class AcquisitionService:
                             root=ev_root,
                             include_si=True,
                         )
-                        if si_ev["category"] != "COMPLETE":
+                        ev_issue = si_ev.get("evidence_issue")
+                        disk_degraded_issue = ev_issue in {
+                            "MISSING_FILE",
+                            "CORRUPT_FILE",
+                            "FILE_CONFLICT",
+                            "MISSING_RECEIPT",
+                            "INVALID_RECEIPT",
+                            "PARENT_MISMATCH",
+                            "MISSING_INVENTORY",
+                            "INVALID_INVENTORY",
+                            "INVENTORY_MISMATCH",
+                            "UNPROVEN_COMMIT_ARTIFACT",
+                            "LIBRARY_CONFLICT",
+                            "LIBRARY_MISSING_ATTACHMENT",
+                        }
+                        if si_ev["category"] != "COMPLETE" and (
+                            si_ev["category"] == "NEEDS_REVIEW"
+                            or orig_si_status in {"COMPLETED", "SI_NOT_FOUND"}
+                            or disk_degraded_issue
+                        ):
+                            resolved_list = si_ev.get("resolved_items") or []
+                            invalid_by_sr = {}
+                            invalid_by_path = {}
+                            for ri in resolved_list:
+                                if not isinstance(ri, dict) or ri.get("valid") is not False:
+                                    continue
+                                if isinstance(ri.get("source_record"), str) and ri["source_record"]:
+                                    invalid_by_sr[
+                                        os.path.normcase(
+                                            str(Path(ri["source_record"]).resolve())
+                                        )
+                                    ] = ri
+                                for pkey in ("resolved_path", "historical_path", "path"):
+                                    pval = ri.get(pkey)
+                                    if isinstance(pval, str) and pval:
+                                        invalid_by_path[
+                                            os.path.normcase(str(Path(pval).resolve()))
+                                        ] = ri
+                            if isinstance(supp.get("items"), list):
+                                for idx_att, att in enumerate(supp["items"]):
+                                    if not isinstance(att, dict) or att.get("status") not in {
+                                        "SAVED",
+                                        "REUSED",
+                                    }:
+                                        continue
+                                    matched_ri = None
+                                    if isinstance(att.get("source_record"), str) and att["source_record"]:
+                                        matched_ri = invalid_by_sr.get(
+                                            os.path.normcase(
+                                                str(Path(att["source_record"]).resolve())
+                                            )
+                                        )
+                                    if matched_ri is None and isinstance(att.get("path"), str) and att["path"]:
+                                        matched_ri = invalid_by_path.get(
+                                            os.path.normcase(str(Path(att["path"]).resolve()))
+                                        )
+                                    if matched_ri is not None:
+                                        r_iss = matched_ri.get("receipt_issue")
+                                        f_iss = matched_ri.get("file_issue")
+                                        if r_iss is not None or f_iss == "FILE_CONFLICT":
+                                            supp["items"][idx_att] = {
+                                                **att,
+                                                "status": "NEEDS_REVIEW",
+                                                "reason": r_iss or f_iss,
+                                                "needs_review": True,
+                                            }
+                                        else:
+                                            supp["items"][idx_att] = {
+                                                **att,
+                                                "status": "FAILED",
+                                                "error": f_iss or "EVIDENCE_INVALID",
+                                            }
                             if si_ev["category"] == "NEEDS_REVIEW":
                                 row["status"] = "NEEDS_REVIEW"
                                 row["main_status"] = "VERIFIED"
                                 row["si_status"] = "NEEDS_REVIEW"
                                 row["needs_review"] = True
-                                if si_ev.get("evidence_issue") is not None:
-                                    row["evidence_issue"] = si_ev.get("evidence_issue")
+                                if ev_issue is not None:
+                                    row["evidence_issue"] = ev_issue
                                 row["reason_code"] = (
                                     si_ev.get("reason_code")
                                     or "si_evidence_needs_review"
@@ -2401,26 +2474,26 @@ class AcquisitionService:
                                 row["phase"] = "SI 证据冲突，需要重新核对"
                                 supp["status"] = "NEEDS_REVIEW"
                                 supp["needs_review"] = True
-                                supp["resolved_items"] = si_ev.get("resolved_items") or []
+                                supp["resolved_items"] = resolved_list
                             else:
                                 new_si = str(si_ev.get("si_status") or "")
                                 if new_si in {"COMPLETED", "SI_NOT_FOUND", ""}:
                                     new_si = (
                                         "PARTIAL"
-                                        if row.get("si_status") == "COMPLETED"
+                                        if orig_si_status == "COMPLETED"
                                         else "FAILED"
                                     )
                                 row["si_status"] = new_si
                                 row["needs_review"] = True
-                                if si_ev.get("evidence_issue") is not None:
-                                    row["evidence_issue"] = si_ev.get("evidence_issue")
+                                if ev_issue is not None:
+                                    row["evidence_issue"] = ev_issue
                                 row["phase"] = "正文已验证，批次结束 SI 核验需核对"
                                 supp["status"] = new_si
                                 supp["needs_review"] = True
-                                supp["resolved_items"] = si_ev.get("resolved_items") or []
-                                if si_ev.get("evidence_issue"):
+                                supp["resolved_items"] = resolved_list
+                                if ev_issue:
                                     supp.setdefault("errors", []).append(
-                                        {"status": si_ev["evidence_issue"]}
+                                        {"status": ev_issue}
                                     )
 
         successes = sum(i["status"] == "VERIFIED" for i in items)

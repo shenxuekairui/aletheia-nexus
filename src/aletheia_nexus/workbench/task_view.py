@@ -1018,6 +1018,30 @@ def _reason(value) -> str:
     return sanitize_ordinary_text(user_message(value), fallback_code=fallback)
 
 
+def _is_bound_paper_ids_si_job(job: dict, item: dict | None = None) -> bool:
+    if job.get("kind") != "si_acquisition":
+        return False
+    params = job.get("parameters")
+    if isinstance(params, dict):
+        raw_reqs = params.get("requests")
+        raw_pids = params.get("paper_ids")
+        if (
+            (raw_reqs is None or (isinstance(raw_reqs, list) and not raw_reqs))
+            and isinstance(raw_pids, list)
+            and any(isinstance(p, str) and p.strip() for p in raw_pids)
+        ):
+            return True
+    if isinstance(item, dict):
+        if item.get("binding_mode") == "library_paper_id" or (
+            isinstance(item.get("paper_id"), str) and bool(item["paper_id"].strip())
+        ):
+            return True
+        raw_mb = item.get("main_binding")
+        if isinstance(raw_mb, dict) and raw_mb.get("binding_mode") == "library_paper_id":
+            return True
+    return False
+
+
 def task_rows(job: dict) -> list[dict]:
     raw_params = job.get("parameters")
     if isinstance(raw_params, dict) and "planning_max_cost" in raw_params:
@@ -1082,12 +1106,15 @@ def task_rows(job: dict) -> list[dict]:
     for index, item in enumerate(items, 1):
         if not isinstance(item, dict):
             continue
-        independent_si = job.get("kind") == "si_acquisition"
-        if independent_si:
+        si_acq_item = job.get("kind") == "si_acquisition"
+        bound_paper_ids_si = _is_bound_paper_ids_si_job(job, item)
+        if si_acq_item:
             # In-flight records wrap the same per-paper result saved at finish.
             raw_nested_res = item.get("result")
             nested_res = raw_nested_res if isinstance(raw_nested_res, dict) else {}
             item = {**item, **nested_res}
+            if not bound_paper_ids_si and _is_bound_paper_ids_si_job(job, item):
+                bound_paper_ids_si = True
         raw_request = item.get("request")
         request = raw_request if isinstance(raw_request, dict) else {}
         source = item.get("source")
@@ -1108,24 +1135,24 @@ def task_rows(job: dict) -> list[dict]:
             or identity.get("title")
             or (Path(path).name if path else "")
             or request.get("doi")
-            or (item.get("doi") if independent_si else None)
+            or (item.get("doi") if si_acq_item else None)
             or "文献 " + str(index)
         )
         state = (
             item.get("status", "UNKNOWN")
-            if independent_si
+            if si_acq_item
             else item.get("main_status") or item.get("status", "UNKNOWN")
         )
         main_conn_diags, si_conn_diags = _connection_diagnostics_by_stage(
-            item, independent_si=independent_si
+            item, independent_si=si_acq_item
         )
         connection_reason = None
         if state == "BROWSER_UNAVAILABLE" and (
-            si_conn_diags if independent_si else main_conn_diags
+            si_conn_diags if si_acq_item else main_conn_diags
         ):
             connection_reason = "浏览器连接未完成；请查看本批恢复提示。"
         elif (
-            not independent_si
+            not si_acq_item
             and state == "VERIFIED"
             and isinstance(item.get("si_status"), str)
             and item["si_status"] in _SI_INCOMPLETE
@@ -1144,7 +1171,7 @@ def task_rows(job: dict) -> list[dict]:
             or raw_item_reason
             or _reason(item.get("error") or item.get("errors"))
         )
-        if independent_si:
+        if si_acq_item:
             raw_att_items = item.get("items")
             att_list = [
                 entry
@@ -1183,19 +1210,21 @@ def task_rows(job: dict) -> list[dict]:
                 )
             )
             discovery_inc = bool(item.get("discovery_incomplete"))
+            si_label = "关联 SI" if bound_paper_ids_si else "独立 SI"
+            main_tail = "（未重下正文）" if bound_paper_ids_si else "正文未请求。"
             if state == "NEEDS_REVIEW":
                 detail_msg = (
                     reason
-                    or "独立 SI 回执、提交冲突或归属证据异常，请人工核对；未修改既有附件。"
+                    or f"{si_label} 回执、提交冲突或归属证据异常，请人工核对；未修改既有附件。"
                 )
-                reason = f"{detail_msg} 已核验复用 {reused_only} 份；正文未请求。"
+                reason = f"{detail_msg} 已核验复用 {reused_only} 份；{main_tail}"
             elif state == "PERSISTENCE_INCOMPLETE":
                 reason = (
-                    f"已保存或复用 {saved} 份附件与单件回执，但 .si-inventory.json 持久化未完成；恢复写入权限后可从恢复入口重建清单，无需重复下载。正文未请求。"
+                    f"已保存或复用 {saved} 份附件与单件回执，但 .si-inventory.json 持久化未完成；恢复写入权限后可从恢复入口重建清单，无需重复下载。{main_tail}"
                     + (reason or "")
                 )
             elif state == "SI_NOT_FOUND":
-                reason = "已核对可访问来源，未发现 SI；正文未请求。"
+                reason = f"已核对可访问来源，未发现 SI；{main_tail}"
             else:
                 extras: list[str] = []
                 if saved_only and reused_only:
@@ -1212,7 +1241,7 @@ def task_rows(job: dict) -> list[dict]:
                 if needs_network:
                     extras.append("仍需联网核对")
                 extra_txt = ("（" + "、".join(extras) + "）") if extras else ""
-                reason = f"已保存或复用 {saved} 份附件{extra_txt}；正文未请求。" + (
+                reason = f"已保存或复用 {saved} 份附件{extra_txt}；{main_tail}" + (
                     reason or ""
                 )
             if oversized:
@@ -1221,9 +1250,20 @@ def task_rows(job: dict) -> list[dict]:
                 reason += f" {reference_only} 项为仅外部链接说明（非实际文件）。"
             item = {
                 **item,
-                "phase": "独立 SI 获取",
-                "folder": item.get("si_directory") or "",
-                "document_role": "SUPPLEMENT",
+                "phase": (
+                    "库内关联 SI 核对 / 补取" if bound_paper_ids_si else "独立 SI 获取"
+                ),
+                "folder": item.get("si_directory")
+                or (
+                    str(Path(path).parent)
+                    if bound_paper_ids_si and path
+                    else ""
+                ),
+                "document_role": (
+                    item.get("document_role")
+                    or identity.get("document_role")
+                    or ("ARTICLE" if bound_paper_ids_si else "SUPPLEMENT")
+                ),
                 "si_status": state,
                 "inventory_rebuilt": inv_rebuilt,
                 "needs_network": needs_network,
@@ -1361,7 +1401,7 @@ def task_rows(job: dict) -> list[dict]:
                         "needs_review": bool(item.get("needs_review")),
                         "discovery_incomplete": bool(item.get("discovery_incomplete")),
                     }
-                    if independent_si
+                    if si_acq_item
                     else {
                         "needs_review": bool(
                             item.get("needs_review")

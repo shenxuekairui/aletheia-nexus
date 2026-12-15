@@ -503,3 +503,102 @@ def test_r4_scan_and_get_verify_attachment_sha_receipt_and_inventory(tmp_path):
     inv_path.write_text("{corrupt", encoding="utf-8")
     inv_scan = lib.scan()
     assert any("清单" in str(w.get("error") or "") for w in inv_scan["warnings"])
+
+
+
+def test_r4_challenger1_cross_folder_rename_relocates_attachment_receipt_and_rollback(
+    tmp_path,
+):
+    from an_testkit.library import make_verified_paper
+
+    from aletheia_nexus.content.gate import validate_parser_input
+    from aletheia_nexus.services.library import LibraryService, sha256_file
+    from aletheia_nexus.services.supplement_evidence import verify_bound_supplements
+
+    lib = LibraryService(tmp_path / "library")
+    paper = make_verified_paper(
+        lib, doi="10.1000/r4-cross-reloc", title="Cross Reloc", folder="src_dir"
+    )
+    old_pdf = Path(paper["pdf_path"])
+    main_meta = validate_parser_input(old_pdf)
+    old_si = old_pdf.parent / "SI" / f"{old_pdf.stem}__SI-01.csv"
+    old_si.parent.mkdir(parents=True, exist_ok=True)
+    old_si.write_text("a,b\n1,2\n", encoding="utf-8")
+    si_sha = sha256_file(old_si)
+    old_rc = old_pdf.parent / "SI" / "json" / f"{old_si.name}.attachment.json"
+    old_rc.parent.mkdir(parents=True, exist_ok=True)
+    old_rc.write_text(
+        json.dumps(
+            {
+                "schema": "aletheia-nexus/attachment-source/v1",
+                "role": "SUPPLEMENT",
+                "sha256": si_sha,
+                "parent": {
+                    "doi": "10.1000/r4-cross-reloc",
+                    "pdf_sha256": main_meta.pdf_sha256,
+                    "article_id": main_meta.article_id,
+                    "sidecar_sha256": main_meta.sidecar_sha256,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    before_rc_bytes = old_rc.read_bytes()
+    lib.register_attachment(old_pdf, old_si, role="SUPPLEMENT", source_record=old_rc)
+    old_inv = old_pdf.parent / "SI" / "json" / f"{old_pdf.stem}.si-inventory.json"
+    old_inv.write_text(
+        json.dumps(
+            {
+                "schema": "aletheia-nexus/supplement-inventory/v1",
+                "doi": "10.1000/r4-cross-reloc",
+                "parent_sha256": main_meta.pdf_sha256,
+                "discovery": {"status": "CHECKED", "issues": []},
+                "delivery": {"status": "COMPLETED", "all_selected_candidates_delivered": True},
+                "counts": {"discovered_candidates": 1, "unique_delivered_files": 1},
+                "sources": [{"id": "article", "status": "DISCOVERED"}],
+                "entries": [
+                    {
+                        "id": "e1",
+                        "role": "SUPPLEMENT",
+                        "delivery": {
+                            "status": "SAVED",
+                            "path": str(old_si),
+                            "sha256": si_sha,
+                            "source_record": str(old_rc),
+                        },
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    preview = lib.preview_rename([paper["id"]], "moved_paper", folder="dst_dir")
+    assert any(
+        m["role"] == "ATTACHMENT_RECORD" and m.get("preserve_source") is True
+        for m in preview["items"][0]["moves"]
+    )
+    exec_res = lib.execute_rename(preview)
+    assert exec_res["status"] == "COMPLETED"
+
+    moved_row = lib.scan(ids=[paper["id"]])["items"][0]
+    new_pdf = Path(moved_row["pdf_path"])
+    new_rc = Path(moved_row["attachments"][0]["source"])
+    assert new_rc.parent == new_pdf.parent / "SI" / "json"
+    assert new_rc.is_file() and new_rc.read_bytes() == before_rc_bytes
+    assert old_rc.is_file() and old_rc.read_bytes() == before_rc_bytes
+
+    # Cross-folder library=None check passes COMPLETE without relying on state["attachments"]!
+    ev_no_lib = verify_bound_supplements(
+        validate_parser_input(new_pdf),
+        {"status": "COMPLETED", "items": []},
+        library=None,
+        root=new_pdf.parent,
+    )
+    assert ev_no_lib["category"] == "COMPLETE", ev_no_lib
+
+    rb = lib.rollback(exec_res["id"])
+    assert rb["status"] == "ROLLED_BACK"
+    assert not new_rc.exists()
+    restored_row = lib.scan(ids=[paper["id"]])["items"][0]
+    assert Path(restored_row["attachments"][0]["source"]).resolve() == old_rc.resolve()

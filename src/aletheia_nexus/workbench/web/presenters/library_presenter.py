@@ -281,10 +281,15 @@ def _safe_jobs_list(ctx: Any) -> list[dict[str, Any]]:
         return []
 
 
-def _load_si_inventory_for_variants(
+def _inspect_si_inventory_for_variants(
     variants: list[dict[str, Any]],
-) -> dict[str, Any] | None:
+) -> tuple[dict[str, Any] | None, str]:
+    """Load on-disk .si-inventory.json for variants and report disk status."""
+    saw_invalid = False
+    saw_missing = False
     for v in variants:
+        if v.get("si_inventory_status") == "INVALID_INVENTORY":
+            saw_invalid = True
         raw_pdf = v.get("pdf_path") or v.get("path")
         if not raw_pdf:
             continue
@@ -294,19 +299,43 @@ def _load_si_inventory_for_variants(
             if si_dir.is_symlink() or (
                 hasattr(si_dir, "is_junction") and si_dir.is_junction()
             ):
+                saw_invalid = True
                 continue
             cand = find_json_path(si_dir / f"{pdf_path.stem}.si-inventory.json")
-            if not cand.is_file() or cand.is_symlink():
+            has_entry = (
+                cand.exists()
+                or cand.is_symlink()
+                or (hasattr(cand, "is_junction") and cand.is_junction())
+            )
+            if not has_entry:
+                saw_missing = True
+                continue
+            if cand.is_symlink() or not cand.is_file():
+                saw_invalid = True
                 continue
             resolved_cand = cand.resolve()
             if not resolved_cand.is_relative_to(pdf_path.parent.resolve()):
+                saw_invalid = True
                 continue
             payload = json.loads(resolved_cand.read_text(encoding="utf-8"))
             if isinstance(payload, dict) and payload:
-                return payload
-        except (OSError, ValueError, TypeError, json.JSONDecodeError):
+                return payload, "PRESENT"
+            saw_invalid = True
+        except (OSError, UnicodeError, ValueError, TypeError, json.JSONDecodeError):
+            saw_invalid = True
             continue
-    return None
+    if saw_invalid:
+        return None, "INVALID_INVENTORY"
+    if saw_missing:
+        return None, "MISSING"
+    return None, "UNAVAILABLE"
+
+
+def _load_si_inventory_for_variants(
+    variants: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    payload, _status = _inspect_si_inventory_for_variants(variants)
+    return payload
 
 
 def _match_job_for_paper(
@@ -518,11 +547,34 @@ def reconcile_paper_si_status(
             if isinstance(a, dict) and a.get("role", "SUPPLEMENT") == "SUPPLEMENT"
         )
 
-    disk_inventory = _load_si_inventory_for_variants(variants)
+    variant_attachments: list[dict[str, Any]] = []
+    for v in variants:
+        raw_v_atts = v.get("attachments")
+        if isinstance(raw_v_atts, list):
+            variant_attachments.extend(a for a in raw_v_atts if isinstance(a, dict))
+    if not variant_attachments and isinstance(row.get("attachments"), list):
+        variant_attachments = [
+            a for a in row["attachments"] if isinstance(a, dict)
+        ]
+
+    disk_inventory, disk_inv_status = _inspect_si_inventory_for_variants(variants)
     job_info = _match_job_for_paper(variants, jobs or [])
-    raw_inventory = disk_inventory or (
-        job_info.get("item_inventory") if job_info else None
+    has_real_attachments = any(
+        a.get("role", "SUPPLEMENT") == "SUPPLEMENT"
+        for a in variant_attachments
     )
+    missing_disk_inventory = (
+        disk_inv_status == "MISSING"
+        and si_total > 0
+        and (has_real_attachments or job_info is not None)
+    )
+    disk_inventory_invalid = disk_inv_status == "INVALID_INVENTORY"
+    if disk_inventory_invalid or missing_disk_inventory:
+        raw_inventory = None
+    else:
+        raw_inventory = disk_inventory or (
+            job_info.get("item_inventory") if job_info else None
+        )
     inv_valid = False
     if isinstance(raw_inventory, dict) and raw_inventory:
         validated_inv, _ = validate_inventory_payload(raw_inventory)
@@ -590,9 +642,14 @@ def reconcile_paper_si_status(
             "QUEUED": "待调度",
         }
         custom_label = custom_map[code]
-    elif has_attachment_degradation or has_conflict:
+    elif has_attachment_degradation or has_conflict or disk_inventory_invalid:
         code = "NEEDS_REVIEW"
-        custom_label = "存在冲突需核对" if has_conflict and not degraded_attachments else "证据异常需核对"
+        if has_conflict and not degraded_attachments and not disk_inventory_invalid:
+            custom_label = "存在冲突需核对"
+        elif disk_inventory_invalid and not degraded_attachments and not has_conflict:
+            custom_label = "清单损坏需核对"
+        else:
+            custom_label = "证据异常需核对"
         reasons: list[str] = []
         if any(a.get("exists") is False or a.get("integrity_status") == "MISSING_FILE" for a in degraded_attachments):
             reasons.append("部分 SI 附件文件在磁盘上缺失")
@@ -606,6 +663,8 @@ def reconcile_paper_si_status(
             reasons.append("SI 附件来源回执缺失、损坏或路径不安全")
         if any(a.get("integrity_status") in {"INVENTORY_MISMATCH", "LIBRARY_CONFLICT"} for a in degraded_attachments):
             reasons.append("SI 批次清单或文库索引归属存在冲突")
+        if disk_inventory_invalid:
+            reasons.append("磁盘 SI 批次清单（.si-inventory.json）损坏或格式无效")
         if has_conflict:
             reasons.append("存在文件内容冲突（FILE_CONFLICT）")
         detail_msg = "、".join(dict.fromkeys(reasons)) or "SI 附件文件或来源回执核验未通过"
@@ -613,52 +672,60 @@ def reconcile_paper_si_status(
             f"{detail_msg}；正文与 SI 独立核对，请点击“核对 / 补取 SI（仅 SI）”或检查磁盘原件。"
         )
     elif si_total > 0:
-        has_unresolved = False
-        if inv_summary is not None:
-            entries = _safe_entries(raw_inventory)
-            has_entry_issue = any(
-                _entry_delivery_status(e)
-                in {
-                    "FAILED",
-                    "INTERACTION_REQUIRED",
-                    "SKIPPED_TOO_LARGE",
-                    "NOT_ATTEMPTED",
-                    "UNHANDLED_ATTACHMENT",
-                }
-                for e in entries
-            )
-            has_unresolved = (
-                not inv_valid
-                or inv_summary["delivery_spec"].code == "PARTIAL"
-                or inv_summary["discovery_spec"].code
-                in {"INCOMPLETE", "DISCOVERY_INCOMPLETE"}
-                or bool(inv_summary.get("discovery_incomplete"))
-                or bool(inv_summary["incomplete_errors"])
-                or inv_summary["skipped_too_large_count"] > 0
-                or any(
-                    m["status_spec"].code == "MISMATCH"
-                    for m in inv_summary["manifest_rows"]
-                )
-                or has_entry_issue
-            )
-        elif job_info and job_info.get("item_si_status") in {
-            "PARTIAL",
-            "FAILED",
-            "SKIPPED_TOO_LARGE",
-            "INTERACTION_REQUIRED",
-        }:
-            has_unresolved = True
-
-        if has_unresolved:
-            code = "PARTIAL"
-            custom_label = f"部分交付 ({si_total} 份)"
-        else:
-            code = "MAIN_LINKED"
-            custom_label = f"已交付 {si_total} 份"
-        if completeness_notice is None:
+        if missing_disk_inventory:
+            code = "SI_INCOMPLETE"
+            custom_label = "清单缺失 / 待核对"
             completeness_notice = (
-                "已交付本地 SI 文件；仍不保证已穷尽整篇论文全部潜在补充材料。"
+                "磁盘 SI 批次清单（.si-inventory.json）缺失，无法核对交付与发现完整性；"
+                "请点击“核对 / 补取 SI（仅 SI）”重建或核查清单。"
             )
+        else:
+            has_unresolved = False
+            if inv_summary is not None:
+                entries = _safe_entries(raw_inventory)
+                has_entry_issue = any(
+                    _entry_delivery_status(e)
+                    in {
+                        "FAILED",
+                        "INTERACTION_REQUIRED",
+                        "SKIPPED_TOO_LARGE",
+                        "NOT_ATTEMPTED",
+                        "UNHANDLED_ATTACHMENT",
+                    }
+                    for e in entries
+                )
+                has_unresolved = (
+                    not inv_valid
+                    or inv_summary["delivery_spec"].code == "PARTIAL"
+                    or inv_summary["discovery_spec"].code
+                    in {"INCOMPLETE", "DISCOVERY_INCOMPLETE"}
+                    or bool(inv_summary.get("discovery_incomplete"))
+                    or bool(inv_summary["incomplete_errors"])
+                    or inv_summary["skipped_too_large_count"] > 0
+                    or any(
+                        m["status_spec"].code == "MISMATCH"
+                        for m in inv_summary["manifest_rows"]
+                    )
+                    or has_entry_issue
+                )
+            elif job_info and job_info.get("item_si_status") in {
+                "PARTIAL",
+                "FAILED",
+                "SKIPPED_TOO_LARGE",
+                "INTERACTION_REQUIRED",
+            }:
+                has_unresolved = True
+
+            if has_unresolved:
+                code = "PARTIAL"
+                custom_label = f"部分交付 ({si_total} 份)"
+            else:
+                code = "MAIN_LINKED"
+                custom_label = f"已交付 {si_total} 份"
+            if completeness_notice is None:
+                completeness_notice = (
+                    "已交付本地 SI 文件；仍不保证已穷尽整篇论文全部潜在补充材料。"
+                )
     elif inv_summary is not None:
         entries = _safe_entries(raw_inventory)
         has_failed_entry = any(

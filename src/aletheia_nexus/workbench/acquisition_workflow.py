@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 from copy import deepcopy
 from dataclasses import fields
 from pathlib import Path
@@ -1327,7 +1328,13 @@ def reacquire_supplements_for_papers(
     from aletheia_nexus.services.supplement_evidence import verify_bound_supplements
 
     for row in items:
-        if row.get("status") not in {"COMPLETED", "SI_NOT_FOUND"}:
+        orig_row_status = row.get("status")
+        if orig_row_status not in {
+            "COMPLETED",
+            "SI_NOT_FOUND",
+            "PARTIAL",
+            "PERSISTENCE_INCOMPLETE",
+        }:
             continue
         raw_pid = row.get("paper_id")
         if not isinstance(raw_pid, str) or not raw_pid:
@@ -1346,11 +1353,31 @@ def reacquire_supplements_for_papers(
                     title=row.get("title"),
                 )
             continue
+        main_valid_cur = True
+        main_cur = None
         try:
             main_cur = validate_parser_input(
-                paper_cur["pdf_path"], sidecar_path=paper_cur.get("sidecar_path")
+                paper_cur["pdf_path"],
+                requested_doi=row.get("doi"),
+                sidecar_path=paper_cur.get("sidecar_path"),
             )
+            if main_cur.document_role != "ARTICLE":
+                main_valid_cur = False
+            elif (
+                isinstance(paper_cur.get("pdf_sha256"), str)
+                and paper_cur["pdf_sha256"]
+                and main_cur.pdf_sha256 != paper_cur["pdf_sha256"]
+            ):
+                main_valid_cur = False
+            elif (
+                isinstance(paper_cur.get("identity_basis"), str)
+                and paper_cur["identity_basis"]
+                and main_cur.identity_basis != paper_cur["identity_basis"]
+            ):
+                main_valid_cur = False
         except (OSError, ValueError):
+            main_valid_cur = False
+        if not main_valid_cur or main_cur is None:
             row["status"] = "NEEDS_REVIEW"
             row["needs_review"] = True
             row["reason"] = "批次结束核验发现关联正文或来源记录发生变化，需要人工核对。"
@@ -1381,12 +1408,77 @@ def reacquire_supplements_for_papers(
                 root=getattr(ctx.library, "root", None) or main_cur.pdf_path.parent,
                 include_si=True,
             )
-            if ev_cur["category"] != "COMPLETE":
+            ev_issue_cur = ev_cur.get("evidence_issue")
+            disk_degraded_cur = ev_issue_cur in {
+                "MISSING_FILE",
+                "CORRUPT_FILE",
+                "FILE_CONFLICT",
+                "MISSING_RECEIPT",
+                "INVALID_RECEIPT",
+                "PARENT_MISMATCH",
+                "MISSING_INVENTORY",
+                "INVALID_INVENTORY",
+                "INVENTORY_MISMATCH",
+                "UNPROVEN_COMMIT_ARTIFACT",
+                "LIBRARY_CONFLICT",
+                "LIBRARY_MISSING_ATTACHMENT",
+            }
+            if ev_cur["category"] != "COMPLETE" and (
+                ev_cur["category"] == "NEEDS_REVIEW"
+                or orig_row_status in {"COMPLETED", "SI_NOT_FOUND"}
+                or disk_degraded_cur
+            ):
+                resolved_cur = ev_cur.get("resolved_items") or []
+                inv_by_sr = {}
+                inv_by_path = {}
+                for ri in resolved_cur:
+                    if not isinstance(ri, dict) or ri.get("valid") is not False:
+                        continue
+                    if isinstance(ri.get("source_record"), str) and ri["source_record"]:
+                        inv_by_sr[
+                            os.path.normcase(str(Path(ri["source_record"]).resolve()))
+                        ] = ri
+                    for pkey in ("resolved_path", "historical_path", "path"):
+                        pval = ri.get(pkey)
+                        if isinstance(pval, str) and pval:
+                            inv_by_path[os.path.normcase(str(Path(pval).resolve()))] = ri
+                if isinstance(row.get("items"), list):
+                    for idx_att, att in enumerate(row["items"]):
+                        if not isinstance(att, dict) or att.get("status") not in {
+                            "SAVED",
+                            "REUSED",
+                        }:
+                            continue
+                        matched_ri = None
+                        if isinstance(att.get("source_record"), str) and att["source_record"]:
+                            matched_ri = inv_by_sr.get(
+                                os.path.normcase(str(Path(att["source_record"]).resolve()))
+                            )
+                        if matched_ri is None and isinstance(att.get("path"), str) and att["path"]:
+                            matched_ri = inv_by_path.get(
+                                os.path.normcase(str(Path(att["path"]).resolve()))
+                            )
+                        if matched_ri is not None:
+                            r_iss = matched_ri.get("receipt_issue")
+                            f_iss = matched_ri.get("file_issue")
+                            if r_iss is not None or f_iss == "FILE_CONFLICT":
+                                row["items"][idx_att] = {
+                                    **att,
+                                    "status": "NEEDS_REVIEW",
+                                    "reason": r_iss or f_iss,
+                                    "needs_review": True,
+                                }
+                            else:
+                                row["items"][idx_att] = {
+                                    **att,
+                                    "status": "FAILED",
+                                    "error": f_iss or "EVIDENCE_INVALID",
+                                }
                 if ev_cur["category"] == "NEEDS_REVIEW":
                     row["status"] = "NEEDS_REVIEW"
                     row["needs_review"] = True
-                    if ev_cur.get("evidence_issue") is not None:
-                        row["evidence_issue"] = ev_cur.get("evidence_issue")
+                    if ev_issue_cur is not None:
+                        row["evidence_issue"] = ev_issue_cur
                     row["reason_code"] = (
                         ev_cur.get("reason_code") or "si_evidence_needs_review"
                     )
@@ -1394,20 +1486,20 @@ def reacquire_supplements_for_papers(
                         ev_cur.get("reason")
                         or "批次结束核验发现 SI 证据冲突或回执缺失，请人工核对。"
                     )
-                    row["resolved_items"] = ev_cur.get("resolved_items") or []
+                    row["resolved_items"] = resolved_cur
                 else:
                     new_st = str(ev_cur.get("si_status") or "")
                     if new_st in {"COMPLETED", "SI_NOT_FOUND", ""}:
                         new_st = (
                             "PARTIAL"
-                            if row.get("status") == "COMPLETED"
+                            if orig_row_status == "COMPLETED"
                             else "FAILED"
                         )
                     row["status"] = new_st
                     row["needs_review"] = True
-                    if ev_cur.get("evidence_issue") is not None:
-                        row["evidence_issue"] = ev_cur.get("evidence_issue")
-                    row["resolved_items"] = ev_cur.get("resolved_items") or []
+                    if ev_issue_cur is not None:
+                        row["evidence_issue"] = ev_issue_cur
+                    row["resolved_items"] = resolved_cur
                 if context is not None:
                     context.record(
                         raw_pid,

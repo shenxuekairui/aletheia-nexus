@@ -1116,6 +1116,21 @@ def verify_bound_supplements(
         if not already:
             sha = parsed_rp.get("sha256") if isinstance(parsed_rp, dict) and isinstance(parsed_rp.get("sha256"), str) else None
             role = parsed_rp.get("role") if isinstance(parsed_rp, dict) and isinstance(parsed_rp.get("role"), str) else None
+            sibling_file = si_dir / rp.name.removesuffix(".attachment.json")
+            if isinstance(sha, str) and isinstance(role, str):
+                matching_u = next(
+                    (
+                        u
+                        for u in unified
+                        if u.get("sha256") == sha and u.get("role") == role
+                    ),
+                    None,
+                )
+                if matching_u is not None:
+                    sibling_str = str(sibling_file)
+                    if sibling_str not in matching_u["path_candidates"]:
+                        matching_u["path_candidates"].append(sibling_str)
+                    continue
             if (
                 rp_key not in active_manifest_receipt_keys
                 and isinstance(parsed_rp, dict)
@@ -1141,13 +1156,6 @@ def verify_bound_supplements(
                     replacers = active_url_replacements.get((role, rp_url_sha))
                     if replacers and rp_key not in replacers:
                         continue
-            if (
-                isinstance(sha, str)
-                and isinstance(role, str)
-                and any(u.get("sha256") == sha and u.get("role") == role for u in unified)
-            ):
-                continue
-            sibling_file = si_dir / rp.name.removesuffix(".attachment.json")
             _add_expected(
                 path_candidates=[str(sibling_file)],
                 historical_path=str(sibling_file),
@@ -1294,6 +1302,38 @@ def verify_bound_supplements(
                     roots=containment_roots,
                     standalone=False,
                 )
+                if (
+                    not rp_res["valid"]
+                    and resolved_file is not None
+                    and Path(src_rec).name.endswith(".attachment.json")
+                    and _safe_contained_file(Path(src_rec), roots=containment_roots)[1]
+                    in {"OUTSIDE_ROOT", "MISSING_FILE"}
+                ):
+                    relocated_rp = (
+                        resolved_file.parent
+                        / "json"
+                        / f"{resolved_file.name}.attachment.json"
+                    )
+                    relocated_res = verify_attachment_receipt_file(
+                        relocated_rp,
+                        expected_parent=main,
+                        expected_role=u.get("role"),
+                        expected_sha256=u.get("sha256"),
+                        file_path=None,
+                        roots=containment_roots,
+                        standalone=False,
+                    )
+                    if relocated_res["valid"]:
+                        src_p_orig = Path(src_rec)
+                        orig_matches = True
+                        if src_p_orig.exists() and not _is_symlink_or_junction(src_p_orig):
+                            try:
+                                orig_matches = sha256_file(relocated_rp) == sha256_file(src_p_orig)
+                            except OSError:
+                                orig_matches = False
+                        if orig_matches:
+                            rp_res = relocated_res
+                            src_rec = str(relocated_rp)
                 if not rp_res["valid"]:
                     receipt_issue = str(rp_res["issue"] or "INVALID_RECEIPT")
                     _flag_review(
@@ -1362,11 +1402,25 @@ def verify_bound_supplements(
                     and src_rec
                     and _path_key(b_src) != _path_key(Path(src_rec))
                 ):
-                    _flag_review(
-                        "LIBRARY_CONFLICT",
-                        "文库索引中的 SI 来源回执路径与当前记录不一致，请人工核对。",
-                    )
-                    break
+                    src_p = Path(src_rec)
+                    identical_relocated_copy = False
+                    try:
+                        safe_b_src, _ = _safe_contained_file(b_src, roots=containment_roots)
+                        if (
+                            safe_b_src is not None
+                            and not _is_symlink_or_junction(src_p)
+                            and src_p.is_file()
+                            and sha256_file(safe_b_src) == sha256_file(src_p)
+                        ):
+                            identical_relocated_copy = True
+                    except OSError:
+                        identical_relocated_copy = False
+                    if not identical_relocated_copy:
+                        _flag_review(
+                            "LIBRARY_CONFLICT",
+                            "文库索引中的 SI 来源回执路径与当前记录不一致，请人工核对。",
+                        )
+                        break
                 valid_raw_binding_found = True
 
             # Also check matched_paper["attachments"] (supports mock libraries without attachment_bindings_snapshot)

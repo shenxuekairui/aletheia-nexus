@@ -1354,3 +1354,45 @@ def test_r4_gate2_task_view_receipt_issue_distinct_from_file_conflict(tmp_path):
     assert atts[0]["receipt_issue"] == "MISSING_RECEIPT"
     assert "file_issue" not in atts[0]
     assert "来源回执" in atts[0]["reason"]
+
+
+
+def test_r4_challenger2_task_rows_bound_paper_ids_no_standalone_phrasing(tmp_path):
+    job = {
+        "id": "job-r4-bound-pids-tv",
+        "kind": "si_acquisition",
+        "status": "COMPLETED",
+        "parameters": {
+            "library": str(tmp_path),
+            "requests": [],
+            "paper_ids": ["paper_abc123"],
+        },
+        "result": {
+            "status": "COMPLETED",
+            "items": [
+                {
+                    "paper_id": "paper_abc123",
+                    "doi": "10.1000/r4-pids-tv",
+                    "title": "Bound Paper Title",
+                    "pdf_path": str(tmp_path / "A" / "Bound Paper Title.pdf"),
+                    "status": "COMPLETED",
+                    "main_status_unchanged": True,
+                    "items": [
+                        {
+                            "status": "SAVED",
+                            "role": "SUPPLEMENT",
+                            "path": str(tmp_path / "A" / "SI" / "Bound Paper Title__SI-01.csv"),
+                        }
+                    ],
+                }
+            ],
+        },
+        "records": [],
+    }
+    rows = task_rows(job)
+    assert len(rows) == 1
+    assert rows[0]["phase"] == "库内关联 SI 核对 / 补取"
+    assert "独立 SI" not in rows[0]["phase"]
+    assert "正文未请求" not in rows[0]["reason"]
+    assert "未重下正文" in rows[0]["reason"]
+    assert rows[0]["saved_count"] == 1

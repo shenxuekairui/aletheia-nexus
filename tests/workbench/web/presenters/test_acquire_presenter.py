@@ -1539,9 +1539,15 @@ def test_recovery_dialog_format_resolved_item_diagnostics_sanitized_and_bound_fo
         child = p.submit_retry(
             prev,
             [row["id"]],
-            parameters={**p.default_parameters(), "include_si": True, "force_recheck_si": True},
+            parameters={
+                **p.default_parameters(),
+                "include_si": True,
+                "force_recheck_si": True,
+                "local_repair_only": False,
+            },
             workflow={**p.default_workflow(), "auto_parse": False},
         )
         done = wait_job(ctx.jobs, child["id"])
         assert done["status"] == "COMPLETED"
         assert done["parameters"]["recovery_scope"] == "si_only"
+        assert "local_repair_only" not in done["parameters"]

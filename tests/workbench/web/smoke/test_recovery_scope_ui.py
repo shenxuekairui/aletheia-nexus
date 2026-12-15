@@ -35,6 +35,20 @@ def _launch_browser(pw):
     )
 
 
+def _read_task_receipts(tasks_dir: Path) -> list[dict]:
+    import json
+
+    items: list[dict] = []
+    for path in tasks_dir.glob("*.json"):
+        try:
+            obj = json.loads(path.read_text("utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if isinstance(obj, dict):
+            items.append(obj)
+    return items
+
+
 def _wait_server(proc: subprocess.Popen, base: str, log_path: Path) -> None:
     deadline = time.monotonic() + 60
     with httpx.Client(trust_env=False, timeout=2) as client:
@@ -395,7 +409,7 @@ ui.run(host="127.0.0.1", port={port}, reload=False, show=False, storage_secret="
                     child_receipt = None
                     tasks_dir = Path(seed["workspace"]) / "tasks"
                     for _ in range(100):
-                        all_jobs = [json.loads(p.read_text("utf-8")) for p in tasks_dir.glob("*.json")]
+                        all_jobs = _read_task_receipts(tasks_dir)
                         children = [j for j in all_jobs if j.get("resume_of") == mixed_id]
                         if children and children[0]["status"] in {"COMPLETED", "PARTIAL", "FAILED", "CANCELLED"}:
                             child_receipt = children[0]
@@ -699,7 +713,7 @@ ui.run(host="127.0.0.1", port={port}, reload=False, show=False, storage_secret="
                     child_receipt = None
                     tasks_dir = Path(seed["workspace"]) / "tasks"
                     for _ in range(100):
-                        all_jobs = [json.loads(p.read_text("utf-8")) for p in tasks_dir.glob("*.json")]
+                        all_jobs = _read_task_receipts(tasks_dir)
                         children = [j for j in all_jobs if j.get("resume_of") == pi_id]
                         if children and children[0]["status"] in {"COMPLETED", "PARTIAL", "FAILED", "CANCELLED"}:
                             child_receipt = children[0]
@@ -1026,9 +1040,9 @@ ui.run(host="127.0.0.1", port={port}, reload=False, show=False, storage_secret="
                     # Confirm created job has kind="si_acquisition" and parameters={"paper_ids": [paper_id]}
                     tasks_dir = Path(seed["workspace"]) / "tasks"
                     si_jobs = [
-                        json.loads(p.read_text("utf-8"))
-                        for p in tasks_dir.glob("*.json")
-                        if json.loads(p.read_text("utf-8")).get("parameters", {}).get("paper_ids") == [paper_id]
+                        j
+                        for j in _read_task_receipts(tasks_dir)
+                        if j.get("parameters", {}).get("paper_ids") == [paper_id]
                     ]
                     assert len(si_jobs) == 1
                     assert si_jobs[0]["kind"] == "si_acquisition"

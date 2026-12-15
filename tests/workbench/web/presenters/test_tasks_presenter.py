@@ -1273,7 +1273,43 @@ def test_tasks_presenter_bound_paper_ids_si_acquisition_distinguished_from_stand
         assert det_deg["needs_review"] is True
         assert det_deg["controls"]["retry_acq"] is True
         assert "独立 SI" not in (det_deg["guidance"] or "")
+        assert "正文未请求" not in (det_deg["guidance"] or "")
         assert "NOT_REQUESTED" not in (det_deg["guidance"] or "")
+        assert "独立 SI" not in (det_deg["stage_text"] or "")
+        assert "正文未请求" not in (det_deg["stage_text"] or "")
+        for r in det_deg["rows"]:
+            for k in ("phase", "reason", "detail", "message"):
+                val = str(r.get(k) or "")
+                assert "独立 SI" not in val
+                assert "正文未请求" not in val
+
+        # Guard: even if raw item text contains standalone phrasing, job_details sanitizes bound rows
+        raw_leak_bound = {
+            "id": "bound-leak-guard",
+            "kind": "si_acquisition",
+            "status": "COMPLETED",
+            "parameters": {"paper_ids": [pid]},
+            "result": {
+                "status": "SI_NOT_FOUND",
+                "items": [
+                    {
+                        "id": pid,
+                        "paper_id": pid,
+                        "status": "SI_NOT_FOUND",
+                        "phase": "独立 SI 获取",
+                        "reason": "正文未请求（NOT_REQUESTED），独立 SI 路线未见。",
+                    }
+                ],
+            },
+        }
+        det_guarded = tp.job_details(raw_leak_bound)
+        assert det_guarded["is_bound_paper_ids"] is True
+        assert "独立 SI" not in det_guarded["stage_text"]
+        for r in det_guarded["rows"]:
+            for k in ("phase", "reason", "detail", "message"):
+                val = str(r.get(k) or "")
+                assert "独立 SI" not in val
+                assert "正文未请求" not in val
 
         # Contrast: true standalone DOI_ONLY job remains is_standalone_si=True
         standalone_job = {

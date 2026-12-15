@@ -191,6 +191,17 @@ _TEMP_DIAG_STATUSES = frozenset(
 )
 
 
+def _sanitize_bound_si_text(text: str) -> str:
+    return (
+        text.replace("独立 SI 获取", "库内关联 SI 核对 / 补取")
+        .replace("独立 SI", "库内关联 SI")
+        .replace("正文保持未请求（NOT_REQUESTED）", "未重下已验证正文")
+        .replace("正文未请求（NOT_REQUESTED）", "未重下已验证正文")
+        .replace("正文保持未请求", "未重下已验证正文")
+        .replace("正文未请求", "未重下已验证正文")
+    )
+
+
 def is_bound_paper_ids_si_job(job: dict[str, Any]) -> bool:
     """Return True for bound-library paper_ids si_acquisition jobs (distinct from standalone DOI_ONLY)."""
     if not isinstance(job, dict) or str(job.get("kind") or "") != "si_acquisition":
@@ -506,9 +517,7 @@ class TasksPresenter:
         lineage = task_lineage(job)
         stage_txt = str(task_stage_text(job) or "")
         if is_bound_paper_ids_si_job(job):
-            stage_txt = stage_txt.replace("独立 SI 获取", "库内关联 SI 核对 / 补取").replace(
-                "独立 SI", "库内关联 SI"
-            )
+            stage_txt = _sanitize_bound_si_text(stage_txt)
         return {
             "id": str(job.get("id") or ""),
             "label": str(job.get("label") or job.get("kind") or "未命名任务"),
@@ -1056,20 +1065,44 @@ class TasksPresenter:
             )
         stage_txt = str(task_stage_text(job) or "")
         if is_bound_paper_ids:
-            stage_txt = stage_txt.replace("独立 SI 获取", "库内关联 SI 核对 / 补取").replace(
-                "独立 SI", "库内关联 SI"
-            )
+            stage_txt = _sanitize_bound_si_text(stage_txt)
+            if isinstance(needs_review_notice, str):
+                needs_review_notice = _sanitize_bound_si_text(needs_review_notice)
+            if isinstance(guidance, str):
+                guidance = _sanitize_bound_si_text(guidance)
+            if isinstance(live_evidence.get("guidance"), str):
+                live_evidence["guidance"] = _sanitize_bound_si_text(
+                    live_evidence["guidance"]
+                )
+            for iss in live_evidence.get("issues") or ():
+                if isinstance(iss, dict):
+                    for ikey in ("label", "message"):
+                        if isinstance(iss.get(ikey), str):
+                            iss[ikey] = _sanitize_bound_si_text(iss[ikey])
+            for att in att_rows:
+                if isinstance(att, dict) and isinstance(att.get("reason"), str):
+                    att["reason"] = _sanitize_bound_si_text(att["reason"])
             sanitized_rows: list[dict[str, Any]] = []
             for row in rows:
                 if isinstance(row, dict):
                     rcopy = dict(row)
-                    for rkey in ("phase", "reason", "detail"):
+                    for rkey in ("phase", "reason", "detail", "message"):
                         if isinstance(rcopy.get(rkey), str):
-                            rcopy[rkey] = (
-                                rcopy[rkey]
-                                .replace("独立 SI 获取", "库内关联 SI 核对 / 补取")
-                                .replace("独立 SI", "库内关联 SI")
-                            )
+                            rcopy[rkey] = _sanitize_bound_si_text(rcopy[rkey])
+                    if isinstance(rcopy.get("historical_notes"), list):
+                        clean_notes: list[Any] = []
+                        for note in rcopy["historical_notes"]:
+                            if isinstance(note, dict):
+                                ncopy = dict(note)
+                                for nkey in ("label", "detail"):
+                                    if isinstance(ncopy.get(nkey), str):
+                                        ncopy[nkey] = _sanitize_bound_si_text(
+                                            ncopy[nkey]
+                                        )
+                                clean_notes.append(ncopy)
+                            else:
+                                clean_notes.append(note)
+                        rcopy["historical_notes"] = clean_notes
                     sanitized_rows.append(rcopy)
                 else:
                     sanitized_rows.append(row)

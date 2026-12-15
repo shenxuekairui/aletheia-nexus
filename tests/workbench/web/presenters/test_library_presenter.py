@@ -907,3 +907,137 @@ def test_library_presenter_submit_bound_si_reacquire_uses_paper_ids_without_main
         pdf_path.write_bytes(b"corrupted-main-pdf")
         with pytest.raises(ValueError, match="正文文件缺失或指纹不符"):
             presenter.submit_bound_si_reacquire(paper["id"])
+
+
+def test_reconcile_paper_si_status_corrupt_json_and_missing_inventory_never_mask_or_turn_green(
+    tmp_path,
+):
+    from pathlib import Path
+
+    from an_testkit.library import make_verified_paper
+
+    from aletheia_nexus.content.gate import sha256_file, validate_parser_input
+    from aletheia_nexus.services.supplement_inventory import (
+        reconcile_delivery,
+        reconcile_inventory,
+        record_delivery,
+        record_source,
+    )
+    from aletheia_nexus.workbench.web.presenters.library_presenter import (
+        reconcile_paper_si_status,
+    )
+
+    def _stale_completed_job(doi: str, *, empty: bool = False) -> list[dict]:
+        sources: list[dict] = []
+        cands = (
+            []
+            if empty
+            else [{"role": "SUPPLEMENT", "url": "https://example.org/si.csv", "label": "si.csv"}]
+        )
+        record_source(sources, "article", "official_article", {"status": "DISCOVERED"}, items=cands)
+        inv = reconcile_inventory(doi, sources, cands)
+        delivs: list[dict] = []
+        if not empty:
+            record_delivery(
+                delivs,
+                cands[0],
+                {"status": "SAVED", "sha256": "a" * 64, "path": "/tmp/si.csv"},
+            )
+        inv_payload = reconcile_delivery(inv, delivs)
+        return [
+            {
+                "id": "job-stale-inv",
+                "kind": "acquisition",
+                "status": "COMPLETED",
+                "parameters": {"include_si": True, "requests": [{"doi": doi}]},
+                "result": {
+                    "items": [
+                        {
+                            "request": {"doi": doi},
+                            "status": "VERIFIED",
+                            "si_status": "SI_NOT_FOUND" if empty else "COMPLETED",
+                            "supplements": {
+                                "status": "SI_NOT_FOUND" if empty else "COMPLETED",
+                                "inventory": inv_payload,
+                            },
+                        }
+                    ]
+                },
+            }
+        ]
+
+    with workbench_app_context(tmp_path) as app_ctx:
+        ctx = app_ctx.raw_context
+        # 1. Corrupt JSON .si-inventory.json with si_count == 0 (with & without stale job)
+        p_zero = make_verified_paper(
+            ctx.library,
+            doi="10.1000/bad-json-zero",
+            title="Bad JSON Zero",
+            folder="催化",
+        )
+        pdf_zero = Path(p_zero["pdf_path"])
+        inv_zero = pdf_zero.parent / "SI" / "json" / f"{pdf_zero.stem}.si-inventory.json"
+        inv_zero.parent.mkdir(parents=True, exist_ok=True)
+        inv_zero.write_text("{corrupt-json", encoding="utf-8")
+
+        scan_zero = ctx.library.scan(ids=[p_zero["id"]])["items"][0]
+        assert scan_zero.get("si_inventory_status") == "INVALID_INVENTORY"
+        for job_list in (None, _stale_completed_job("10.1000/bad-json-zero", empty=True)):
+            res_zero = reconcile_paper_si_status(scan_zero, jobs=job_list)
+            assert res_zero["code"] == "NEEDS_REVIEW"
+            assert res_zero["code"] not in {"MAIN_LINKED", "SI_NOT_FOUND"}
+            assert res_zero["badge"]["tone"] == "warn"
+            assert "清单损坏" in res_zero["badge"]["text"]
+
+        # 2. Corrupt JSON .si-inventory.json with si_count > 0 (with & without stale job)
+        p_with = make_verified_paper(
+            ctx.library,
+            doi="10.1000/bad-json-with-si",
+            title="Bad JSON With SI",
+            folder="催化",
+        )
+        pdf_with = Path(p_with["pdf_path"])
+        gate_with = validate_parser_input(pdf_with)
+        si_dir = pdf_with.parent / "SI"
+        si_json_dir = si_dir / "json"
+        si_dir.mkdir(parents=True, exist_ok=True)
+        si_json_dir.mkdir(parents=True, exist_ok=True)
+        si_csv = si_dir / f"{pdf_with.stem}__SI-01.csv"
+        si_csv.write_bytes(b"k,v\n1,2\n")
+        si_sha = sha256_file(si_csv)
+        rp = si_json_dir / f"{si_csv.name}.attachment.json"
+        rp.write_text(
+            '{"schema":"aletheia-nexus/attachment-source/v1","role":"SUPPLEMENT","sha256":"'
+            + si_sha
+            + '","parent":{"article_id":"'
+            + gate_with.article_id
+            + '","pdf_sha256":"'
+            + gate_with.pdf_sha256
+            + '","sidecar_sha256":"'
+            + gate_with.sidecar_sha256
+            + '","doi":"10.1000/bad-json-with-si"}}',
+            encoding="utf-8",
+        )
+        ctx.library.register_attachment(pdf_with, si_csv, role="SUPPLEMENT", source_record=rp)
+        inv_with = si_json_dir / f"{pdf_with.stem}.si-inventory.json"
+        inv_with.write_text("{corrupt-json", encoding="utf-8")
+
+        scan_with = ctx.library.scan(ids=[p_with["id"]])["items"][0]
+        assert scan_with["si_count"] == 1
+        assert scan_with.get("si_inventory_status") == "INVALID_INVENTORY"
+        for job_list in (None, _stale_completed_job("10.1000/bad-json-with-si", empty=False)):
+            res_with = reconcile_paper_si_status(scan_with, jobs=job_list)
+            assert res_with["code"] == "NEEDS_REVIEW"
+            assert res_with["badge"]["tone"] == "warn"
+            assert "已交付" not in res_with["badge"]["text"]
+
+        # 3. Deleted/missing .si-inventory.json when si_total > 0 -> SI_INCOMPLETE (never MAIN_LINKED)
+        inv_with.unlink()
+        scan_missing = ctx.library.scan(ids=[p_with["id"]])["items"][0]
+        assert scan_missing["si_count"] == 1
+        for job_list in (None, _stale_completed_job("10.1000/bad-json-with-si", empty=False)):
+            res_missing = reconcile_paper_si_status(scan_missing, jobs=job_list)
+            assert res_missing["code"] == "SI_INCOMPLETE"
+            assert res_missing["badge"]["tone"] == "warn"
+            assert res_missing["badge"]["text"] == "SI · 清单缺失 / 待核对"
+            assert "已交付" not in res_missing["badge"]["text"]
