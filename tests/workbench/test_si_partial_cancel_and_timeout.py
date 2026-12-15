@@ -1244,6 +1244,17 @@ def test_acquire_supplements_cancelled_during_discovery_persists_inventory_and_r
     assert inv["delivery"]["cancelled"] is True
     assert inv["delivery"]["status"] == "CANCELLED"
 
+    def skip_during_discovery(*_a, **_k):
+        raise SIWaitStopped()
+
+    skipped = acquire_supplements(
+        main_pdf, library=lib, page_urls=[ARTICLE_URL], page_fetch=skip_during_discovery
+    )
+    assert skipped["status"] == "SKIPPED" and skipped["main_status_unchanged"]
+    assert skipped["inventory"]["delivery"]["stop_reason"] == "INTERACTION_SKIPPED"
+    assert not skipped["inventory"]["delivery"].get("cancelled")
+    assert json.loads(inv_files[0].read_text("utf-8")) == skipped["inventory"]
+
 
 @pytest.mark.parametrize("uses_browser_download_behavior", [False, True])
 def test_native_file_removes_empty_browser_downloads_staging_when_no_unclaimed(

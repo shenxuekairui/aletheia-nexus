@@ -2254,7 +2254,9 @@ def _acquire_supplements(
         raise ValueError("unsafe_SI_inventory_path")
     excluded_roles = () if include_peer_review else ("PEER_REVIEW",)
 
-    def _build_cancelled_inventory() -> tuple[dict[str, Any], bool]:
+    def _build_stopped_inventory(
+        reason: str = "CANCELLED",
+    ) -> tuple[dict[str, Any], bool]:
         existing = discovery_state.get("discovery")
         if isinstance(existing, dict) and isinstance(existing.get("inventory"), dict):
             return existing["inventory"], False
@@ -2282,7 +2284,7 @@ def _acquire_supplements(
                     live_attachments=live_atts,
                 ),
                 excluded_roles=excluded_roles,
-                stop_reason="CANCELLED",
+                stop_reason=reason,
             )
             return preserved, True
         fallback_sources: list[dict[str, Any]] = []
@@ -2290,7 +2292,7 @@ def _acquire_supplements(
             fallback_sources,
             "article",
             "official_article",
-            {"status": "CANCELLED", "reason": "CANCELLED"},
+            {"status": reason, "reason": reason},
         )
         return reconcile_inventory(main.doi, fallback_sources, []), False
 
@@ -2375,10 +2377,29 @@ def _acquire_supplements(
     except BaseException as exc:
         from aletheia_nexus.workbench.jobs import TaskCancelled
 
+        if isinstance(exc, SIWaitStopped) and exc.error is None:
+            stopped, preserve = _build_stopped_inventory("INTERACTION_SKIPPED")
+            inventory, path = _persist_inventory(
+                stop_reason="INTERACTION_SKIPPED",
+                inventory_override=stopped,
+                preserve_direct=preserve,
+            )
+            return {
+                "status": "SKIPPED",
+                "items": [],
+                "errors": [],
+                "diagnostics": diagnostics,
+                "interaction_skipped": True,
+                "inventory": inventory,
+                "inventory_path": str(path) if path is not None else None,
+                "inventory_reconciled": inventory_reconciled,
+                "inventory_write_failed": not inventory_reconciled,
+                "main_status_unchanged": True,
+            }
         inner_err = exc.error if isinstance(exc, SIWaitStopped) else exc
         if isinstance(inner_err, (TaskCancelled, AcquisitionCancelledError)):
             try:
-                cancel_inv, preserve_direct = _build_cancelled_inventory()
+                cancel_inv, preserve_direct = _build_stopped_inventory()
                 _persist_inventory(
                     stop_reason="CANCELLED",
                     inventory_override=cancel_inv,

@@ -1108,6 +1108,21 @@ def test_a4_a5_standalone_service_preserves_inventory_on_cancel_and_handles_writ
     assert inv_after["delivery"]["cancelled"] is True
     assert inv_after["counts"]["unique_delivered_files"] == 2
 
+    skipped = svc.acquire(
+        doi,
+        metadata_lookup=meta,
+        pmc_lookup=lambda *a: None,
+        page_fetch=lambda *_a, **_k: (_ for _ in ()).throw(SIWaitStopped()),
+        file_fetch=ff,
+    )
+    assert skipped["status"] == "SKIPPED" and skipped["interaction_skipped"]
+    current = skipped["inventory"]
+    assert current["delivery"]["attempt_status"] == "INTERACTION_SKIPPED"
+    assert current["counts"]["unique_delivered_files"] == 2
+    assert current["delivery"]["status"] == "COMPLETED"
+    assert not current["delivery"].get("cancelled")
+    assert current == json.loads(inv_path.read_text("utf-8"))
+
 
 # ---------------------------------------------------------------------------
 # II.1, II.3, II.4: Browser forwarding, FILE_LIMIT hint, relocated path resolution
