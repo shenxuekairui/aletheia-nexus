@@ -917,10 +917,19 @@ def test_supplements_browser_registers_controlled_pages_and_supports_per_page_ca
         )
 
 
+@pytest.mark.parametrize(
+    "page_url, elapsed, interactive, expect_probe",
+    [
+        ("about:blank", 0.0625, False, False),
+        ("about:blank", 0.046875, False, False),
+        ("", 0.046875, False, False),
+        (FILE, 0.0625, False, True),
+        ("about:blank", 0.0625, True, True),
+    ],
+)
 def test_native_file_passes_timeout_and_skips_challenge_probe_after_blank_timeout(
-    monkeypatch, tmp_path
+    monkeypatch, tmp_path, page_url, elapsed, interactive, expect_probe
 ):
-    import time as _time
 
     from aletheia_nexus.acquire.access.models import (
         BrowserAccessConfig,
@@ -953,17 +962,27 @@ def test_native_file_passes_timeout_and_skips_challenge_probe_after_blank_timeou
         def close(self, *, remove_files=True):
             pass
 
+    # A 50 ms browser timeout can land between two host clock ticks.
+    # Patch this module's clock only, leaving the event loop clock intact.
+    clock = SimpleNamespace(now=10.0)
+    monkeypatch.setattr(
+        supplements_browser, "time", SimpleNamespace(monotonic=lambda: clock.now)
+    )
+
+    def advance(ms):
+        clock.now += ms / 1000
+
     def timed_out_goto(url, **kwargs):
-        _time.sleep(0.06)
+        clock.now += elapsed
         raise TimeoutError("Page.goto: Timeout 50ms exceeded.")
 
     page = SimpleNamespace(
-        url="about:blank",
+        url=page_url,
         main_frame=object(),
         on=lambda *a: None,
         route=lambda *a: None,
         goto=timed_out_goto,
-        wait_for_timeout=lambda *a: None,
+        wait_for_timeout=advance,
         is_closed=lambda: False,
         close=lambda: None,
     )
@@ -993,7 +1012,10 @@ def test_native_file_passes_timeout_and_skips_challenge_probe_after_blank_timeou
         )[1],
     )
 
-    transport = supplements_browser.SupplementBrowserTransport(session, doi=DOI)
+    handoff = SimpleNamespace(config=lambda cfg, *_: cfg) if interactive else None
+    transport = supplements_browser.SupplementBrowserTransport(
+        session, doi=DOI, interaction=handoff
+    )
     out = tmp_path / "stalled-out"
     out.mkdir()
     with pytest.raises(
@@ -1004,7 +1026,11 @@ def test_native_file_passes_timeout_and_skips_challenge_probe_after_blank_timeou
             FILE, source_page=PAGE, output_dir=out, max_bytes=1024, timeout=0.05
         )
     assert captured_timeouts == [0.05]
-    assert challenge_calls == []
+    assert challenge_calls == ([True] if expect_probe else [])
+    assert any(
+        d.get("reason") == "NAVIGATION_TIMEOUT" for d in transport.diagnostics
+    ) is (not expect_probe)
+    assert clock.now >= 10.05
     assert list(out.rglob("*")) == []
 
 

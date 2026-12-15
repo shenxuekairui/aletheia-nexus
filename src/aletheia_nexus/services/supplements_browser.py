@@ -2441,9 +2441,11 @@ class SupplementBrowserTransport:
                 and not blocked
             ):
                 current_url = str(getattr(page, "url", "") or "")
+                # The browser already timed out. Its timer and the host's
+                # monotonic clock may disagree by a tick. A blank tab has no
+                # challenge to inspect, but keep polling owned downloads below.
                 if (
                     navigation_error == "TimeoutError"
-                    and time.monotonic() >= deadline
                     and self.interaction is None
                     and current_url in {"", "about:blank"}
                 ):
