@@ -154,6 +154,7 @@ def test_r3_read_upload_event_supports_nicegui3_legacy_traversal_and_size_limits
 
 def test_r3_all_three_page_upload_handlers_use_nicegui3_upload_event_api(
     tmp_path: Path,
+    request: pytest.FixtureRequest,
 ) -> None:
     """Verify acquire manifest upload, acquire local PDF upload (incl. QUploader.reset on clear/submit), non-UTF-8 handling, and library attachment upload."""
     from nicegui import Client, ui
@@ -191,6 +192,9 @@ def test_r3_all_three_page_upload_handlers_use_nicegui3_upload_event_api(
 
         # Render /acquire in a real NiceGUI Client context and invoke both ui.upload handlers!
         client_acq = Client(ui.page("/_test_r3_acquire_uploads"))
+        # Leaving a Client context only pops its slot. Leaked clients prevent
+        # NiceGUI from creating the default client for subsequent page tests.
+        request.addfinalizer(client_acq.delete)
         with client_acq:
             render_acquire_page(app_ctx)
         uploads = [
@@ -304,6 +308,7 @@ def test_r3_all_three_page_upload_handlers_use_nicegui3_upload_event_api(
         async def _exercise_library_upload() -> None:
             paper_id = app_ctx.raw_context.library.scan()["items"][0]["id"]
             client_lib = Client(ui.page("/_test_r3_library_uploads"))
+            request.addfinalizer(client_lib.delete)
             with client_lib:
                 render_library_page(app_ctx, query_params={"paper": paper_id})
                 seen_timers: set[int] = set()
