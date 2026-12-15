@@ -2423,7 +2423,7 @@ def test_p2_cleanup_stale_temps_preserves_concurrent_active_and_user_files_and_d
 
     # Stale AN .part files that SHOULD be cleaned when no active owner lock exists
     stale_inv_part = records_dir / f"main.si-inventory.json.{'d'*32}.part"
-    stale_inv_part.write_text('{\n  "schema": ', encoding="utf-8")
+    stale_inv_part.write_text('{\n  "schema": "aletheia-nexus/', encoding="utf-8")
     stale_commit_part = commits_dir / f"{'e'*32}.commit.json.{'f'*32}.part"
     stale_commit_part.write_text('{"schema": "aletheia-nexus/attachment-commit/v1"}', encoding="utf-8")
     stale_temps_part = records_dir / f".si-temps.json.{'1'*32}.part"
@@ -2458,7 +2458,7 @@ def test_p2_cleanup_stale_temps_preserves_concurrent_active_and_user_files_and_d
 
     # Case 3: Windows sharing violation (WinError 32) during cleanup records TEMP_CLEANUP_DEFERRED without raising
     locked_part = records_dir / f"main.si-inventory.json.{'9'*32}.part"
-    locked_part.write_text('{\n  "schema": ', encoding="utf-8")
+    locked_part.write_text('{\n  "schema": "aletheia-nexus/', encoding="utf-8")
     orig_unlink = Path.unlink
 
     def deny_unlink(self, *a, **kw):
@@ -2835,7 +2835,7 @@ def test_m1_gate2_regressions_exdev_journal_lock_orphan_and_evidence_boundaries(
     rec_a.mkdir(parents=True, exist_ok=True)
     rec_b.mkdir(parents=True, exist_ok=True)
     stale_b_part = rec_b / f"main.si-inventory.json.{'c'*32}.part"
-    stale_b_part.write_text('{"schema": ', encoding="utf-8")
+    stale_b_part.write_text('{"schema": "aletheia-nexus/', encoding="utf-8")
     tok_a = "d" * 32
     sdir_a = rec_a / ".staging" / tok_a
     sdir_a.mkdir(parents=True, exist_ok=True)
@@ -2851,7 +2851,7 @@ def test_m1_gate2_regressions_exdev_journal_lock_orphan_and_evidence_boundaries(
     contend_rec = contend_dir / "json"
     contend_rec.mkdir(parents=True, exist_ok=True)
     protected_inv_part = contend_rec / f"paper.si-inventory.json.{'e'*32}.part"
-    protected_inv_part.write_text('{"schema": ', encoding="utf-8")
+    protected_inv_part.write_text('{"schema": "aletheia-nexus/', encoding="utf-8")
     lock_file = contend_rec / ".journal.lock"
     ready_file = tmp_path / "lock_ready.txt"
     release_file = tmp_path / "lock_release.txt"
@@ -2967,3 +2967,233 @@ def test_m1_gate2_regressions_exdev_journal_lock_orphan_and_evidence_boundaries(
     ev_st_cc = verify_standalone_supplements(st_doi, library=lib_leg, supplements_data=st_res)
     assert ev_st_cc["category"] == "NEEDS_REVIEW"
     assert ev_st_cc["evidence_issue"] == "UNPROVEN_COMMIT_ARTIFACT"
+
+
+def test_p1_04_temp_ownership_utf8_truncation_and_foreign_retention(tmp_path, monkeypatch):
+    """Verify P1-04: registered mid-UTF8 truncations clean up, unregistered fallbacks require schema marker, and foreign .part artifacts are retained."""
+    si_dir = tmp_path / "SI"
+    records_dir = si_dir / "json"
+    records_dir.mkdir(parents=True, exist_ok=True)
+    stem = "paper"
+
+    # 1. Registered in orphaned .si-temps.json: 0-byte, non-JSON, and mid-UTF-8 truncated .part must all be cleaned
+    empty_reg = records_dir / f"{stem}__SI-01.pdf.attachment.json.{'1'*32}.part"
+    empty_reg.write_bytes(b"")
+    utf8_trunc_reg = records_dir / f"{stem}__SI-02.pdf.attachment.json.{'2'*32}.part"
+    utf8_trunc_reg.write_bytes(b'{"schema":"aletheia-nexus/attachment-record/v1","title":"\xe4\xb8')
+    inv_trunc_reg = records_dir / f"{stem}.si-inventory.json.{'3'*32}.part"
+    inv_trunc_reg.write_bytes(b'{"schema":"aletheia-nexus/supplement-inventory/v1","note":"\xe4')
+
+    dead_token = "deadbeef" * 4
+    (records_dir / ".si-temps.json").write_text(
+        json.dumps(
+            {
+                "schema": "aletheia-nexus/si-temp-registry/v1",
+                "entries": {
+                    dead_token: {
+                        "run_token": dead_token,
+                        "temp_paths": [
+                            str(empty_reg),
+                            str(utf8_trunc_reg),
+                            str(inv_trunc_reg),
+                        ],
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # 2. Unregistered AN mid-UTF-8 truncated .part WITH schema marker is cleaned via errors='ignore' fallback
+    unreg_an_utf8 = records_dir / f"{stem}.si-inventory.json.{'4'*32}.part"
+    unreg_an_utf8.write_bytes(b'{"schema": "aletheia-nexus/supplement-inventory/v1", "title": "\xe4\xb8')
+
+    # 3. Foreign / unknown .part files (empty, '{'-prefix non-AN, external partial JSON, foreign .acquisition.json) are RETAINED
+    unreg_empty = records_dir / f"{stem}__SI-03.pdf.attachment.json.{'5'*32}.part"
+    unreg_empty.write_bytes(b"")
+    unreg_brace = records_dir / f"{stem}.si-inventory.json.{'6'*32}.part"
+    unreg_brace.write_bytes(b'{"external": "broken')
+    foreign_acq = si_dir / f"external.acquisition.json.{'7'*32}.part"
+    foreign_acq.write_text('{"schema": "third-party/v1"}', encoding="utf-8")
+    foreign_bin = si_dir / "user_download.pdf.part"
+    foreign_bin.write_bytes(b"%PDF-1.4\n")
+
+    diags: list[dict] = []
+    supplements._cleanup_stale_temps(si_dir, records_dir, inventory_stem=stem, diagnostics=diags)
+
+    assert not empty_reg.exists()
+    assert not utf8_trunc_reg.exists()
+    assert not inv_trunc_reg.exists()
+    assert not unreg_an_utf8.exists()
+
+    assert unreg_empty.exists()
+    assert unreg_brace.exists()
+    assert foreign_acq.exists()
+    assert foreign_bin.exists()
+    retained = {d.get("filename") for d in diags if d.get("status") == "FOREIGN_PART_RETAINED"}
+    assert {unreg_empty.name, unreg_brace.name, foreign_acq.name, foreign_bin.name}.issubset(retained)
+
+    # 4. Pre-write registration in _write_verified_atomic_json records .si-temps.json BEFORE os.replace
+    import os
+
+    target = records_dir / "main.si-inventory.json"
+    observed_during_write: list[bool] = []
+    orig_replace = os.replace
+
+    def spy_replace(src, dst):
+        src_p = Path(src)
+        if src_p.name.startswith("main.si-inventory.json.") and src_p.name.endswith(".part"):
+            reg = json.loads((records_dir / ".si-temps.json").read_text(encoding="utf-8"))
+            all_paths = [
+                tp
+                for info in (reg.get("entries") or {}).values()
+                if isinstance(info, dict)
+                for tp in (info.get("temp_paths") or ())
+            ]
+            observed_during_write.append(str(src_p) in all_paths)
+        return orig_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", spy_replace)
+    payload_obj = {"ok": True, "schema": "aletheia-nexus/supplement-inventory/v1"}
+    supplements._write_verified_atomic_json(target, payload_obj)
+    assert observed_during_write == [True]
+    # Also verify schema-first key ordering
+    assert target.read_text(encoding="utf-8").lstrip().startswith('{\n  "schema": "aletheia-nexus/supplement-inventory/v1"')
+    # After completion, entry is unregistered cleanly
+    temps_file = records_dir / ".si-temps.json"
+    assert not temps_file.exists() or json.loads(temps_file.read_text(encoding="utf-8")).get("entries") == {}
+
+    # 5. Concurrent local_active_tokens check isolates sibling active token in .staging
+    active_stage = records_dir / f"main.si-inventory.json.{'8'*32}.part"
+    active_stage.write_bytes(b"123")
+    token, handle, lock_path, owns = supplements.register_temp_artifact(records_dir, active_stage)
+    try:
+        assert len(token) == 32 and owns is True
+        diags_active: list[dict] = []
+        supplements._cleanup_stale_temps(si_dir, records_dir, inventory_stem=stem, diagnostics=diags_active)
+        assert active_stage.exists()
+        assert (records_dir / ".staging" / token).is_dir()
+    finally:
+        supplements.unregister_temp_artifact(records_dir, active_stage, token, handle, lock_path, owns_token=owns)
+        active_stage.unlink(missing_ok=True)
+
+
+def test_p1_04_unregistered_token_fallback_and_deferred_winerror32_retention(tmp_path, monkeypatch):
+    """Gate 2 P1-04 regressions: unregistered run_token allocates owned .staging/.si-temps.json; WinError 32 preserves .si-temps.json ownership."""
+    # 1. Passing an unregistered run_token (like standalone Boundary 1 before _ensure_staging_dir)
+    #    must create .si-temps.json + .staging/<op_token>/.owner.lock BEFORE write, and clean up 0-byte crash .part on restart.
+    cold_si = tmp_path / "cold" / "SI"
+    cold_rec = cold_si / "json"
+    cold_rec.mkdir(parents=True, exist_ok=True)
+    cold_target = cold_rec / "paper.si-inventory.json"
+    unregistered_tok = "1234abcd" * 4
+
+    observed_prewrite: list[tuple[bool, bool]] = []
+    orig_write_verified_open = Path.open
+
+    def spy_open(self, mode="r", *a, **kw):
+        if self.name.startswith("paper.si-inventory.json.") and self.name.endswith(".part") and "x" in str(mode):
+            reg = json.loads((cold_rec / ".si-temps.json").read_text(encoding="utf-8"))
+            all_paths = [
+                tp
+                for info in (reg.get("entries") or {}).values()
+                if isinstance(info, dict)
+                for tp in (info.get("temp_paths") or ())
+            ]
+            has_lock = any((cold_rec / ".staging" / tok / ".owner.lock").exists() for tok in (reg.get("entries") or {}))
+            observed_prewrite.append((str(self) in all_paths, has_lock))
+        return orig_write_verified_open(self, mode, *a, **kw)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(Path, "open", spy_open)
+        supplements._write_verified_atomic_json(
+            cold_target,
+            {"schema": "aletheia-nexus/supplement-inventory/v1", "ok": True},
+            records_dir=cold_rec,
+            run_token=unregistered_tok,
+        )
+    assert observed_prewrite == [(True, True)]
+
+    # Simulate abrupt crash leaving a 0-byte .part registered under an owned fallback token after lock release
+    crash_part = cold_rec / f"paper.si-inventory.json.{'a'*32}.part"
+    crash_part.write_bytes(b"")
+    tok, h, lp, owns = supplements.register_temp_artifact(
+        cold_rec, crash_part, run_token=unregistered_tok
+    )
+    assert owns is True and tok != unregistered_tok
+    assert (cold_rec / ".si-temps.json").is_file()
+    assert (cold_rec / ".staging" / tok / ".owner.lock").is_file()
+    # Release lock & in-process tracking (simulating dead worker process), leaving .si-temps.json entry behind
+    supplements._release_owner_lock(h, lp)
+    with supplements._TEMP_REGISTRY_LOCK:
+        supplements._ACTIVE_STAGING_TOKENS.pop(supplements._records_dir_key(cold_rec), None)
+    supplements._cleanup_stale_temps(cold_si, cold_rec, inventory_stem="paper")
+    assert not crash_part.exists()
+    assert not (cold_rec / ".si-temps.json").exists()
+
+    # 2. Registered 0-byte .part hitting WinError 32 keeps Rule A ownership in .si-temps.json across retries
+    win_si = tmp_path / "win32" / "SI"
+    win_rec = win_si / "json"
+    win_rec.mkdir(parents=True, exist_ok=True)
+    zero_part = win_rec / f"paper.si-inventory.json.{'b'*32}.part"
+    zero_part.write_bytes(b"")
+    dead_tok = "deadc0de" * 4
+    (win_rec / ".si-temps.json").write_text(
+        json.dumps(
+            {
+                "schema": "aletheia-nexus/si-temp-registry/v1",
+                "entries": {
+                    dead_tok: {
+                        "run_token": dead_tok,
+                        "temp_paths": [str(zero_part)],
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    orig_unlink = Path.unlink
+    locked_active = {"held": True}
+
+    def sharing_violation(self, *a, **kw):
+        if self == zero_part and locked_active["held"]:
+            err = PermissionError("sharing violation")
+            err.winerror = 32
+            raise err
+        return orig_unlink(self, *a, **kw)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(Path, "unlink", sharing_violation)
+        diags1: list[dict] = []
+        supplements._cleanup_stale_temps(win_si, win_rec, inventory_stem="paper", diagnostics=diags1)
+        assert any(d.get("status") == "TEMP_CLEANUP_DEFERRED" for d in diags1)
+        assert zero_part.exists()
+        # .si-temps.json MUST retain dead_tok -> zero_part until deletion actually succeeds
+        retained_reg = json.loads((win_rec / ".si-temps.json").read_text(encoding="utf-8"))
+        assert str(zero_part) in retained_reg["entries"][dead_tok]["temp_paths"]
+
+    locked_active["held"] = False
+    diags2: list[dict] = []
+    supplements._cleanup_stale_temps(win_si, win_rec, inventory_stem="paper", diagnostics=diags2)
+    assert not zero_part.exists()
+    assert not (win_rec / ".si-temps.json").exists()
+    assert not any(d.get("status") == "FOREIGN_PART_RETAINED" for d in diags2)
+
+    # 3. Transient PermissionError on .journal.lock open("a+b") retries inside _journal_lock instead of failing on attempt 0
+    jdir = tmp_path / "jlock_retry"
+    jdir.mkdir(parents=True, exist_ok=True)
+    orig_open = Path.open
+    open_calls = {"count": 0}
+
+    def flaky_journal_open(self, mode="r", *a, **kw):
+        if self.name == ".journal.lock" and "a" in str(mode):
+            open_calls["count"] += 1
+            if open_calls["count"] <= 2:
+                raise PermissionError(13, "Permission denied", str(self))
+        return orig_open(self, mode, *a, **kw)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(Path, "open", flaky_journal_open)
+        with supplements._journal_lock(jdir, create=True) as locked:
+            assert locked is True
+    assert open_calls["count"] == 3

@@ -28,6 +28,8 @@ from aletheia_nexus.core.urls import redact_url_for_record
 
 from .settings import atomic_json as _SETTINGS_ATOMIC_JSON
 from .supplement_evidence import (
+    discovery_allows_completion,
+    finalize_si_outcome,
     validate_inventory_payload,
     verify_attachment_receipt_file,
     verify_standalone_supplements,
@@ -75,7 +77,6 @@ from .supplements import (
     _write_new_json,
     _write_verified_atomic_json,
     discover_supplement_candidates,
-    supplement_outcome,
     validate_downloaded_attachment,
 )
 
@@ -331,6 +332,81 @@ class StandaloneSupplementService:
                     {"source_record": str(record), "error": type(exc).__name__}
                 )
         return items, warnings
+
+    def _scan_doi_receipt_conflicts(self, doi: str) -> dict[tuple[str, str], dict[str, Any]]:
+        """Detect valid DOI receipts whose target file exists on disk with conflicting content."""
+        doi_hash = hashlib.sha256(doi.encode()).hexdigest()[:16]
+        directory = self.library.path(ROOT / doi_hash)
+        conflicts: dict[tuple[str, str], dict[str, Any]] = {}
+        if not directory.is_dir():
+            return conflicts
+        for record in sorted(directory.glob("*.standalone.json")):
+            if _is_symlink_or_junction(record):
+                continue
+            try:
+                data = json.loads(
+                    record.read_text("utf-8"), parse_constant=_reject_json_constant
+                )
+            except (OSError, UnicodeError, json.JSONDecodeError, ValueError):
+                continue
+            if not isinstance(data, dict):
+                continue
+            if data.get("schema") != SCHEMA or data.get("association_status") != "DOI_ONLY":
+                continue
+            if "main_pdf" in data and data["main_pdf"] is not None:
+                continue
+            raw_doi = data.get("doi")
+            role = data.get("role")
+            name = data.get("file_name")
+            sha = data.get("sha256")
+            url_sha = data.get("source_url_sha256")
+            rec_id = data.get("id")
+            if (
+                not isinstance(raw_doi, str)
+                or not isinstance(role, str)
+                or role not in ROLES
+                or not isinstance(name, str)
+                or not name.strip()
+                or Path(name).name != name
+                or "\\" in name
+                or "/" in name
+                or name in {".", ".."}
+                or not isinstance(sha, str)
+                or not sha.strip()
+                or not isinstance(url_sha, str)
+                or not url_sha.strip()
+                or not isinstance(rec_id, str)
+            ):
+                continue
+            try:
+                if normalize_doi(raw_doi) != doi:
+                    continue
+            except (TypeError, ValueError):
+                continue
+            if rec_id != _id(doi, role, url_sha, sha) or record.name != f"{rec_id}.standalone.json":
+                continue
+            try:
+                target = self.library.path(record.parent / name)
+            except ValueError:
+                continue
+            if not target.exists() and not _is_symlink_or_junction(target):
+                continue
+            is_conflict = False
+            if _is_symlink_or_junction(target) or not target.is_file():
+                is_conflict = True
+            else:
+                try:
+                    if sha256_file(target) != sha:
+                        is_conflict = True
+                except OSError:
+                    is_conflict = True
+            if is_conflict:
+                conflicts[(url_sha, role)] = {
+                    "record_path": record,
+                    "record": data,
+                    "target": target,
+                }
+        return conflicts
 
     def _pmc_prefix(self, doi, timeout):
         ids = _pmc_ids(discover_openalex(doi, timeout=timeout))
@@ -695,6 +771,7 @@ class StandaloneSupplementService:
                                         receipt,
                                         allow_overwrite=True,
                                         diagnostics=diagnostics,
+                                        records_dir=records_dir,
                                     )
                                 recheck = verify_attachment_receipt_file(
                                     record_path,
@@ -802,6 +879,7 @@ class StandaloneSupplementService:
         browser=None,
         interaction_timeout=None,
         allow_fake_ip=False,
+        prior_inventory=None,
     ):
         doi = normalize_doi(doi)
         title = _normalize_standalone_title(doi, title)
@@ -864,6 +942,7 @@ class StandaloneSupplementService:
         ev_check = verify_standalone_supplements(
             doi,
             library=self.library,
+            prior_inventory=prior_inventory,
             include_peer_review=include_peer_review,
         )
         has_unproven_commit = any(
@@ -882,6 +961,21 @@ class StandaloneSupplementService:
                 for ri in (ev_check.get("resolved_items") or ())
                 if isinstance(ri, dict) and ri.get("valid") and ri.get("resolved_path")
             ]
+            conflict_nr_items = [
+                {
+                    "status": "NEEDS_REVIEW",
+                    "reason": "FILE_CONFLICT",
+                    "role": ri.get("role") or "SUPPLEMENT",
+                    "path": ri.get("historical_path") or ri.get("path"),
+                    "source_record": ri.get("source_record"),
+                    "sha256": ri.get("sha256"),
+                    "needs_review": True,
+                    "can_retry": False,
+                }
+                for ri in (ev_check.get("resolved_items") or ())
+                if isinstance(ri, dict) and ri.get("file_issue") == "FILE_CONFLICT"
+            ]
+            nr_items = [*valid_items, *conflict_nr_items]
             nr_reason_code = (
                 ev_check["reason_code"]
                 if ev_check["category"] == "NEEDS_REVIEW"
@@ -902,6 +996,20 @@ class StandaloneSupplementService:
                 if ev_check["category"] == "NEEDS_REVIEW"
                 else "NEEDS_REVIEW"
             )
+            nr_conflict_count = (
+                int(ev_check["conflict_count"])
+                if type(ev_check.get("conflict_count")) is int
+                else sum(
+                    1
+                    for ri in (ev_check.get("resolved_items") or ())
+                    if isinstance(ri, dict)
+                    and (
+                        ri.get("conflict")
+                        or ri.get("file_issue") == "FILE_CONFLICT"
+                        or ri.get("receipt_issue") is not None
+                    )
+                )
+            )
             return {
                 "status": "NEEDS_REVIEW",
                 "doi": doi,
@@ -911,8 +1019,9 @@ class StandaloneSupplementService:
                 "reason": nr_reason,
                 "evidence_issue": nr_issue,
                 "evidence_status": nr_status,
-                "items": valid_items,
+                "items": nr_items,
                 "resolved_items": ev_check.get("resolved_items") or [],
+                "conflict_count": nr_conflict_count,
                 "errors": [
                     {
                         "status": nr_issue or "NEEDS_REVIEW",
@@ -934,6 +1043,7 @@ class StandaloneSupplementService:
                 "saved_count": 0,
                 "inventory_rebuilt": False,
                 "needs_network": False,
+                "discovery_incomplete": False,
                 "si_count": sum(
                     1 for it in valid_items if it.get("role") == "SUPPLEMENT"
                 ),
@@ -943,6 +1053,7 @@ class StandaloneSupplementService:
             "loaded": False,
             "historical_inventory": None,
             "cached": [],
+            "conflicts": {},
             "verified_historical": [],
         }
 
@@ -996,6 +1107,7 @@ class StandaloneSupplementService:
             cached_entries, cache_warnings = self._verified_doi_cache(doi)
             diagnostics.extend(cache_warnings)
             historical_state["cached"] = cached_entries
+            historical_state["conflicts"] = self._scan_doi_receipt_conflicts(doi)
             vh_list: list[dict[str, Any]] = []
             for entry in cached_entries:
                 rec = entry.get("record") or {}
@@ -1150,6 +1262,8 @@ class StandaloneSupplementService:
                             reconciled,
                             allow_overwrite=True,
                             diagnostics=diagnostics,
+                            records_dir=records_dir,
+                            run_token=run_token,
                         )
                     if not candidate_inv.is_file() or candidate_inv.stat().st_size <= 0:
                         raise OSError("inventory_file_missing_after_write")
@@ -1302,20 +1416,109 @@ class StandaloneSupplementService:
                     **discovery_cancel_kwargs,
                 )
                 previous_sources = previous_discovery["inventory"]["sources"]
-                checked = {
-                    s["id"] for s in previous_sources if s["status"] != "NOT_CHECKED"
-                }
-                sources = previous_sources + [
-                    s
-                    for s in discovery["inventory"]["sources"]
-                    if s["status"] != "NOT_CHECKED" or s["id"] not in checked
-                ]
+                sources_by_id: dict[str, dict[str, Any]] = {}
+                source_order: list[str] = []
+                extra_sources: list[dict[str, Any]] = []
+                for prev_src in previous_sources:
+                    if isinstance(prev_src, dict) and isinstance(prev_src.get("id"), str) and prev_src["id"]:
+                        sid = prev_src["id"]
+                        sources_by_id[sid] = prev_src
+                        if sid not in source_order:
+                            source_order.append(sid)
+                    elif isinstance(prev_src, dict):
+                        extra_sources.append(prev_src)
+                for src in discovery["inventory"]["sources"]:
+                    if not isinstance(src, dict):
+                        continue
+                    attempts = src.get("attempts") or []
+                    latest_att = (
+                        attempts[-1]
+                        if attempts and isinstance(attempts[-1], dict)
+                        else {}
+                    )
+                    is_spoofed_explicit = (
+                        src.get("status") == "NOT_CHECKED"
+                        and latest_att.get("reason") == "EXPLICIT_PAGE_SCOPE"
+                    )
+                    sid = src.get("id") if isinstance(src.get("id"), str) and src.get("id") else None
+                    if is_spoofed_explicit:
+                        if sid is not None and sid in sources_by_id:
+                            continue
+                        cleaned_src = {
+                            **src,
+                            "attempts": [
+                                {**a, "reason": "RETRY_SKIPPED"}
+                                if isinstance(a, dict)
+                                and a.get("reason") == "EXPLICIT_PAGE_SCOPE"
+                                else a
+                                for a in attempts
+                            ],
+                        }
+                        if sid is not None:
+                            sources_by_id[sid] = cleaned_src
+                            source_order.append(sid)
+                        else:
+                            extra_sources.append(cleaned_src)
+                    elif src.get("status") != "NOT_CHECKED" or (
+                        sid is None or sid not in sources_by_id
+                    ):
+                        if sid is not None and sid in sources_by_id:
+                            prev_attempts = list(sources_by_id[sid].get("attempts") or ())
+                            merged_src = {
+                                **src,
+                                "attempts": [*prev_attempts, *attempts]
+                                if attempts
+                                else prev_attempts,
+                            }
+                            sources_by_id[sid] = merged_src
+                        elif sid is not None:
+                            sources_by_id[sid] = src
+                            source_order.append(sid)
+                        else:
+                            extra_sources.append(src)
+                sources = [sources_by_id[sid] for sid in source_order] + extra_sources
                 observations = previous_discovery["items"] + discovery["items"]
                 discovery["inventory"] = reconcile_inventory(doi, sources, observations)
                 discovery["items"] = list(
                     {candidate_id(i): i for i in observations}.values()
                 )
-                if not discovery["items"] and not discovery["errors"]:
+                retry_article_clear = any(
+                    isinstance(src, dict)
+                    and src.get("id") == "article"
+                    and src.get("status") in {"DISCOVERED", "NOT_FOUND", "COMPLETED"}
+                    and not (src.get("attempts") or [{}])[-1].get("errors")
+                    and not any(
+                        isinstance(ex, dict) and ex.get("role")
+                        for ex in ((src.get("attempts") or [{}])[-1].get("excluded") or ())
+                    )
+                    for src in discovery["inventory"].get("sources", ())
+                )
+                resolved_article_statuses = (
+                    {"INTERACTION_REQUIRED", "PAGE_FAILED", "BROWSER_PAGE_UNAVAILABLE"}
+                    if retry_article_clear
+                    else {"INTERACTION_REQUIRED"}
+                )
+                preserved_prev_errors = [
+                    err
+                    for err in previous_discovery["errors"]
+                    if not (
+                        isinstance(err, dict)
+                        and (
+                            err.get("status") in resolved_article_statuses
+                            or (
+                                retry_article_clear
+                                and err.get("status") == "DISCOVERY_INCOMPLETE"
+                                and err.get("source") in {None, "article"}
+                            )
+                        )
+                    )
+                ]
+                merged_errors = list(preserved_prev_errors)
+                for err in discovery["errors"]:
+                    if err not in merged_errors:
+                        merged_errors.append(err)
+                discovery["errors"] = merged_errors
+                if not discovery_allows_completion(discovery["inventory"]) and not discovery["errors"]:
                     discovery["errors"].extend(
                         incomplete_discovery_errors(discovery["inventory"])
                     )
@@ -1372,6 +1575,7 @@ class StandaloneSupplementService:
             (item["record"]["source_url_sha256"], item["role"]): item for item in cached
         }
         by_content = {(item["role"], item["sha256"]): item for item in cached}
+        conflict_by_url = historical_state["conflicts"]
 
         # Boundary 1: persist initial discovery inventory
         reconciled_inventory, inv_path = _persist_inventory(
@@ -1447,6 +1651,26 @@ class StandaloneSupplementService:
                         record_delivery(
                             deliveries, attachment, {**previous, "status": "REUSED"}
                         )
+                        current_recorded = True
+                        iteration_completed = True
+                        continue
+                    conflict_hit = conflict_by_url.get((source_hash, attachment["role"]))
+                    if conflict_hit is not None:
+                        conf_rec = conflict_hit["record"]
+                        conf_item = {
+                            "status": "NEEDS_REVIEW",
+                            "reason": "FILE_CONFLICT",
+                            "role": attachment["role"],
+                            "path": str(conflict_hit["target"]),
+                            "filename": conf_rec["file_name"],
+                            "source_record": str(conflict_hit["record_path"]),
+                            "source_url": redact_url_for_record(attachment["url"]),
+                            "sha256": conf_rec["sha256"],
+                            "needs_review": True,
+                            "can_retry": False,
+                        }
+                        items.append(conf_item)
+                        record_delivery(deliveries, attachment, conf_item)
                         current_recorded = True
                         iteration_completed = True
                         continue
@@ -1615,19 +1839,60 @@ class StandaloneSupplementService:
                         staged_receipt = dl_dir / (
                             "." + uuid4().hex + ".receipt.part"
                         )
-                        _write_new_json(staged_receipt, payload)
+                        _write_new_json(
+                            staged_receipt,
+                            payload,
+                            records_dir=records_dir,
+                            run_token=run_token,
+                        )
                         with self.library._locked():
                             if record.exists():
-                                if not target.exists() and not _is_symlink_or_junction(target):
+                                if target.exists() or _is_symlink_or_junction(target):
+                                    if (
+                                        not _is_symlink_or_junction(target)
+                                        and target.is_file()
+                                        and sha256_file(target) == resource.sha256
+                                    ):
+                                        reuse_entry = self._entry(record)
+                                        reuse_entry.pop("record", None)
+                                        items.append({**reuse_entry, "status": "REUSED"})
+                                    else:
+                                        items.append(
+                                            {
+                                                "status": "NEEDS_REVIEW",
+                                                "reason": "FILE_CONFLICT",
+                                                "role": attachment["role"],
+                                                "path": str(target),
+                                                "filename": name,
+                                                "source_record": str(record),
+                                                "source_url": redact_url_for_record(
+                                                    attachment["url"]
+                                                ),
+                                                "sha256": resource.sha256,
+                                                "needs_review": True,
+                                                "can_retry": False,
+                                            }
+                                        )
+                                else:
                                     try:
                                         rec_data = json.loads(record.read_text("utf-8"))
                                     except (OSError, UnicodeError, json.JSONDecodeError):
                                         rec_data = None
+                                    rec_doi_ok = False
+                                    if isinstance(rec_data, dict) and isinstance(
+                                        rec_data.get("doi"), str
+                                    ):
+                                        try:
+                                            rec_doi_ok = (
+                                                normalize_doi(rec_data["doi"]) == doi
+                                            )
+                                        except (TypeError, ValueError):
+                                            rec_doi_ok = False
                                     if (
                                         isinstance(rec_data, dict)
                                         and rec_data.get("schema") == SCHEMA
                                         and rec_data.get("id") == identifier
-                                        and normalize_doi(rec_data.get("doi")) == doi
+                                        and rec_doi_ok
                                         and rec_data.get("role") == attachment["role"]
                                         and rec_data.get("sha256") == resource.sha256
                                         and rec_data.get("file_name") == name
@@ -1635,9 +1900,68 @@ class StandaloneSupplementService:
                                         self.library._publish_import(
                                             [(resource.local_path, target)]
                                         )
-                                existing = self._entry(record)
-                                existing.pop("record")
-                                items.append({**existing, "status": "REUSED"})
+                                        restored = self._entry(record)
+                                        restored.pop("record", None)
+                                        restored_item = {
+                                            **restored,
+                                            "status": "SAVED",
+                                            "restored_from_network": True,
+                                        }
+                                        items.append(restored_item)
+                                        by_content[
+                                            (attachment["role"], resource.sha256)
+                                        ] = restored
+                                        historical_state["verified_historical"].append(
+                                            {
+                                                "candidate_id": candidate_id(attachment),
+                                                "role": attachment["role"],
+                                                "sha256": resource.sha256,
+                                                "path": str(target),
+                                                "source_record": str(record),
+                                                "source_url": redact_url_for_record(
+                                                    attachment["url"]
+                                                ),
+                                                "source_url_sha256": source_hash,
+                                                "label": attachment.get("label"),
+                                                "size_bytes": restored.get(
+                                                    "size_bytes"
+                                                ),
+                                                "parseable": False,
+                                            }
+                                        )
+                                    else:
+                                        items.append(
+                                            {
+                                                "status": "NEEDS_REVIEW",
+                                                "reason": "INVALID_RECEIPT",
+                                                "role": attachment["role"],
+                                                "path": str(target),
+                                                "filename": name,
+                                                "source_record": str(record),
+                                                "source_url": redact_url_for_record(
+                                                    attachment["url"]
+                                                ),
+                                                "needs_review": True,
+                                                "can_retry": False,
+                                            }
+                                        )
+                            elif target.exists() or _is_symlink_or_junction(target):
+                                items.append(
+                                    {
+                                        "status": "NEEDS_REVIEW",
+                                        "reason": "FILE_CONFLICT",
+                                        "role": attachment["role"],
+                                        "path": str(target),
+                                        "filename": name,
+                                        "source_record": str(record),
+                                        "source_url": redact_url_for_record(
+                                            attachment["url"]
+                                        ),
+                                        "sha256": resource.sha256,
+                                        "needs_review": True,
+                                        "can_retry": False,
+                                    }
+                                )
                             else:
                                 commit_id = uuid4().hex
                                 commits_dir = records_dir / ".commits"
@@ -1660,7 +1984,12 @@ class StandaloneSupplementService:
                                     "receipt": payload,
                                 }
                                 with _journal_lock(records_dir, create=True, diagnostics=diagnostics):
-                                    _write_journal_json(commit_path, commit_payload)
+                                    _write_journal_json(
+                                        commit_path,
+                                        commit_payload,
+                                        records_dir=records_dir,
+                                        run_token=run_token,
+                                    )
                                 try:
                                     self.library._publish_import(
                                         [
@@ -1857,20 +2186,257 @@ class StandaloneSupplementService:
             else len(candidates) > max_files
         )
         truncated = discovery["truncated"] or un_delivered_over_limit
+        discovery_incomplete = (
+            isinstance(reconciled_inventory, dict)
+            and not discovery_allows_completion(reconciled_inventory)
+        )
+        if discovery_incomplete and not errors and isinstance(reconciled_inventory, dict):
+            errors = list(incomplete_discovery_errors(reconciled_inventory))
+
+        # Pre-settlement live verification gate on disk before finalizing COMPLETED / SI_NOT_FOUND
+        post_ev: dict[str, Any] | None = None
+        mutated_items = False
+        if not (inventory_required and not inventory_persisted):
+            prelim_status = finalize_si_outcome(
+                items,
+                errors,
+                truncated=truncated,
+                inventory=reconciled_inventory,
+                inventory_persisted=inventory_persisted,
+            )
+            post_ev = verify_standalone_supplements(
+                doi,
+                library=self.library,
+                supplements_data={
+                    "status": prelim_status,
+                    "items": items,
+                    "inventory": reconciled_inventory,
+                    "inventory_path": str(inv_path)
+                    if (inv_path is not None and inventory_persisted)
+                    else None,
+                    "inventory_persisted": inventory_persisted,
+                    "truncated": truncated,
+                },
+                include_peer_review=include_peer_review,
+            )
+            invalid_by_sr: dict[str, dict[str, Any]] = {}
+            invalid_by_path: dict[str, dict[str, Any]] = {}
+            for ri in post_ev.get("resolved_items") or ():
+                if not isinstance(ri, dict) or ri.get("valid") is not False:
+                    continue
+                if isinstance(ri.get("source_record"), str) and ri["source_record"]:
+                    invalid_by_sr[
+                        str(_normalize_resolved(Path(ri["source_record"]))).casefold()
+                    ] = ri
+                for pkey in ("resolved_path", "historical_path", "path"):
+                    pval = ri.get(pkey)
+                    if isinstance(pval, str) and pval:
+                        invalid_by_path[
+                            str(_normalize_resolved(Path(pval))).casefold()
+                        ] = ri
+            mutated_items = False
+            for idx_it, it in enumerate(items):
+                if not isinstance(it, dict) or it.get("status") not in {"SAVED", "REUSED"}:
+                    continue
+                matched_ri = None
+                it_sr = it.get("source_record")
+                if isinstance(it_sr, str) and it_sr:
+                    matched_ri = invalid_by_sr.get(
+                        str(_normalize_resolved(Path(it_sr))).casefold()
+                    )
+                if matched_ri is None and isinstance(it.get("path"), str) and it["path"]:
+                    matched_ri = invalid_by_path.get(
+                        str(_normalize_resolved(Path(it["path"]))).casefold()
+                    )
+                if matched_ri is not None:
+                    mutated_items = True
+                    r_issue = matched_ri.get("receipt_issue")
+                    f_issue = matched_ri.get("file_issue")
+                    if r_issue is not None or f_issue == "FILE_CONFLICT":
+                        updated_it = {
+                            **it,
+                            "status": "NEEDS_REVIEW",
+                            "reason": r_issue or f_issue,
+                            "needs_review": True,
+                            "can_retry": False,
+                        }
+                    else:
+                        updated_it = {
+                            **it,
+                            "status": "FAILED",
+                            "error": f_issue or "EVIDENCE_INVALID",
+                        }
+                    items[idx_it] = updated_it
+                    for deliv in deliveries:
+                        if not isinstance(deliv, dict):
+                            continue
+                        same_sr = (
+                            isinstance(it_sr, str)
+                            and it_sr
+                            and deliv.get("source_record") == it_sr
+                        )
+                        same_path = (
+                            isinstance(it.get("path"), str)
+                            and it["path"]
+                            and deliv.get("path") == it["path"]
+                        )
+                        if same_sr or same_path:
+                            deliv["status"] = updated_it["status"]
+                            if updated_it.get("reason"):
+                                deliv["reason"] = updated_it["reason"]
+                            if updated_it.get("error"):
+                                deliv["error"] = updated_it["error"]
+            if mutated_items:
+                reconciled_inventory, inv_path = _persist_inventory(
+                    stop_reason=stop_reason
+                )
+                post_ev = verify_standalone_supplements(
+                    doi,
+                    library=self.library,
+                    supplements_data={
+                        "status": "PARTIAL",
+                        "items": items,
+                        "inventory": reconciled_inventory,
+                        "inventory_path": str(inv_path)
+                        if (inv_path is not None and inventory_persisted)
+                        else None,
+                        "inventory_persisted": inventory_persisted,
+                        "truncated": truncated,
+                    },
+                    include_peer_review=include_peer_review,
+                )
+
+        delivered_sr_keys = {
+            str(_normalize_resolved(Path(sr))).casefold()
+            for sr in (
+                *(
+                    e["delivery"].get("source_record")
+                    for e in (
+                        reconciled_inventory.get("entries", ())
+                        if isinstance(reconciled_inventory, dict)
+                        else ()
+                    )
+                    if isinstance(e, dict) and isinstance(e.get("delivery"), dict)
+                ),
+                *(
+                    it.get("source_record")
+                    for it in items
+                    if isinstance(it, dict)
+                ),
+            )
+            if isinstance(sr, str) and sr
+        }
+        all_entries_excluded = bool(
+            isinstance(reconciled_inventory, dict)
+            and reconciled_inventory.get("entries")
+            and all(
+                isinstance(e, dict)
+                and isinstance(e.get("delivery"), dict)
+                and e["delivery"].get("status") == "EXCLUDED"
+                for e in reconciled_inventory.get("entries", ())
+            )
+        )
+        post_ev_non_superseded = post_ev
+        if isinstance(post_ev, dict) and post_ev.get("category") != "COMPLETE":
+            if (
+                not items
+                and not errors
+                and all_entries_excluded
+                and post_ev.get("evidence_issue") == "INCOMPLETE_INVENTORY"
+                and not (post_ev.get("resolved_items") or ())
+            ):
+                post_ev_non_superseded = {**post_ev, "category": "COMPLETE"}
+            elif post_ev.get("category") == "SI_INCOMPLETE" and post_ev.get(
+                "evidence_issue"
+            ) == "CORRUPT_FILE":
+                unresolved_real = [
+                    ri
+                    for ri in (post_ev.get("resolved_items") or ())
+                    if isinstance(ri, dict)
+                    and ri.get("valid") is False
+                    and not (
+                        ri.get("file_issue") == "CORRUPT_FILE"
+                        and ri.get("receipt_issue") is None
+                        and not ri.get("conflict")
+                        and isinstance(ri.get("source_record"), str)
+                        and str(_normalize_resolved(Path(ri["source_record"]))).casefold()
+                        not in delivered_sr_keys
+                    )
+                ]
+                if not unresolved_real:
+                    post_ev_non_superseded = {**post_ev, "category": "COMPLETE"}
+
         saved_only = sum(item.get("status") == "SAVED" for item in items)
         reused_only = sum(item.get("status") == "REUSED" for item in items)
+        conflict_count = sum(item.get("status") == "NEEDS_REVIEW" for item in items)
         saved_count = saved_only + reused_only
+        has_unproven_commit_diag = any(
+            isinstance(d, dict) and d.get("status") == "UNPROVEN_COMMIT_ARTIFACT"
+            for d in diagnostics
+        )
+        needs_review = (
+            conflict_count > 0
+            or has_unproven_commit_diag
+            or (
+                post_ev_non_superseded is not None
+                and post_ev_non_superseded.get("category") == "NEEDS_REVIEW"
+            )
+        )
+        needs_network = bool(
+            post_ev_non_superseded is not None
+            and post_ev_non_superseded.get("category") == "SI_INCOMPLETE"
+            and post_ev_non_superseded.get("needs_network")
+        )
         if inventory_required and not inventory_persisted:
             if inventory_persistence_error and inventory_persistence_error not in errors:
                 errors = [*errors, dict(inventory_persistence_error)]
             final_status = "PERSISTENCE_INCOMPLETE" if saved_count > 0 else "FAILED"
         else:
-            final_status = supplement_outcome(items, errors, truncated=truncated)
+            effective_ev = post_ev_non_superseded
+            if (
+                saved_only > 0
+                and not mutated_items
+                and isinstance(post_ev_non_superseded, dict)
+                and post_ev_non_superseded.get("category") == "NEEDS_REVIEW"
+                and post_ev_non_superseded.get("evidence_issue") == "FILE_CONFLICT"
+                and conflict_count > 0
+                and len(post_ev_non_superseded.get("conflict_items") or ())
+                <= conflict_count
+            ):
+                effective_ev = {**post_ev_non_superseded, "category": "SI_INCOMPLETE"}
+            final_status = finalize_si_outcome(
+                items,
+                errors,
+                truncated=truncated,
+                inventory=reconciled_inventory,
+                inventory_persisted=inventory_persisted,
+                evidence_check=effective_ev,
+            )
+            if (
+                post_ev_non_superseded is not None
+                and post_ev_non_superseded.get("category") != "COMPLETE"
+                and final_status in {"COMPLETED", "SI_NOT_FOUND"}
+            ):
+                if post_ev_non_superseded.get("category") == "NEEDS_REVIEW":
+                    final_status = "NEEDS_REVIEW"
+                elif (
+                    post_ev_non_superseded.get("evidence_issue")
+                    == "PERSISTENCE_INCOMPLETE"
+                    and saved_count > 0
+                ):
+                    final_status = "PERSISTENCE_INCOMPLETE"
+                elif saved_count > 0:
+                    final_status = "PARTIAL"
+                else:
+                    final_status = "FAILED"
         return {
             "status": final_status,
             "doi": doi,
             "title": title,
             "items": items,
+            "resolved_items": (post_ev.get("resolved_items") or [])
+            if post_ev is not None
+            else [],
             "errors": errors,
             "diagnostics": diagnostics,
             "truncated": truncated,
@@ -1889,9 +2455,14 @@ class StandaloneSupplementService:
             "interaction_skipped": interaction_skipped,
             "reused_count": reused_only,
             "saved_count": saved_only,
+            "conflict_count": conflict_count,
             "inventory_rebuilt": False,
-            "needs_network": False,
-            "needs_review": False,
+            "needs_network": needs_network,
+            "needs_review": needs_review,
+            "discovery_incomplete": discovery_incomplete,
+            "evidence_issue": post_ev.get("evidence_issue")
+            if post_ev is not None
+            else None,
             "si_count": sum(
                 item["status"] in {"SAVED", "REUSED"} and item["role"] == "SUPPLEMENT"
                 for item in items
@@ -2006,13 +2577,22 @@ class StandaloneSupplementService:
             item.get("status") == "NEEDS_REVIEW" or bool(item.get("needs_review"))
             for item in items
         )
+        any_discovery_incomplete = any(
+            bool(item.get("discovery_incomplete")) for item in items
+        )
         return {
             "status": "SI_NOT_FOUND"
-            if items and all(item["status"] == "SI_NOT_FOUND" for item in items)
+            if items
+            and all(item["status"] == "SI_NOT_FOUND" for item in items)
+            and not any_discovery_incomplete
             else "COMPLETED"
-            if items and complete == len(items)
+            if items
+            and complete == len(items)
+            and not has_persistence_incomplete
+            and not any_needs_review
+            and not any_discovery_incomplete
             else "PARTIAL"
-            if (saved or has_persistence_incomplete or complete > 0)
+            if (saved or has_persistence_incomplete or complete > 0 or any(item.get("status") == "PARTIAL" for item in items))
             else "INTERACTION_REQUIRED"
             if any(item["status"] == "INTERACTION_REQUIRED" for item in items)
             else "SKIPPED_TOO_LARGE"
@@ -2023,6 +2603,10 @@ class StandaloneSupplementService:
             "items": items,
             "persistence_incomplete": has_persistence_incomplete,
             "needs_review": any_needs_review,
+            "discovery_incomplete": any_discovery_incomplete,
+            "reused_count": sum(int(it.get("reused_count") or 0) for it in items),
+            "saved_count": sum(int(it.get("saved_count") or 0) for it in items),
+            "conflict_count": sum(int(it.get("conflict_count") or 0) for it in items),
             "main_status": "NOT_REQUESTED",
             "association_status": "DOI_ONLY",
             "network_access": True,
@@ -2137,6 +2721,7 @@ class StandaloneSupplementService:
                             payload,
                             allow_overwrite=True,
                             diagnostics=diagnostics,
+                            records_dir=records_dir,
                         )
                     if not candidate_inv.is_file() or candidate_inv.stat().st_size <= 0:
                         raise OSError("inventory_file_missing_after_write")
@@ -2278,7 +2863,36 @@ class StandaloneSupplementService:
                     isinstance(d, dict) and d.get("status") == "UNPROVEN_COMMIT_ARTIFACT"
                     for d in diagnostics
                 )
+                recover_conflict_count = (
+                    int(ev["conflict_count"])
+                    if type(ev.get("conflict_count")) is int
+                    else sum(
+                        1
+                        for ri in (ev.get("resolved_items") or ())
+                        if isinstance(ri, dict)
+                        and (
+                            ri.get("conflict")
+                            or ri.get("file_issue") == "FILE_CONFLICT"
+                            or ri.get("receipt_issue") is not None
+                        )
+                    )
+                )
                 if ev["category"] == "NEEDS_REVIEW" or has_unproven_commit:
+                    conflict_nr_items = [
+                        {
+                            "status": "NEEDS_REVIEW",
+                            "reason": "FILE_CONFLICT",
+                            "role": ri.get("role") or "SUPPLEMENT",
+                            "path": ri.get("historical_path") or ri.get("path"),
+                            "source_record": ri.get("source_record"),
+                            "sha256": ri.get("sha256"),
+                            "needs_review": True,
+                            "can_retry": False,
+                        }
+                        for ri in (ev.get("resolved_items") or ())
+                        if isinstance(ri, dict) and ri.get("file_issue") == "FILE_CONFLICT"
+                    ]
+                    nr_recover_items = [*reused_items, *conflict_nr_items]
                     nr_reason_code = (
                         ev["reason_code"]
                         if ev["category"] == "NEEDS_REVIEW"
@@ -2308,7 +2922,7 @@ class StandaloneSupplementService:
                         "reason": nr_reason,
                         "evidence_issue": nr_issue,
                         "evidence_status": nr_status,
-                        "items": reused_items,
+                        "items": nr_recover_items,
                         "resolved_items": ev.get("resolved_items") or [],
                         "errors": [
                             {
@@ -2328,6 +2942,7 @@ class StandaloneSupplementService:
                         "main_status": "NOT_REQUESTED",
                         "reused_count": len(reused_items),
                         "saved_count": 0,
+                        "conflict_count": recover_conflict_count,
                         "inventory_rebuilt": False,
                         "needs_network": False,
                         "si_count": sum(
@@ -2354,6 +2969,7 @@ class StandaloneSupplementService:
                         "main_status": "NOT_REQUESTED",
                         "reused_count": len(reused_items),
                         "saved_count": 0,
+                        "conflict_count": 0,
                         "inventory_rebuilt": False,
                         "needs_network": False,
                         "si_count": sum(
@@ -2396,7 +3012,7 @@ class StandaloneSupplementService:
                                 "status": "COMPLETED",
                                 "doi": doi,
                                 "title": title,
-                                "needs_review": False,
+                                "needs_review": recover_conflict_count > 0,
                                 "items": reused_items,
                                 "errors": [],
                                 "diagnostics": diagnostics,
@@ -2413,6 +3029,7 @@ class StandaloneSupplementService:
                                 "main_status": "NOT_REQUESTED",
                                 "reused_count": len(reused_items),
                                 "saved_count": 0,
+                                "conflict_count": recover_conflict_count,
                                 "inventory_rebuilt": True,
                                 "needs_network": False,
                                 "si_count": sum(
@@ -2431,7 +3048,7 @@ class StandaloneSupplementService:
                                 "status": "PERSISTENCE_INCOMPLETE",
                                 "doi": doi,
                                 "title": title,
-                                "needs_review": False,
+                                "needs_review": recover_conflict_count > 0,
                                 "items": reused_items,
                                 "errors": [dict(pers_err)] if pers_err else [],
                                 "diagnostics": diagnostics,
@@ -2450,6 +3067,7 @@ class StandaloneSupplementService:
                                 "main_status": "NOT_REQUESTED",
                                 "reused_count": len(reused_items),
                                 "saved_count": 0,
+                                "conflict_count": recover_conflict_count,
                                 "inventory_rebuilt": False,
                                 "needs_network": False,
                                 "si_count": sum(
@@ -2483,7 +3101,7 @@ class StandaloneSupplementService:
                             "status": "PARTIAL" if p_ok else "PERSISTENCE_INCOMPLETE",
                             "doi": doi,
                             "title": title,
-                            "needs_review": False,
+                            "needs_review": recover_conflict_count > 0,
                             "reason": "已恢复本地可信存量并重建清单，但仍有未交付候选（如新增同行评审附件），仍需联网获取。",
                             "items": reused_items,
                             "errors": [dict(p_err)] if (not p_ok and p_err) else [],
@@ -2501,6 +3119,7 @@ class StandaloneSupplementService:
                             "main_status": "NOT_REQUESTED",
                             "reused_count": len(reused_items),
                             "saved_count": 0,
+                            "conflict_count": recover_conflict_count,
                             "inventory_rebuilt": p_ok,
                             "needs_network": True,
                             "si_count": sum(
@@ -2518,6 +3137,7 @@ class StandaloneSupplementService:
                                 doi,
                                 title=title,
                                 context=context,
+                                prior_inventory=valid_prior_inv,
                                 **({"allow_fake_ip": True} if allow_fake_ip else {}),
                                 **acquire_opts,
                             )
@@ -2549,7 +3169,7 @@ class StandaloneSupplementService:
                                 "status": "PARTIAL",
                                 "doi": doi,
                                 "title": title,
-                                "needs_review": False,
+                                "needs_review": recover_conflict_count > 0,
                                 "reason": "存量已恢复；联网补取未成功，仍需联网核对。",
                                 "items": reused_items,
                                 "errors": err_list,
@@ -2586,6 +3206,7 @@ class StandaloneSupplementService:
                                 "main_status": "NOT_REQUESTED",
                                 "reused_count": len(reused_items),
                                 "saved_count": 0,
+                                "conflict_count": recover_conflict_count,
                                 "inventory_rebuilt": bool(
                                     isinstance(net_res, dict)
                                     and net_res.get("inventory_persisted")
@@ -2631,6 +3252,10 @@ class StandaloneSupplementService:
                                 ],
                                 "reused_count": r2_val,
                                 "saved_count": s2_val,
+                                "conflict_count": max(
+                                    recover_conflict_count,
+                                    int(net_res.get("conflict_count") or 0),
+                                ),
                                 "inventory_rebuilt": bool(
                                     net_res.get("inventory_persisted")
                                 ),
@@ -2641,6 +3266,7 @@ class StandaloneSupplementService:
                                 "needs_review": bool(
                                     net_res.get("needs_review")
                                     or net_res.get("status") == "NEEDS_REVIEW"
+                                    or recover_conflict_count > 0
                                 ),
                             }
                 else:
@@ -2701,7 +3327,7 @@ class StandaloneSupplementService:
                                 "status": "PARTIAL" if partial_ok else "PERSISTENCE_INCOMPLETE",
                                 "doi": doi,
                                 "title": title,
-                                "needs_review": False,
+                                "needs_review": recover_conflict_count > 0,
                                 "reason": "存量已恢复；本地证据不足以确认全部候选，仍需联网核对。",
                                 "items": reused_items,
                                 "errors": [dict(partial_err)] if (not partial_ok and partial_err) else [],
@@ -2717,6 +3343,7 @@ class StandaloneSupplementService:
                                 "main_status": "NOT_REQUESTED",
                                 "reused_count": len(reused_items),
                                 "saved_count": 0,
+                                "conflict_count": recover_conflict_count,
                                 "inventory_rebuilt": partial_ok,
                                 "needs_network": True,
                                 "si_count": sum(
@@ -2728,7 +3355,7 @@ class StandaloneSupplementService:
                                 "status": "FAILED",
                                 "doi": doi,
                                 "title": title,
-                                "needs_review": False,
+                                "needs_review": recover_conflict_count > 0,
                                 "reason": "本地无可复用独立 SI 文件，需要联网重新发现与获取。",
                                 "items": [],
                                 "errors": [{"status": "NEEDS_NETWORK", "reason": "local_repair_no_files"}],
@@ -2744,6 +3371,7 @@ class StandaloneSupplementService:
                                 "main_status": "NOT_REQUESTED",
                                 "reused_count": 0,
                                 "saved_count": 0,
+                                "conflict_count": recover_conflict_count,
                                 "inventory_rebuilt": False,
                                 "needs_network": True,
                                 "si_count": 0,
@@ -2757,6 +3385,7 @@ class StandaloneSupplementService:
                                 doi,
                                 title=title,
                                 context=context,
+                                prior_inventory=valid_prior_inv,
                                 **({"allow_fake_ip": True} if allow_fake_ip else {}),
                                 **acquire_opts,
                             )
@@ -2790,7 +3419,7 @@ class StandaloneSupplementService:
                                 "status": "PARTIAL",
                                 "doi": doi,
                                 "title": title,
-                                "needs_review": False,
+                                "needs_review": recover_conflict_count > 0,
                                 "reason": "存量已恢复；联网发现或下载未成功，仍需联网核对。",
                                 "items": reused_items,
                                 "errors": err_list,
@@ -2813,6 +3442,7 @@ class StandaloneSupplementService:
                                 "main_status": "NOT_REQUESTED",
                                 "reused_count": len(reused_items),
                                 "saved_count": 0,
+                                "conflict_count": recover_conflict_count,
                                 "inventory_rebuilt": bool(partial_ok or eff_persisted),
                                 "needs_network": True,
                                 "si_count": sum(
@@ -2848,6 +3478,10 @@ class StandaloneSupplementService:
                                 "diagnostics": [*diagnostics, *(net_res.get("diagnostics") or [])],
                                 "reused_count": reused_val,
                                 "saved_count": saved_val,
+                                "conflict_count": max(
+                                    recover_conflict_count,
+                                    int(net_res.get("conflict_count") or 0),
+                                ),
                                 "inventory_rebuilt": bool(
                                     net_res.get("inventory_persisted") and had_inv_issue
                                 ),
@@ -2858,6 +3492,7 @@ class StandaloneSupplementService:
                                 "needs_review": bool(
                                     net_res.get("needs_review")
                                     or net_res.get("status") == "NEEDS_REVIEW"
+                                    or recover_conflict_count > 0
                                 ),
                             }
             except Exception as exc:
@@ -2889,6 +3524,7 @@ class StandaloneSupplementService:
                     "error": type(exc).__name__,
                     "reused_count": 0,
                     "saved_count": 0,
+                    "conflict_count": 0,
                     "inventory_rebuilt": False,
                     "needs_network": not local_repair_only,
                     "needs_review": False,
@@ -2924,24 +3560,37 @@ class StandaloneSupplementService:
             item.get("status") == "NEEDS_REVIEW" or bool(item.get("needs_review"))
             for item in items
         )
+        any_discovery_incomplete = any(
+            bool(item.get("discovery_incomplete")) for item in items
+        )
         any_delivered_or_complete = (
             complete > 0
             or saved
             or has_persistence_incomplete
             or any(item.get("status") == "PARTIAL" for item in items)
         )
-        if items and all(item["status"] == "SI_NOT_FOUND" for item in items):
+        if (
+            items
+            and all(item["status"] == "SI_NOT_FOUND" for item in items)
+            and not any_discovery_incomplete
+        ):
             batch_status = "SI_NOT_FOUND"
-        elif items and complete == len(items) and not has_persistence_incomplete:
+        elif (
+            items
+            and complete == len(items)
+            and not has_persistence_incomplete
+            and not any_needs_review
+            and not any_discovery_incomplete
+        ):
             batch_status = "COMPLETED"
+        elif items and all(item["status"] == "NEEDS_REVIEW" for item in items):
+            batch_status = "NEEDS_REVIEW"
         elif any_delivered_or_complete:
             batch_status = "PARTIAL"
         elif any(item["status"] == "INTERACTION_REQUIRED" for item in items):
             batch_status = "INTERACTION_REQUIRED"
         elif items and all(item["status"] == "SKIPPED_TOO_LARGE" for item in items):
             batch_status = "SKIPPED_TOO_LARGE"
-        elif items and all(item["status"] == "NEEDS_REVIEW" for item in items):
-            batch_status = "NEEDS_REVIEW"
         else:
             batch_status = "FAILED"
 
@@ -2951,9 +3600,11 @@ class StandaloneSupplementService:
             "persistence_incomplete": has_persistence_incomplete,
             "reused_count": sum(int(it.get("reused_count") or 0) for it in items),
             "saved_count": sum(int(it.get("saved_count") or 0) for it in items),
+            "conflict_count": sum(int(it.get("conflict_count") or 0) for it in items),
             "inventory_rebuilt": any(bool(it.get("inventory_rebuilt")) for it in items),
             "needs_network": any(bool(it.get("needs_network")) for it in items),
             "needs_review": any_needs_review,
+            "discovery_incomplete": any_discovery_incomplete,
             "association_status": "DOI_ONLY",
             "main_status": "NOT_REQUESTED",
             "network_access": any_network_used,

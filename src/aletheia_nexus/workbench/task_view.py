@@ -1172,6 +1172,17 @@ def task_rows(job: dict) -> list[dict]:
             )
             inv_rebuilt = bool(item.get("inventory_rebuilt"))
             needs_network = bool(item.get("needs_network"))
+            conflict_only = (
+                int(item["conflict_count"])
+                if type(item.get("conflict_count")) is int
+                else sum(
+                    1
+                    for entry in att_list
+                    if entry.get("status") == "NEEDS_REVIEW"
+                    or entry.get("reason") == "FILE_CONFLICT"
+                )
+            )
+            discovery_inc = bool(item.get("discovery_incomplete"))
             if state == "NEEDS_REVIEW":
                 detail_msg = (
                     reason
@@ -1187,8 +1198,15 @@ def task_rows(job: dict) -> list[dict]:
                 reason = "已核对可访问来源，未发现 SI；正文未请求。"
             else:
                 extras: list[str] = []
-                if reused_only:
+                if saved_only and reused_only:
+                    extras.append(f"新保存 {saved_only} 份")
                     extras.append(f"已复用 {reused_only} 份")
+                elif reused_only:
+                    extras.append(f"已复用 {reused_only} 份")
+                if conflict_only:
+                    extras.append(f"{conflict_only} 份文件冲突待人工核对")
+                if discovery_inc:
+                    extras.append("发现范围未完整核验")
                 if inv_rebuilt:
                     extras.append("已重建本地 SI 清单")
                 if needs_network:
@@ -1209,7 +1227,13 @@ def task_rows(job: dict) -> list[dict]:
                 "si_status": state,
                 "inventory_rebuilt": inv_rebuilt,
                 "needs_network": needs_network,
+                "saved_count": saved_only,
                 "reused_count": reused_only,
+                "conflict_count": conflict_only,
+                "discovery_incomplete": discovery_inc,
+                "needs_review": bool(
+                    item.get("needs_review") or state == "NEEDS_REVIEW" or conflict_only > 0
+                ),
             }
         kind = str(job.get("kind") or "")
         recovery_scope = task_lineage(job).get("recovery_scope")
@@ -1331,10 +1355,20 @@ def task_rows(job: dict) -> list[dict]:
                     {
                         "inventory_rebuilt": bool(item.get("inventory_rebuilt")),
                         "needs_network": bool(item.get("needs_network")),
+                        "saved_count": int(item.get("saved_count") or 0),
                         "reused_count": int(item.get("reused_count") or 0),
+                        "conflict_count": int(item.get("conflict_count") or 0),
+                        "needs_review": bool(item.get("needs_review")),
+                        "discovery_incomplete": bool(item.get("discovery_incomplete")),
                     }
                     if independent_si
-                    else {}
+                    else {
+                        "needs_review": bool(
+                            item.get("needs_review")
+                            or state == "NEEDS_REVIEW"
+                            or raw_si_status == "NEEDS_REVIEW"
+                        ),
+                    }
                 ),
                 "raw_item": (
                     deepcopy(item)
@@ -1387,7 +1421,7 @@ def _resolve_existing_attachment_path(
     )
     historical_path = str(raw_hist) if isinstance(raw_hist, str) and raw_hist else None
     att_status = item.get("status")
-    if att_status not in {"SAVED", "REUSED"}:
+    if att_status not in {"SAVED", "REUSED", "NEEDS_REVIEW"}:
         return None, historical_path
 
     candidates: list[str] = []
@@ -1409,7 +1443,7 @@ def _resolve_existing_attachment_path(
         if _is_regular_existing_file(p):
             return str(p), historical_path
 
-    if library_scan_items:
+    if library_scan_items and att_status in {"SAVED", "REUSED"}:
         raw_pid = paper.get("paper_id")
         target_pid = raw_pid.strip() if isinstance(raw_pid, str) and raw_pid.strip() else None
         raw_req = paper.get("request")
@@ -1509,6 +1543,7 @@ def attachment_rows(job: dict, *, library=None) -> list[dict]:
         "SKIPPED_TOO_LARGE",
         "REFERENCE_ONLY",
         "SKIPPED",
+        "NEEDS_REVIEW",
     }
     for paper_index, paper in enumerate(raw_items, 1):
         if not isinstance(paper, dict):
@@ -1587,11 +1622,39 @@ def attachment_rows(job: dict, *, library=None) -> list[dict]:
             seen_att_keys.add(dedup_key)
             oversized = att_status == "SKIPPED_TOO_LARGE"
             size, limit = item.get("size_bytes"), item.get("limit_bytes")
+            _RECEIPT_ISSUES = {
+                "MISSING_RECEIPT",
+                "TAMPERED_RECEIPT",
+                "INVALID_RECEIPT",
+                "WRONG_PARENT",
+                "PARENT_MISMATCH",
+                "RECEIPT_MISMATCH",
+                "UNSAFE_PATH",
+            }
+            raw_receipt_token = str(
+                item.get("receipt_issue")
+                or item.get("reason")
+                or item.get("evidence_issue")
+                or ""
+            )
+            has_receipt_issue = (
+                bool(item.get("receipt_issue"))
+                or raw_receipt_token in _RECEIPT_ISSUES
+            )
+            is_conflict = (
+                item.get("reason") == "FILE_CONFLICT"
+                or item.get("file_issue") == "FILE_CONFLICT"
+                or (att_status == "NEEDS_REVIEW" and not has_receipt_issue)
+            )
             reason = (
                 f"文件 {size:,} 字节，超过单文件上限 {limit:,} 字节；未下载。可调高上限后重试。"
                 if oversized and isinstance(size, int) and isinstance(limit, int)
                 else "文件超过本次单文件上限，未下载；可调高上限后重试。"
                 if oversized
+                else "SI 单件来源回执缺失、损坏或与当前论文不一致，请人工核对。"
+                if has_receipt_issue and att_status == "NEEDS_REVIEW"
+                else "本地已有同名附件且内容与来源回执不一致（文件冲突），已保留原文件未覆盖；请人工核对。"
+                if is_conflict
                 else "附件浏览器连接未完成；请查看本批恢复提示。"
                 if _connection_diagnostics(item)
                 else _reason(item.get("error") or item.get("errors"))
@@ -1611,21 +1674,29 @@ def attachment_rows(job: dict, *, library=None) -> list[dict]:
                     item, paper, library_scan_items=_get_library_scan_items()
                 )
             display_path = resolved_path or historical_path or ""
-            rows.append(
-                {
-                    "id": f"{paper_index}:{index}",
-                    "title": title,
-                    "filename": item.get("label")
-                    or item.get("filename")
-                    or Path(path).name,
-                    "role": item.get("role", "SUPPLEMENT"),
-                    "status": att_status,
-                    "reason": reason,
-                    "path": display_path,
-                    "resolved_path": resolved_path,
-                    "historical_path": historical_path,
-                }
-            )
+            att_row: dict[str, object] = {
+                "id": f"{paper_index}:{index}",
+                "title": title,
+                "filename": item.get("label")
+                or item.get("filename")
+                or Path(path).name,
+                "role": item.get("role", "SUPPLEMENT"),
+                "status": att_status,
+                "reason": reason,
+                "path": display_path,
+                "resolved_path": resolved_path,
+                "historical_path": historical_path,
+                "exists": resolved_path is not None,
+            }
+            if item.get("file_issue") is not None:
+                att_row["file_issue"] = item.get("file_issue")
+            elif is_conflict and not has_receipt_issue:
+                att_row["file_issue"] = "FILE_CONFLICT"
+            if item.get("receipt_issue") is not None:
+                att_row["receipt_issue"] = item.get("receipt_issue")
+            elif has_receipt_issue:
+                att_row["receipt_issue"] = raw_receipt_token
+            rows.append(att_row)
         inv_obj = (
             supplements.get("inventory")
             if isinstance(supplements.get("inventory"), dict)

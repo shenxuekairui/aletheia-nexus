@@ -1280,3 +1280,230 @@ def test_acquisition_worker_on_item_uses_pump_bound_context_and_reacquire_pumps_
     assert len(reacq_pumps) == 2
     assert all(p is not None and p.__name__ == "pump_events" for p in reacq_pumps)
     assert si_kwargs and si_kwargs[0]["allow_fake_ip"] is True
+
+    assert si_kwargs and si_kwargs[0]["allow_fake_ip"] is True
+
+
+def test_r4_post_rename_verify_bound_supplements_catches_si_tamper(tmp_path, monkeypatch):
+    import json
+
+    from an_testkit.library import make_verified_paper
+
+    from aletheia_nexus.content.gate import sha256_file, validate_parser_input
+    from aletheia_nexus.services.supplements import _receipt_path
+    from aletheia_nexus.workbench import acquisition as acq_mod
+    from aletheia_nexus.workbench import supplements as sup_mod
+
+    library = LibraryService(tmp_path / "library")
+    paper = make_verified_paper(library, doi="10.1000/r4-post-rename", title="Rename Verify", folder="催化")
+    acq_service = acq_mod.AcquisitionService(library.root, library=library)
+
+    monkeypatch.setattr(
+        acq_mod,
+        "acquire_full_text_batch_maximized",
+        lambda papers, **kw: SimpleNamespace(
+            items=[
+                SimpleNamespace(
+                    status="VERIFIED",
+                    result=None,
+                    verified_path=paper["pdf_path"],
+                    attempts=1,
+                    error=None,
+                    resumed=False,
+                    elapsed_seconds=0.01,
+                    doi=papers[0].doi,
+                )
+            ]
+        ),
+    )
+
+    def fake_si(main_pdf, *, library=None, **_):
+        mp = Path(main_pdf)
+        src_obj = validate_parser_input(mp)
+        si_dir = mp.parent / "SI"
+        si_json = si_dir / "json"
+        si_json.mkdir(parents=True, exist_ok=True)
+        si_file = si_dir / f"{mp.stem}__SI-01.csv"
+        si_file.write_text("k,v\n1,2\n", encoding="utf-8")
+        sha = sha256_file(si_file)
+        rc = _receipt_path(si_file)
+        rc.write_text(
+            json.dumps(
+                {
+                    "schema": "aletheia-nexus/attachment-source/v1",
+                    "role": "SUPPLEMENT",
+                    "sha256": sha,
+                    "parent": {
+                        "doi": src_obj.doi,
+                        "pdf_sha256": src_obj.pdf_sha256,
+                        "article_id": src_obj.article_id,
+                        "sidecar_sha256": src_obj.sidecar_sha256,
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        if library is not None:
+            library.register_attachment(mp, si_file, role="SUPPLEMENT", source_record=rc)
+        inv_p = si_json / f"{mp.stem}.si-inventory.json"
+        inv_obj = {
+            "schema": "aletheia-nexus/supplement-inventory/v1",
+            "doi": src_obj.doi,
+            "parent_sha256": src_obj.pdf_sha256,
+            "discovery": {"status": "CHECKED", "issues": []},
+            "delivery": {"status": "COMPLETED", "all_selected_candidates_delivered": True},
+            "counts": {"discovered_candidates": 1, "unique_delivered_files": 1},
+            "sources": [{"id": "article", "status": "DISCOVERED"}],
+            "entries": [
+                {
+                    "id": "e1",
+                    "role": "SUPPLEMENT",
+                    "delivery": {"status": "SAVED", "path": str(si_file), "sha256": sha, "source_record": str(rc)},
+                }
+            ],
+        }
+        inv_p.write_text(json.dumps(inv_obj), encoding="utf-8")
+        return {
+            "status": "COMPLETED",
+            "items": [{"status": "SAVED", "role": "SUPPLEMENT", "path": str(si_file), "sha256": sha, "source_record": str(rc)}],
+            "inventory_path": str(inv_p),
+            "inventory_persisted": True,
+            "inventory": inv_obj,
+            "errors": [],
+            "truncated": False,
+        }
+
+    monkeypatch.setattr(sup_mod, "acquire_supplements", fake_si)
+    orig_exec_rename = library.execute_rename
+
+    def spy_exec_rename(preview):
+        res = orig_exec_rename(preview)
+        for si_csv in library.root.rglob("*__SI-*.csv"):
+            si_csv.write_bytes(b"corrupted_after_rename\n")
+        return res
+
+    monkeypatch.setattr(library, "execute_rename", spy_exec_rename)
+    ctx = SimpleNamespace(
+        library=library,
+        acquisition=acq_service,
+        translation=SimpleNamespace(),
+        research=SimpleNamespace(),
+    )
+    report = AcquisitionPostprocessor(ctx).worker(
+        [{"doi": "10.1000/r4-post-rename", "folder": "催化"}],
+        {"include_si": True},
+        {"template": "{title_original}", "auto_parse": False},
+    )(SimpleNamespace(checkpoint=lambda **_: None, should_skip=lambda *_: False, progress=lambda *a, **k: None, record=lambda *a, **k: None))
+    assert report["status"] != "COMPLETED"
+    assert report["items"][0]["needs_review"] is True
+
+
+def test_r4_reacquire_supplements_for_papers_batch_end_verifies_earlier_papers(
+    tmp_path, monkeypatch
+):
+    import json
+
+    from an_testkit.library import make_verified_paper
+
+    from aletheia_nexus.acquire.access import browser as browser_mod
+    from aletheia_nexus.content.gate import sha256_file, validate_parser_input
+    from aletheia_nexus.services.supplements import _receipt_path
+    from aletheia_nexus.workbench import supplements as sup_mod
+    from aletheia_nexus.workbench.acquisition_workflow import (
+        reacquire_supplements_for_papers,
+    )
+
+    library = LibraryService(tmp_path / "library")
+    p1 = make_verified_paper(library, doi="10.1000/r4-reacq-1", title="Reacq 1", folder="A")
+    p2 = make_verified_paper(library, doi="10.1000/r4-reacq-2", title="Reacq 2", folder="A")
+
+    class FakeSession:
+        def __init__(self, config):
+            self.config = config
+            self.connection_diagnostic = None
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+        def pump_events(self, seconds=0.25):
+            return None
+
+    monkeypatch.setattr(browser_mod, "BrowserSession", FakeSession)
+    p1_si_holder: list[Path] = []
+
+    def fake_si(main_pdf, *, library=None, **_):
+        mp = Path(main_pdf)
+        if mp.resolve() == Path(p2["pdf_path"]).resolve() and p1_si_holder:
+            p1_si_holder[0].write_bytes(b"corrupted_during_p2\n")
+        src_obj = validate_parser_input(mp)
+        si_dir = mp.parent / "SI"
+        si_json = si_dir / "json"
+        si_json.mkdir(parents=True, exist_ok=True)
+        si_file = si_dir / f"{mp.stem}__SI-01.csv"
+        si_file.write_text("k,v\n1,2\n", encoding="utf-8")
+        sha = sha256_file(si_file)
+        rc = _receipt_path(si_file)
+        rc.write_text(
+            json.dumps(
+                {
+                    "schema": "aletheia-nexus/attachment-source/v1",
+                    "role": "SUPPLEMENT",
+                    "sha256": sha,
+                    "parent": {
+                        "doi": src_obj.doi,
+                        "pdf_sha256": src_obj.pdf_sha256,
+                        "article_id": src_obj.article_id,
+                        "sidecar_sha256": src_obj.sidecar_sha256,
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        if library is not None:
+            library.register_attachment(mp, si_file, role="SUPPLEMENT", source_record=rc)
+        inv_p = si_json / f"{mp.stem}.si-inventory.json"
+        inv_obj = {
+            "schema": "aletheia-nexus/supplement-inventory/v1",
+            "doi": src_obj.doi,
+            "parent_sha256": src_obj.pdf_sha256,
+            "discovery": {"status": "CHECKED", "issues": []},
+            "delivery": {"status": "COMPLETED", "all_selected_candidates_delivered": True},
+            "counts": {"discovered_candidates": 1, "unique_delivered_files": 1},
+            "sources": [{"id": "article", "status": "DISCOVERED"}],
+            "entries": [
+                {
+                    "id": "e1",
+                    "role": "SUPPLEMENT",
+                    "delivery": {"status": "SAVED", "path": str(si_file), "sha256": sha, "source_record": str(rc)},
+                }
+            ],
+        }
+        inv_p.write_text(json.dumps(inv_obj), encoding="utf-8")
+        if mp.resolve() == Path(p1["pdf_path"]).resolve():
+            p1_si_holder.append(si_file)
+        return {
+            "status": "COMPLETED",
+            "items": [{"status": "SAVED", "role": "SUPPLEMENT", "path": str(si_file), "sha256": sha, "source_record": str(rc)}],
+            "inventory_path": str(inv_p),
+            "inventory_persisted": True,
+            "inventory": inv_obj,
+            "errors": [],
+            "truncated": False,
+        }
+
+    monkeypatch.setattr(sup_mod, "acquire_supplements", fake_si)
+    ctx = SimpleNamespace(
+        library=library,
+        acquisition=SimpleNamespace(),
+        translation=SimpleNamespace(),
+        research=SimpleNamespace(),
+    )
+    out = reacquire_supplements_for_papers(ctx, [p1["id"], p2["id"]])
+    assert out["status"] != "COMPLETED"
+    assert out["needs_review"] is True
+    by_id = {it["paper_id"]: it for it in out["items"]}
+    assert by_id[p1["id"]]["needs_review"] is True
+    assert by_id[p2["id"]]["status"] == "COMPLETED"

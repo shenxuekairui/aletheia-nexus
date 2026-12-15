@@ -1005,7 +1005,13 @@ class AcquirePresenter:
                 r for r in preview.get("rows") or [] if r.get("can_retry")
             ]
             if chosen_rows and all(
-                r.get("category") == "SI_INCOMPLETE" for r in chosen_rows
+                r.get("category") == "SI_INCOMPLETE"
+                or (
+                    r.get("category") == "COMPLETE"
+                    and bool(r.get("can_retry"))
+                    and r.get("main_verified") is True
+                )
+                for r in chosen_rows
             ):
                 effective_scope = "si_only"
             elif chosen_rows and all(
@@ -1060,6 +1066,7 @@ class AcquirePresenter:
             if k
             not in {
                 "refresh",
+                "force_recheck_si",
                 "source_job_id",
                 "recovery_scope",
                 "checkpoint_source",

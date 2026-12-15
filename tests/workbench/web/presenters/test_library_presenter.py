@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 from an_testkit.pdf import write_pdf
-from an_testkit.workbench import workbench_app_context
+from an_testkit.workbench import wait_job, workbench_app_context
 
 from aletheia_nexus.workbench.web.presenters.library_presenter import (
     LibraryPresenter,
@@ -778,3 +778,132 @@ def test_corrupt_si_inventory_sidecar_never_crashes_home_or_library(tmp_path):
         assert det_with["si_spec"].code == "PARTIAL"
         assert det_with["si_completeness_notice"]
         assert det_with["si_inventory_summary"]["validation_errors"]
+
+
+def test_reconcile_paper_si_status_degrades_on_attachment_integrity_and_source_status():
+    from aletheia_nexus.workbench.web.presenters.library_presenter import (
+        reconcile_paper_si_status,
+    )
+
+    # 1. source_status != PRESENT -> NEEDS_REVIEW (never MAIN_LINKED green state)
+    res_src = reconcile_paper_si_status(
+        {
+            "id": "p-src",
+            "doi": "10.1000/src-missing",
+            "si_count": 1,
+            "attachments": [
+                {
+                    "role": "SUPPLEMENT",
+                    "path": "/tmp/si.csv",
+                    "exists": True,
+                    "source_status": "MISSING",
+                }
+            ],
+        }
+    )
+    assert res_src["code"] == "NEEDS_REVIEW"
+    assert res_src["badge"]["tone"] == "warn"
+    assert "已交付 1 份" not in res_src["badge"]["text"]
+
+    # 2. integrity_status == CORRUPT_FILE / valid == False -> NEEDS_REVIEW
+    res_corrupt = reconcile_paper_si_status(
+        {
+            "id": "p-corrupt",
+            "doi": "10.1000/att-corrupt",
+            "si_count": 1,
+            "attachments": [
+                {
+                    "role": "SUPPLEMENT",
+                    "path": "/tmp/si.csv",
+                    "exists": True,
+                    "source_status": "PRESENT",
+                    "integrity_status": "CORRUPT_FILE",
+                    "valid": False,
+                }
+            ],
+        }
+    )
+    assert res_corrupt["code"] == "NEEDS_REVIEW"
+    assert res_corrupt["badge"]["tone"] == "warn"
+    assert "已交付 1 份" not in res_corrupt["badge"]["text"]
+
+    # 3. Healthy attachment with source_status == PRESENT and integrity_status == VERIFIED
+    res_ok = reconcile_paper_si_status(
+        {
+            "id": "p-ok",
+            "doi": "10.1000/att-ok",
+            "si_count": 1,
+            "attachments": [
+                {
+                    "role": "SUPPLEMENT",
+                    "path": "/tmp/si.csv",
+                    "exists": True,
+                    "source_status": "PRESENT",
+                    "integrity_status": "VERIFIED",
+                    "valid": True,
+                }
+            ],
+        }
+    )
+    assert res_ok["code"] == "MAIN_LINKED"
+    assert res_ok["badge"]["text"] == "SI · 已交付 1 份"
+
+
+def test_library_presenter_submit_bound_si_reacquire_uses_paper_ids_without_main_download(
+    tmp_path, monkeypatch
+):
+    from pathlib import Path
+
+    from an_testkit.library import make_verified_paper
+
+    from aletheia_nexus.acquire.access import batch
+    from aletheia_nexus.content.gate import sha256_file
+    from aletheia_nexus.workbench import supplements
+
+    with workbench_app_context(tmp_path) as app_ctx:
+        ctx = app_ctx.raw_context
+        paper = make_verified_paper(
+            ctx.library,
+            doi="10.1000/lib-si-repair",
+            title="Library Bound SI Repair",
+            folder="催化",
+        )
+        pdf_path = Path(paper["pdf_path"])
+        before_sha = sha256_file(pdf_path)
+
+        monkeypatch.setattr(
+            batch,
+            "_acquire_item",
+            lambda *a, **k: (_ for _ in ()).throw(
+                AssertionError("library bound SI repair must not download main PDF")
+            ),
+        )
+        si_calls: list[Path] = []
+
+        def fake_acquire_si(source_pdf, *a, **k):
+            si_calls.append(Path(source_pdf))
+            return {
+                "status": "SI_NOT_FOUND",
+                "items": [],
+                "truncated": False,
+                "errors": [],
+                "inventory": {"discovery": {"status": "CHECKED", "issues": []}},
+            }
+
+        monkeypatch.setattr(supplements, "acquire_supplements", fake_acquire_si)
+
+        presenter = LibraryPresenter(app_ctx.lease)
+        job = presenter.submit_bound_si_reacquire(paper["id"])
+        done = wait_job(ctx.jobs, job["id"])
+
+        assert done["kind"] == "si_acquisition"
+        assert done["parameters"]["paper_ids"] == [paper["id"]]
+        assert "requests" not in done["parameters"]
+        assert done["status"] == "COMPLETED"
+        assert si_calls == [pdf_path]
+        assert sha256_file(pdf_path) == before_sha
+
+        # Corrupt main PDF -> submit_bound_si_reacquire rejects cleanly
+        pdf_path.write_bytes(b"corrupted-main-pdf")
+        with pytest.raises(ValueError, match="正文文件缺失或指纹不符"):
+            presenter.submit_bound_si_reacquire(paper["id"])

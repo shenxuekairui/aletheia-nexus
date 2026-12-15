@@ -155,3 +155,70 @@ def test_ten_core_semantic_statuses_and_persistence_incomplete_across_dimensions
         nr_spec = status_spec(dim, "NEEDS_REVIEW")
         assert nr_spec.tone == "warn"
         assert "需要重新核对" in nr_spec.label
+
+
+def test_r4_newly_surfaced_evidence_conflict_discovery_and_temp_codes_are_registered():
+    from aletheia_nexus.workbench.web.status_registry import is_registered
+
+    supplement_codes = (
+        "FILE_CONFLICT",
+        "FOREIGN_PART_RETAINED",
+        "UNKNOWN_TEMP_ARTIFACT",
+        "TEMP_CLEANUP_DEFERRED",
+        "NO_SUCCESSFUL_CHECK",
+        "NO_CHECKED_SOURCES",
+        "SOURCE_ERRORS",
+        "UNRESOLVED_LINKS",
+        "DISCOVERY_LIMIT",
+        "PAGE_FAILED",
+        "BROWSER_PAGE_UNAVAILABLE",
+        "PUBLISHER_NOT_COVERED",
+        "IDENTITY_NOT_CONFIRMED",
+        "FILE_LIMIT",
+        "ROLE_EXCLUDED",
+        "EXPLICIT_PAGE_SCOPE",
+        "MISSING_FILE",
+        "CORRUPT_FILE",
+        "MISSING_RECEIPT",
+        "INVALID_RECEIPT",
+        "TAMPERED_RECEIPT",
+        "WRONG_PARENT",
+        "PARENT_MISMATCH",
+        "RECEIPT_MISMATCH",
+        "LIBRARY_CONFLICT",
+        "INVENTORY_MISMATCH",
+        "UNSAFE_PATH",
+        "MISSING_INVENTORY",
+        "INVALID_INVENTORY",
+        "INCOMPLETE_INVENTORY",
+        "PENDING_COMMIT",
+        "UNPROVEN_COMMIT_ARTIFACT",
+        "MAIN_EVIDENCE_MISSING",
+        "MAIN_EVIDENCE_CORRUPT",
+        "INVALID_SI_TARGET",
+        "SI_INCOMPLETE",
+        "DEGRADED",
+        "DISCOVERY_INCOMPLETE",
+    )
+    for code in supplement_codes:
+        assert is_registered("supplement", code), f"Missing supplement code: {code}"
+        spec = status_spec("supplement", code)
+        assert "未在注册表显式定义" not in spec.explanation
+        assert spec.label != code
+
+    acq_codes = (
+        "DISCOVERY_INCOMPLETE",
+        "FILE_CONFLICT",
+        "FOREIGN_PART_RETAINED",
+        "UNKNOWN_TEMP_ARTIFACT",
+        "TEMP_CLEANUP_DEFERRED",
+        "INVALID_SI_TARGET",
+        "SI_INCOMPLETE",
+        "MAIN_EVIDENCE_MISSING",
+        "MAIN_EVIDENCE_CORRUPT",
+    )
+    for code in acq_codes:
+        assert is_registered("acquisition", code), f"Missing acquisition code: {code}"
+        spec = status_spec("acquisition", code)
+        assert "未在注册表显式定义" not in spec.explanation
+        assert spec.label != code

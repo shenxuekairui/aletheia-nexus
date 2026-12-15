@@ -2275,6 +2275,154 @@ class AcquisitionService:
                         stage="acquisition",
                     )
                     _call_checkpoint(context, session.pump_events)
+        # Batch-end live re-verification across all earlier verified papers before settlement
+        lib_rows_by_path: dict[str, dict[str, Any]] | None = None
+        if getattr(self, "library", None) is not None and hasattr(self.library, "scan"):
+            try:
+                scan_res = self.library.scan() or {}
+                lib_rows_by_path = {
+                    os.path.normcase(str(Path(it["pdf_path"]).resolve())): it
+                    for it in (scan_res.get("items") or ())
+                    if isinstance(it, dict) and isinstance(it.get("pdf_path"), str)
+                }
+            except Exception:
+                lib_rows_by_path = None
+        for row in items:
+            if not isinstance(row, dict) or row.get("status") != "VERIFIED":
+                continue
+            raw_pdf = row.get("pdf")
+            if not isinstance(raw_pdf, str) or not raw_pdf:
+                continue
+            raw_sidecar = row.get("sidecar")
+            req_raw = row.get("request")
+            req_obj: dict[str, Any] = req_raw if isinstance(req_raw, dict) else {}
+            checked_source = None
+            main_valid = True
+            try:
+                pdf_p = Path(raw_pdf)
+                if pdf_p.is_symlink() or (
+                    hasattr(pdf_p, "is_junction") and pdf_p.is_junction()
+                ):
+                    main_valid = False
+                else:
+                    checked_source = validate_parser_input(
+                        pdf_p,
+                        requested_doi=req_obj.get("doi"),
+                        sidecar_path=raw_sidecar
+                        if isinstance(raw_sidecar, str) and raw_sidecar
+                        else None,
+                    )
+                    if (
+                        checked_source.document_role != "ARTICLE"
+                        or checked_source.identity_basis != "acquisition_verified"
+                    ):
+                        main_valid = False
+                    elif (
+                        isinstance(row.get("pdf_sha256"), str)
+                        and row["pdf_sha256"]
+                        and checked_source.pdf_sha256 != row["pdf_sha256"]
+                    ):
+                        main_valid = False
+                    elif lib_rows_by_path is not None:
+                        norm_pdf_key = os.path.normcase(
+                            str(checked_source.pdf_path.resolve())
+                        )
+                        lib_row = lib_rows_by_path.get(norm_pdf_key)
+                        if lib_row is not None and (
+                            lib_row.get("pdf_sha256") != checked_source.pdf_sha256
+                            or (
+                                isinstance(lib_row.get("sidecar_path"), str)
+                                and Path(lib_row["sidecar_path"]).resolve()
+                                != checked_source.sidecar_path.resolve()
+                            )
+                        ):
+                            main_valid = False
+            except (OSError, ValueError):
+                main_valid = False
+            if not main_valid or checked_source is None:
+                row["status"] = "NEEDS_REVIEW"
+                row["main_status"] = "NEEDS_REVIEW"
+                row["needs_review"] = True
+                row["reason_code"] = "main_evidence_changed_needs_review"
+                row["reason"] = (
+                    "批次结束核验发现已获取正文或来源记录发生变化或缺失，需要重新核对；未自动重新下载正文。"
+                )
+                row["phase"] = "需要重新核对"
+                continue
+
+            if options["include_si"] and row.get("si_status") in {
+                "COMPLETED",
+                "SI_NOT_FOUND",
+            }:
+                supp = row.get("supplements")
+                if isinstance(supp, dict):
+                    has_si_evidence = (
+                        "inventory_path" in supp
+                        or "inventory_persisted" in supp
+                        or any(
+                            isinstance(it, dict)
+                            and isinstance(it.get("source_record"), str)
+                            and bool(it.get("source_record"))
+                            for it in (supp.get("items") or ())
+                        )
+                    )
+                    if has_si_evidence:
+                        ev_root = (
+                            lib_root_resolved
+                            if getattr(self, "library", None) is not None
+                            and checked_source.pdf_path.resolve().is_relative_to(
+                                lib_root_resolved
+                            )
+                            else self.root
+                        )
+                        si_ev = verify_bound_supplements(
+                            checked_source,
+                            supp,
+                            library=self.library,
+                            root=ev_root,
+                            include_si=True,
+                        )
+                        if si_ev["category"] != "COMPLETE":
+                            if si_ev["category"] == "NEEDS_REVIEW":
+                                row["status"] = "NEEDS_REVIEW"
+                                row["main_status"] = "VERIFIED"
+                                row["si_status"] = "NEEDS_REVIEW"
+                                row["needs_review"] = True
+                                if si_ev.get("evidence_issue") is not None:
+                                    row["evidence_issue"] = si_ev.get("evidence_issue")
+                                row["reason_code"] = (
+                                    si_ev.get("reason_code")
+                                    or "si_evidence_needs_review"
+                                )
+                                row["reason"] = (
+                                    si_ev.get("reason")
+                                    or "批次结束核验发现 SI 证据冲突或回执缺失，请人工核对；已保留已验证正文。"
+                                )
+                                row["phase"] = "SI 证据冲突，需要重新核对"
+                                supp["status"] = "NEEDS_REVIEW"
+                                supp["needs_review"] = True
+                                supp["resolved_items"] = si_ev.get("resolved_items") or []
+                            else:
+                                new_si = str(si_ev.get("si_status") or "")
+                                if new_si in {"COMPLETED", "SI_NOT_FOUND", ""}:
+                                    new_si = (
+                                        "PARTIAL"
+                                        if row.get("si_status") == "COMPLETED"
+                                        else "FAILED"
+                                    )
+                                row["si_status"] = new_si
+                                row["needs_review"] = True
+                                if si_ev.get("evidence_issue") is not None:
+                                    row["evidence_issue"] = si_ev.get("evidence_issue")
+                                row["phase"] = "正文已验证，批次结束 SI 核验需核对"
+                                supp["status"] = new_si
+                                supp["needs_review"] = True
+                                supp["resolved_items"] = si_ev.get("resolved_items") or []
+                                if si_ev.get("evidence_issue"):
+                                    supp.setdefault("errors", []).append(
+                                        {"status": si_ev["evidence_issue"]}
+                                    )
+
         successes = sum(i["status"] == "VERIFIED" for i in items)
         needs_review = any(
             row.get("status") == "NEEDS_REVIEW" or bool(row.get("needs_review"))

@@ -259,6 +259,321 @@ class LibraryService:
             raise ValueError("unsupported library registry schema")
         return state
 
+    def _populate_row_attachments(
+        self,
+        row: dict[str, Any],
+        state: dict[str, Any],
+        legacy_supplements: list[dict[str, Any]],
+        warnings_out: list[dict[str, Any]],
+    ) -> list[str]:
+        from aletheia_nexus.services.supplement_evidence import (
+            validate_inventory_payload,
+            verify_attachment_receipt_file,
+        )
+
+        extra_stat_paths: list[str] = []
+        main_sidecar_sha: str | None = None
+        try:
+            _, main_sidecar_sha = self._source_payload(row["sidecar_path"])
+        except (OSError, ValueError, KeyError, json.JSONDecodeError):
+            main_sidecar_sha = None
+
+        pdf_path_obj = Path(str(row["pdf_path"]))
+        inv_path = pdf_path_obj.parent / "SI" / "json" / f"{pdf_path_obj.stem}.si-inventory.json"
+        extra_stat_paths.append(str(inv_path))
+        inv_entries_by_sr: dict[str, dict[str, Any]] = {}
+        inv_entries_by_path: dict[str, dict[str, Any]] = {}
+        inv_corrupt = False
+        if (
+            inv_path.exists()
+            or inv_path.is_symlink()
+            or (hasattr(inv_path, "is_junction") and inv_path.is_junction())
+        ):
+            try:
+                safe_inv = self.path(inv_path, existing=True)
+                raw_inv_text = safe_inv.read_text(encoding="utf-8")
+                parsed_inv = json.loads(raw_inv_text)
+                validated_inv, _ = validate_inventory_payload(
+                    parsed_inv, expected_doi=row.get("doi")
+                )
+                if validated_inv is None:
+                    inv_corrupt = True
+                    row["si_inventory_status"] = "INVALID_INVENTORY"
+                    warnings_out.append(
+                        {
+                            "sidecar": str(inv_path),
+                            "paper_id": row["id"],
+                            "error": "SI 批次清单（.si-inventory.json）格式或校验无效，请人工核对。",
+                        }
+                    )
+                else:
+                    row["si_inventory_status"] = "VALID"
+                    for entry in validated_inv.get("entries") or ():
+                        if not isinstance(entry, dict):
+                            continue
+                        deliv = entry.get("delivery")
+                        if not isinstance(deliv, dict):
+                            continue
+                        if deliv.get("status") not in {"SAVED", "REUSED"}:
+                            continue
+                        sr_val = deliv.get("source_record")
+                        if isinstance(sr_val, str) and sr_val:
+                            inv_entries_by_sr[_key(Path(sr_val))] = entry
+                        dp_val = deliv.get("path")
+                        if isinstance(dp_val, str) and dp_val:
+                            inv_entries_by_path[_key(Path(dp_val))] = entry
+            except (OSError, UnicodeError, ValueError, json.JSONDecodeError):
+                inv_corrupt = True
+                row["si_inventory_status"] = "INVALID_INVENTORY"
+                warnings_out.append(
+                    {
+                        "sidecar": str(inv_path),
+                        "paper_id": row["id"],
+                        "error": "SI 批次清单（.si-inventory.json）无法读取或路径不安全，请人工核对。",
+                    }
+                )
+
+        attached: dict[str, dict[str, Any]] = {}
+        raw_attachments = state.get("attachments") or {}
+        for attachment_id, info in raw_attachments.items():
+            if not isinstance(info, dict) or info.get("parent_id") != row["id"]:
+                continue
+            item: dict[str, Any] = deepcopy(info)
+            item["id"] = attachment_id
+            file_issue: str | None = None
+            receipt_issue: str | None = None
+            att_path: Path | None = None
+            try:
+                att_path = self.path(info["path"])
+                item["path"] = str(att_path)
+                extra_stat_paths.append(item["path"])
+                item["pdf_path"] = (
+                    item["path"] if att_path.suffix.lower() == ".pdf" else None
+                )
+                item["exists"] = att_path.is_file()
+            except ValueError:
+                item["path"] = str(info.get("path") or "")
+                item["pdf_path"] = None
+                item["exists"] = False
+                file_issue = "UNSAFE_PATH"
+                warnings_out.append(
+                    {
+                        "paper_id": row["id"],
+                        "attachment_path": item["path"],
+                        "error": "附件路径包含符号链接或超出文库根目录，请人工核对。",
+                    }
+                )
+            if item.get("sidecar"):
+                try:
+                    item["sidecar_path"] = str(self.path(item["sidecar"]))
+                except ValueError:
+                    file_issue = file_issue or "UNSAFE_PATH"
+            if att_path is not None:
+                if not item["exists"]:
+                    file_issue = "MISSING_FILE"
+                    warnings_out.append(
+                        {
+                            "paper_id": row["id"],
+                            "attachment_path": item["path"],
+                            "error": "已登记的 SI 附件文件缺失，请通过恢复入口核对或补齐。",
+                        }
+                    )
+                else:
+                    try:
+                        if sha256_file(att_path) != info.get("sha256"):
+                            file_issue = "CORRUPT_FILE"
+                            warnings_out.append(
+                                {
+                                    "paper_id": row["id"],
+                                    "attachment_path": item["path"],
+                                    "error": "附件文件哈希与文库记录不一致，可能已被修改或损坏，请人工核对。",
+                                }
+                            )
+                    except OSError:
+                        file_issue = "CORRUPT_FILE"
+
+            source_receipt: Path | None = None
+            raw_source = info.get("source")
+            if isinstance(raw_source, str):
+                try:
+                    source_receipt = self.path(raw_source)
+                    item["source"] = str(source_receipt)
+                    extra_stat_paths.append(item["source"])
+                    item["source_status"] = (
+                        "PRESENT" if source_receipt.is_file() else "MISSING"
+                    )
+                except ValueError:
+                    item["source_status"] = "UNSAFE"
+                    receipt_issue = "UNSAFE_PATH"
+                if item["source_status"] != "PRESENT":
+                    if receipt_issue is None:
+                        receipt_issue = "MISSING_RECEIPT"
+                    warnings_out.append(
+                        {
+                            "sidecar": item["source"],
+                            "paper_id": row["id"],
+                            "attachment_path": item["path"],
+                            "error": "附件的独立来源记录缺失或路径不安全。请恢复原始来源记录；正文状态保持独立，不会因此降级或伪造附件来源。",
+                        }
+                    )
+                else:
+                    assert source_receipt is not None
+                    from aletheia_nexus.content.gate import ParserInput
+
+                    expected_parent_obj: ParserInput | None = None
+                    if (
+                        isinstance(row.get("pdf_sha256"), str)
+                        and isinstance(row.get("article_id"), str)
+                        and main_sidecar_sha is not None
+                        and isinstance(row.get("pdf_path"), str)
+                        and isinstance(row.get("sidecar_path"), str)
+                    ):
+                        expected_parent_obj = ParserInput(
+                            pdf_path=Path(str(row["pdf_path"])),
+                            sidecar_path=Path(str(row["sidecar_path"])),
+                            doi=row.get("doi") if isinstance(row.get("doi"), str) else None,
+                            pdf_sha256=str(row["pdf_sha256"]),
+                            sidecar_sha256=main_sidecar_sha,
+                            page_count=1,
+                            acquisition_schema=str(row.get("acquisition_schema") or ""),
+                            article_id=str(row["article_id"]),
+                        )
+                    rc_check = verify_attachment_receipt_file(
+                        source_receipt,
+                        expected_parent=expected_parent_obj,
+                        expected_doi=row.get("doi") if isinstance(row.get("doi"), str) else None,
+                        expected_role=info.get("role"),
+                        expected_sha256=info.get("sha256"),
+                        roots=(self.root,),
+                        standalone=False,
+                    )
+                    if not rc_check["valid"]:
+                        receipt_issue = str(rc_check.get("issue") or "INVALID_RECEIPT")
+                        warnings_out.append(
+                            {
+                                "sidecar": item["source"],
+                                "paper_id": row["id"],
+                                "attachment_path": item["path"],
+                                "error": str(
+                                    rc_check.get("reason")
+                                    or "附件来源回执校验失败，请人工核对。"
+                                ),
+                            }
+                        )
+                    else:
+                        rc_data = rc_check.get("data")
+                        rc_parent = (
+                            rc_data.get("parent") if isinstance(rc_data, dict) else None
+                        )
+                        if isinstance(rc_parent, dict):
+                            parent_doi_ok = True
+                            rc_doi = rc_parent.get("doi")
+                            if (
+                                isinstance(rc_doi, str)
+                                and rc_doi.strip()
+                                and isinstance(row.get("doi"), str)
+                                and row["doi"].strip()
+                            ):
+                                try:
+                                    parent_doi_ok = normalize_doi(rc_doi) == normalize_doi(
+                                        row["doi"]
+                                    )
+                                except (TypeError, ValueError):
+                                    parent_doi_ok = False
+                            if (
+                                rc_parent.get("pdf_sha256") != row["pdf_sha256"]
+                                or rc_parent.get("article_id") != row["article_id"]
+                                or (
+                                    main_sidecar_sha is not None
+                                    and rc_parent.get("sidecar_sha256")
+                                    != main_sidecar_sha
+                                )
+                                or not parent_doi_ok
+                            ):
+                                receipt_issue = "PARENT_MISMATCH"
+                                warnings_out.append(
+                                    {
+                                        "sidecar": item["source"],
+                                        "paper_id": row["id"],
+                                        "attachment_path": item["path"],
+                                        "error": "附件来源回执中的父论文身份与当前正文不一致，请人工核对。",
+                                    }
+                                )
+
+            if receipt_issue is None and not inv_corrupt:
+                inv_entry = (
+                    inv_entries_by_sr.get(_key(source_receipt))
+                    if source_receipt is not None
+                    else None
+                )
+                if inv_entry is None and att_path is not None:
+                    inv_entry = inv_entries_by_path.get(_key(att_path))
+                if inv_entry is not None:
+                    inv_deliv = inv_entry["delivery"]
+                    if (
+                        isinstance(inv_deliv.get("sha256"), str)
+                        and inv_deliv["sha256"] != info.get("sha256")
+                    ) or (
+                        isinstance(inv_entry.get("role"), str)
+                        and inv_entry["role"] != info.get("role")
+                    ):
+                        receipt_issue = "INVENTORY_MISMATCH"
+                        warnings_out.append(
+                            {
+                                "sidecar": str(inv_path),
+                                "paper_id": row["id"],
+                                "attachment_path": item["path"],
+                                "error": "附件与 SI 批次清单（.si-inventory.json）中的哈希或角色不一致，请人工核对。",
+                            }
+                        )
+
+            integrity_status = file_issue or receipt_issue or "VERIFIED"
+            item["integrity_status"] = integrity_status
+            item["valid"] = integrity_status == "VERIFIED"
+            attached[str(info["sha256"]) + ":" + str(info["role"])] = item
+
+        for supplement in legacy_supplements:
+            path = Path(str(supplement["pdf_path"]))
+            extra_stat_paths.append(str(path))
+            supplement_source, _ = self._source_payload(supplement["sidecar_path"])
+            digest = str(supplement_source["retrieval"]["sha256"])
+            exists = path.is_file()
+            leg_issue: str | None = None
+            if not exists:
+                leg_issue = "MISSING_FILE"
+            else:
+                try:
+                    if sha256_file(path) != digest:
+                        leg_issue = "CORRUPT_FILE"
+                        warnings_out.append(
+                            {
+                                "paper_id": row["id"],
+                                "attachment_path": str(path),
+                                "error": "旧 SI 附件文件哈希与来源记录不一致，可能已被修改或损坏，请人工核对。",
+                            }
+                        )
+                except OSError:
+                    leg_issue = "CORRUPT_FILE"
+            leg_status = leg_issue or "VERIFIED"
+            attached.setdefault(
+                digest + ":SUPPLEMENT",
+                {
+                    "id": "attachment_" + digest[:24],
+                    "path": str(path),
+                    "pdf_path": str(path),
+                    "sidecar_path": supplement["sidecar_path"],
+                    "role": "SUPPLEMENT",
+                    "sha256": digest,
+                    "exists": exists,
+                    "identity_basis": "local_declared",
+                    "integrity_status": leg_status,
+                    "valid": leg_status == "VERIFIED",
+                },
+            )
+        row["attachments"] = list(attached.values())
+        row["si_count"] = sum(a["role"] == "SUPPLEMENT" for a in attached.values())
+        return extra_stat_paths
+
     def attachment_bindings_snapshot(self) -> dict[str, dict[str, Any]]:
         """Return a locked, read-only deep copy of raw attachment bindings."""
         with self._locked():
@@ -566,69 +881,28 @@ class LibraryService:
                             else "旧 SI 在当前文库中找不到对应父文，未自动关联；请恢复正文或明确检查父文身份。",
                         }
                     )
+            assert isinstance(result, dict)
+            scan_warnings: list[dict[str, Any]] = result["warnings"]
+            attachment_stat_paths: dict[str, list[str]] = {}
             for row in rows:
-                attached = {}
-                for attachment_id, info in state["attachments"].items():
-                    if info.get("parent_id") == row["id"]:
-                        item = deepcopy(info)
-                        item["id"] = attachment_id
-                        item["path"] = str(self.path(info["path"]))
-                        item["pdf_path"] = (
-                            item["path"]
-                            if Path(item["path"]).suffix.lower() == ".pdf"
-                            else None
-                        )
-                        if item.get("sidecar"):
-                            item["sidecar_path"] = str(self.path(item["sidecar"]))
-                        item["exists"] = Path(item["path"]).is_file()
-                        if isinstance(info.get("source"), str):
-                            try:
-                                source_receipt = self.path(info["source"])
-                                item["source"] = str(source_receipt)
-                                item["source_status"] = (
-                                    "PRESENT" if source_receipt.is_file() else "MISSING"
-                                )
-                            except ValueError:
-                                item["source_status"] = "UNSAFE"
-                            if item["source_status"] != "PRESENT":
-                                result["warnings"].append(
-                                    {
-                                        "sidecar": item["source"],
-                                        "paper_id": row["id"],
-                                        "attachment_path": item["path"],
-                                        "error": "附件的独立来源记录缺失或路径不安全。请恢复原始来源记录；正文状态保持独立，不会因此降级或伪造附件来源。",
-                                    }
-                                )
-                        attached[info["sha256"] + ":" + info["role"]] = item
-                for supplement in legacy_by_parent[row["id"]]:
-                    path = Path(supplement["pdf_path"])
-                    supplement_source, _ = self._source_payload(
-                        supplement["sidecar_path"]
-                    )
-                    digest = supplement_source["retrieval"]["sha256"]
-                    attached.setdefault(
-                        digest + ":SUPPLEMENT",
-                        {
-                            "id": "attachment_" + digest[:24],
-                            "path": str(path),
-                            "pdf_path": str(path),
-                            "sidecar_path": supplement["sidecar_path"],
-                            "role": "SUPPLEMENT",
-                            "sha256": digest,
-                            "exists": path.is_file(),
-                            "identity_basis": "local_declared",
-                        },
-                    )
-                row["attachments"] = list(attached.values())
-                row["si_count"] = sum(
-                    a["role"] == "SUPPLEMENT" for a in attached.values()
+                attachment_stat_paths[row["id"]] = self._populate_row_attachments(
+                    row, state, legacy_by_parent[row["id"]], scan_warnings
                 )
             if changed:
                 _write(self.state_path, state)
             self._last_rows = {row["id"]: deepcopy(row) for row in rows}
+            def _stat_tuple(p_str: str) -> tuple[int, int, int] | None:
+                if p_str in self._file_stats:
+                    return self._file_stats[p_str]
+                try:
+                    st = Path(p_str).stat()
+                    return (st.st_mtime_ns, st.st_size, st.st_ino)
+                except OSError:
+                    return None
+
             self._last_row_stats = {
                 row["id"]: {
-                    path: self._file_stats.get(path)
+                    path: _stat_tuple(path)
                     for path in (
                         row["pdf_path"],
                         row["sidecar_path"],
@@ -637,6 +911,7 @@ class LibraryService:
                                 Path(row["pdf_path"]).with_suffix(".library.json")
                             )
                         ),
+                        *attachment_stat_paths.get(row["id"], ()),
                     )
                 }
                 for row in rows

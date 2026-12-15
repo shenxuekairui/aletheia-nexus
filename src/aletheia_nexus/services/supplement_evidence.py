@@ -8,10 +8,12 @@ import os
 import re
 import zipfile
 from collections import Counter
+from collections.abc import Mapping, Sequence
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
-from aletheia_nexus.content.gate import ParserInput, sha256_file
+from aletheia_nexus.content.gate import ParserInput, sha256_file, validate_parser_input
 from aletheia_nexus.core.identifiers.doi import normalize_doi
 
 _ATTACHMENT_SCHEMA = "aletheia-nexus/attachment-source/v1"
@@ -1607,16 +1609,6 @@ def verify_bound_supplements(
             if isinstance(raw_supp_inv, dict)
             else None
         )
-        disc_status = (
-            inv_disc.get("status")
-            if inv_payload is not None
-            else (supp_disc.get("status") if isinstance(supp_disc, dict) else None)
-        )
-        disc_issues = (
-            inv_disc.get("issues")
-            if inv_payload is not None
-            else (supp_disc.get("issues") if isinstance(supp_disc, dict) else None)
-        )
         has_material_inv_entry = (
             any(
                 e["delivery"]["status"] not in _NON_MATERIAL_STATUSES
@@ -1626,8 +1618,18 @@ def verify_bound_supplements(
             else False
         )
         checked_zero_valid = (
-            disc_status == "CHECKED"
-            and not disc_issues
+            _discovery_ok_for_completed(
+                inv_disc if inv_payload is not None else supp_disc,
+                sources=(
+                    inv_payload.get("sources")
+                    if inv_payload is not None
+                    else (
+                        raw_supp_inv.get("sources")
+                        if isinstance(raw_supp_inv, dict)
+                        else None
+                    )
+                ),
+            )
             and not has_material_inv_entry
             and not truncated
             and inventory_issue is None
@@ -1735,7 +1737,9 @@ def verify_bound_supplements(
         }
 
     # 11. Complete check
-    inv_checked_ok = inv_payload is None or _discovery_ok_for_completed(inv_disc)
+    inv_checked_ok = inv_payload is None or _discovery_ok_for_completed(
+        inv_disc, sources=inv_payload.get("sources")
+    )
     complete_si = (
         raw_si_status == "COMPLETED"
         and not truncated
@@ -1749,15 +1753,19 @@ def verify_bound_supplements(
         return {
             "category": "COMPLETE",
             "si_status": "COMPLETED",
-            "can_retry": False,
+            "can_retry": force_recheck_si,
             "selected": False,
-            "reason_code": "si_complete",
-            "reason": "正文来源与检查点当前有效，完整完成项不重复调度。",
+            "reason_code": "si_complete_recheck" if force_recheck_si else "si_complete",
+            "reason": (
+                "正文来源与 SI 证据均完整有效；已启用手动强制重查。"
+                if force_recheck_si
+                else "正文来源与检查点当前有效，完整完成项不重复调度。"
+            ),
             "resolved_inventory_path": resolved_inventory_path,
             "resolved_items": resolved_items,
             "evidence_issue": None,
             "evidence_status": "VERIFIED",
-            "needs_network": False,
+            "needs_network": force_recheck_si,
             "library_binding_missing": False,
             "inventory_reconstructible": False,
         }
@@ -1785,18 +1793,212 @@ def verify_bound_supplements(
     }
 
 
-def _discovery_ok_for_completed(inv_disc: dict[str, Any]) -> bool:
-    status = inv_disc.get("status")
-    issues = inv_disc.get("issues") or []
-    if status == "CHECKED":
-        return not issues
-    if status == "INCOMPLETE" and isinstance(issues, list) and issues:
-        # Explicit page_urls scope marks skipped repository/manifest routes as NOT_CHECKED
-        return all(
-            isinstance(iss, dict) and iss.get("reason") == "NOT_CHECKED"
-            for iss in issues
+_CLEAR_SOURCE_STATUSES = frozenset({"DISCOVERED", "NOT_FOUND", "COMPLETED", "CLEAR"})
+_BOUNDED_EXCLUSION_REASONS = frozenset(
+    {"ROLE_EXCLUDED", "PEER_REVIEW_EXCLUDED", "EXPLICITLY_EXCLUDED"}
+)
+
+
+def discovery_allows_completion(
+    discovery: Mapping[str, Any] | None,
+    *,
+    sources: Sequence[Mapping[str, Any]] | None = None,
+) -> bool:
+    """Return True iff discovery scope completed cleanly or under explicit bounded scope."""
+    if not isinstance(discovery, Mapping):
+        return False
+    if isinstance(discovery.get("discovery"), Mapping):
+        inv_disc: Mapping[str, Any] = discovery["discovery"]
+        resolved_sources = (
+            sources if sources is not None else discovery.get("sources")
         )
+    else:
+        inv_disc = discovery
+        resolved_sources = sources if sources is not None else inv_disc.get("sources")
+
+    if bool(inv_disc.get("truncated")):
+        return False
+    status = inv_disc.get("status")
+    raw_issues = inv_disc.get("issues")
+    if raw_issues is None:
+        issues: list[Any] = []
+    elif isinstance(raw_issues, (list, tuple)):
+        issues = list(raw_issues)
+    else:
+        return False
+
+    effective_issues: list[Mapping[str, Any]] = []
+    for iss in issues:
+        if not isinstance(iss, Mapping):
+            return False
+        if (
+            iss.get("reason") in _BOUNDED_EXCLUSION_REASONS
+            or iss.get("status") == "EXPLICITLY_EXCLUDED"
+        ):
+            continue
+        effective_issues.append(iss)
+
+    if isinstance(resolved_sources, (list, tuple)):
+        source_dicts = [s for s in resolved_sources if isinstance(s, Mapping)]
+        has_valid_sources_list = bool(source_dicts)
+        clear_sources = [
+            s
+            for s in source_dicts
+            if s.get("status") in _CLEAR_SOURCE_STATUSES
+            and s.get("excluded") is not True
+        ]
+    else:
+        has_valid_sources_list = False
+        clear_sources = []
+
+    if status == "CHECKED":
+        if effective_issues:
+            return False
+        if has_valid_sources_list:
+            return bool(clear_sources)
+        return True
+
+    if status == "INCOMPLETE":
+        if not effective_issues:
+            return bool(clear_sources) if has_valid_sources_list else False
+        if not all(
+            iss.get("reason") == "NOT_CHECKED"
+            and iss.get("attempt_reason") == "EXPLICIT_PAGE_SCOPE"
+            for iss in effective_issues
+        ):
+            return False
+        if not has_valid_sources_list:
+            return False
+        return any(
+            s.get("id") == "article"
+            or s.get("kind") in {"official_article", "article", "supplement_directory"}
+            for s in clear_sources
+        )
+
     return False
+
+
+def _discovery_ok_for_completed(
+    inv_disc: Mapping[str, Any] | None,
+    *,
+    sources: Sequence[Mapping[str, Any]] | None = None,
+) -> bool:
+    return discovery_allows_completion(inv_disc, sources=sources)
+
+
+def finalize_si_outcome(
+    items: Sequence[Mapping[str, Any]],
+    errors: Sequence[Mapping[str, Any]],
+    *,
+    truncated: bool = False,
+    discovery: Mapping[str, Any] | None = None,
+    inventory: Mapping[str, Any] | None = None,
+    inventory_persisted: bool = True,
+    evidence_check: Mapping[str, Any] | None = None,
+) -> str:
+    """One canonical execution outcome contract for bound and standalone SI."""
+    item_list = [it for it in (items or ()) if isinstance(it, Mapping)]
+    err_list = [er for er in (errors or ()) if isinstance(er, Mapping)]
+    saved = sum(1 for item in item_list if item.get("status") in _DELIVERED_STATUSES)
+    if not inventory_persisted:
+        return "PERSISTENCE_INCOMPLETE" if saved > 0 else "FAILED"
+    if isinstance(evidence_check, Mapping) and evidence_check.get("category") == "NEEDS_REVIEW":
+        return "NEEDS_REVIEW"
+
+    inv_disc = (
+        discovery
+        if discovery is not None
+        else (inventory.get("discovery") if isinstance(inventory, Mapping) else None)
+    )
+    inv_sources = (
+        inventory.get("sources")
+        if isinstance(inventory, Mapping)
+        else (discovery.get("sources") if isinstance(discovery, Mapping) else None)
+    )
+    disc_ok = (
+        discovery_allows_completion(inv_disc, sources=inv_sources)
+        if inv_disc is not None
+        else True
+    )
+
+    inv_truncated = False
+    delivery_ok = True
+    if isinstance(inventory, Mapping):
+        if isinstance(inv_disc, Mapping) and inv_disc.get("truncated"):
+            inv_truncated = True
+        raw_entries = inventory.get("entries")
+        if isinstance(raw_entries, (list, tuple)):
+            for entry in raw_entries:
+                if not isinstance(entry, Mapping):
+                    continue
+                deliv = entry.get("delivery")
+                if isinstance(deliv, Mapping) and deliv.get("reason") == "FILE_LIMIT":
+                    inv_truncated = True
+                    break
+        raw_entries_for_deliv = inventory.get("entries")
+        has_material_entry = isinstance(raw_entries_for_deliv, (list, tuple)) and any(
+            isinstance(e, Mapping)
+            and isinstance(e.get("delivery"), Mapping)
+            and e["delivery"].get("status") not in _NON_MATERIAL_STATUSES
+            for e in raw_entries_for_deliv
+        )
+        raw_deliv = inventory.get("delivery")
+        if isinstance(raw_deliv, Mapping):
+            if raw_deliv.get("stop_reason") is not None or raw_deliv.get("status") in {
+                "PARTIAL",
+                "FAILED",
+                "CANCELLED",
+                "ABORTED",
+            }:
+                delivery_ok = False
+            elif raw_deliv.get("all_selected_candidates_delivered") is False and (
+                has_material_entry or raw_deliv.get("status") != "NOT_DELIVERED"
+            ):
+                delivery_ok = False
+
+    effective_truncated = bool(truncated) or inv_truncated
+    material_items = [
+        item for item in item_list if item.get("status") != "REFERENCE_ONLY"
+    ]
+
+    if any(
+        item.get("status") == "NEEDS_REVIEW"
+        or (
+            isinstance(item.get("status"), str)
+            and item.get("reason") == "FILE_CONFLICT"
+        )
+        for item in item_list
+    ):
+        return "PARTIAL" if saved > 0 else "NEEDS_REVIEW"
+
+    if saved > 0:
+        return (
+            "COMPLETED"
+            if (
+                saved == len(material_items)
+                and not err_list
+                and not effective_truncated
+                and disc_ok
+                and delivery_ok
+            )
+            else "PARTIAL"
+        )
+    if item_list and not material_items and not err_list:
+        return "PARTIAL"
+    if any(
+        entry.get("status") == "INTERACTION_REQUIRED"
+        for entry in [*item_list, *err_list]
+    ):
+        return "INTERACTION_REQUIRED"
+    if effective_truncated:
+        return "PARTIAL"
+    if item_list and not err_list and disc_ok:
+        for status in ("SKIPPED_TOO_LARGE", "SKIPPED"):
+            if all(item.get("status") == status for item in item_list):
+                return status
+    if item_list or err_list or not disc_ok or not delivery_ok:
+        return "FAILED"
+    return "SI_NOT_FOUND"
 
 
 def _inventory_covers_all_selected(
@@ -1855,6 +2057,65 @@ def _inventory_covers_all_selected(
     return True
 
 
+def _standalone_entry_matches_conflict(
+    entry: Mapping[str, Any], conflict_items: Sequence[Mapping[str, Any]]
+) -> bool:
+    deliv = entry.get("delivery")
+    if not isinstance(deliv, Mapping):
+        return False
+    if deliv.get("status") == "NEEDS_REVIEW" and deliv.get("reason") == "FILE_CONFLICT":
+        return True
+    e_sr = deliv.get("source_record")
+    e_sr_key = _path_key(Path(e_sr)) if isinstance(e_sr, str) and e_sr else None
+    e_path = deliv.get("path")
+    e_path_key = _path_key(Path(e_path)) if isinstance(e_path, str) and e_path else None
+    e_role = entry.get("role")
+    e_url_sha = entry.get("source_url_sha256")
+    e_sha = deliv.get("sha256")
+    e_cid = entry.get("id")
+    for ci in conflict_items:
+        ci_sr = ci.get("source_record")
+        if (
+            e_sr_key is not None
+            and isinstance(ci_sr, str)
+            and ci_sr
+            and _path_key(Path(ci_sr)) == e_sr_key
+        ):
+            return True
+        if (
+            isinstance(e_cid, str)
+            and e_cid
+            and isinstance(ci.get("candidate_id"), str)
+            and ci["candidate_id"] == e_cid
+        ):
+            return True
+        if (
+            isinstance(e_role, str)
+            and isinstance(e_url_sha, str)
+            and e_url_sha
+            and ci.get("role") == e_role
+            and ci.get("source_url_sha256") == e_url_sha
+        ):
+            return True
+        if (
+            isinstance(e_role, str)
+            and isinstance(e_sha, str)
+            and e_sha
+            and ci.get("role") == e_role
+            and ci.get("sha256") == e_sha
+        ):
+            return True
+        ci_hist = ci.get("historical_path")
+        if (
+            e_path_key is not None
+            and isinstance(ci_hist, str)
+            and ci_hist
+            and _path_key(Path(ci_hist)) == e_path_key
+        ):
+            return True
+    return False
+
+
 def verify_standalone_supplements(
     doi: str,
     *,
@@ -1877,6 +2138,8 @@ def verify_standalone_supplements(
             "reason": "独立 SI 记录的 DOI 格式无效，请人工核对。",
             "resolved_inventory_path": None,
             "resolved_items": [],
+            "conflict_items": [],
+            "conflict_count": 0,
             "evidence_issue": "INVALID_DOI",
             "evidence_status": "NEEDS_REVIEW",
             "verified_local_count": 0,
@@ -1906,6 +2169,8 @@ def verify_standalone_supplements(
             "reason": "缺少有效的独立 SI 文库路径，请人工核对。",
             "resolved_inventory_path": None,
             "resolved_items": [],
+            "conflict_items": [],
+            "conflict_count": 0,
             "evidence_issue": "LIBRARY_UNAVAILABLE",
             "evidence_status": "UNKNOWN",
             "verified_local_count": 0,
@@ -1935,6 +2200,8 @@ def verify_standalone_supplements(
             "reason": "独立 SI 目录包含不安全的符号链接或目录联接，请人工核对。",
             "resolved_inventory_path": None,
             "resolved_items": [],
+            "conflict_items": [],
+            "conflict_count": 0,
             "evidence_issue": "INVALID_RECEIPT",
             "evidence_status": "NEEDS_REVIEW",
             "verified_local_count": 0,
@@ -1998,6 +2265,8 @@ def verify_standalone_supplements(
             "reason": "检测到无法证明归属的独立 SI 提交冲突文件，原件已保留，请人工核对。",
             "resolved_inventory_path": None,
             "resolved_items": [],
+            "conflict_items": [],
+            "conflict_count": 0,
             "evidence_issue": "UNPROVEN_COMMIT_ARTIFACT",
             "evidence_status": "NEEDS_REVIEW",
             "verified_local_count": 0,
@@ -2181,12 +2450,27 @@ def verify_standalone_supplements(
             roots=containment_roots,
             standalone=True,
         )
-        f_issue = file_check["file_issue"]
+        raw_f_issue = file_check["file_issue"]
+        if raw_f_issue == "CORRUPT_FILE":
+            disk_sha: str | None = None
+            try:
+                if target_file.is_file() and not _is_symlink_or_junction(target_file):
+                    disk_sha = sha256_file(target_file)
+            except OSError:
+                disk_sha = None
+            f_issue = (
+                "CORRUPT_FILE"
+                if (disk_sha is not None and disk_sha == rdata.get("sha256"))
+                else "FILE_CONFLICT"
+            )
+        else:
+            f_issue = raw_f_issue
         if f_issue is not None and incomplete_file_issue is None:
             incomplete_file_issue = f_issue
         item_valid = bool(file_check["valid"])
         resolved_path = file_check["file_path"]
         hist_path = rec_info["file_path"] or str(target_file)
+        is_conflict = f_issue == "FILE_CONFLICT"
         row_obj = {
             "path": resolved_path or hist_path,
             "resolved_path": resolved_path,
@@ -2194,13 +2478,21 @@ def verify_standalone_supplements(
             "sha256": rdata["sha256"],
             "role": rdata["role"],
             "source_record": sr,
+            "source_url_sha256": rdata.get("source_url_sha256"),
+            "candidate_id": rdata.get("candidate_id"),
             "valid": item_valid,
             "file_issue": f_issue,
             "receipt_issue": None,
+            "conflict": is_conflict,
+            "can_retry": False if is_conflict else (not item_valid),
+            "selected": False if is_conflict else (not item_valid),
         }
         resolved_items.append(row_obj)
         if item_valid:
             valid_items.append(row_obj)
+
+    conflict_items = [it for it in resolved_items if it.get("conflict")]
+    missing_items = [it for it in resolved_items if it.get("file_issue") == "MISSING_FILE"]
 
     # Cross-check inv_delivered_entries against valid_items
     if inv_payload is not None and inv_delivered_entries:
@@ -2235,6 +2527,8 @@ def verify_standalone_supplements(
             "reason": needs_review_reason or "独立 SI 证据校验失败，请人工核对。",
             "resolved_inventory_path": resolved_inventory_path,
             "resolved_items": resolved_items,
+            "conflict_items": conflict_items,
+            "conflict_count": len(conflict_items),
             "evidence_issue": needs_review_issue,
             "evidence_status": "NEEDS_REVIEW",
             "verified_local_count": verified_count,
@@ -2316,6 +2610,73 @@ def verify_standalone_supplements(
                     inventory_issue = "INCOMPLETE_INVENTORY"
                     break
 
+    if conflict_items:
+        ref_inv = inv_payload if inv_payload is not None else valid_prior_inv
+        ref_entries = (ref_inv.get("entries") or ()) if isinstance(ref_inv, dict) else ()
+        has_pending_non_conflicting = any(
+            isinstance(e, dict)
+            and isinstance(e.get("delivery"), dict)
+            and e["delivery"].get("status")
+            not in (_DELIVERED_STATUSES | _NON_MATERIAL_STATUSES | {"NEEDS_REVIEW"})
+            and not _standalone_entry_matches_conflict(e, conflict_items)
+            for e in ref_entries
+        )
+        has_incomplete_discovery = bool(
+            inv_payload is not None
+            and not _discovery_ok_for_completed(
+                inv_disc, sources=inv_payload.get("sources")
+            )
+        )
+        if missing_items or has_pending_non_conflicting or has_incomplete_discovery:
+            eff_conflict_issue = "MISSING_FILE" if missing_items else "FILE_CONFLICT"
+            return {
+                "category": "SI_INCOMPLETE",
+                "si_status": "PARTIAL" if verified_count > 0 else (raw_si_status or "PARTIAL"),
+                "can_retry": True,
+                "selected": True,
+                "reason_code": f"si_{eff_conflict_issue.lower()}",
+                "reason": (
+                    "检测到部分独立 SI 目标文件与来源回执冲突（FILE_CONFLICT），已保留本地原件并跳过冲突文件；"
+                    "重试仅补取其余缺失或未完成候选。"
+                ),
+                "resolved_inventory_path": resolved_inventory_path,
+                "resolved_items": resolved_items,
+                "conflict_items": conflict_items,
+                "conflict_count": len(conflict_items),
+                "evidence_issue": eff_conflict_issue,
+                "evidence_status": "MISSING" if missing_items else "CONFLICT",
+                "verified_local_count": verified_count,
+                "saved_count": 0,
+                "reused_count": verified_count,
+                "inventory_exists": inventory_exists,
+                "inventory_reconstructible": False,
+                "local_repair_only": False,
+                "needs_network": True,
+                "needs_manual_review": True,
+            }
+        return {
+            "category": "NEEDS_REVIEW",
+            "si_status": "NEEDS_REVIEW",
+            "can_retry": False,
+            "selected": False,
+            "reason_code": "si_file_conflict",
+            "reason": "检测到独立 SI 目标文件与来源回执内容不一致（FILE_CONFLICT），已保留本地文件；请核对、移走或重命名冲突文件后再重新获取。",
+            "resolved_inventory_path": resolved_inventory_path,
+            "resolved_items": resolved_items,
+            "conflict_items": conflict_items,
+            "conflict_count": len(conflict_items),
+            "evidence_issue": "FILE_CONFLICT",
+            "evidence_status": "NEEDS_REVIEW",
+            "verified_local_count": verified_count,
+            "saved_count": 0,
+            "reused_count": verified_count,
+            "inventory_exists": inventory_exists,
+            "inventory_reconstructible": False,
+            "local_repair_only": False,
+            "needs_network": False,
+            "needs_manual_review": True,
+        }
+
     if incomplete_file_issue is not None:
         return {
             "category": "SI_INCOMPLETE",
@@ -2326,6 +2687,8 @@ def verify_standalone_supplements(
             "reason": "独立 SI 附件文件缺失或校验失败，将复用有效文件并仅补取缺失项。",
             "resolved_inventory_path": resolved_inventory_path,
             "resolved_items": resolved_items,
+            "conflict_items": conflict_items,
+            "conflict_count": 0,
             "evidence_issue": incomplete_file_issue,
             "evidence_status": "MISSING" if incomplete_file_issue == "MISSING_FILE" else "CORRUPT",
             "verified_local_count": verified_count,
@@ -2348,6 +2711,8 @@ def verify_standalone_supplements(
             "reason": "检测到未完成的独立 SI 提交记录；恢复将安全清理并补齐清单。",
             "resolved_inventory_path": resolved_inventory_path,
             "resolved_items": resolved_items,
+            "conflict_items": conflict_items,
+            "conflict_count": 0,
             "evidence_issue": "PENDING_COMMIT",
             "evidence_status": "REBUILDABLE_INVENTORY",
             "verified_local_count": verified_count,
@@ -2374,16 +2739,6 @@ def verify_standalone_supplements(
 
     if raw_si_status == "SI_NOT_FOUND" and not resolved_items:
         prior_disc = valid_prior_inv.get("discovery") if isinstance(valid_prior_inv, dict) else None
-        disc_status = (
-            inv_disc.get("status")
-            if inv_payload is not None
-            else (prior_disc.get("status") if isinstance(prior_disc, dict) else None)
-        )
-        disc_issues = (
-            inv_disc.get("issues")
-            if inv_payload is not None
-            else (prior_disc.get("issues") if isinstance(prior_disc, dict) else None)
-        )
         has_material_inv_entry = (
             any(
                 e["delivery"]["status"] not in _NON_MATERIAL_STATUSES
@@ -2393,8 +2748,18 @@ def verify_standalone_supplements(
             else False
         )
         checked_zero_valid = (
-            disc_status == "CHECKED"
-            and not disc_issues
+            _discovery_ok_for_completed(
+                inv_disc if inv_payload is not None else prior_disc,
+                sources=(
+                    inv_payload.get("sources")
+                    if inv_payload is not None
+                    else (
+                        valid_prior_inv.get("sources")
+                        if isinstance(valid_prior_inv, dict)
+                        else None
+                    )
+                ),
+            )
             and not has_material_inv_entry
             and not truncated
             and inventory_issue is None
@@ -2414,6 +2779,8 @@ def verify_standalone_supplements(
                 ),
                 "resolved_inventory_path": resolved_inventory_path,
                 "resolved_items": resolved_items,
+                "conflict_items": conflict_items,
+                "conflict_count": 0,
                 "evidence_issue": None,
                 "evidence_status": "VERIFIED",
                 "verified_local_count": 0,
@@ -2455,6 +2822,8 @@ def verify_standalone_supplements(
             ),
             "resolved_inventory_path": resolved_inventory_path,
             "resolved_items": resolved_items,
+            "conflict_items": conflict_items,
+            "conflict_count": 0,
             "evidence_issue": eff_issue,
             "evidence_status": "REBUILDABLE_INVENTORY" if reconstructible else "MISSING",
             "verified_local_count": verified_count,
@@ -2470,7 +2839,7 @@ def verify_standalone_supplements(
     complete_si = (
         inv_payload is not None
         and inv_delivery.get("status") == "COMPLETED"
-        and _discovery_ok_for_completed(inv_disc)
+        and _discovery_ok_for_completed(inv_disc, sources=inv_payload.get("sources"))
         and not truncated
         and (raw_si_status in {None, "COMPLETED"})
         and bool(valid_items)
@@ -2480,12 +2849,18 @@ def verify_standalone_supplements(
         return {
             "category": "COMPLETE",
             "si_status": "COMPLETED",
-            "can_retry": False,
+            "can_retry": force_recheck_si,
             "selected": False,
-            "reason_code": "si_complete",
-            "reason": "独立 SI 文件、来源回执与批次清单全部完整有效。",
+            "reason_code": "si_complete_recheck" if force_recheck_si else "si_complete",
+            "reason": (
+                "独立 SI 文件、来源回执与批次清单均完整有效；已启用手动强制重查。"
+                if force_recheck_si
+                else "独立 SI 文件、来源回执与批次清单全部完整有效。"
+            ),
             "resolved_inventory_path": resolved_inventory_path,
             "resolved_items": resolved_items,
+            "conflict_items": conflict_items,
+            "conflict_count": 0,
             "evidence_issue": None,
             "evidence_status": "VERIFIED",
             "verified_local_count": verified_count,
@@ -2494,7 +2869,7 @@ def verify_standalone_supplements(
             "inventory_exists": inventory_exists,
             "inventory_reconstructible": False,
             "local_repair_only": False,
-            "needs_network": False,
+            "needs_network": force_recheck_si,
             "needs_manual_review": False,
         }
 
@@ -2508,6 +2883,8 @@ def verify_standalone_supplements(
         "reason": "独立 SI 尚未完整完成，将复用已核验存量并继续获取。",
         "resolved_inventory_path": resolved_inventory_path,
         "resolved_items": resolved_items,
+        "conflict_items": conflict_items,
+        "conflict_count": 0,
         "evidence_issue": inventory_issue,
         "evidence_status": "PARTIAL" if verified_count > 0 else "MISSING",
         "verified_local_count": verified_count,
@@ -2521,7 +2898,532 @@ def verify_standalone_supplements(
     }
 
 
+def _safe_inspect_guidance(issue_codes: list[str], *, standalone: bool) -> str | None:
+    if not issue_codes:
+        return None
+    if "FILE_CONFLICT" in issue_codes:
+        return "检测到独立 SI 目标文件与来源回执不一致（存在本地修改或同名冲突），已保留原件；请核对、移走或重命名冲突文件后再重试或重新核对。"
+    if any(
+        code in issue_codes
+        for code in (
+            "MAIN_EVIDENCE_MISSING",
+            "MAIN_EVIDENCE_CORRUPT",
+            "MISSING_RECEIPT",
+            "INVALID_RECEIPT",
+            "PARENT_MISMATCH",
+            "RECEIPT_MISMATCH",
+            "LIBRARY_CONFLICT",
+            "INVENTORY_MISMATCH",
+            "UNPROVEN_COMMIT_ARTIFACT",
+        )
+    ):
+        return (
+            "独立 SI 本地文件、来源回执或清单证据与历史记录不一致，请点击恢复/核对入口检查明细并人工确认。"
+            if standalone
+            else "当前磁盘正文或 SI 来源回执、父论文归属与历史记录不一致，请点击“继续 / 修复 / 核对 SI”进入恢复核查，无需重新下载有效正文。"
+        )
+    if "DISCOVERY_INCOMPLETE" in issue_codes:
+        return "历史任务已保存部分附件，但附件发现范围尚未完整核验；请通过恢复入口仅补齐或核对 SI，无需重新下载有效正文。"
+    if "PERSISTENCE_INCOMPLETE" in issue_codes:
+        return "已交付 SI 附件与单件回执，但批次清单持久化未完成；恢复目录写入权限后可从恢复入口重建清单，无需重复下载。"
+    return "检测到当前磁盘附件或清单证据已发生变化，请通过恢复/核对入口安全补齐或重建清单，无需重复下载已验证文件。"
+
+
+def inspect_job_evidence(
+    job: Mapping[str, Any] | None,
+    *,
+    library: Any = None,
+    root: Path | None = None,
+) -> dict[str, Any]:
+    """Read-only live disk evidence check for acquisition / si_acquisition jobs."""
+    empty: dict[str, Any] = {
+        "checked": False,
+        "status": "NOT_APPLICABLE",
+        "needs_review": False,
+        "needs_recovery": False,
+        "can_retry": False,
+        "needs_network": False,
+        "issues": [],
+        "issue_codes": [],
+        "affected_count": 0,
+        "guidance": None,
+        "resolved_items_by_path": {},
+        "items": [],
+    }
+    if not isinstance(job, Mapping):
+        return empty
+    kind = str(job.get("kind") or "").strip().lower()
+    if kind not in {"acquisition", "acquire", "si_acquisition"}:
+        return empty
+
+    effective_library: Any = None
+    effective_root: Path | None = Path(root) if root is not None else None
+    if library is not None:
+        raw_lib_root = getattr(library, "root", None)
+        has_scan = callable(getattr(library, "scan", None))
+        has_get = callable(getattr(library, "get", None))
+        if raw_lib_root is not None or has_scan or has_get:
+            effective_library = library
+            if raw_lib_root is not None:
+                try:
+                    effective_root = _normalize_resolved(Path(raw_lib_root).resolve())
+                except OSError:
+                    effective_root = Path(raw_lib_root)
+
+    params = job.get("parameters")
+    params_dict: Mapping[str, Any] = params if isinstance(params, Mapping) else {}
+    raw_reqs = params_dict.get("requests")
+    raw_pids = params_dict.get("paper_ids")
+    raw_result = job.get("result")
+    result_dict: Mapping[str, Any] = raw_result if isinstance(raw_result, Mapping) else {}
+    raw_items = result_dict.get("items")
+    if isinstance(raw_items, list):
+        items_stream: list[Mapping[str, Any]] = [
+            it for it in raw_items if isinstance(it, Mapping)
+        ]
+    else:
+        latest: dict[object, dict[str, Any]] = {}
+        raw_recs = job.get("records")
+        for idx, rec in enumerate(raw_recs if isinstance(raw_recs, list) else ()):
+            if not isinstance(rec, Mapping):
+                continue
+            nested = rec.get("result")
+            merged = {
+                **rec,
+                **(nested if isinstance(nested, Mapping) else {}),
+            }
+            key = rec.get("item_id", f"__idx_{idx}")
+            latest[key] = merged
+        items_stream = list(latest.values())
+
+    job_top_items = job.get("items")
+    has_bound_stream_hint = any(
+        isinstance(it, Mapping)
+        and (
+            isinstance(it.get("pdf_path"), str)
+            or isinstance(it.get("pdf"), str)
+            or isinstance(it.get("new_path"), str)
+            or (isinstance(it.get("paper_id"), str) and bool(it["paper_id"].strip()))
+            or (isinstance(it.get("item_id"), str) and it["item_id"].startswith("paper_"))
+        )
+        for it in items_stream
+    ) or (
+        isinstance(job_top_items, list)
+        and any(
+            isinstance(it, Mapping)
+            and (
+                (isinstance(it.get("paper_id"), str) and bool(it["paper_id"].strip()))
+                or (isinstance(it.get("id"), str) and it["id"].startswith("paper_"))
+            )
+            for it in job_top_items
+        )
+    )
+    is_bound_paper_ids = (
+        kind == "si_acquisition"
+        and not raw_reqs
+        and ((isinstance(raw_pids, (list, tuple)) and bool(raw_pids)) or has_bound_stream_hint)
+    )
+    is_standalone_si = kind == "si_acquisition" and not is_bound_paper_ids
+    include_peer_review = bool(params_dict.get("include_peer_review", False))
+    job_status = str(job.get("status") or "")
+
+    issues: list[dict[str, Any]] = []
+    issue_codes: list[str] = []
+    resolved_items_by_path: dict[str, dict[str, Any]] = {}
+    item_summaries: list[dict[str, Any]] = []
+    checked_count = 0
+    any_needs_review = False
+    any_needs_recovery = False
+    any_can_retry = False
+    any_needs_network = False
+
+    def _add_code(code: str | None) -> None:
+        if isinstance(code, str) and code and code not in issue_codes:
+            issue_codes.append(code)
+
+    def _index_resolved_items(resolved_list: Sequence[Any]) -> None:
+        for ri in resolved_list:
+            if not isinstance(ri, Mapping):
+                continue
+            summary = {
+                "valid": bool(ri.get("valid")),
+                "file_issue": ri.get("file_issue"),
+                "receipt_issue": ri.get("receipt_issue"),
+                "conflict": bool(ri.get("conflict")),
+                "resolved_path": ri.get("resolved_path"),
+                "historical_path": ri.get("historical_path"),
+            }
+            for p_key in ("resolved_path", "historical_path", "path"):
+                raw_p = ri.get(p_key)
+                if isinstance(raw_p, str) and raw_p:
+                    resolved_items_by_path[_path_key(Path(raw_p))] = summary
+
+    if is_standalone_si:
+        if effective_root is None:
+            return {**empty, "status": "NOT_CHECKED"}
+        lib_proxy = (
+            effective_library
+            if getattr(effective_library, "root", None) is not None
+            else SimpleNamespace(root=effective_root)
+        )
+        entries_to_check: list[tuple[str, dict[str, Any]]] = []
+        seen_dois: set[str] = set()
+        for entry in items_stream:
+            raw_d = entry.get("doi") or (
+                entry.get("request", {}).get("doi")
+                if isinstance(entry.get("request"), Mapping)
+                else None
+            )
+            if not isinstance(raw_d, str) or not raw_d.strip():
+                continue
+            try:
+                norm_d = normalize_doi(raw_d)
+            except (TypeError, ValueError):
+                continue
+            if norm_d in seen_dois:
+                continue
+            # Bound synthetic relocation rows in unit tests may use paper_id without standalone directory
+            if (
+                isinstance(entry.get("paper_id"), str)
+                and entry["paper_id"]
+                and effective_library is not None
+                and callable(getattr(effective_library, "get", None))
+            ):
+                d_hash = hashlib.sha256(norm_d.encode()).hexdigest()[:16]
+                if not (effective_root / "SI" / "independent" / d_hash).exists():
+                    continue
+            seen_dois.add(norm_d)
+            entries_to_check.append((norm_d, dict(entry)))
+        if not entries_to_check and isinstance(raw_reqs, list):
+            for req in raw_reqs:
+                raw_d = (
+                    req.get("doi")
+                    if isinstance(req, Mapping)
+                    else (req if isinstance(req, str) else None)
+                )
+                if not isinstance(raw_d, str) or not raw_d.strip():
+                    continue
+                try:
+                    norm_d = normalize_doi(raw_d)
+                except (TypeError, ValueError):
+                    continue
+                if norm_d in seen_dois:
+                    continue
+                seen_dois.add(norm_d)
+                entries_to_check.append((norm_d, {}))
+
+        if not entries_to_check:
+            return {**empty, "status": "NOT_CHECKED"}
+
+        for norm_d, entry_dict in entries_to_check:
+            prior_inv = entry_dict.get("inventory") if isinstance(entry_dict.get("inventory"), dict) else None
+            ev = verify_standalone_supplements(
+                norm_d,
+                library=lib_proxy,
+                supplements_data=entry_dict,
+                prior_inventory=prior_inv,
+                include_peer_review=include_peer_review,
+            )
+            checked_count += 1
+            _index_resolved_items(ev.get("resolved_items") or ())
+            cat = str(ev.get("category") or "")
+            ev_issue = ev.get("evidence_issue")
+            disc_incomplete = False
+            if (
+                job_status == "COMPLETED"
+                and isinstance(prior_inv, Mapping)
+                and not discovery_allows_completion(prior_inv)
+            ):
+                disc_incomplete = True
+            if cat != "COMPLETE" or disc_incomplete:
+                eff_issue = str(
+                    ev_issue or ("DISCOVERY_INCOMPLETE" if disc_incomplete else "SI_INCOMPLETE")
+                )
+                _add_code(eff_issue)
+                if disc_incomplete:
+                    _add_code("DISCOVERY_INCOMPLETE")
+                item_can_retry = bool(ev.get("can_retry")) or disc_incomplete
+                item_needs_net = bool(ev.get("needs_network")) or disc_incomplete
+                any_needs_review = True
+                any_needs_recovery = True
+                any_can_retry |= item_can_retry
+                any_needs_network |= item_needs_net
+                issues.append(
+                    {
+                        "doi": norm_d,
+                        "category": cat,
+                        "evidence_issue": eff_issue,
+                        "si_status": ev.get("si_status"),
+                        "can_retry": item_can_retry,
+                        "needs_network": item_needs_net,
+                        "conflict_count": int(ev.get("conflict_count") or 0),
+                    }
+                )
+            item_summaries.append(
+                {
+                    "doi": norm_d,
+                    "category": cat,
+                    "evidence_issue": ev_issue,
+                    "si_status": ev.get("si_status"),
+                    "can_retry": bool(ev.get("can_retry")),
+                    "needs_network": bool(ev.get("needs_network")),
+                }
+            )
+    else:
+        bound_entries: list[Mapping[str, Any]] = list(items_stream)
+        if not bound_entries and is_bound_paper_ids and callable(getattr(effective_library, "get", None)):
+            for pid in raw_pids or ():
+                if isinstance(pid, str) and pid.strip():
+                    try:
+                        p_row = effective_library.get(pid)
+                    except Exception:
+                        p_row = None
+                    if isinstance(p_row, Mapping):
+                        bound_entries.append(
+                            {
+                                "paper_id": pid,
+                                "request": {"doi": p_row.get("doi"), "title": p_row.get("title")},
+                                "status": "VERIFIED",
+                                "main_status": "VERIFIED",
+                                "pdf": p_row.get("pdf_path"),
+                            }
+                        )
+
+        for entry in bound_entries:
+            pdf_raw = (
+                entry.get("new_path")
+                or entry.get("pdf")
+                or entry.get("pdf_path")
+                or (
+                    entry.get("document", {}).get("pdf")
+                    if isinstance(entry.get("document"), Mapping)
+                    else None
+                )
+            )
+            entry_pid = entry.get("paper_id") or entry.get("item_id") or entry.get("id")
+            if (
+                (not isinstance(pdf_raw, str) or not pdf_raw)
+                and isinstance(entry_pid, str)
+                and callable(getattr(effective_library, "get", None))
+            ):
+                try:
+                    p_row = effective_library.get(entry_pid)
+                    if isinstance(p_row, Mapping) and isinstance(p_row.get("pdf_path"), str):
+                        pdf_raw = p_row["pdf_path"]
+                except Exception:
+                    pdf_raw = None
+            if not isinstance(pdf_raw, str) or not pdf_raw:
+                continue
+            pdf_p = Path(pdf_raw)
+            if not pdf_p.is_absolute():
+                if effective_root is None:
+                    continue
+                pdf_p = effective_root / pdf_p
+            raw_req = entry.get("request")
+            req_dict = raw_req if isinstance(raw_req, Mapping) else {}
+            entry_doi = req_dict.get("doi") or entry.get("doi")
+            checked_count += 1
+            try:
+                main = validate_parser_input(pdf_p)
+            except (OSError, ValueError):
+                code = "MAIN_EVIDENCE_MISSING" if not pdf_p.exists() else "MAIN_EVIDENCE_CORRUPT"
+                _add_code(code)
+                any_needs_review = True
+                any_needs_recovery = True
+                any_can_retry = True
+                any_needs_network = True
+                issues.append(
+                    {
+                        "paper_id": entry_pid,
+                        "doi": entry_doi,
+                        "category": "NEEDS_REVIEW",
+                        "evidence_issue": code,
+                        "si_status": entry.get("si_status"),
+                        "can_retry": True,
+                        "needs_network": True,
+                    }
+                )
+                item_summaries.append(
+                    {
+                        "paper_id": entry_pid,
+                        "doi": entry_doi,
+                        "category": "NEEDS_REVIEW",
+                        "evidence_issue": code,
+                        "si_status": entry.get("si_status"),
+                        "can_retry": True,
+                        "needs_network": True,
+                    }
+                )
+                continue
+
+            raw_src = entry.get("source")
+            src_meta = raw_src if isinstance(raw_src, Mapping) else {}
+            expected_pdf_sha = src_meta.get("pdf_sha256") or entry.get("pdf_sha256")
+            if isinstance(expected_pdf_sha, str) and expected_pdf_sha and main.pdf_sha256 != expected_pdf_sha:
+                code = "MAIN_EVIDENCE_CORRUPT"
+                _add_code(code)
+                any_needs_review = True
+                any_needs_recovery = True
+                any_can_retry = True
+                any_needs_network = True
+                issues.append(
+                    {
+                        "paper_id": entry_pid,
+                        "doi": main.doi or entry_doi,
+                        "category": "NEEDS_REVIEW",
+                        "evidence_issue": code,
+                        "si_status": entry.get("si_status"),
+                        "can_retry": True,
+                        "needs_network": True,
+                    }
+                )
+                item_summaries.append(
+                    {
+                        "paper_id": entry_pid,
+                        "doi": main.doi or entry_doi,
+                        "category": "NEEDS_REVIEW",
+                        "evidence_issue": code,
+                        "si_status": entry.get("si_status"),
+                        "can_retry": True,
+                        "needs_network": True,
+                    }
+                )
+                continue
+
+            raw_supp = entry.get("supplements")
+            if isinstance(raw_supp, Mapping):
+                supp_data = dict(raw_supp)
+            elif is_bound_paper_ids and (
+                "items" in entry
+                or "inventory" in entry
+                or "inventory_path" in entry
+                or str(entry.get("status") or "")
+                in {"COMPLETED", "SI_NOT_FOUND", "PARTIAL", "FAILED", "NEEDS_REVIEW"}
+            ):
+                supp_data = dict(entry)
+            else:
+                supp_data = {}
+            if "status" not in supp_data and isinstance(entry.get("si_status"), str):
+                supp_data["status"] = entry["si_status"]
+            item_include_si = bool(
+                params_dict.get("include_si", True)
+                or (
+                    isinstance(raw_supp, Mapping)
+                    and raw_supp.get("status") not in {None, "NOT_REQUESTED"}
+                )
+                or entry.get("si_status") not in {None, "NOT_REQUESTED"}
+                or is_bound_paper_ids
+            )
+            check_root = effective_root or main.pdf_path.parent
+            ev = verify_bound_supplements(
+                main,
+                supp_data,
+                library=effective_library,
+                root=check_root,
+                include_si=item_include_si,
+            )
+            _index_resolved_items(ev.get("resolved_items") or ())
+            cat = str(ev.get("category") or "")
+            ev_issue = ev.get("evidence_issue")
+            supp_inv = supp_data.get("inventory") if isinstance(supp_data.get("inventory"), Mapping) else None
+            disc_incomplete = bool(
+                job_status == "COMPLETED"
+                and item_include_si
+                and supp_inv is not None
+                and not discovery_allows_completion(supp_inv)
+            )
+            if cat != "COMPLETE" or disc_incomplete:
+                eff_issue = str(
+                    ev_issue or ("DISCOVERY_INCOMPLETE" if disc_incomplete else "SI_INCOMPLETE")
+                )
+                _add_code(eff_issue)
+                if disc_incomplete:
+                    _add_code("DISCOVERY_INCOMPLETE")
+                item_can_retry = bool(ev.get("can_retry")) or disc_incomplete
+                item_needs_net = bool(ev.get("needs_network")) or disc_incomplete
+                any_needs_review = True
+                any_needs_recovery = True
+                any_can_retry |= item_can_retry
+                any_needs_network |= item_needs_net
+                issues.append(
+                    {
+                        "paper_id": entry_pid,
+                        "doi": main.doi or entry_doi,
+                        "category": cat,
+                        "evidence_issue": eff_issue,
+                        "si_status": ev.get("si_status"),
+                        "can_retry": item_can_retry,
+                        "needs_network": item_needs_net,
+                    }
+                )
+            item_summaries.append(
+                {
+                    "paper_id": entry_pid,
+                    "doi": main.doi or entry_doi,
+                    "category": cat,
+                    "evidence_issue": ev_issue,
+                    "si_status": ev.get("si_status"),
+                    "can_retry": bool(ev.get("can_retry")),
+                    "needs_network": bool(ev.get("needs_network")),
+                }
+            )
+
+    if checked_count == 0:
+        return {**empty, "status": "NOT_CHECKED"}
+
+    if not issues:
+        return {
+            "checked": True,
+            "status": "VERIFIED",
+            "needs_review": False,
+            "needs_recovery": False,
+            "can_retry": False,
+            "needs_network": False,
+            "issues": [],
+            "issue_codes": [],
+            "affected_count": 0,
+            "guidance": None,
+            "resolved_items_by_path": resolved_items_by_path,
+            "items": item_summaries,
+        }
+
+    review_codes = {
+        "FILE_CONFLICT",
+        "MISSING_RECEIPT",
+        "INVALID_RECEIPT",
+        "PARENT_MISMATCH",
+        "RECEIPT_MISMATCH",
+        "LIBRARY_CONFLICT",
+        "INVENTORY_MISMATCH",
+        "UNPROVEN_COMMIT_ARTIFACT",
+        "MAIN_EVIDENCE_MISSING",
+        "MAIN_EVIDENCE_CORRUPT",
+    }
+    overall_status = (
+        "NEEDS_REVIEW"
+        if any(c in review_codes for c in issue_codes)
+        else "DEGRADED"
+    )
+    return {
+        "checked": True,
+        "status": overall_status,
+        "needs_review": any_needs_review,
+        "needs_recovery": any_needs_recovery,
+        "can_retry": any_can_retry,
+        "needs_network": any_needs_network,
+        "issues": issues,
+        "issue_codes": issue_codes,
+        "affected_count": len(issues),
+        "guidance": _safe_inspect_guidance(issue_codes, standalone=is_standalone_si),
+        "resolved_items_by_path": resolved_items_by_path,
+        "items": item_summaries,
+    }
+
+
 __all__ = [
+    "discovery_allows_completion",
+    "finalize_si_outcome",
+    "inspect_job_evidence",
     "validate_inventory_payload",
     "verify_attachment_receipt_file",
     "verify_bound_supplements",

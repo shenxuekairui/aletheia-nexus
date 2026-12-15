@@ -2005,3 +2005,41 @@ def test_m2_bound_si_only_post_preview_corrupt_file_stops_needs_review(
         assert main_calls == []
         assert si_calls == []
         assert not (si_dir / f"{pdf.stem}__SI-02.csv").exists()
+
+
+
+def test_r4_si_acquisition_paper_ids_empty_requests_routes_bound_mode(tmp_path):
+    from aletheia_nexus.workbench.acquisition_recovery import (
+        recovery_checkpoint,
+        recovery_preview,
+    )
+
+    with workbench_app_context(tmp_path) as app_ctx:
+        ctx = app_ctx.raw_context
+        req = PaperRequest(doi="10.1000/r4-f1-empty-reqs", title="Empty Reqs Paper", folder="分类")
+        pdf, _sc, _rec = _make_verified_main(ctx.acquisition, req)
+        pid = next(
+            it["id"]
+            for it in ctx.library.scan()["items"]
+            if Path(it["pdf_path"]).resolve() == pdf.resolve()
+        )
+        job = {
+            "id": "job-r4-empty-reqs-pids",
+            "kind": "si_acquisition",
+            "status": "FAILED",
+            "parameters": {
+                "library": str(ctx.library.root),
+                "requests": [],
+                "paper_ids": [pid],
+                "options": {"include_peer_review": False, "max_files": 20},
+            },
+            "records": [],
+            "result": {"items": []},
+        }
+        preview = recovery_preview(job, ctx.acquisition)
+        assert "recovery_mode" not in preview
+        assert len(preview["rows"]) == 1
+        assert preview["rows"][0]["id"] == pid
+        assert preview["rows"][0]["main_binding"]["binding_mode"] == "library_paper_id"
+        ckpt = recovery_checkpoint(preview, ctx.acquisition)
+        assert ckpt is not None and Path(ckpt).is_file()

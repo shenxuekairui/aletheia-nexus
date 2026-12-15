@@ -407,8 +407,11 @@ def _standalone_si_recovery_preview(
     root = service.root.resolve()
     library = getattr(service, "library", None)
     library_root = library.root.resolve() if library is not None else root
-    if parameters.get("library"):
-        if Path(parameters["library"]).resolve() not in {library_root, root}:
+    raw_lib_param = parameters.get("library")
+    if raw_lib_param is not None and raw_lib_param != "":
+        if isinstance(raw_lib_param, bool) or not isinstance(raw_lib_param, (str, Path)):
+            raise ValueError("原获取任务包含无效的文库路径参数，无法恢复。")
+        if Path(raw_lib_param).resolve() not in {library_root, root}:
             raise ValueError("原获取任务属于另一文库，请切回原文库后重试。")
 
     warnings: list[str] = []
@@ -504,7 +507,7 @@ def _standalone_si_recovery_preview(
     raw_requests = parameters.get("requests")
     raw_paper_ids = parameters.get("paper_ids")
     if (
-        not isinstance(raw_requests, list)
+        (raw_requests is None or (isinstance(raw_requests, list) and not raw_requests))
         and isinstance(raw_paper_ids, list)
         and raw_paper_ids
         and library is not None
@@ -530,9 +533,15 @@ def _standalone_si_recovery_preview(
             pid = merged.get("paper_id") or merged.get("item_id")
             if isinstance(pid, str) and pid:
                 by_pid[pid] = merged
-        for pid in raw_paper_ids:
-            if not isinstance(pid, str) or not pid.strip():
+        seen_pids: set[str] = set()
+        for raw_pid in raw_paper_ids:
+            if not isinstance(raw_pid, str) or not raw_pid.strip():
+                warnings.append("历史任务包含无效或空白的论文标识（paper_id），已安全隔离跳过。")
                 continue
+            pid = raw_pid.strip()
+            if pid in seen_pids:
+                continue
+            seen_pids.add(pid)
             item = by_pid.get(pid, {})
             try:
                 paper_row = library.get(pid)
@@ -574,6 +583,7 @@ def _standalone_si_recovery_preview(
                             "evidence_issue": "MAIN_UNVERIFIED_LOCAL_DOCUMENT",
                             "resolved_inventory_path": None,
                             "resolved_items": [],
+                            "conflict_count": 0,
                             "saved_count": 0,
                             "reused_count": 0,
                             "file_limit_count": 0,
@@ -649,6 +659,16 @@ def _standalone_si_recovery_preview(
                         "evidence_issue": si_check.get("evidence_issue"),
                         "resolved_inventory_path": si_check.get("resolved_inventory_path"),
                         "resolved_items": list(si_check.get("resolved_items") or ()),
+                        "conflict_count": sum(
+                            1
+                            for ri in (si_check.get("resolved_items") or ())
+                            if isinstance(ri, dict)
+                            and (
+                                ri.get("conflict")
+                                or ri.get("file_issue") == "FILE_CONFLICT"
+                                or ri.get("receipt_issue") is not None
+                            )
+                        ),
                         **limit_metrics,
                     }
                 )
@@ -673,6 +693,8 @@ def _standalone_si_recovery_preview(
                         "reason_code": "paper_evidence_corrupt",
                         "evidence_issue": "PAPER_EVIDENCE_CORRUPT",
                         "resolved_inventory_path": None,
+                        "resolved_items": [],
+                        "conflict_count": 0,
                         "saved_count": 0,
                         "reused_count": 0,
                         "file_limit_count": 0,
@@ -801,6 +823,7 @@ def _standalone_si_recovery_preview(
                     "evidence_status": "NEEDS_REVIEW",
                     "resolved_inventory_path": None,
                     "resolved_items": [],
+                    "conflict_count": 0,
                     "verified_local_count": 0,
                     "saved_count": 0,
                     "reused_count": 0,
@@ -866,8 +889,31 @@ def _standalone_si_recovery_preview(
                 remaining_count = 1
 
             verified_local = int(ev.get("verified_local_count") or 0)
-            saved_count = int(limit_metrics["saved_count"]) or verified_local
-            reused_count = int(ev.get("reused_count") or verified_local)
+            saved_count = (
+                int(doi_supp_data["saved_count"])
+                if isinstance(doi_supp_data, dict)
+                and type(doi_supp_data.get("saved_count")) is int
+                else int(limit_metrics["saved_count"])
+            )
+            reused_count = (
+                int(ev["reused_count"])
+                if type(ev.get("reused_count")) is int
+                else verified_local
+            )
+            conflict_count = (
+                int(ev["conflict_count"])
+                if type(ev.get("conflict_count")) is int
+                else sum(
+                    1
+                    for ri in (ev.get("resolved_items") or ())
+                    if isinstance(ri, dict)
+                    and (
+                        ri.get("conflict")
+                        or ri.get("file_issue") == "FILE_CONFLICT"
+                        or ri.get("receipt_issue") is not None
+                    )
+                )
+            )
             inv_rebuilt_needed = bool(
                 ev.get("inventory_reconstructible")
                 or (
@@ -916,6 +962,7 @@ def _standalone_si_recovery_preview(
                     "evidence_status": ev.get("evidence_status"),
                     "resolved_inventory_path": ev.get("resolved_inventory_path"),
                     "resolved_items": ev.get("resolved_items") or [],
+                    "conflict_count": conflict_count,
                     "verified_local_count": verified_local,
                     "saved_count": saved_count,
                     "reused_count": reused_count,
@@ -953,6 +1000,7 @@ def _standalone_si_recovery_preview(
                     "evidence_status": "NEEDS_REVIEW",
                     "resolved_inventory_path": None,
                     "resolved_items": [],
+                    "conflict_count": 0,
                     "verified_local_count": 0,
                     "saved_count": 0,
                     "reused_count": 0,
@@ -1027,8 +1075,12 @@ def recovery_preview(
         if getattr(service, "library", None) is not None
         else root
     )
-    if parameters.get("library") and Path(parameters["library"]).resolve() != root:
-        raise ValueError("原获取任务属于另一文库，请切回原文库后重试。")
+    raw_acq_lib = parameters.get("library")
+    if raw_acq_lib is not None and raw_acq_lib != "":
+        if isinstance(raw_acq_lib, bool) or not isinstance(raw_acq_lib, (str, Path)):
+            raise ValueError("原获取任务包含无效的文库路径参数，无法恢复。")
+        if Path(raw_acq_lib).resolve() != root:
+            raise ValueError("原获取任务属于另一文库，请切回原文库后重试。")
     requests = [normalize_request(r) for r in parameters.get("requests", [])]
     if not requests:
         raise ValueError("此任务没有可恢复的原始获取参数，请从获取页新建任务。")
@@ -1348,6 +1400,17 @@ def recovery_preview(
                     "reason_code": reason_code,
                     "evidence_issue": evidence_issue,
                     "resolved_inventory_path": resolved_inventory_path,
+                    "resolved_items": list((si_check or {}).get("resolved_items") or ()),
+                    "conflict_count": sum(
+                        1
+                        for ri in ((si_check or {}).get("resolved_items") or ())
+                        if isinstance(ri, dict)
+                        and (
+                            ri.get("conflict")
+                            or ri.get("file_issue") == "FILE_CONFLICT"
+                            or ri.get("receipt_issue") is not None
+                        )
+                    ),
                     **limit_metrics,
                 }
             )
@@ -1371,6 +1434,8 @@ def recovery_preview(
                     "reason_code": "paper_evidence_corrupt",
                     "evidence_issue": "PAPER_EVIDENCE_CORRUPT",
                     "resolved_inventory_path": None,
+                    "resolved_items": [],
+                    "conflict_count": 0,
                     "saved_count": 0,
                     "reused_count": 0,
                     "file_limit_count": 0,

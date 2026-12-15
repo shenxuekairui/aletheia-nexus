@@ -351,7 +351,12 @@ def test_file_tampering_is_reported_and_never_overwritten(setup):
     path.write_bytes(b"changed evidence")
     assert service.list()["warnings"]
     second = service.acquire(DOI, **options)
-    assert second["status"] == "PARTIAL" and second["items"][0]["status"] == "FAILED"
+    assert second["status"] == "NEEDS_REVIEW"
+    assert second["needs_review"] is True
+    assert any(
+        i.get("status") == "NEEDS_REVIEW" and i.get("reason") == "FILE_CONFLICT"
+        for i in second["items"]
+    )
     assert path.read_bytes() == b"changed evidence"
 
 
@@ -2281,3 +2286,475 @@ def test_m2_standalone_atomic_part_cleanup_and_multiprocess_inventory_concurrenc
         proc.wait(timeout=10)
     assert proc.returncode == 0
     assert not active_part.exists()
+
+
+
+def test_r4_standalone_retry_discovery_preserves_prior_errors_and_no_explicit_scope_spoof(
+    tmp_path, monkeypatch
+):
+    from aletheia_nexus.services import supplement_figshare, supplement_repositories
+
+    monkeypatch.setattr(
+        supplement_repositories,
+        "discover_pmc_version_attachments",
+        lambda *_a, **_k: {
+            "status": "FAILED",
+            "items": [],
+            "errors": [{"status": "PMC_FAILED", "source": "pmc"}],
+            "diagnostics": [],
+        },
+    )
+    monkeypatch.setattr(
+        supplement_figshare,
+        "discover_publisher_attachments",
+        lambda **_k: {"status": "NOT_FOUND", "items": [], "errors": [], "diagnostics": []},
+    )
+
+    from aletheia_nexus.workbench import supplements_browser
+
+    lib = LibraryService(tmp_path / "library")
+    svc = StandaloneSupplementService(lib)
+    state = {"challenge": True}
+
+    class FakeBrowser:
+        def __init__(self, session, **_):
+            self.session = session
+            self.diagnostics = []
+            self.closed = False
+
+        def page_fetch(self, *_a, **_k):
+            if state["challenge"]:
+                raise supplements_browser.SupplementBrowserError(
+                    "attachment_interaction_required"
+                )
+            return SimpleNamespace(
+                text=f'<meta name="citation_doi" content="{DOI}"><h1>{TITLE}</h1>',
+                final_url=PAGE,
+                body_truncated=False,
+                transport="browser_existing_DOM",
+            )
+
+        def close(self):
+            self.closed = True
+
+    monkeypatch.setattr(supplements_browser, "SupplementBrowserTransport", FakeBrowser)
+    res = svc.acquire(
+        DOI,
+        metadata_lookup=lambda _: metadata(),
+        pmc_lookup=lambda *_: "PMC123456.1",
+        page_fetch=lambda *_a, **_k: SimpleNamespace(
+            text="<h1>CAPTCHA</h1>", final_url=PAGE, body_truncated=False, redirects=()
+        ),
+        file_fetch=lambda *_a, **_k: pytest.fail("no downloads expected"),
+        browser_session=SimpleNamespace(
+            pump_events=lambda *_: None, _ensure_started=lambda: None
+        ),
+        context=SimpleNamespace(
+            wait_interaction=lambda *_a, **_k: (state.__setitem__("challenge", False), "continue")[1],
+            checkpoint=lambda **_: None,
+        ),
+        interaction_timeout=0,
+    )
+    assert res["status"] not in {"COMPLETED", "SI_NOT_FOUND"}
+    assert any(err.get("status") == "PMC_FAILED" for err in res["errors"])
+    sources = {s["id"]: s for s in res["inventory"]["sources"]}
+    assert sources["pmc"]["status"] == "FAILED"
+    for att in sources["pmc"].get("attempts", []):
+        assert att.get("reason") != "EXPLICIT_PAGE_SCOPE"
+
+
+def test_r4_standalone_option1_conflict_convergence_restored_missing_and_temp_registry(
+    tmp_path, monkeypatch
+):
+    from aletheia_nexus.services import (
+        supplement_evidence,
+        supplement_figshare,
+        supplement_repositories,
+    )
+    from aletheia_nexus.services import (
+        supplements as sup_svc,
+    )
+    from aletheia_nexus.services.standalone_supplements import ROOT
+
+    monkeypatch.setattr(
+        supplement_repositories,
+        "discover_pmc_attachments",
+        lambda *_a, **_k: {"status": "NOT_SUPPORTED", "items": []},
+    )
+    monkeypatch.setattr(
+        supplement_figshare,
+        "discover_publisher_attachments",
+        lambda **_k: {"status": "NOT_FOUND", "items": [], "errors": [], "diagnostics": []},
+    )
+
+    lib = LibraryService(tmp_path / "library")
+    svc = StandaloneSupplementService(lib)
+    doi_opt1 = "10.1000/r4-opt1"
+    page_opt1 = "https://www.nature.com/articles/r4-opt1"
+    html_opt1 = (
+        f'<meta name="citation_doi" content="{doi_opt1}">'
+        '<a href="/a.csv">Supplementary Table A</a>'
+        '<a href="/b.csv">Supplementary Table B</a>'
+    )
+    fail_b = {"fail": True}
+    fetch_calls: list[str] = []
+
+    def file_fetch(url, *, output_dir, **_):
+        fetch_calls.append(url)
+        if fail_b["fail"] and url.endswith("/b.csv"):
+            raise OSError("temporary b.csv failure")
+        part = Path(output_dir) / (uuid4().hex + ".part")
+        part.write_bytes(b"col\nA\n" if url.endswith("/a.csv") else b"col\nB\n")
+        return SimpleNamespace(
+            local_path=part,
+            final_url=url,
+            sha256=sha256_file(part),
+            content_type="text/csv",
+        )
+
+    opts = {
+        "metadata_lookup": lambda _: metadata(doi_opt1, "Opt1 Study"),
+        "pmc_lookup": lambda *_: None,
+        "page_fetch": lambda *_a, **_k: SimpleNamespace(
+            text=html_opt1, final_url=page_opt1, body_truncated=False, redirects=()
+        ),
+        "file_fetch": file_fetch,
+    }
+    run1 = svc.acquire(doi_opt1, **opts)
+    assert run1["status"] == "PARTIAL"
+    assert run1["saved_count"] == 1 and run1["reused_count"] == 0
+    a_path = Path(next(i["path"] for i in run1["items"] if i.get("status") == "SAVED"))
+    a_path.write_bytes(b"user_keep_me\n")
+
+    fail_b["fail"] = False
+    fetch_calls.clear()
+    run2 = svc.acquire(doi_opt1, **opts)
+    assert run2["status"] == "PARTIAL"
+    assert run2["main_status"] == "NOT_REQUESTED"
+    assert run2["saved_count"] == 1 and run2["reused_count"] == 0
+    assert run2["conflict_count"] == 1 and run2["needs_review"] is True
+    assert a_path.read_bytes() == b"user_keep_me\n"
+    assert fetch_calls == ["https://www.nature.com/b.csv"]
+    assert any(
+        it.get("status") == "NEEDS_REVIEW" and it.get("reason") == "FILE_CONFLICT"
+        for it in run2["items"]
+    )
+    assert any(
+        it.get("status") == "SAVED" and it.get("path", "").endswith(".csv")
+        for it in run2["items"]
+    )
+
+    fetch_calls.clear()
+    run3 = svc.acquire(doi_opt1, **opts)
+    assert run3["status"] == "NEEDS_REVIEW" and run3["needs_review"] is True
+    assert fetch_calls == []
+    assert a_path.read_bytes() == b"user_keep_me\n"
+    ev = supplement_evidence.verify_standalone_supplements(doi_opt1, library=lib)
+    assert ev["category"] == "NEEDS_REVIEW" and ev["can_retry"] is False
+
+    # Subcase B: MISSING_FILE restored from network -> SAVED (not REUSED), temp registry + schema-first
+    doi_miss = "10.1000/r4-restore"
+    page_miss = "https://www.nature.com/articles/r4-restore"
+    reg_calls: list[tuple[object, object]] = []
+    orig_write_atomic = sup_svc._write_verified_atomic_json
+
+    def spy_write_atomic(path, payload, **kw):
+        reg_calls.append((kw.get("records_dir"), kw.get("run_token")))
+        return orig_write_atomic(path, payload, **kw)
+
+    monkeypatch.setattr(sup_svc, "_write_verified_atomic_json", spy_write_atomic)
+    from aletheia_nexus.services import standalone_supplements as ss_mod
+
+    monkeypatch.setattr(ss_mod, "_write_verified_atomic_json", spy_write_atomic)
+    opts_miss = {
+        "metadata_lookup": lambda _: PaperMetadata(
+            doi_miss, "Restore Study", (), None, (), None, None, None, "journal-article", None, None, None, page_miss
+        ),
+        "pmc_lookup": lambda *_: None,
+        "page_fetch": lambda *_a, **_k: SimpleNamespace(
+            text=f'<meta name="citation_doi" content="{doi_miss}"><a href="/c.csv">Supplementary Table C</a>',
+            final_url=page_miss,
+            body_truncated=False,
+            redirects=(),
+        ),
+        "file_fetch": file_fetch,
+    }
+    r_init = svc.acquire(doi_miss, **opts_miss)
+    assert r_init["status"] == "COMPLETED"
+    c_path = Path(r_init["items"][0]["path"])
+    c_rec = Path(r_init["items"][0]["source_record"])
+    c_inv = Path(r_init["inventory_path"])
+    assert list(json.loads(c_rec.read_text("utf-8")).keys())[0] == "schema"
+    assert list(json.loads(c_inv.read_text("utf-8")).keys())[0] == "schema"
+    assert any(rdir is not None and tok is not None for rdir, tok in reg_calls)
+
+    c_path.unlink()
+    r_restored = svc.acquire(doi_miss, **opts_miss)
+    assert r_restored["status"] == "COMPLETED"
+    assert r_restored["saved_count"] == 1 and r_restored["reused_count"] == 0
+    assert r_restored["items"][0]["status"] == "SAVED"
+    assert r_restored["items"][0].get("restored_from_network") is True
+    assert not (lib.path(ROOT) / "nonexistent").exists()
+
+
+@pytest.mark.parametrize("tamper_kind", ["inflight_missing", "inflight_sha", "inflight_receipt"])
+def test_r4_standalone_presettlement_live_gate_catches_inflight_tamper(
+    tmp_path, monkeypatch, tamper_kind
+):
+    from aletheia_nexus.services import supplement_figshare, supplement_repositories
+
+    monkeypatch.setattr(
+        supplement_repositories,
+        "discover_pmc_attachments",
+        lambda *_a, **_k: {"status": "NOT_SUPPORTED", "items": []},
+    )
+    monkeypatch.setattr(
+        supplement_figshare,
+        "discover_publisher_attachments",
+        lambda **_k: {"status": "NOT_FOUND", "items": [], "errors": [], "diagnostics": []},
+    )
+
+    lib = LibraryService(tmp_path / "library")
+    svc = StandaloneSupplementService(lib)
+    doi_t = f"10.1000/r4-{tamper_kind}"
+    page_t = PAGE
+    html_t = (
+        f'<meta name="citation_doi" content="{doi_t}">'
+        '<a href="/first.csv">Supplementary Table 1</a><a href="/second.csv">Supplementary Table 2</a>'
+    )
+    doi_dir = lib.path("SI/independent")
+
+    def file_fetch(url, *, output_dir, **_):
+        if url.endswith("/second.csv"):
+            csvs = sorted(doi_dir.rglob("*.csv"))
+            recs = sorted(doi_dir.rglob("*.standalone.json"))
+            assert csvs and recs
+            if tamper_kind == "inflight_missing":
+                csvs[0].unlink()
+            elif tamper_kind == "inflight_sha":
+                csvs[0].write_bytes(b"tampered_inflight\n")
+            elif tamper_kind == "inflight_receipt":
+                recs[0].write_text("{corrupt", encoding="utf-8")
+        part = Path(output_dir) / (uuid4().hex + ".part")
+        part.write_bytes(b"k,v\n1,2\n" if url.endswith("/first.csv") else b"k,v\n3,4\n")
+        return SimpleNamespace(
+            local_path=part,
+            final_url=url,
+            sha256=sha256_file(part),
+            content_type="text/csv",
+        )
+
+    res = svc.acquire(
+        doi_t,
+        metadata_lookup=lambda _: PaperMetadata(
+            doi_t, f"Gate {tamper_kind}", (), None, (), None, None, None, "journal-article", None, None, None, page_t
+        ),
+        pmc_lookup=lambda *_: None,
+        page_fetch=lambda *_a, **_k: SimpleNamespace(
+            text=html_t, final_url=page_t, body_truncated=False, redirects=()
+        ),
+        file_fetch=file_fetch,
+    )
+    assert res["status"] != "COMPLETED"
+    if tamper_kind in {"inflight_sha", "inflight_receipt"}:
+        assert res["needs_review"] is True
+
+
+
+def test_r4_gate2_unmatched_disk_defect_and_recover_conflict_count(tmp_path, monkeypatch):
+    import hashlib
+
+    from aletheia_nexus.services import supplement_figshare, supplement_repositories
+    from aletheia_nexus.services.standalone_supplements import ROOT, SCHEMA, _id
+
+    monkeypatch.setattr(
+        supplement_repositories,
+        "discover_pmc_attachments",
+        lambda *_a, **_k: {"status": "NOT_SUPPORTED", "items": []},
+    )
+    monkeypatch.setattr(
+        supplement_figshare,
+        "discover_publisher_attachments",
+        lambda **_k: {"status": "NOT_FOUND", "items": [], "errors": [], "diagnostics": []},
+    )
+
+    # Finding 1: unmatched .standalone.json defect on disk created during run must block COMPLETED
+    lib = LibraryService(tmp_path / "library")
+    svc = StandaloneSupplementService(lib)
+    doi_1 = "10.1000/r4-unmatched-defect"
+    page_1 = PAGE
+    dh_1 = hashlib.sha256(doi_1.encode("utf-8")).hexdigest()[:16]
+    si_dir_1 = lib.path(ROOT) / dh_1
+
+    def file_fetch_1(url, *, output_dir, **_):
+        part = Path(output_dir) / (uuid4().hex + ".part")
+        part.write_bytes(b"k,v\n1,2\n")
+        # Plant an unmatched sibling receipt whose file is missing/conflicting on disk
+        bogus_file = si_dir_1 / "unmatched_ghost.csv"
+        si_dir_1.mkdir(parents=True, exist_ok=True)
+        bogus_file.write_bytes(b"modified_user_data\n")
+        bogus_sha = "f" * 64
+        bogus_usha = hashlib.sha256(b"https://www.nature.com/ghost.csv").hexdigest()
+        bogus_id = _id(doi_1, "SUPPLEMENT", bogus_usha, bogus_sha)
+        (si_dir_1 / f"{bogus_id}.standalone.json").write_text(
+            json.dumps(
+                {
+                    "schema": SCHEMA,
+                    "association_status": "DOI_ONLY",
+                    "main_pdf": None,
+                    "id": bogus_id,
+                    "doi": doi_1,
+                    "title": "Unmatched Defect",
+                    "role": "SUPPLEMENT",
+                    "file_name": "unmatched_ghost.csv",
+                    "sha256": bogus_sha,
+                    "source_url_sha256": bogus_usha,
+                }
+            ),
+            encoding="utf-8",
+        )
+        return SimpleNamespace(
+            local_path=part,
+            final_url=url,
+            sha256=sha256_file(part),
+            content_type="text/csv",
+        )
+
+    res_1 = svc.acquire(
+        doi_1,
+        metadata_lookup=lambda _: PaperMetadata(
+            doi_1, "Unmatched Defect", (), None, (), None, None, None, "journal-article", None, None, None, page_1
+        ),
+        pmc_lookup=lambda *_: None,
+        page_fetch=lambda *_a, **_k: SimpleNamespace(
+            text=f'<meta name="citation_doi" content="{doi_1}"><a href="/ok.csv">Supplementary Table 1</a>',
+            final_url=page_1,
+            body_truncated=False,
+            redirects=(),
+        ),
+        file_fetch=file_fetch_1,
+    )
+    assert res_1["status"] != "COMPLETED"
+    assert res_1["needs_review"] is True
+
+    # Finding 2: recover_many surfaces conflict_count & needs_review across NEEDS_REVIEW, local_repair_only, and failed-network
+    doi_2 = "10.1000/r4-recover-conflict"
+    dh_2 = hashlib.sha256(doi_2.encode("utf-8")).hexdigest()[:16]
+    si_dir_2 = lib.path(ROOT) / dh_2
+    rdir_2 = si_dir_2 / "json"
+    rdir_2.mkdir(parents=True, exist_ok=True)
+    f_ok = si_dir_2 / "ok.csv"
+    f_ok.write_bytes(b"ok\n1\n")
+    sha_ok = sha256_file(f_ok)
+    usha_ok = hashlib.sha256(b"https://www.nature.com/ok2.csv").hexdigest()
+    rid_ok = _id(doi_2, "SUPPLEMENT", usha_ok, sha_ok)
+    rec_ok = si_dir_2 / f"{rid_ok}.standalone.json"
+    rec_ok.write_text(
+        json.dumps(
+            {
+                "schema": SCHEMA,
+                "association_status": "DOI_ONLY",
+                "main_pdf": None,
+                "id": rid_ok,
+                "doi": doi_2,
+                "title": "Recover Conflict",
+                "role": "SUPPLEMENT",
+                "file_name": "ok.csv",
+                "sha256": sha_ok,
+                "source_url_sha256": usha_ok,
+            }
+        ),
+        encoding="utf-8",
+    )
+    f_conf = si_dir_2 / "conf.csv"
+    f_conf.write_bytes(b"orig\n")
+    sha_conf_orig = sha256_file(f_conf)
+    usha_conf = hashlib.sha256(b"https://www.nature.com/conf.csv").hexdigest()
+    rid_conf = _id(doi_2, "SUPPLEMENT", usha_conf, sha_conf_orig)
+    rec_conf = si_dir_2 / f"{rid_conf}.standalone.json"
+    rec_conf.write_text(
+        json.dumps(
+            {
+                "schema": SCHEMA,
+                "association_status": "DOI_ONLY",
+                "main_pdf": None,
+                "id": rid_conf,
+                "doi": doi_2,
+                "title": "Recover Conflict",
+                "role": "SUPPLEMENT",
+                "file_name": "conf.csv",
+                "sha256": sha_conf_orig,
+                "source_url_sha256": usha_conf,
+            }
+        ),
+        encoding="utf-8",
+    )
+    f_conf.write_bytes(b"user_tampered_conflict\n")
+    inv_2 = {
+        "schema": "aletheia-nexus/supplement-inventory/v1",
+        "doi": doi_2,
+        "discovery": {"status": "CHECKED", "issues": []},
+        "delivery": {"status": "COMPLETED", "all_selected_candidates_delivered": True},
+        "counts": {"discovered_candidates": 2, "unique_delivered_files": 2},
+        "sources": [{"id": "article", "status": "DISCOVERED"}],
+        "entries": [
+            {
+                "id": "e1",
+                "role": "SUPPLEMENT",
+                "source_url_sha256": usha_ok,
+                "delivery": {"status": "SAVED", "path": str(f_ok), "sha256": sha_ok, "source_record": str(rec_ok)},
+            },
+            {
+                "id": "e2",
+                "role": "SUPPLEMENT",
+                "source_url_sha256": usha_conf,
+                "delivery": {"status": "SAVED", "path": str(f_conf), "sha256": sha_conf_orig, "source_record": str(rec_conf)},
+            },
+        ],
+    }
+    (rdir_2 / f"{dh_2}.si-inventory.json").write_text(json.dumps(inv_2), encoding="utf-8")
+
+    rec_nr = svc.recover_many([doi_2], local_repair_only=True)
+    assert rec_nr["status"] == "NEEDS_REVIEW"
+    assert rec_nr["needs_review"] is True
+    assert rec_nr["conflict_count"] == 1
+    assert rec_nr["items"][0]["conflict_count"] == 1
+
+    # With a third pending entry in prior_inventory + local_repair_only=True -> PARTIAL with conflict_count=1
+    inv_pending = {
+        **inv_2,
+        "delivery": {"status": "PARTIAL", "all_selected_candidates_delivered": False},
+        "counts": {"discovered_candidates": 3, "unique_delivered_files": 2},
+        "entries": [
+            *inv_2["entries"],
+            {
+                "id": "e3",
+                "role": "SUPPLEMENT",
+                "source_url_sha256": hashlib.sha256(b"https://www.nature.com/pending.csv").hexdigest(),
+                "delivery": {"status": "FAILED"},
+            },
+        ],
+    }
+    (rdir_2 / f"{dh_2}.si-inventory.json").unlink()
+    rec_local = svc.recover_many([doi_2], prior_inventories={doi_2: inv_pending}, local_repair_only=True)
+    assert rec_local["conflict_count"] == 1
+    assert rec_local["needs_review"] is True
+    assert rec_local["items"][0]["conflict_count"] == 1
+    assert rec_local["items"][0]["needs_review"] is True
+
+    # Failed-network fallback with local_repair_only=False also keeps conflict_count=1 & needs_review=True
+    rec_net_fail = svc.recover_many(
+        [doi_2],
+        prior_inventories={doi_2: inv_pending},
+        local_repair_only=False,
+        metadata_lookup=lambda _: PaperMetadata(
+            doi_2, "Recover Conflict", (), None, (), None, None, None, "journal-article", None, None, None, PAGE
+        ),
+        pmc_lookup=lambda *_: None,
+        page_fetch=lambda *_a, **_k: (_ for _ in ()).throw(OSError("network down")),
+        file_fetch=lambda *_a, **_k: pytest.fail("no download"),
+    )
+    assert rec_net_fail["conflict_count"] == 1
+    assert rec_net_fail["needs_review"] is True
+    assert rec_net_fail["items"][0]["conflict_count"] == 1
+    assert rec_net_fail["items"][0]["needs_review"] is True

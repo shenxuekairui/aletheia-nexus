@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from an_testkit.pdf import pdf_bytes, write_pdf
+from an_testkit.pdf import pdf_bytes
 from an_testkit.workbench import wait_job, workbench_app_context
 
 from aletheia_nexus.content.gate import sha256_file
@@ -147,14 +147,18 @@ def test_submit_refresh_acquisition_and_refresh_flag(tmp_path, monkeypatch):
 def test_submit_paper_acquisition_forwards_explicit_consent_without_persisting(
     tmp_path, monkeypatch
 ):
+    from an_testkit.library import make_verified_paper
+
     with workbench_app_context(tmp_path) as app_ctx:
         ctx = app_ctx.raw_context
         ws = ctx.workspace
         observed_translation = []
 
-        pdf_path = tmp_path / "sample.pdf"
-        write_pdf(pdf_path)
-        imported = ctx.library.import_pdf(pdf_path, title="Nickel Alloy Catalyst")
+        imported = make_verified_paper(
+            ctx.library,
+            doi="10.1038/s41467-019-08805-x",
+            title="Nickel Alloy Catalyst",
+        )
 
         def fake_run(
             requests,
@@ -1317,7 +1321,7 @@ def test_si_acquisition_paper_ids_recovery_preview_submit_retry_end_to_end(
         def fake_acquire_si(source_pdf, *a, **k):
             si_calls.append(Path(source_pdf))
             return {
-                "status": "COMPLETED",
+                "status": "SI_NOT_FOUND",
                 "items": [],
                 "truncated": False,
                 "errors": [],
@@ -1401,3 +1405,143 @@ def test_recovery_dialog_standalone_browser_choices_respects_profile_root(tmp_pa
     assert "override-prof" in choices_from_preview["options"]
     assert "ws-prof-a" not in choices_from_preview["options"]
     assert Path(choices_from_preview["root"]) == override_profiles
+
+
+def test_recovery_dialog_format_resolved_item_diagnostics_sanitized_and_bound_force_recheck(
+    tmp_path, monkeypatch
+):
+    from dataclasses import asdict
+
+    from an_testkit.library import make_verified_paper
+
+    from aletheia_nexus.acquire.access import batch
+    from aletheia_nexus.content.gate import validate_parser_input
+    from aletheia_nexus.workbench import supplements
+    from aletheia_nexus.workbench.web.components.recovery_dialog import (
+        format_resolved_item_diagnostics,
+    )
+
+    diags = format_resolved_item_diagnostics(
+        {
+            "category": "NEEDS_REVIEW",
+            "resolved_items": [
+                {
+                    "path": "C:/lib/SI/independent/abc/a.csv",
+                    "role": "SUPPLEMENT",
+                    "valid": False,
+                    "file_issue": "FILE_CONFLICT",
+                    "receipt_issue": None,
+                    "source_record": "C:/lib/SI/independent/abc/si_1.standalone.json",
+                    "conflict_reason": "https://publisher.test/file?token=secret PrivateSDKClass",
+                },
+                {
+                    "historical_path": "C:/lib/SI/independent/abc/b.csv",
+                    "role": "DATA",
+                    "valid": False,
+                    "file_issue": None,
+                    "receipt_issue": "MISSING_RECEIPT",
+                    "source_record": None,
+                },
+            ],
+        }
+    )
+    assert len(diags) == 2
+    assert diags[0]["filename"] == "a.csv"
+    assert diags[0]["file_issue"] == "FILE_CONFLICT"
+    assert diags[0]["receipt_label"] == "回执正常"
+    assert "https://" not in diags[0]["conflict_reason"]
+    assert "token=" not in diags[0]["conflict_reason"]
+    assert "PrivateSDKClass" not in diags[0]["conflict_reason"]
+    assert diags[1]["filename"] == "b.csv"
+    assert diags[1]["receipt_issue"] == "MISSING_RECEIPT"
+    assert diags[1]["receipt_label"] == "来源回执缺失"
+
+    # Bound force_recheck_si on COMPLETE SI_NOT_FOUND row routes to si_only without fetching main
+    with workbench_app_context(tmp_path) as app_ctx:
+        ctx = app_ctx.raw_context
+        paper = make_verified_paper(
+            ctx.library,
+            doi="10.1000/force-recheck-bound",
+            title="Force Recheck Bound",
+            folder="催化",
+        )
+        pdf = Path(paper["pdf_path"])
+        gate = validate_parser_input(pdf)
+        req = PaperRequest(doi="10.1000/force-recheck-bound", title="Force Recheck Bound", folder="催化")
+        ckpt = ctx.acquisition.state_dir / "checkpoints" / "recheck.checkpoint.json"
+        ckpt.parent.mkdir(parents=True, exist_ok=True)
+        ckpt.write_text(
+            '{"schema":"aletheia-nexus/access-batch-checkpoint/v1","records":{"'
+            + req.batch_key
+            + '":{"doi":"10.1000/force-recheck-bound","status":"VERIFIED","verified_path":"'
+            + str(pdf).replace("\\", "\\\\")
+            + '","sha256":"'
+            + gate.pdf_sha256
+            + '","sidecar_sha256":"'
+            + gate.sidecar_sha256
+            + '"}}}',
+            encoding="utf-8",
+        )
+        job = ctx.jobs.submit(
+            "acquisition",
+            "Completed SI_NOT_FOUND parent",
+            [asdict(req)],
+            lambda _t: {
+                "status": "COMPLETED",
+                "checkpoint": str(ckpt),
+                "items": [
+                    {
+                        "request": asdict(req),
+                        "status": "VERIFIED",
+                        "main_status": "VERIFIED",
+                        "si_status": "SI_NOT_FOUND",
+                        "pdf": str(pdf),
+                        "supplements": {
+                            "status": "SI_NOT_FOUND",
+                            "truncated": False,
+                            "inventory": {"discovery": {"status": "CHECKED", "issues": []}},
+                        },
+                    }
+                ],
+            },
+            parameters={
+                "library": str(ctx.library.root),
+                "requests": [asdict(req)],
+                "options": {"include_si": True},
+                "checkpoint": str(ckpt),
+            },
+        )
+        wait_job(ctx.jobs, job["id"])
+
+        monkeypatch.setattr(
+            batch,
+            "_acquire_item",
+            lambda *a, **k: (_ for _ in ()).throw(
+                AssertionError("force_recheck_si must not re-download verified main PDF")
+            ),
+        )
+        monkeypatch.setattr(
+            supplements,
+            "acquire_supplements",
+            lambda *a, **k: {
+                "status": "SI_NOT_FOUND",
+                "items": [],
+                "truncated": False,
+                "errors": [],
+                "inventory": {"discovery": {"status": "CHECKED", "issues": []}},
+            },
+        )
+        p = AcquirePresenter(app_ctx.lease)
+        prev = p.retry_preview(job["id"], force_recheck_si=True)
+        row = prev["rows"][0]
+        assert row["category"] == "COMPLETE"
+        assert row["can_retry"] is True
+        child = p.submit_retry(
+            prev,
+            [row["id"]],
+            parameters={**p.default_parameters(), "include_si": True, "force_recheck_si": True},
+            workflow={**p.default_workflow(), "auto_parse": False},
+        )
+        done = wait_job(ctx.jobs, child["id"])
+        assert done["status"] == "COMPLETED"
+        assert done["parameters"]["recovery_scope"] == "si_only"

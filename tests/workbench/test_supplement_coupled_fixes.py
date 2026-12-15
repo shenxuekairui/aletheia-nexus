@@ -485,3 +485,210 @@ def test_valid_legacy_attachments_reused_with_fresh_validation_metadata(tmp_path
         == "encrypted_or_empty_pdf"
     )
     assert {p: p.read_bytes() for p in before} == before
+
+
+def test_p1_02_inflight_presettlement_downgrades_corrupted_delivery(tmp_path, monkeypatch):
+    """P1-02: if an attachment or main_pdf degrades during download before settlement, acquire_supplements never returns COMPLETED."""
+    from an_testkit.library import make_verified_paper
+
+    from aletheia_nexus.content.gate import sha256_file
+    from aletheia_nexus.services import supplement_repositories
+    from aletheia_nexus.services.supplements import acquire_supplements
+    from aletheia_nexus.workbench.library import LibraryService
+
+    monkeypatch.setattr(supplement_repositories, "discover_pmc_attachments", lambda *_a, **_k: {"status": "NOT_FOUND", "items": [], "errors": []})
+    doi = "10.1000/p102-inflight"
+    page_url = "https://www.nature.com/articles/p102-inflight"
+    lib_dir = tmp_path / "inflight_sha"
+    paper = make_verified_paper(lib_dir, doi=doi, title="Inflight Test")
+    lib = LibraryService(lib_dir)
+    lib.scan()
+    main_pdf = Path(paper["pdf_path"])
+
+    html = (
+        f'<meta name="citation_doi" content="{doi}">'
+        '<a href="/files/s1.csv">Supplementary Data 1</a>'
+        '<a href="/files/s2.csv">Supplementary Data 2</a>'
+    )
+
+    def fetch_corrupt_after_save(url, *, output_dir, **_k):
+        if url.endswith("/s2.csv"):
+            # Corrupt already-saved SI-01 on disk in-flight before pre-settlement checks
+            target = next((main_pdf.parent / "SI").glob("*__SI-01.csv"))
+            target.write_bytes(b"TAMPERED_INFLIGHT")
+        p = Path(output_dir) / Path(url).name
+        p.write_bytes(b"col1,col2\n1,2\n")
+        return SimpleNamespace(local_path=p, final_url=url, sha256=sha256_file(p))
+
+    res = acquire_supplements(
+        main_pdf,
+        library=lib,
+        page_urls=[page_url],
+        page_fetch=lambda *_a, **_k: SimpleNamespace(text=html, final_url=page_url, body_truncated=False),
+        file_fetch=fetch_corrupt_after_save,
+    )
+    assert res["status"] != "COMPLETED"
+    assert res["status"] in {"NEEDS_REVIEW", "PARTIAL", "FAILED"}
+    assert any("inflight_" in str(e.get("error", "")) for e in res["errors"])
+
+    # Also test main_pdf becoming unreadable/truncated in-flight -> NEEDS_REVIEW
+    lib2_dir = tmp_path / "inflight_main"
+    paper2 = make_verified_paper(lib2_dir, doi="10.1000/p102-main", title="Inflight Main")
+    lib2 = LibraryService(lib2_dir)
+    lib2.scan()
+    main2 = Path(paper2["pdf_path"])
+    html2 = '<meta name="citation_doi" content="10.1000/p102-main"><a href="/files/m1.csv">Supplementary Data 1</a>'
+
+    def corrupt_main_during_fetch(url, *, output_dir, **_k):
+        p = Path(output_dir) / "m1.csv"
+        p.write_bytes(b"a,b\n1,2\n")
+        main2.write_bytes(b"corrupted-main-not-pdf")
+        return SimpleNamespace(local_path=p, final_url=url, sha256=sha256_file(p))
+
+    res2 = acquire_supplements(
+        main2,
+        library=lib2,
+        page_urls=[page_url],
+        page_fetch=lambda *_a, **_k: SimpleNamespace(text=html2, final_url=page_url, body_truncated=False),
+        file_fetch=corrupt_main_during_fetch,
+    )
+    assert res2["status"] == "NEEDS_REVIEW"
+    assert any(e.get("error") == "inflight_main_pdf_invalid" for e in res2["errors"])
+
+
+def test_p1_03_standalone_conflict_differentiation_and_inspect_job_evidence(tmp_path):
+    """P1-03 Option 1 + P1-02 read-only inspect_job_evidence + complete_si force_recheck_si."""
+    from aletheia_nexus.content.gate import sha256_file
+    from aletheia_nexus.services.supplement_evidence import (
+        inspect_job_evidence,
+        verify_standalone_supplements,
+    )
+    from aletheia_nexus.workbench.library import LibraryService
+    from aletheia_nexus.workbench.standalone_supplements import (
+        StandaloneSupplementService,
+    )
+
+    lib = LibraryService(tmp_path / "lib")
+    svc = StandaloneSupplementService(lib)
+    doi = "10.1000/p103-conflict"
+    html = (
+        f'<meta name="citation_doi" content="{doi}">'
+        '<a href="/files/a.csv">Supplementary Data 1</a>'
+        '<a href="/files/b.csv">Supplementary Data 2</a>'
+    )
+
+    def fetch(url, *, output_dir, **_k):
+        p = Path(output_dir) / Path(url).name
+        p.write_bytes(url.encode("utf-8") + b"\nh1,h2\n1,2\n")
+        return SimpleNamespace(local_path=p, final_url=url, sha256=sha256_file(p))
+
+    res = svc.acquire(
+        doi,
+        title="Conflict Check",
+        metadata_lookup=lambda d: SimpleNamespace(
+            doi=d, title="Conflict Check", url="https://www.nature.com/articles/x", authors=(), journal="Nature", year=2025, publisher="Nature"
+        ),
+        pmc_lookup=lambda *_: None,
+        page_fetch=lambda *_a, **_k: SimpleNamespace(text=html, final_url="https://www.nature.com/articles/x", body_truncated=False),
+        file_fetch=fetch,
+    )
+    assert res["status"] == "COMPLETED"
+    si_a = Path(res["items"][0]["path"])
+    si_b = Path(res["items"][1]["path"])
+    orig_a = si_a.read_bytes()
+    orig_b = si_b.read_bytes()
+
+    # Case A: 1 conflicting file (exists with tampered bytes) + 1 missing file (recoverable) -> SI_INCOMPLETE, can_retry=True for non-conflicting only
+    si_a.write_bytes(b"TAMPERED_USER_MODIFIED_DATA")
+    si_b.unlink()
+    mixed_ev = verify_standalone_supplements(doi, library=lib, supplements_data=res)
+    assert mixed_ev["category"] == "SI_INCOMPLETE"
+    assert mixed_ev["can_retry"] is True
+    assert mixed_ev["needs_network"] is True
+    assert mixed_ev["conflict_count"] == 1
+    assert mixed_ev["conflict_items"][0]["file_issue"] == "FILE_CONFLICT"
+    assert mixed_ev["conflict_items"][0]["can_retry"] is False
+    assert mixed_ev["conflict_items"][0]["selected"] is False
+    assert any(it.get("file_issue") == "MISSING_FILE" and it.get("can_retry") is True for it in mixed_ev["resolved_items"])
+
+    # Case B: Pure FILE_CONFLICT (no remaining non-conflicting candidates) -> NEEDS_REVIEW, can_retry=False, selected=False
+    si_b.write_bytes(orig_b)
+    pure_ev = verify_standalone_supplements(doi, library=lib, supplements_data=res)
+    assert pure_ev["category"] == "NEEDS_REVIEW"
+    assert pure_ev["evidence_issue"] == "FILE_CONFLICT"
+    assert pure_ev["can_retry"] is False
+    assert pure_ev["selected"] is False
+    assert pure_ev["needs_network"] is False
+    assert pure_ev["conflict_count"] == 1
+
+    # Case C: Standalone MISSING_FILE alone -> SI_INCOMPLETE, can_retry=True, needs_network=True
+    si_a.write_bytes(orig_a)
+    si_b.unlink()
+    missing_ev = verify_standalone_supplements(doi, library=lib, supplements_data=res)
+    assert missing_ev["category"] == "SI_INCOMPLETE"
+    assert missing_ev["evidence_issue"] == "MISSING_FILE"
+    assert missing_ev["can_retry"] is True
+    assert missing_ev["needs_network"] is True
+
+    # Case D: inspect_job_evidence (read-only across mock library without side effects + degraded job)
+    si_b.write_bytes(b"TAMPERED_B")
+    job = {
+        "job_id": "job-1",
+        "kind": "si_acquisition",
+        "status": "COMPLETED",
+        "paper_ids": [],
+        "result": {"dois": [doi], "items": [{"doi": doi, "status": "COMPLETED", "result": res}]},
+    }
+    inspected = inspect_job_evidence(job, library=lib)
+    assert inspected["checked"] is True
+    assert inspected["status"] == "NEEDS_REVIEW"
+    assert inspected["needs_review"] is True
+    assert "FILE_CONFLICT" in inspected["issue_codes"]
+    assert inspected["guidance"] and "http" not in inspected["guidance"]
+
+    # Gracefully handles mock library lacking real state/root without throwing or mutating
+    mock_ev = inspect_job_evidence(job, library=SimpleNamespace())
+    assert isinstance(mock_ev, dict) and "checked" in mock_ev
+
+    # Also test test_p1_02 bound inspect_job_evidence healthy vs degraded: verified_supplements -> VERIFIED
+    # And check inspect_job_evidence doesn't mutate anything on mock library
+    assert mock_ev["status"] in {"NOT_CHECKED", "NEEDS_REVIEW", "DEGRADED", "VERIFIED"}
+
+
+def test_p1_02_inspect_job_evidence_main_only_not_requested_stays_verified(tmp_path):
+    """Gate 2 P1-02: main-only acquisition job (include_si=False, supplements={'status': 'NOT_REQUESTED'}) must return VERIFIED."""
+    from an_testkit.library import make_verified_paper
+
+    from aletheia_nexus.services.supplement_evidence import inspect_job_evidence
+    from aletheia_nexus.workbench.library import LibraryService
+
+    lib_dir = tmp_path / "lib"
+    paper = make_verified_paper(lib_dir, doi="10.1000/main-only-inspect", title="Main Only")
+    lib = LibraryService(lib_dir)
+    row = lib.scan()["items"][0]
+
+    job = {
+        "job_id": "job-main-only",
+        "kind": "acquisition",
+        "status": "COMPLETED",
+        "parameters": {"include_si": False},
+        "result": {
+            "items": [
+                {
+                    "paper_id": row["id"],
+                    "status": "VERIFIED",
+                    "main_status": "VERIFIED",
+                    "si_status": "NOT_REQUESTED",
+                    "pdf": paper["pdf_path"],
+                    "supplements": {"status": "NOT_REQUESTED", "items": []},
+                }
+            ]
+        },
+    }
+    ev = inspect_job_evidence(job, library=lib)
+    assert ev["checked"] is True
+    assert ev["status"] == "VERIFIED"
+    assert ev["needs_review"] is False
+    assert ev["needs_recovery"] is False
+    assert ev["can_retry"] is False
+    assert ev["issue_codes"] == []

@@ -166,7 +166,13 @@ def reconcile_inventory(doi, sources, candidates):
                 if key in entries and source["id"] not in entries[key]["sources"]:
                     entries[key]["sources"].append(source["id"])
         if latest["status"] not in CLEAR | {"NOT_SUPPORTED"}:
-            issues.append({"source": source["id"], "reason": latest["status"]})
+            issue_entry: dict[str, Any] = {
+                "source": source["id"],
+                "reason": latest["status"],
+            }
+            if latest["status"] == "NOT_CHECKED" and latest.get("reason") is not None:
+                issue_entry["attempt_reason"] = latest.get("reason")
+            issues.append(issue_entry)
         if latest["errors"]:
             issues.append({"source": source["id"], "reason": "SOURCE_ERRORS"})
         if latest["truncated"]:
@@ -177,6 +183,8 @@ def reconcile_inventory(doi, sources, candidates):
 
     if not sources:
         issues.append({"reason": "NO_CHECKED_SOURCES"})
+    elif not any(source.get("status") in CLEAR for source in sources):
+        issues.append({"reason": "NO_SUCCESSFUL_CHECK"})
     return reconcile_delivery(
         {
             "doi": doi,

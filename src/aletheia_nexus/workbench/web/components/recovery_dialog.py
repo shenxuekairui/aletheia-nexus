@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from aletheia_nexus.workbench.defaults import browser_profile_choices
+from aletheia_nexus.workbench.task_view import sanitize_ordinary_text
+from aletheia_nexus.workbench.web.status_registry import status_spec
 
 from .action_guard import action_guard
 from .status_chip import status_chip
@@ -33,6 +36,72 @@ SCOPE_LABELS = {
     "needs_review": "存在需重新核对项（已禁止自动重下正文）",
     "none": "无可重试项",
 }
+
+
+def format_resolved_item_diagnostics(row: dict[str, Any]) -> list[dict[str, Any]]:
+    """Extract sanitized per-item file/receipt diagnostics for recovery preview rows."""
+    raw_items = row.get("resolved_items")
+    if not isinstance(raw_items, list) or not raw_items:
+        binding = row.get("main_binding")
+        if isinstance(binding, dict):
+            snap = binding.get("si_evidence_snapshot")
+            if isinstance(snap, dict) and isinstance(snap.get("items"), list):
+                raw_items = snap["items"]
+    if not isinstance(raw_items, list):
+        return []
+
+    diagnostics: list[dict[str, Any]] = []
+    for it in raw_items:
+        if not isinstance(it, dict):
+            continue
+        raw_path = (
+            it.get("resolved_path")
+            or it.get("historical_path")
+            or it.get("path")
+            or it.get("source_record")
+            or ""
+        )
+        fname = Path(str(raw_path)).name if raw_path else "未命名附件"
+        role = str(it.get("role") or "SUPPLEMENT")
+        receipt_issue = it.get("receipt_issue")
+        file_issue = it.get("file_issue")
+        sr = it.get("source_record")
+        if isinstance(receipt_issue, str) and receipt_issue:
+            receipt_label = status_spec("supplement", receipt_issue).label
+        elif sr:
+            receipt_label = "回执正常"
+        else:
+            receipt_label = "缺少回执"
+
+        if isinstance(file_issue, str) and file_issue:
+            file_label = status_spec("supplement", file_issue).label
+        elif it.get("valid") is True:
+            file_label = "文件已核验"
+        else:
+            file_label = "待人工核对"
+
+        conflict_reason = sanitize_ordinary_text(
+            it.get("conflict_reason") or it.get("reason") or "",
+            fallback_code=(
+                str(file_issue)
+                if isinstance(file_issue, str) and file_issue
+                else (str(receipt_issue) if isinstance(receipt_issue, str) and receipt_issue else None)
+            ),
+            allow_empty=True,
+        )
+        diagnostics.append(
+            {
+                "filename": fname,
+                "role": role,
+                "valid": bool(it.get("valid")),
+                "file_issue": str(file_issue) if file_issue else None,
+                "receipt_issue": str(receipt_issue) if receipt_issue else None,
+                "file_label": file_label,
+                "receipt_label": receipt_label,
+                "conflict_reason": conflict_reason,
+            }
+        )
+    return diagnostics
 
 
 def resolve_standalone_browser_choices(
@@ -93,14 +162,22 @@ def open_recovery_dialog(
     from nicegui import ui
 
     preview = presenter.retry_preview(job_id)
-    is_standalone_si = preview.get("recovery_mode") == "standalone_si"
-    rows = preview["rows"]
-    selected: set[str] = {r["id"] for r in rows if r.get("selected") and r.get("can_retry")}
+    dlg_state: dict[str, Any] = {
+        "preview": preview,
+        "rows": list(preview.get("rows") or []),
+        "is_standalone_si": preview.get("recovery_mode") == "standalone_si",
+        "has_needs_review": any(
+            r.get("category") == "NEEDS_REVIEW" for r in (preview.get("rows") or [])
+        ),
+    }
+    selected: set[str] = {
+        r["id"]
+        for r in dlg_state["rows"]
+        if r.get("selected") and r.get("can_retry")
+    }
     source_job_id = str(preview.get("source_job_id") or job_id)
     lineage_root_id = str(preview.get("lineage_root_id") or source_job_id)
     checkpoint_source = preview.get("checkpoint") or preview.get("checkpoint_source")
-
-    has_needs_review = any(r.get("category") == "NEEDS_REVIEW" for r in rows)
 
     preview_opts = preview.get("options") if isinstance(preview.get("options"), dict) else {}
     init_max_files = int(preview_opts.get("max_files") or preview_opts.get("max_si_files") or 20)
@@ -111,10 +188,10 @@ def open_recovery_dialog(
     )
     init_max_mib = max(1, min(2048, round(init_max_bytes / (1024 * 1024))))
     init_local_repair = bool(
-        is_standalone_si
+        dlg_state["is_standalone_si"]
         and selected
         and all(
-            r.get("local_repair_only") for r in rows if r["id"] in selected
+            r.get("local_repair_only") for r in dlg_state["rows"] if r["id"] in selected
         )
     )
     init_profile = preview_opts.get("browser_profile") or preview_opts.get("browser_session")
@@ -129,9 +206,11 @@ def open_recovery_dialog(
         "timeout": float(preview_opts.get("timeout") or 30.0),
         "allow_fake_ip": bool(preview_opts.get("allow_fake_ip", False)),
         "local_repair_only": init_local_repair,
+        "force_recheck_si": False,
         "_syncing_cb": False,
     }
     local_repair_cb: Any = None
+    force_recheck_cb: Any = None
     can_offer_local_repair = any(
         r.get("can_retry")
         and (
@@ -139,25 +218,38 @@ def open_recovery_dialog(
             or r.get("inventory_rebuilt_needed")
             or int(r.get("verified_local_count") or 0) > 0
         )
-        for r in rows
+        for r in dlg_state["rows"]
+    )
+    can_offer_force_recheck = (
+        not dlg_state["has_needs_review"]
+        and any(r.get("category") == "COMPLETE" for r in dlg_state["rows"])
     )
 
     def _infer_scope(chosen_ids: set[str]) -> str:
-        chosen_rows = [r for r in rows if r["id"] in chosen_ids]
-        retryable_rows = [r for r in rows if r.get("can_retry")]
+        cur_rows = dlg_state["rows"]
+        chosen_rows = [r for r in cur_rows if r["id"] in chosen_ids]
+        retryable_rows = [r for r in cur_rows if r.get("can_retry")]
         if not chosen_rows:
-            if has_needs_review:
+            if dlg_state["has_needs_review"]:
                 return "needs_review"
-            if rows and all(r.get("category") == "COMPLETE" for r in rows):
+            if cur_rows and all(r.get("category") == "COMPLETE" for r in cur_rows):
                 return "none"
             return "selected_subset"
-        if is_standalone_si:
+        if dlg_state["is_standalone_si"]:
             if si_state["local_repair_only"]:
                 return "inventory_repair"
             if retryable_rows and len(chosen_rows) == len(retryable_rows):
                 return "all"
             return "selected_subset"
-        if all(r.get("category") == "SI_INCOMPLETE" for r in chosen_rows):
+        if all(
+            r.get("category") == "SI_INCOMPLETE"
+            or (
+                r.get("category") == "COMPLETE"
+                and bool(r.get("can_retry"))
+                and r.get("main_verified") is True
+            )
+            for r in chosen_rows
+        ):
             return "si_only"
         if all(
             r.get("category") in {"MAIN_FAILED", "NOT_STARTED"} for r in chosen_rows
@@ -170,7 +262,7 @@ def open_recovery_dialog(
     scope_state = {"mode": _infer_scope(selected)}
 
     def _needs_si_override() -> bool:
-        if is_standalone_si:
+        if dlg_state["is_standalone_si"]:
             return False
         if bool(parameters.get("include_si", True)):
             return False
@@ -178,9 +270,16 @@ def open_recovery_dialog(
             return True
         return any(
             r.get("category") == "SI_INCOMPLETE"
-            for r in rows
+            or (
+                r.get("category") == "COMPLETE"
+                and bool(r.get("can_retry"))
+                and bool(si_state.get("force_recheck_si"))
+            )
+            for r in dlg_state["rows"]
             if r["id"] in selected
         )
+
+    is_standalone_si = dlg_state["is_standalone_si"]
 
     with ui.dialog() as dialog, ui.card().classes("an-modal-card w-[840px] max-w-[96vw] p-5 gap-3"):
         ui.label(
@@ -212,6 +311,8 @@ def open_recovery_dialog(
         submit_btn = None
 
         def update_scope_label() -> None:
+            cur_rows = dlg_state["rows"]
+            cur_has_needs_review = dlg_state["has_needs_review"]
             mode = scope_state["mode"]
             unit = "条" if is_standalone_si else "篇"
             scope_txt = (
@@ -220,7 +321,7 @@ def open_recovery_dialog(
                 else SCOPE_LABELS.get(mode, mode)
             )
             scope_label.set_text(
-                f"当前恢复范围：{scope_txt}（已选 {len(selected)} / {len(rows)} {unit}）"
+                f"当前恢复范围：{scope_txt}（已选 {len(selected)} / {len(cur_rows)} {unit}）"
             )
             banner_box.clear()
             with banner_box:
@@ -229,7 +330,7 @@ def open_recovery_dialog(
                         "提示：获取页当前已关闭“同步获取补充材料 (SI)”。提交包含仅缺 SI 条目的恢复任务时，将为本次恢复任务强制启用 SI 获取（不会更改获取页默认开关）。"
                     ).classes("an-warn-banner w-full text-xs")
                 if not selected:
-                    if has_needs_review:
+                    if cur_has_needs_review:
                         if is_standalone_si:
                             ui.label(
                                 "存在需要人工核对的独立 SI 条目，已禁止覆盖既有文件；正文未请求。请先核对磁盘回执或提交记录后再重新打开预览。"
@@ -250,8 +351,15 @@ def open_recovery_dialog(
 
         update_scope_label()
 
-        for warn in preview.get("warnings") or []:
-            ui.label(str(warn)).classes("an-warn-banner w-full text-xs")
+        warnings_col = ui.column().classes("w-full gap-1")
+
+        def render_warnings() -> None:
+            warnings_col.clear()
+            with warnings_col:
+                for warn in dlg_state["preview"].get("warnings") or []:
+                    ui.label(str(warn)).classes("an-warn-banner w-full text-xs")
+
+        render_warnings()
 
         list_col = ui.column().classes("w-full gap-1 max-h-80 overflow-y-auto")
 
@@ -264,13 +372,15 @@ def open_recovery_dialog(
             update_scope_label()
 
         def render_rows():
+            cur_rows = dlg_state["rows"]
             list_col.clear()
             with list_col:
                 cat_map = STANDALONE_CATEGORY_LABELS if is_standalone_si else CATEGORY_LABELS
-                for r in rows:
+                for r in cur_rows:
                     rid = r["id"]
                     cat = r["category"]
                     label_txt, tone = cat_map.get(cat, (cat, "neutral"))
+                    item_diags = format_resolved_item_diagnostics(r)
                     with ui.row().classes(
                         "w-full items-center justify-between gap-2 py-1.5 px-2 border-b border-[var(--an-border-subtle)] text-xs"
                     ):
@@ -286,6 +396,19 @@ def open_recovery_dialog(
                                 ui.label(str(r["reason"])).classes(
                                     "an-muted text-[11px] pl-6"
                                 )
+                            if cat == "NEEDS_REVIEW" or any(not d["valid"] for d in item_diags):
+                                if r.get("evidence_issue"):
+                                    ev_spec = status_spec("supplement", str(r["evidence_issue"]))
+                                    ui.label(
+                                        f"核对问题：{ev_spec.label}（{ev_spec.code}）"
+                                    ).classes("text-[var(--an-tone-warn-fg)] text-[11px] pl-6 font-medium")
+                                for d in item_diags:
+                                    if cat != "NEEDS_REVIEW" and d["valid"]:
+                                        continue
+                                    reason_part = f" — {d['conflict_reason']}" if d["conflict_reason"] else ""
+                                    ui.label(
+                                        f"• {d['filename']}（{d['role']}）· {d['file_label']} · {d['receipt_label']}{reason_part}"
+                                    ).classes("an-muted text-[11px] pl-6")
                             if is_standalone_si:
                                 saved_c = int(r.get("saved_count") or 0)
                                 reused_c = int(r.get("reused_count") or 0)
@@ -335,6 +458,7 @@ def open_recovery_dialog(
                                 status_chip("supplement", r.get("si_status"))
 
         def select_scope(mode: str):
+            cur_rows = dlg_state["rows"]
             selected.clear()
             if is_standalone_si:
                 si_state["local_repair_only"] = mode == "inventory_repair"
@@ -344,10 +468,17 @@ def open_recovery_dialog(
                         local_repair_cb.set_value(si_state["local_repair_only"])
                     finally:
                         si_state["_syncing_cb"] = False
-            for r in rows:
+            for r in cur_rows:
                 if not r.get("can_retry"):
                     continue
-                if mode == "si_only" and r["category"] == "SI_INCOMPLETE":
+                if mode == "si_only" and (
+                    r["category"] == "SI_INCOMPLETE"
+                    or (
+                        r["category"] == "COMPLETE"
+                        and bool(r.get("can_retry"))
+                        and r.get("main_verified") is True
+                    )
+                ):
                     selected.add(r["id"])
                 elif mode == "main_failed" and r["category"] in {
                     "MAIN_FAILED",
@@ -366,7 +497,84 @@ def open_recovery_dialog(
             update_scope_label()
             render_rows()
 
-        with ui.row().classes("w-full gap-2 flex-wrap"):
+        def _reload_preview(*, force_recheck: bool | None = None, notify_user: bool = True) -> None:
+            if force_recheck is not None:
+                si_state["force_recheck_si"] = bool(force_recheck)
+            new_prev = presenter.retry_preview(
+                job_id,
+                force_recheck_si=bool(si_state["force_recheck_si"]),
+            )
+            new_rows = list(new_prev.get("rows") or [])
+            dlg_state["preview"] = new_prev
+            dlg_state["rows"] = new_rows
+            dlg_state["is_standalone_si"] = new_prev.get("recovery_mode") == "standalone_si"
+            dlg_state["has_needs_review"] = any(
+                r.get("category") == "NEEDS_REVIEW" for r in new_rows
+            )
+            retryable_ids = {r["id"] for r in new_rows if r.get("can_retry")}
+            preserved = selected & retryable_ids
+            if preserved:
+                selected.clear()
+                selected.update(preserved)
+            else:
+                selected.clear()
+                selected.update(
+                    r["id"]
+                    for r in new_rows
+                    if r.get("can_retry")
+                    and (
+                        r.get("selected")
+                        or (
+                            bool(si_state["force_recheck_si"])
+                            and r.get("category") == "COMPLETE"
+                        )
+                    )
+                )
+            new_can_offer_force_recheck = (
+                not dlg_state["has_needs_review"]
+                and any(r.get("category") == "COMPLETE" for r in new_rows)
+            )
+            if force_recheck_cb is not None:
+                si_state["_syncing_cb"] = True
+                try:
+                    if not new_can_offer_force_recheck:
+                        si_state["force_recheck_si"] = False
+                        force_recheck_cb.set_value(False)
+                        force_recheck_cb.set_visibility(False)
+                    else:
+                        force_recheck_cb.set_value(bool(si_state["force_recheck_si"]))
+                        force_recheck_cb.set_visibility(True)
+                finally:
+                    si_state["_syncing_cb"] = False
+            if local_repair_cb is not None:
+                new_can_offer_local_repair = any(
+                    r.get("can_retry")
+                    and (
+                        r.get("local_repair_only")
+                        or r.get("inventory_rebuilt_needed")
+                        or int(r.get("verified_local_count") or 0) > 0
+                    )
+                    for r in new_rows
+                )
+                si_state["_syncing_cb"] = True
+                try:
+                    if not new_can_offer_local_repair:
+                        si_state["local_repair_only"] = False
+                        local_repair_cb.set_value(False)
+                        local_repair_cb.set_visibility(False)
+                    else:
+                        local_repair_cb.set_value(bool(si_state["local_repair_only"]))
+                        local_repair_cb.set_visibility(True)
+                finally:
+                    si_state["_syncing_cb"] = False
+            scope_state["mode"] = _infer_scope(selected)
+            render_warnings()
+            update_scope_label()
+            render_rows()
+            if notify_user:
+                ui.notify("已重新核对磁盘证据与最新状态", type="info")
+
+        with ui.row().classes("w-full gap-2 flex-wrap items-center"):
             if is_standalone_si:
                 if can_offer_local_repair:
                     ui.button(
@@ -390,24 +598,59 @@ def open_recovery_dialog(
                     "全选可重试项",
                     on_click=lambda: select_scope("all"),
                 ).props("flat dense")
+            ui.element("span").classes("grow")
+            ui.button(
+                "重新核对磁盘证据",
+                icon="refresh",
+                on_click=action_guard(lambda: _reload_preview(notify_user=True)),
+            ).props("outline dense")
 
         render_rows()
+
+        def _on_force_recheck_change(checked: bool) -> None:
+            if si_state.get("_syncing_cb"):
+                return
+            if checked and si_state["local_repair_only"]:
+                si_state["local_repair_only"] = False
+                if local_repair_cb is not None:
+                    si_state["_syncing_cb"] = True
+                    try:
+                        local_repair_cb.set_value(False)
+                    finally:
+                        si_state["_syncing_cb"] = False
+            _reload_preview(force_recheck=checked, notify_user=False)
+
+        force_recheck_cb = ui.checkbox(
+            "强制重新联网核对 SI（仅重查已完成/无SI项，不重下已验证正文）",
+            value=bool(si_state["force_recheck_si"]),
+            on_change=lambda e: _on_force_recheck_change(bool(e.value)),
+        ).props("dense").classes("text-xs")
+        force_recheck_cb.set_visibility(can_offer_force_recheck)
 
         if is_standalone_si:
             def _on_local_repair_change(checked: bool) -> None:
                 if si_state.get("_syncing_cb"):
                     return
                 si_state["local_repair_only"] = checked
+                if checked and si_state["force_recheck_si"]:
+                    if force_recheck_cb is not None:
+                        si_state["_syncing_cb"] = True
+                        try:
+                            force_recheck_cb.set_value(False)
+                        finally:
+                            si_state["_syncing_cb"] = False
+                    _reload_preview(force_recheck=False, notify_user=False)
+                    return
                 scope_state["mode"] = _infer_scope(selected)
                 update_scope_label()
                 render_rows()
 
-            if can_offer_local_repair:
-                local_repair_cb = ui.checkbox(
-                    "仅在本地修复/重建清单（不联网，优先复用磁盘已核验附件与回执）",
-                    value=bool(si_state["local_repair_only"]),
-                    on_change=lambda e: _on_local_repair_change(bool(e.value)),
-                ).props("dense").classes("text-xs")
+            local_repair_cb = ui.checkbox(
+                "仅在本地修复/重建清单（不联网，优先复用磁盘已核验附件与回执）",
+                value=bool(si_state["local_repair_only"]),
+                on_change=lambda e: _on_local_repair_change(bool(e.value)),
+            ).props("dense").classes("text-xs")
+            local_repair_cb.set_visibility(can_offer_local_repair)
 
             with ui.expansion("独立 SI 恢复参数（沿用原任务配置）", icon="tune", value=False).classes(
                 "an-advanced-panel w-full"
@@ -496,6 +739,8 @@ def open_recovery_dialog(
                         ).props("outlined dense").classes("w-60")
 
         def submit():
+            cur_preview = dlg_state["preview"]
+            cur_rows = dlg_state["rows"]
             if not selected:
                 ui.notify("请至少选择一条可重试条目", type="warning")
                 return
@@ -513,16 +758,17 @@ def open_recovery_dialog(
                     "timeout": si_state["timeout"],
                     "allow_fake_ip": bool(si_state["allow_fake_ip"]),
                     "local_repair_only": bool(si_state["local_repair_only"]),
+                    "force_recheck_si": bool(si_state["force_recheck_si"]),
                 }
             else:
                 submit_parameters = (
                     {**parameters, "include_si": True}
                     if _needs_si_override()
-                    else parameters
+                    else dict(parameters)
                 )
             job = presenter.submit_retry(
-                preview,
-                [r["id"] for r in rows if r["id"] in selected],
+                cur_preview,
+                [r["id"] for r in cur_rows if r["id"] in selected],
                 parameters=submit_parameters,
                 workflow=workflow,
                 recovery_scope=scope_state["mode"],
@@ -538,7 +784,7 @@ def open_recovery_dialog(
             else None
         )
         with ui.row().classes("w-full justify-end gap-2 mt-2"):
-            if has_needs_review and not is_standalone_si and isinstance(source_job_obj, dict):
+            if dlg_state["has_needs_review"] and not is_standalone_si and isinstance(source_job_obj, dict):
                 def _open_refresh() -> None:
                     dialog.close()
                     open_refresh_dialog(

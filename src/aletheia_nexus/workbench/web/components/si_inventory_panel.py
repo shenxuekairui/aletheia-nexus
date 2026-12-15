@@ -37,6 +37,12 @@ def render_si_inventory_panel(
                 status_chip("supplement", summary["delivery_spec"].code)
                 if summary.get("cancelled") and summary["delivery_spec"].code != "CANCELLED":
                     status_chip("supplement", "CANCELLED")
+                if summary.get("rebuilt"):
+                    ui.label("本地清单重建").classes("an-status-chip tone-supplement")
+                if summary.get("conflict_count"):
+                    status_chip("supplement", "FILE_CONFLICT")
+                if summary.get("foreign_part_count"):
+                    status_chip("supplement", "FOREIGN_PART_RETAINED")
                 status_chip("supplement", summary["completeness_spec"].code)
 
         if summary.get("validation_notice"):
@@ -104,12 +110,29 @@ def render_si_inventory_panel(
             with ui.element("div").classes("an-metric-cell"):
                 ui.label("唯一交付文件").classes("an-metric-label")
                 ui.label(f"{summary['unique_delivered_files']} 份").classes("an-metric-val")
-            if summary.get("saved_count") or summary.get("reused_count"):
+            if (
+                summary.get("saved_count")
+                or summary.get("reused_count")
+                or summary.get("rebuilt")
+            ):
                 with ui.element("div").classes("an-metric-cell"):
-                    ui.label("本次新保存 / 已复用").classes("an-metric-label")
+                    ui.label("新保存 / 已复用").classes("an-metric-label")
+                    rebuilt_suffix = " · 已重建" if summary.get("rebuilt") else ""
                     ui.label(
-                        f"{summary.get('saved_count', 0)} / {summary.get('reused_count', 0)} 份"
+                        f"{summary.get('saved_count', 0)} / {summary.get('reused_count', 0)} 份{rebuilt_suffix}"
                     ).classes("an-metric-val")
+            if summary.get("conflict_count"):
+                with ui.element("div").classes("an-metric-cell"):
+                    ui.label("文件内容冲突").classes("an-metric-label")
+                    ui.label(f"{summary['conflict_count']} 项").classes(
+                        "an-metric-val text-[var(--an-tone-warn-fg)]"
+                    )
+            if summary.get("foreign_part_count"):
+                with ui.element("div").classes("an-metric-cell"):
+                    ui.label("保留外部临时文件").classes("an-metric-label")
+                    ui.label(f"{summary['foreign_part_count']} 项").classes(
+                        "an-metric-val"
+                    )
             if summary.get("file_limit_count"):
                 with ui.element("div").classes("an-metric-cell"):
                     ui.label("达上限未尝试 (FILE_LIMIT)").classes("an-metric-label")
@@ -142,6 +165,45 @@ def render_si_inventory_panel(
                 with ui.element("div").classes("an-metric-cell"):
                     ui.label("未尝试").classes("an-metric-label")
                     ui.label(f"{summary['not_attempted_count']} 项").classes("an-metric-val")
+
+        if summary.get("conflict_items"):
+            with ui.column().classes("an-warn-banner w-full gap-1 text-xs"):
+                ui.label(
+                    f"文件内容冲突（FILE_CONFLICT）：共 {summary.get('conflict_count', len(summary['conflict_items']))} 项已保留原文件未覆盖，请人工核对。"
+                ).classes("font-medium")
+                for ci in summary["conflict_items"][:5]:
+                    ui.label(
+                        f"• {ci['filename']}（{ci['role']}）：{ci['reason']}"
+                    ).classes("an-muted text-[11px]")
+
+        if summary.get("foreign_parts"):
+            with ui.column().classes("an-inset-panel w-full gap-1 text-xs"):
+                ui.label(
+                    f"已保留来源不明或外部临时文件（{summary.get('foreign_part_count', len(summary['foreign_parts']))} 项，未删除）"
+                ).classes("font-medium")
+                for fp in summary["foreign_parts"][:5]:
+                    ui.label(
+                        f"• {fp['filename']} · {fp['status_spec'].label}"
+                    ).classes("an-muted text-[11px]")
+
+        if summary.get("discovery_incomplete") and summary.get("blocking_discovery_issues"):
+            with ui.column().classes("an-warn-banner w-full gap-1 text-xs"):
+                ui.label(
+                    "发现阶段未完整核验（INCOMPLETE）：以下来源路线或链接尚未解决，不能断定已穷尽或无 SI。"
+                ).classes("font-medium")
+                for iss in summary["blocking_discovery_issues"][:5]:
+                    src_txt = f" · {iss['source']}" if iss.get("source") else ""
+                    ui.label(
+                        f"• {iss['status_spec'].label}{src_txt}"
+                    ).classes("an-muted text-[11px]")
+
+        if summary.get("bounded_exclusions"):
+            ex_text = "、".join(
+                dict.fromkeys(ex["status_spec"].label for ex in summary["bounded_exclusions"])
+            )
+            ui.label(
+                f"已按限定范围排除（不阻塞完整判定）：{ex_text}"
+            ).classes("an-muted text-[11px]")
 
         if summary["incomplete_errors"]:
             with ui.column().classes("w-full gap-1"):

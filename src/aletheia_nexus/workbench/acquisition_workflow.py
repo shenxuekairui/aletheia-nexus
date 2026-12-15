@@ -441,6 +441,26 @@ def acquisition_worker(
                 frozen_bindings
                 and (preserve_candidates & set(frozen_bindings.keys()))
             )
+            pre_rename_basis: str | None = (
+                paper.get("identity_basis")
+                if isinstance(paper, dict)
+                and isinstance(paper.get("identity_basis"), str)
+                and paper.get("identity_basis")
+                else None
+            )
+            if pre_rename_basis is None and isinstance(row.get("pdf"), str) and row.get("pdf"):
+                try:
+                    from aletheia_nexus.content.gate import (
+                        validate_parser_input as _pre_validate_parser_input,
+                    )
+
+                    pre_checked = _pre_validate_parser_input(
+                        row["pdf"], sidecar_path=row.get("sidecar")
+                    )
+                    if isinstance(pre_checked.identity_basis, str) and pre_checked.identity_basis:
+                        pre_rename_basis = pre_checked.identity_basis
+                except (OSError, ValueError):
+                    pre_rename_basis = None
             if (
                 not skip_rename_for_si_only
                 and template
@@ -461,6 +481,145 @@ def acquisition_worker(
 
                 step("organization", rename)
             update_paths(row, paper_id)
+            org_details = details.get("organization")
+            if (
+                isinstance(org_details, dict)
+                and org_details.get("status") in {"COMPLETED", "PARTIAL"}
+                and (
+                    getattr(ctx.library, "root", None) is not None
+                    or isinstance(org_details.get("moves"), list)
+                )
+            ):
+                from aletheia_nexus.content.gate import validate_parser_input
+                from aletheia_nexus.services.supplement_evidence import (
+                    verify_bound_supplements,
+                )
+
+                expected_basis = pre_rename_basis or "acquisition_verified"
+                post_rename_source = None
+                post_rename_ok = True
+                try:
+                    post_rename_source = validate_parser_input(
+                        row["pdf"], sidecar_path=row.get("sidecar")
+                    )
+                    if (
+                        post_rename_source.document_role != "ARTICLE"
+                        or post_rename_source.identity_basis != expected_basis
+                    ):
+                        post_rename_ok = False
+                    elif (
+                        isinstance(row.get("pdf_sha256"), str)
+                        and row["pdf_sha256"]
+                        and post_rename_source.pdf_sha256 != row["pdf_sha256"]
+                    ):
+                        post_rename_ok = False
+                    else:
+                        lib_cur = ctx.library.get(paper_id)
+                        if not isinstance(lib_cur, dict) or (
+                            Path(lib_cur["pdf_path"]).resolve()
+                            != post_rename_source.pdf_path.resolve()
+                            or lib_cur.get("pdf_sha256")
+                            != post_rename_source.pdf_sha256
+                        ):
+                            post_rename_ok = False
+                except (OSError, ValueError):
+                    post_rename_ok = False
+                if not post_rename_ok or post_rename_source is None:
+                    partial = True
+                    row["status"] = "NEEDS_REVIEW"
+                    row["main_status"] = "NEEDS_REVIEW"
+                    row["needs_review"] = True
+                    row["reason_code"] = "post_rename_evidence_mismatch"
+                    row["reason"] = (
+                        "自动更名或移动后，正文 PDF、来源记录或文库索引核验不一致，需要人工核对。"
+                    )
+                    details["organization"] = {
+                        **details["organization"],
+                        "status": "FAILED",
+                    }
+                    post_rename_source = None
+
+                if (
+                    post_rename_source is not None
+                    and options.get("include_si")
+                    and isinstance(row.get("supplements"), dict)
+                ):
+                    supp_after = row["supplements"]
+                    has_si_after = (
+                        "inventory_path" in supp_after
+                        or "inventory_persisted" in supp_after
+                        or any(
+                            isinstance(it, dict)
+                            and isinstance(it.get("source_record"), str)
+                            and bool(it.get("source_record"))
+                            for it in (supp_after.get("items") or ())
+                        )
+                    )
+                    if has_si_after:
+                        post_si_ev = verify_bound_supplements(
+                            post_rename_source,
+                            supp_after,
+                            library=ctx.library,
+                            root=getattr(ctx.library, "root", None)
+                            or post_rename_source.pdf_path.parent,
+                            include_si=True,
+                        )
+                        if post_si_ev["category"] != "COMPLETE" and (
+                            row.get("si_status") in {"COMPLETED", "SI_NOT_FOUND"}
+                            or post_si_ev["category"] == "NEEDS_REVIEW"
+                        ):
+                            partial = True
+                            if post_si_ev["category"] == "NEEDS_REVIEW":
+                                row["status"] = "NEEDS_REVIEW"
+                                row["main_status"] = "VERIFIED"
+                                row["si_status"] = "NEEDS_REVIEW"
+                                row["needs_review"] = True
+                                if post_si_ev.get("evidence_issue") is not None:
+                                    row["evidence_issue"] = post_si_ev.get(
+                                        "evidence_issue"
+                                    )
+                                row["reason_code"] = (
+                                    post_si_ev.get("reason_code")
+                                    or "si_evidence_needs_review"
+                                )
+                                row["reason"] = (
+                                    post_si_ev.get("reason")
+                                    or "更名移动后 SI 证据或清单不一致，请人工核对。"
+                                )
+                                supp_after["status"] = "NEEDS_REVIEW"
+                                supp_after["needs_review"] = True
+                                supp_after["resolved_items"] = (
+                                    post_si_ev.get("resolved_items") or []
+                                )
+                                details["organization"] = {
+                                    **details["organization"],
+                                    "status": "FAILED",
+                                    "post_rename_verification": post_si_ev,
+                                }
+                            else:
+                                new_si = str(post_si_ev.get("si_status") or "")
+                                if new_si in {"COMPLETED", "SI_NOT_FOUND", ""}:
+                                    new_si = (
+                                        "PARTIAL"
+                                        if row.get("si_status") == "COMPLETED"
+                                        else "FAILED"
+                                    )
+                                row["si_status"] = new_si
+                                row["needs_review"] = True
+                                if post_si_ev.get("evidence_issue") is not None:
+                                    row["evidence_issue"] = post_si_ev.get(
+                                        "evidence_issue"
+                                    )
+                                supp_after["status"] = new_si
+                                supp_after["needs_review"] = True
+                                supp_after["resolved_items"] = (
+                                    post_si_ev.get("resolved_items") or []
+                                )
+                                details["organization"] = {
+                                    **details["organization"],
+                                    "status": "PARTIAL",
+                                    "post_rename_verification": post_si_ev,
+                                }
             record(row)  # Persist new locators before parsing or cancellation.
             collection = postprocess.get("collection")
             if collection:
@@ -1165,6 +1324,99 @@ def reacquire_supplements_for_papers(
                 context.progress(index, total, stage="独立 SI 获取", item=row)
             items.append(row)
 
+    from aletheia_nexus.services.supplement_evidence import verify_bound_supplements
+
+    for row in items:
+        if row.get("status") not in {"COMPLETED", "SI_NOT_FOUND"}:
+            continue
+        raw_pid = row.get("paper_id")
+        if not isinstance(raw_pid, str) or not raw_pid:
+            continue
+        paper_cur = ctx.library.get(raw_pid)
+        if not isinstance(paper_cur, dict):
+            row["status"] = "NEEDS_REVIEW"
+            row["needs_review"] = True
+            row["reason"] = "批次结束核验发现关联正文在文库中缺失，需要人工核对。"
+            if context is not None:
+                context.record(
+                    raw_pid,
+                    row["status"],
+                    result=row,
+                    doi=row.get("doi"),
+                    title=row.get("title"),
+                )
+            continue
+        try:
+            main_cur = validate_parser_input(
+                paper_cur["pdf_path"], sidecar_path=paper_cur.get("sidecar_path")
+            )
+        except (OSError, ValueError):
+            row["status"] = "NEEDS_REVIEW"
+            row["needs_review"] = True
+            row["reason"] = "批次结束核验发现关联正文或来源记录发生变化，需要人工核对。"
+            if context is not None:
+                context.record(
+                    raw_pid,
+                    row["status"],
+                    result=row,
+                    doi=row.get("doi"),
+                    title=row.get("title"),
+                )
+            continue
+        has_si_ev = (
+            "inventory_path" in row
+            or "inventory_persisted" in row
+            or any(
+                isinstance(it, dict)
+                and isinstance(it.get("source_record"), str)
+                and bool(it.get("source_record"))
+                for it in (row.get("items") or ())
+            )
+        )
+        if has_si_ev:
+            ev_cur = verify_bound_supplements(
+                main_cur,
+                row,
+                library=ctx.library,
+                root=getattr(ctx.library, "root", None) or main_cur.pdf_path.parent,
+                include_si=True,
+            )
+            if ev_cur["category"] != "COMPLETE":
+                if ev_cur["category"] == "NEEDS_REVIEW":
+                    row["status"] = "NEEDS_REVIEW"
+                    row["needs_review"] = True
+                    if ev_cur.get("evidence_issue") is not None:
+                        row["evidence_issue"] = ev_cur.get("evidence_issue")
+                    row["reason_code"] = (
+                        ev_cur.get("reason_code") or "si_evidence_needs_review"
+                    )
+                    row["reason"] = (
+                        ev_cur.get("reason")
+                        or "批次结束核验发现 SI 证据冲突或回执缺失，请人工核对。"
+                    )
+                    row["resolved_items"] = ev_cur.get("resolved_items") or []
+                else:
+                    new_st = str(ev_cur.get("si_status") or "")
+                    if new_st in {"COMPLETED", "SI_NOT_FOUND", ""}:
+                        new_st = (
+                            "PARTIAL"
+                            if row.get("status") == "COMPLETED"
+                            else "FAILED"
+                        )
+                    row["status"] = new_st
+                    row["needs_review"] = True
+                    if ev_cur.get("evidence_issue") is not None:
+                        row["evidence_issue"] = ev_cur.get("evidence_issue")
+                    row["resolved_items"] = ev_cur.get("resolved_items") or []
+                if context is not None:
+                    context.record(
+                        raw_pid,
+                        row["status"],
+                        result=row,
+                        doi=row.get("doi"),
+                        title=row.get("title"),
+                    )
+
     statuses = [item["status"] for item in items]
     any_saved = any(
         entry.get("status") in {"SAVED", "REUSED"}
@@ -1198,6 +1450,8 @@ def reacquire_supplements_for_papers(
             if any(s == "SKIPPED_TOO_LARGE" for s in statuses)
             else "SKIPPED"
         )
+    elif items and all(s == "NEEDS_REVIEW" for s in statuses):
+        overall = "NEEDS_REVIEW"
     else:
         overall = "FAILED"
     warnings: list[str] = []

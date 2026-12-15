@@ -1174,3 +1174,183 @@ def test_m2_attachment_rows_resolves_across_library_rename_and_safe_without_libr
     assert len(atts_broken) == 1
     assert atts_broken[0]["resolved_path"] is None
     assert atts_broken[0]["historical_path"] == old_si_path
+
+
+
+def test_r4_task_rows_and_attachment_rows_conflict_saved_reused_projection(tmp_path):
+    si_dir = tmp_path / "SI" / "independent" / "abc"
+    si_dir.mkdir(parents=True, exist_ok=True)
+    f_saved = si_dir / "saved.csv"
+    f_reused = si_dir / "reused.csv"
+    f_conf = si_dir / "conflict.csv"
+    f_saved.write_text("a,1\n", encoding="utf-8")
+    f_reused.write_text("b,2\n", encoding="utf-8")
+    f_conf.write_text("user_modified\n", encoding="utf-8")
+
+    job = {
+        "id": "job-r4-tv-conflict",
+        "kind": "si_acquisition",
+        "status": "PARTIAL",
+        "needs_review": True,
+        "parameters": {"library": str(tmp_path), "requests": [{"doi": "10.1000/r4-tv"}]},
+        "result": {
+            "status": "PARTIAL",
+            "needs_review": True,
+            "items": [
+                {
+                    "doi": "10.1000/r4-tv",
+                    "status": "PARTIAL",
+                    "needs_review": True,
+                    "saved_count": 1,
+                    "reused_count": 1,
+                    "conflict_count": 1,
+                    "items": [
+                        {"status": "SAVED", "role": "SUPPLEMENT", "path": str(f_saved), "filename": "saved.csv"},
+                        {"status": "REUSED", "role": "SUPPLEMENT", "path": str(f_reused), "filename": "reused.csv"},
+                        {
+                            "status": "NEEDS_REVIEW",
+                            "reason": "FILE_CONFLICT",
+                            "role": "SUPPLEMENT",
+                            "path": str(f_conf),
+                            "filename": "conflict.csv",
+                            "needs_review": True,
+                        },
+                    ],
+                }
+            ],
+        },
+        "records": [],
+    }
+    rows = task_rows(job)
+    assert len(rows) == 1
+    assert rows[0]["saved_count"] == 1
+    assert rows[0]["reused_count"] == 1
+    assert rows[0]["conflict_count"] == 1
+    assert rows[0]["needs_review"] is True
+
+    atts = attachment_rows(job)
+    by_name = {a["filename"]: a for a in atts}
+    assert by_name["conflict.csv"]["status"] == "NEEDS_REVIEW"
+    assert by_name["conflict.csv"]["exists"] is True
+    assert by_name["conflict.csv"]["file_issue"] == "FILE_CONFLICT"
+    assert "文件冲突" in by_name["conflict.csv"]["reason"]
+
+
+def test_r4_jobs_terminal_gating_incomplete_discovery_and_needs_review(tmp_path):
+    from an_testkit.workbench import wait_job, workbench_app_context
+
+    with workbench_app_context(tmp_path) as app_ctx:
+        mgr = app_ctx.raw_context.jobs
+        # 1. Incomplete discovery SI_NOT_FOUND must NEVER finalize as COMPLETED
+        j_inc_zero = mgr.submit(
+            "si_acquisition",
+            "inc-zero",
+            [{"doi": "10.1000/inc-zero"}],
+            lambda _ctx: {
+                "status": "SI_NOT_FOUND",
+                "discovery_incomplete": True,
+                "items": [],
+            },
+            parameters={"requests": [{"doi": "10.1000/inc-zero"}]},
+        )
+        s_inc_zero = wait_job(mgr, j_inc_zero["id"])
+        assert s_inc_zero["status"] == "FAILED"
+
+        # 2. Clean complete discovery SI_NOT_FOUND maps -> COMPLETED
+        j_clean_zero = mgr.submit(
+            "si_acquisition",
+            "clean-zero",
+            [{"doi": "10.1000/clean-zero"}],
+            lambda _ctx: {
+                "status": "SI_NOT_FOUND",
+                "items": [],
+                "inventory": {
+                    "discovery": {"status": "CHECKED", "issues": []},
+                    "sources": [{"id": "article", "status": "NOT_FOUND"}],
+                },
+            },
+            parameters={"requests": [{"doi": "10.1000/clean-zero"}]},
+        )
+        s_clean_zero = wait_job(mgr, j_clean_zero["id"])
+        assert s_clean_zero["status"] == "COMPLETED"
+
+        # 3. SI_INCOMPLETE / FILE_LIMIT / DISCOVERY_INCOMPLETE / FILE_CONFLICT never become COMPLETED
+        for bad_state in ("SI_INCOMPLETE", "FILE_LIMIT", "DISCOVERY_INCOMPLETE", "FILE_CONFLICT"):
+            j_bad = mgr.submit(
+                "si_acquisition",
+                bad_state,
+                [{"doi": f"10.1000/{bad_state.lower()}"}],
+                lambda _ctx, st=bad_state: {
+                    "status": st,
+                    "items": [{"status": "SAVED", "role": "SUPPLEMENT"}]
+                    if st in {"SI_INCOMPLETE", "FILE_LIMIT"}
+                    else [],
+                },
+                parameters={"requests": [{"doi": f"10.1000/{bad_state.lower()}"}]},
+            )
+            s_bad = wait_job(mgr, j_bad["id"])
+            assert s_bad["status"] != "COMPLETED"
+
+        # 4. needs_review=True preserved on both job receipt & result
+        j_nr = mgr.submit(
+            "si_acquisition",
+            "nr-gate",
+            [{"doi": "10.1000/nr-gate"}],
+            lambda _ctx: {
+                "status": "PARTIAL",
+                "saved_count": 1,
+                "items": [
+                    {"status": "SAVED", "role": "SUPPLEMENT"},
+                    {"status": "NEEDS_REVIEW", "reason": "FILE_CONFLICT", "needs_review": True},
+                ],
+            },
+            parameters={"requests": [{"doi": "10.1000/nr-gate"}]},
+        )
+        s_nr = wait_job(mgr, j_nr["id"])
+        assert s_nr["status"] == "PARTIAL"
+        assert s_nr["needs_review"] is True
+        assert s_nr["result"]["needs_review"] is True
+
+
+
+def test_r4_gate2_task_view_receipt_issue_distinct_from_file_conflict(tmp_path):
+    si_dir = tmp_path / "SI" / "independent" / "r3"
+    si_dir.mkdir(parents=True, exist_ok=True)
+    f_rc = si_dir / "bad_receipt.csv"
+    f_rc.write_text("a,1\n", encoding="utf-8")
+
+    job = {
+        "id": "job-r4-tv-receipt",
+        "kind": "si_acquisition",
+        "status": "NEEDS_REVIEW",
+        "needs_review": True,
+        "parameters": {"library": str(tmp_path), "requests": [{"doi": "10.1000/r4-rc"}]},
+        "result": {
+            "status": "NEEDS_REVIEW",
+            "needs_review": True,
+            "items": [
+                {
+                    "doi": "10.1000/r4-rc",
+                    "status": "NEEDS_REVIEW",
+                    "needs_review": True,
+                    "items": [
+                        {
+                            "status": "NEEDS_REVIEW",
+                            "reason": "MISSING_RECEIPT",
+                            "role": "SUPPLEMENT",
+                            "path": str(f_rc),
+                            "filename": "bad_receipt.csv",
+                            "needs_review": True,
+                        }
+                    ],
+                }
+            ],
+        },
+        "records": [],
+    }
+    atts = attachment_rows(job)
+    assert len(atts) == 1
+    assert atts[0]["status"] == "NEEDS_REVIEW"
+    assert atts[0]["receipt_issue"] == "MISSING_RECEIPT"
+    assert "file_issue" not in atts[0]
+    assert "来源回执" in atts[0]["reason"]

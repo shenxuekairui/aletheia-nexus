@@ -439,3 +439,116 @@ def test_validate_inventory_payload_and_defensive_reconcile_rejects_malformed_ty
         ],
     )
     assert isinstance(reconciled_nondict, dict)
+
+
+def test_p1_01_discovery_completeness_helpers_and_unhandled_host_promotion():
+    from aletheia_nexus.services.supplement_evidence import (
+        discovery_allows_completion,
+        finalize_si_outcome,
+    )
+    from aletheia_nexus.services.supplement_pages import expand_supplement_pages
+    from aletheia_nexus.services.supplements import discover_attachments
+
+    # 1. attachment_host_not_covered must be promoted into UNHANDLED_ATTACHMENT errors alongside valid SI links
+    html = (
+        f'<meta name="citation_doi" content="{DOI}">'
+        '<a href="/files/valid_si.csv">Supplementary Data 1</a>'
+        '<a href="https://cdn-other.example.net/raw/si_extra.zip">Supplementary Data 2</a>'
+    )
+    discovered = discover_attachments(
+        html,
+        "https://www.nature.com/articles/s41586-024-00001-1",
+        doi=DOI,
+    )
+    assert len(discovered["items"]) == 1
+    assert any(ex.get("reason") == "attachment_host_not_covered" for ex in discovered["excluded"])
+    expanded = expand_supplement_pages(
+        discovered,
+        fetch=lambda *_a, **_k: None,
+        doi=DOI,
+        title=None,
+        timeout=5,
+    )
+    assert len(expanded["items"]) == 1
+    assert any(
+        err.get("status") == "UNHANDLED_ATTACHMENT"
+        and err.get("reason") == "attachment_host_not_covered"
+        for err in expanded["errors"]
+    )
+
+    # 2. reconcile_inventory propagates attempt_reason onto NOT_CHECKED and emits NO_SUCCESSFUL_CHECK
+    sources_empty: list[dict] = []
+    record_source(
+        sources_empty,
+        "article",
+        "official_article",
+        {
+            "page_url": "https://example.org/a",
+            "status": "NOT_CHECKED",
+            "reason": "EXPLICIT_PAGE_SCOPE",
+        },
+        transport="http",
+    )
+    inv_explicit_empty = reconcile_inventory(DOI, sources_empty, [])
+    assert inv_explicit_empty["discovery"]["status"] == "INCOMPLETE"
+    issue_reasons = {i.get("reason") for i in inv_explicit_empty["discovery"]["issues"]}
+    assert "NOT_CHECKED" in issue_reasons
+    assert "NO_SUCCESSFUL_CHECK" in issue_reasons
+    not_checked_issue = next(i for i in inv_explicit_empty["discovery"]["issues"] if i.get("reason") == "NOT_CHECKED")
+    assert not_checked_issue["attempt_reason"] == "EXPLICIT_PAGE_SCOPE"
+    assert not discovery_allows_completion(inv_explicit_empty["discovery"], sources=inv_explicit_empty["sources"])
+
+    # 3. Valid EXPLICIT_PAGE_SCOPE with CLEAR article source allows completion
+    sources_clear: list[dict] = []
+    record_source(
+        sources_clear,
+        "article",
+        "official_article",
+        {"page_url": "https://example.org/a", "status": "NOT_FOUND"},
+        transport="http",
+    )
+    record_source(
+        sources_clear,
+        "pmc",
+        "official_repository",
+        {
+            "page_url": "https://pmc.ncbi.nlm.nih.gov/articles/PMC1/",
+            "status": "NOT_CHECKED",
+            "reason": "EXPLICIT_PAGE_SCOPE",
+        },
+        transport="api",
+    )
+    inv_explicit_clear = reconcile_inventory(DOI, sources_clear, [])
+    assert discovery_allows_completion(inv_explicit_clear["discovery"], sources=inv_explicit_clear["sources"])
+    assert (
+        finalize_si_outcome(
+            [],
+            [],
+            discovery=inv_explicit_clear["discovery"],
+            inventory=inv_explicit_clear,
+            inventory_persisted=True,
+        )
+        == "SI_NOT_FOUND"
+    )
+
+    # 4. finalize_si_outcome never returns COMPLETED/SI_NOT_FOUND when discovery is incomplete or errors exist
+    assert (
+        finalize_si_outcome(
+            [{"status": "SAVED", "role": "SUPPLEMENT"}],
+            [],
+            discovery=inv_explicit_empty["discovery"],
+            inventory=inv_explicit_empty,
+            inventory_persisted=True,
+        )
+        == "PARTIAL"
+    )
+    assert (
+        finalize_si_outcome(
+            [],
+            [{"status": "PAGE_FAILED"}],
+            discovery={"status": "INCOMPLETE", "issues": []},
+            inventory=inv_explicit_empty,
+            inventory_persisted=True,
+        )
+        == "FAILED"
+    )

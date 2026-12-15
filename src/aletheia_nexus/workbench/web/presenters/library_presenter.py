@@ -10,6 +10,9 @@ from urllib.parse import urlencode
 
 from aletheia_nexus.core.artifact_paths import find_json_path
 from aletheia_nexus.services.supplement_evidence import validate_inventory_payload
+from aletheia_nexus.workbench.acquisition_workflow import (
+    reacquire_supplements_for_papers,
+)
 from aletheia_nexus.workbench.catalog_groups import catalog_groups
 from aletheia_nexus.workbench.jobs import TERMINAL
 from aletheia_nexus.workbench.labels import value_label
@@ -548,6 +551,29 @@ def reconcile_paper_si_status(
         return deliv.get("status") if isinstance(deliv, dict) else None
 
     live_state = job_info.get("live_si_state") if job_info else None
+    degraded_attachments: list[dict[str, Any]] = []
+    for v in variants:
+        raw_atts = v.get("attachments")
+        if not isinstance(raw_atts, list):
+            continue
+        for att in raw_atts:
+            if not isinstance(att, dict):
+                continue
+            src_st = att.get("source_status")
+            int_st = att.get("integrity_status")
+            if (
+                att.get("exists") is False
+                or att.get("valid") is False
+                or (src_st is not None and src_st != "PRESENT")
+                or (int_st is not None and int_st != "VERIFIED")
+            ):
+                degraded_attachments.append(att)
+
+    has_attachment_degradation = bool(degraded_attachments) or any(
+        v.get("si_integrity_status") not in (None, "VERIFIED") for v in variants
+    )
+    has_conflict = bool(inv_summary and int(inv_summary.get("conflict_count") or 0) > 0)
+
     if live_state in {
         "INTERACTION_REQUIRED",
         "PAUSED",
@@ -564,6 +590,28 @@ def reconcile_paper_si_status(
             "QUEUED": "待调度",
         }
         custom_label = custom_map[code]
+    elif has_attachment_degradation or has_conflict:
+        code = "NEEDS_REVIEW"
+        custom_label = "存在冲突需核对" if has_conflict and not degraded_attachments else "证据异常需核对"
+        reasons: list[str] = []
+        if any(a.get("exists") is False or a.get("integrity_status") == "MISSING_FILE" for a in degraded_attachments):
+            reasons.append("部分 SI 附件文件在磁盘上缺失")
+        if any(a.get("integrity_status") in {"CORRUPT_FILE", "FILE_CONFLICT"} for a in degraded_attachments):
+            reasons.append("部分 SI 附件内容已变化或损坏")
+        if any(
+            (a.get("source_status") is not None and a.get("source_status") != "PRESENT")
+            or a.get("integrity_status") in {"MISSING_RECEIPT", "INVALID_RECEIPT", "UNSAFE_PATH"}
+            for a in degraded_attachments
+        ):
+            reasons.append("SI 附件来源回执缺失、损坏或路径不安全")
+        if any(a.get("integrity_status") in {"INVENTORY_MISMATCH", "LIBRARY_CONFLICT"} for a in degraded_attachments):
+            reasons.append("SI 批次清单或文库索引归属存在冲突")
+        if has_conflict:
+            reasons.append("存在文件内容冲突（FILE_CONFLICT）")
+        detail_msg = "、".join(dict.fromkeys(reasons)) or "SI 附件文件或来源回执核验未通过"
+        completeness_notice = (
+            f"{detail_msg}；正文与 SI 独立核对，请点击“核对 / 补取 SI（仅 SI）”或检查磁盘原件。"
+        )
     elif si_total > 0:
         has_unresolved = False
         if inv_summary is not None:
@@ -584,6 +632,7 @@ def reconcile_paper_si_status(
                 or inv_summary["delivery_spec"].code == "PARTIAL"
                 or inv_summary["discovery_spec"].code
                 in {"INCOMPLETE", "DISCOVERY_INCOMPLETE"}
+                or bool(inv_summary.get("discovery_incomplete"))
                 or bool(inv_summary["incomplete_errors"])
                 or inv_summary["skipped_too_large_count"] > 0
                 or any(
@@ -620,6 +669,7 @@ def reconcile_paper_si_status(
         discovery_incomplete = (
             inv_summary["discovery_spec"].code
             in {"INCOMPLETE", "DISCOVERY_INCOMPLETE"}
+            or bool(inv_summary.get("discovery_incomplete"))
             or bool(inv_summary["incomplete_errors"])
         )
         job_failed = bool(
@@ -640,7 +690,7 @@ def reconcile_paper_si_status(
         ):
             code = "FAILED"
             custom_label = "获取失败"
-        elif inv_summary["discovery_spec"].code == "CHECKED":
+        elif inv_summary["discovery_spec"].code == "CHECKED" or inv_summary.get("discovery_complete"):
             code = "SI_NOT_FOUND"
             custom_label = "已查路线未见"
             if completeness_notice is None:
@@ -1237,9 +1287,85 @@ class LibraryPresenter:
             "source_spec": status_spec("source", _source_code(paper)),
             "parse_spec": status_spec("parse", parse_display),
             "si_spec": si_reconciled["spec"],
+            "si_status_code": si_reconciled["code"],
             "si_badge": si_reconciled["badge"],
             "si_custom_label": si_reconciled["custom_label"],
             "si_inventory": si_reconciled["raw_inventory"],
             "si_inventory_summary": si_reconciled["inventory_summary"],
             "si_completeness_notice": si_reconciled["completeness_notice"],
         }
+
+    def submit_bound_si_reacquire(
+        self,
+        paper_id: str,
+        *,
+        include_peer_review: bool = False,
+    ) -> dict[str, Any]:
+        """Submit a bound SI-only acquisition/repair job (`paper_ids`) without re-downloading main PDF."""
+        if not isinstance(paper_id, str) or not paper_id.strip():
+            raise ValueError("缺少有效的文献 ID，无法发起 SI 修复任务。")
+        pid = paper_id.strip()
+        paper = self.ctx.library.get(pid)
+        if not isinstance(paper, dict):
+            raise ValueError("未在文献库中找到该论文记录，请刷新后重试。")
+        if paper.get("integrity") in {"missing", "hash_mismatch"}:
+            raise ValueError("该论文正文文件缺失或指纹不符，请先核对或恢复正文后再修复 SI。")
+        if not paper.get("doi"):
+            raise ValueError("该论文缺少 DOI，无法执行在线 SI 核对与补取。")
+
+        settings_store = getattr(self.ctx, "settings", None)
+        acq_cfg = (
+            settings_store.get("acquisition")
+            if settings_store is not None and hasattr(settings_store, "get")
+            else None
+        )
+        raw_max_files = acq_cfg.get("max_si_files", 20) if isinstance(acq_cfg, dict) else 20
+        max_files = raw_max_files if type(raw_max_files) is int and 1 <= raw_max_files <= 100 else 20
+        raw_max_bytes = (
+            acq_cfg.get("si_max_bytes", 100 * 1024 * 1024)
+            if isinstance(acq_cfg, dict)
+            else 100 * 1024 * 1024
+        )
+        max_bytes = (
+            raw_max_bytes
+            if type(raw_max_bytes) is int and raw_max_bytes >= 1
+            else 100 * 1024 * 1024
+        )
+
+        display_title = display_scientific_text(
+            paper.get("title_zh")
+            or paper.get("title_original")
+            or paper.get("title")
+            or paper.get("doi")
+            or pid
+        )
+        lib_root = str(Path(self.ctx.library.root).resolve())
+        submit_params: dict[str, Any] = {
+            "library": lib_root,
+            "paper_ids": [pid],
+            "max_files": max_files,
+            "max_bytes": max_bytes,
+            "include_peer_review": bool(include_peer_review),
+        }
+        items_payload = [
+            {
+                "id": pid,
+                "paper_id": pid,
+                "doi": paper.get("doi"),
+                "title": paper.get("title"),
+            }
+        ]
+        return self.ctx.jobs.submit(
+            "si_acquisition",
+            f"核对 / 修复关联 SI（{display_title}）",
+            items_payload,
+            lambda job_ctx: reacquire_supplements_for_papers(
+                self.ctx,
+                [pid],
+                include_peer_review=bool(include_peer_review),
+                max_files=max_files,
+                max_bytes=max_bytes,
+                context=job_ctx,
+            ),
+            parameters=submit_params,
+        )

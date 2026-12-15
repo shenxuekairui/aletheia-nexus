@@ -402,3 +402,104 @@ def test_library_attachment_bindings_snapshot_and_register_attachment_json_valid
     lib.state_path.write_text("{", encoding="utf-8")
     with pytest.raises((ValueError, json.JSONDecodeError)):
         lib.attachment_bindings_snapshot()
+
+
+
+def test_r4_scan_and_get_verify_attachment_sha_receipt_and_inventory(tmp_path):
+    import hashlib
+
+    from an_testkit.library import make_verified_paper
+
+    from aletheia_nexus.content.gate import validate_parser_input
+    from aletheia_nexus.services.library import LibraryService
+
+    lib = LibraryService(tmp_path / "library")
+    paper = make_verified_paper(lib, doi="10.1000/r4-lib-scan", title="Lib Scan Integrity", folder="测试")
+    main_pdf = Path(paper["pdf_path"])
+    main_meta = validate_parser_input(main_pdf)
+    si_dir = main_pdf.parent / "SI"
+    si_json = si_dir / "json"
+    si_json.mkdir(parents=True, exist_ok=True)
+    s1 = si_dir / f"{main_pdf.stem}__SI-01.csv"
+    s1.write_text("k,v\n1,2\n", encoding="utf-8")
+    rc1 = si_json / f"{s1.name}.attachment.json"
+    s1_sha = hashlib.sha256(s1.read_bytes()).hexdigest()
+    rc1.write_text(
+        json.dumps(
+            {
+                "schema": "aletheia-nexus/attachment-source/v1",
+                "role": "SUPPLEMENT",
+                "sha256": s1_sha,
+                "parent": {
+                    "doi": "10.1000/r4-lib-scan",
+                    "pdf_sha256": main_meta.pdf_sha256,
+                    "article_id": main_meta.article_id,
+                    "sidecar_sha256": main_meta.sidecar_sha256,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    lib.register_attachment(main_pdf, s1, role="SUPPLEMENT", source_record=rc1)
+    inv_path = si_json / f"{main_pdf.stem}.si-inventory.json"
+    inv_path.write_text(
+        json.dumps(
+            {
+                "schema": "aletheia-nexus/supplement-inventory/v1",
+                "doi": "10.1000/r4-lib-scan",
+                "parent_sha256": main_meta.pdf_sha256,
+                "discovery": {"status": "CHECKED", "issues": []},
+                "delivery": {"status": "COMPLETED", "all_selected_candidates_delivered": True},
+                "counts": {"discovered_candidates": 1, "unique_delivered_files": 1},
+                "entries": [
+                    {
+                        "id": "e1",
+                        "role": "SUPPLEMENT",
+                        "delivery": {
+                            "status": "SAVED",
+                            "path": str(s1),
+                            "sha256": s1_sha,
+                            "source_record": str(rc1),
+                        },
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    clean = lib.scan()
+    assert clean["warnings"] == []
+    row_clean = clean["items"][0]
+    assert row_clean["attachments"][0]["integrity_status"] == "VERIFIED"
+    assert row_clean["attachments"][0]["valid"] is True
+
+    # 1. CORRUPT_FILE
+    orig_bytes = s1.read_bytes()
+    s1.write_bytes(b"tampered,999\n")
+    corrupt_scan = lib.scan()
+    assert corrupt_scan["items"][0]["attachments"][0]["integrity_status"] == "CORRUPT_FILE"
+    assert corrupt_scan["items"][0]["attachments"][0]["valid"] is False
+    assert corrupt_scan["warnings"]
+
+    # 2. MISSING_FILE
+    s1.unlink()
+    miss_scan = lib.scan()
+    assert miss_scan["items"][0]["attachments"][0]["integrity_status"] == "MISSING_FILE"
+    assert miss_scan["items"][0]["attachments"][0]["valid"] is False
+
+    # 3. Restore file, test PARENT_MISMATCH receipt
+    s1.write_bytes(orig_bytes)
+    rec_data = json.loads(rc1.read_text("utf-8"))
+    rec_data["parent"]["doi"] = "10.1000/wrong-parent"
+    rc1.write_text(json.dumps(rec_data), encoding="utf-8")
+    parent_scan = lib.scan()
+    assert parent_scan["items"][0]["attachments"][0]["integrity_status"] == "PARENT_MISMATCH"
+    assert parent_scan["items"][0]["attachments"][0]["valid"] is False
+
+    # 4. Restore receipt, test INVALID_INVENTORY
+    rec_data["parent"]["doi"] = "10.1000/r4-lib-scan"
+    rc1.write_text(json.dumps(rec_data), encoding="utf-8")
+    inv_path.write_text("{corrupt", encoding="utf-8")
+    inv_scan = lib.scan()
+    assert any("清单" in str(w.get("error") or "") for w in inv_scan["warnings"])

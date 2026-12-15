@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from aletheia_nexus.services.supplement_evidence import validate_inventory_payload
 from aletheia_nexus.workbench.supplement_inventory import incomplete_discovery_errors
+from aletheia_nexus.workbench.task_view import (
+    _is_unsafe_ordinary_text,
+    sanitize_ordinary_text,
+)
 from aletheia_nexus.workbench.web.status_registry import StatusSpec, status_spec
 
 
@@ -126,12 +131,22 @@ def summarize_si_inventory(inventory: dict[str, Any] | None) -> dict[str, Any] |
         or stop_reason == "CANCELLED"
         or delivery_status == "CANCELLED"
     )
-    saved_count = sum(
-        1 for e in entries if _as_dict(e.get("delivery")).get("status") == "SAVED"
-    ) or _as_nonneg_int(by_status.get("SAVED"), 0)
-    reused_count = sum(
-        1 for e in entries if _as_dict(e.get("delivery")).get("status") == "REUSED"
-    ) or _as_nonneg_int(by_status.get("REUSED"), 0)
+    saved_count = (
+        sum(1 for e in entries if _as_dict(e.get("delivery")).get("status") == "SAVED")
+        if entries
+        else _as_nonneg_int(by_status.get("SAVED"), 0)
+    )
+    reused_count = (
+        sum(1 for e in entries if _as_dict(e.get("delivery")).get("status") == "REUSED")
+        if entries
+        else _as_nonneg_int(by_status.get("REUSED"), 0)
+    )
+    rebuilt = bool(
+        source_inv.get("rebuilt")
+        or source_inv.get("inventory_rebuilt")
+        or delivery.get("rebuilt")
+        or delivery.get("inventory_rebuilt")
+    )
     file_limit_entries = [
         e
         for e in entries
@@ -139,15 +154,165 @@ def summarize_si_inventory(inventory: dict[str, Any] | None) -> dict[str, Any] |
         and _as_dict(e.get("delivery")).get("reason") == "FILE_LIMIT"
     ]
     file_limit_count = len(file_limit_entries)
-    file_limit_candidates = [
-        {
-            "id": str(e.get("id") or ""),
-            "label": str(e.get("label") or e.get("id") or ""),
-            "role": str(e.get("role") or "SUPPLEMENT"),
-        }
-        for e in file_limit_entries[:5]
-    ]
+    file_limit_candidates = []
+    for e in file_limit_entries[:5]:
+        raw_lbl = str(e.get("label") or e.get("id") or "")
+        safe_lbl = (
+            raw_lbl
+            if raw_lbl and not _is_unsafe_ordinary_text(raw_lbl)
+            else str(e.get("id") or "未命名候选")
+        )
+        file_limit_candidates.append(
+            {
+                "id": str(e.get("id") or ""),
+                "label": safe_lbl,
+                "role": str(e.get("role") or "SUPPLEMENT"),
+            }
+        )
     discovery_issues = _as_list(discovery.get("issues"))
+    bounded_exclusion_reasons = {
+        "PEER_REVIEW_EXCLUDED",
+        "ROLE_EXCLUDED",
+        "EXPLICITLY_EXCLUDED",
+    }
+    has_clear_article_or_dir = any(
+        isinstance(src, dict)
+        and src.get("kind") in {"article", "supplement_directory", "official_article"}
+        and (
+            _as_list(src.get("attempts"))
+            and _as_dict(_as_list(src.get("attempts"))[-1]).get("status") == "CLEAR"
+        )
+        for src in sources
+    )
+    projected_discovery_issues: list[dict[str, Any]] = []
+    bounded_exclusions: list[dict[str, Any]] = []
+    blocking_discovery_issues: list[dict[str, Any]] = []
+    for iss in discovery_issues:
+        if isinstance(iss, dict):
+            code = _as_str(iss.get("reason") or iss.get("code") or iss.get("status"), "DISCOVERY_INCOMPLETE")
+            attempt_reason = _as_str(iss.get("attempt_reason"))
+            src_id = _as_str(iss.get("source"))
+        else:
+            code = _as_str(iss, "DISCOVERY_INCOMPLETE") or "DISCOVERY_INCOMPLETE"
+            attempt_reason = ""
+            src_id = ""
+        is_bounded = (
+            code in bounded_exclusion_reasons
+            or attempt_reason in bounded_exclusion_reasons
+            or (
+                code == "NOT_CHECKED"
+                and attempt_reason == "EXPLICIT_PAGE_SCOPE"
+                and has_clear_article_or_dir
+            )
+        )
+        spec_code = attempt_reason if attempt_reason in {"EXPLICIT_PAGE_SCOPE", "ROLE_EXCLUDED", "PEER_REVIEW_EXCLUDED"} else code
+        item_proj = {
+            "code": code,
+            "attempt_reason": attempt_reason or None,
+            "source": src_id or None,
+            "bounded": is_bounded,
+            "status_spec": status_spec("supplement", spec_code),
+        }
+        projected_discovery_issues.append(item_proj)
+        if is_bounded:
+            bounded_exclusions.append(item_proj)
+        else:
+            blocking_discovery_issues.append(item_proj)
+
+    for e in excluded:
+        deliv = _as_dict(e.get("delivery"))
+        ex_reason = _as_str(deliv.get("reason") or e.get("exclusion_reason"), "ROLE_EXCLUDED") or "ROLE_EXCLUDED"
+        bounded_exclusions.append(
+            {
+                "code": ex_reason,
+                "attempt_reason": ex_reason,
+                "source": _as_str(e.get("role"), "PEER_REVIEW") or "PEER_REVIEW",
+                "bounded": True,
+                "status_spec": status_spec("supplement", ex_reason),
+            }
+        )
+
+    discovery_complete = bool(
+        inventory_valid
+        and (
+            (discovery_status == "CHECKED" and not blocking_discovery_issues)
+            or (
+                discovery_status == "INCOMPLETE"
+                and bool(projected_discovery_issues)
+                and not blocking_discovery_issues
+                and has_clear_article_or_dir
+            )
+        )
+    )
+    discovery_incomplete = bool(
+        inventory_valid
+        and not discovery_complete
+        and (
+            discovery_status == "INCOMPLETE"
+            or bool(blocking_discovery_issues)
+            or bool(incomplete_errs)
+        )
+    )
+
+    conflict_items: list[dict[str, Any]] = []
+    for e in entries:
+        deliv = _as_dict(e.get("delivery"))
+        d_status = _as_str(deliv.get("status"))
+        d_reason = _as_str(deliv.get("reason") or deliv.get("evidence_issue"))
+        if d_status in {"FILE_CONFLICT", "NEEDS_REVIEW"} or d_reason == "FILE_CONFLICT":
+            raw_path = _as_str(deliv.get("path") or deliv.get("resolved_path"))
+            fname = Path(raw_path).name if raw_path else (_as_str(e.get("label")) or _as_str(e.get("id")) or "冲突文件")
+            conflict_items.append(
+                {
+                    "id": _as_str(e.get("id")),
+                    "filename": fname,
+                    "role": _as_str(e.get("role"), "SUPPLEMENT") or "SUPPLEMENT",
+                    "code": "FILE_CONFLICT" if d_reason == "FILE_CONFLICT" or d_status == "FILE_CONFLICT" else d_status,
+                    "reason": sanitize_ordinary_text(
+                        deliv.get("conflict_reason") or deliv.get("message") or d_reason,
+                        fallback_code="FILE_CONFLICT",
+                    ),
+                }
+            )
+    conflict_count = max(
+        len(conflict_items),
+        _as_nonneg_int(counts.get("conflict_count"), 0),
+        _as_nonneg_int(by_status.get("FILE_CONFLICT"), 0),
+    )
+
+    temp_diag_sources = [
+        *_as_list(source_inv.get("temp_diagnostics")),
+        *_as_list(source_inv.get("cleanup_diagnostics")),
+        *_as_list(source_inv.get("diagnostics")),
+        *_as_list(delivery.get("temp_diagnostics")),
+    ]
+    foreign_parts: list[dict[str, Any]] = []
+    seen_foreign: set[tuple[str, str]] = set()
+    for td in temp_diag_sources:
+        if not isinstance(td, dict):
+            continue
+        td_status = _as_str(td.get("status") or td.get("code"))
+        if td_status not in {
+            "FOREIGN_PART_RETAINED",
+            "UNKNOWN_TEMP_ARTIFACT",
+            "TEMP_CLEANUP_DEFERRED",
+        }:
+            continue
+        raw_tp = _as_str(td.get("filename") or td.get("name") or td.get("path"))
+        leaf = Path(raw_tp).name if raw_tp else "未命名临时文件"
+        key = (td_status, leaf)
+        if key in seen_foreign:
+            continue
+        seen_foreign.add(key)
+        foreign_parts.append(
+            {
+                "code": td_status,
+                "filename": leaf,
+                "status_spec": status_spec("supplement", td_status),
+            }
+        )
+    foreign_part_count = len(foreign_parts)
+
     discovery_truncated = any(bool(r.get("truncated")) for r in route_rows) or any(
         isinstance(iss, dict) and iss.get("reason") == "DISCOVERY_LIMIT"
         for iss in discovery_issues
@@ -209,6 +374,11 @@ def summarize_si_inventory(inventory: dict[str, Any] | None) -> dict[str, Any] |
         "completeness_spec": completeness_spec,
         "completeness_notice": "已核对适用路线与已知清单不构成整篇论文全部潜在 SI 的绝对完整保证（MATCHED ≠ 整篇已穷尽）。",
         "discovery_spec": status_spec("supplement", discovery_status),
+        "discovery_complete": discovery_complete,
+        "discovery_incomplete": discovery_incomplete,
+        "discovery_issues": projected_discovery_issues,
+        "blocking_discovery_issues": blocking_discovery_issues,
+        "bounded_exclusions": bounded_exclusions,
         "delivery_spec": status_spec("supplement", effective_delivery_status),
         "stop_reason": stop_reason,
         "stop_reason_label": stop_reason_label,
@@ -223,6 +393,12 @@ def summarize_si_inventory(inventory: dict[str, Any] | None) -> dict[str, Any] |
         "unique_delivered_files": unique_delivered_files,
         "saved_count": saved_count,
         "reused_count": reused_count,
+        "rebuilt": rebuilt,
+        "inventory_rebuilt": rebuilt,
+        "conflict_count": conflict_count,
+        "conflict_items": conflict_items,
+        "foreign_part_count": foreign_part_count,
+        "foreign_parts": foreign_parts,
         "file_limit_count": file_limit_count,
         "file_limit_candidates": file_limit_candidates,
         "file_limit_notice": file_limit_notice,

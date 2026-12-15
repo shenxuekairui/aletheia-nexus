@@ -825,3 +825,156 @@ def test_failed_and_empty_discovery_persist_si_inventory_json(
     article_source = next(s for s in payload["sources"] if s["id"] == "article")
     assert article_source["status"] == expected_article_status
     assert payload["counts"]["discovered_candidates"] == 0
+
+
+def test_p1_01_discover_preserves_errors_across_all_four_fallback_branches(monkeypatch):
+    """P1-01: all 4 error-dropping branches in discover_supplement_candidates preserve errors when partial findings exist."""
+    from aletheia_nexus.services import supplement_figshare, supplement_repositories
+
+    doi = "10.1000/all-four-branches"
+    article_url = "https://www.nature.com/articles/all-four-branches"
+
+    # Branch 1 & 2: native supplement discovery errors preserved when article succeeds
+    monkeypatch.setattr(
+        supplement_figshare,
+        "discover_publisher_attachments",
+        lambda *_a, **_k: {
+            "status": "FAILED",
+            "items": [],
+            "errors": [{"status": "REPO_FAILED", "error": "native_api_down"}],
+            "attempts": [{"url": "https://api.example/native", "transport": "api", "status": "ERROR"}],
+        },
+    )
+    monkeypatch.setattr(
+        supplement_repositories,
+        "discover_pmc_attachments",
+        lambda *_a, **_k: {"status": "NOT_FOUND", "items": [], "errors": []},
+    )
+    res_branch12 = supplements.discover_supplement_candidates(
+        doi=doi,
+        title="Branch Test",
+        page_urls=None,
+        page_fetch=lambda url, **_k: SimpleNamespace(
+            text=f'<meta name="citation_doi" content="{doi}"><a href="/files/si1.csv">Supplementary Data 1</a>',
+            requested_url=url,
+            final_url=article_url,
+            redirects=(SimpleNamespace(from_url=url, to_url=article_url),),
+            body_truncated=False,
+        ),
+    )
+    assert len(res_branch12["items"]) == 1
+    assert any(e.get("error") == "native_api_down" for e in res_branch12["errors"])
+    assert res_branch12["inventory"]["discovery"]["status"] == "INCOMPLETE"
+
+    # Branch 3: browser fallback preserves prior UNHANDLED_ATTACHMENT / non-transport errors
+    monkeypatch.setattr(
+        supplement_figshare,
+        "discover_publisher_attachments",
+        lambda *_a, **_k: {"status": "NOT_SUPPORTED", "items": [], "errors": []},
+    )
+    res_branch3 = supplements.discover_supplement_candidates(
+        doi=doi,
+        title="Branch 3",
+        page_urls=[article_url],
+        page_fetch=lambda *_a, **_k: SimpleNamespace(
+            text=(
+                f'<meta name="citation_doi" content="{doi}">'
+                '<a href="https://cdn-untrusted.example/raw/extra.zip">Supplementary Data 2</a>'
+                '<div class="paywall">Please purchase</div>'
+            ),
+            final_url=article_url,
+            body_truncated=False,
+        ),
+        browser=SimpleNamespace(
+            page_fetch=lambda *_a, **_k: SimpleNamespace(
+                text=f'<meta name="citation_doi" content="{doi}"><a href="/files/si2.csv">Supplementary Data 1</a>',
+                final_url=article_url,
+                body_truncated=False,
+            )
+        ),
+    )
+    assert any(e.get("status") == "UNHANDLED_ATTACHMENT" for e in res_branch3["errors"])
+
+    # Branch 4: repository_files_found preserves article/host errors instead of resetting to repository_errors
+    monkeypatch.setattr(
+        supplement_repositories,
+        "discover_pmc_attachments",
+        lambda *_a, **_k: {
+            "status": "DISCOVERED",
+            "page_url": "https://pmc.ncbi.nlm.nih.gov/articles/PMC999/",
+            "items": [{"url": "https://pmc.ncbi.nlm.nih.gov/articles/PMC999/bin/s1.csv", "role": "SUPPLEMENT"}],
+            "errors": [],
+        },
+    )
+    res_branch4 = supplements.discover_supplement_candidates(
+        doi=doi,
+        title="Branch 4",
+        page_urls=None,
+        page_fetch=lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("article timeout")),
+    )
+    assert len(res_branch4["items"]) == 1
+    assert any(e.get("status") == "PAGE_FAILED" for e in res_branch4["errors"])
+    assert res_branch4["inventory"]["discovery"]["status"] == "INCOMPLETE"
+
+
+def test_p1_02_complete_si_force_recheck_si_allows_retry_and_inspect_job_evidence_bound(tmp_path):
+    """P1-02: complete_si supports force_recheck_si=True -> can_retry=True and inspect_job_evidence reports degraded bound job."""
+    from aletheia_nexus.content.gate import validate_parser_input
+    from aletheia_nexus.services.supplement_evidence import (
+        inspect_job_evidence,
+        verify_bound_supplements,
+    )
+    from aletheia_nexus.workbench.library import LibraryService
+
+    lib = LibraryService(tmp_path / "lib")
+    paper_dir = lib.root / "Topic"
+    paper_dir.mkdir(parents=True, exist_ok=True)
+    main_pdf = paper_dir / "paper.pdf"
+    main_pdf.write_bytes(pdf())
+    register_local_pdf(main_pdf, output_dir=paper_dir, doi=DOI, title="Bound Recheck")
+    row = lib.scan()["items"][0]
+
+    # complete_si (SI_NOT_FOUND with checked inventory) + force_recheck_si=True -> SI_INCOMPLETE, can_retry=True, needs_network=True, selected=False
+    si_json_dir = paper_dir / "SI" / "json"
+    si_json_dir.mkdir(parents=True, exist_ok=True)
+    inv_path = si_json_dir / f"{main_pdf.stem}.si-inventory.json"
+    inv_payload = {
+        "schema": "aletheia-nexus/supplement-inventory/v1",
+        "doi": DOI,
+        "discovery": {"status": "CHECKED", "issues": []},
+        "delivery": {"status": "NOT_DELIVERED", "all_selected_candidates_delivered": False},
+        "counts": {"discovered_candidates": 0, "unique_delivered_files": 0},
+        "sources": [],
+        "manifests": [],
+        "entries": [],
+    }
+    inv_path.write_text(json.dumps(inv_payload), encoding="utf-8")
+    main = validate_parser_input(main_pdf)
+    ev_recheck = verify_bound_supplements(
+        main,
+        {"status": "SI_NOT_FOUND", "items": [], "errors": [], "inventory_path": str(inv_path), "inventory": inv_payload},
+        library=lib,
+        root=lib.root,
+        include_si=True,
+        force_recheck_si=True,
+    )
+    assert ev_recheck["category"] == "COMPLETE"
+    assert ev_recheck["can_retry"] is True
+    assert ev_recheck["needs_network"] is True
+    assert ev_recheck["selected"] is False
+
+    # Job says COMPLETED with tampered/missing SI receipt on disk -> inspect_job_evidence degrades cleanly
+    si_dir = paper_dir / "SI"
+    si_dir.mkdir(parents=True, exist_ok=True)
+    (si_dir / "paper__SI-01.csv").write_bytes(b"x,y\n1,2\n")
+    job = {
+        "job_id": "job-bound-1",
+        "kind": "acquisition",
+        "status": "COMPLETED",
+        "paper_ids": [row["id"]],
+        "result": {"items": [{"paper_id": row["id"], "status": "COMPLETED", "supplements": {"status": "SI_NOT_FOUND", "items": []}}]},
+    }
+    inspected = inspect_job_evidence(job, library=lib)
+    assert inspected["status"] == "NEEDS_REVIEW"
+    assert inspected["needs_review"] is True
+    assert "MISSING_RECEIPT" in inspected["issue_codes"]

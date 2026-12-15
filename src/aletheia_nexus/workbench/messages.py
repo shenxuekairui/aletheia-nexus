@@ -71,6 +71,23 @@ _add(
     ("standalone SI path exceeds 240 characters",),
     "独立 SI 保存路径超过 240 个字符，请选择较短的文库路径后重试。",
 )
+_add(
+    (
+        "unsafe_main_pdf_symlink",
+        "unverified_main_pdf",
+        "main_pdf_sha256_changed",
+        "main_library_binding_mismatch",
+    ),
+    "批次结束核验发现已获取正文或来源记录发生变化、缺失或与文库索引不一致，需要人工核对；未自动重新下载正文。",
+)
+_add(
+    (
+        "post_rename_unverified_main",
+        "post_rename_main_sha256_mismatch",
+        "post_rename_library_index_mismatch",
+    ),
+    "自动更名或移动后，正文 PDF、来源记录或文库索引核验不一致，需要人工核对。",
+)
 
 
 _add(

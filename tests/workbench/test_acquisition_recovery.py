@@ -1665,3 +1665,202 @@ def test_m2_preview_max_bytes_upper_bound_malformed_records_and_paper_ids_snapsh
     assert by_id[pid_local]["main_verified"] is False
     assert by_id[pid_local]["category"] == "NEEDS_REVIEW"
     assert by_id[pid_local]["main_binding"] is None
+
+
+
+def test_r4_recovery_preview_paper_ids_empty_requests_and_saved_count_and_conflicts(
+    tmp_path,
+):
+    import hashlib
+
+    from aletheia_nexus.services.library import sha256_file
+    from aletheia_nexus.services.standalone_supplements import ROOT, SCHEMA, _id
+    from aletheia_nexus.workbench.acquisition_recovery import recovery_preview
+
+    lib = LibraryService(tmp_path / "library", reference_roots=[tmp_path / "workspace"])
+    svc = AcquisitionService(lib.root, tmp_path / "workspace", library=lib)
+    req_v = PaperRequest(doi="10.1000/r4-pids-empty-req", folder="研究")
+    pdf_v, _ = verified(svc, req_v)
+    pid_v = next(
+        it["id"]
+        for it in lib.scan()["items"]
+        if Path(it["pdf_path"]).resolve() == pdf_v.resolve()
+    )
+
+    # P2-05: requests=[] with paper_ids=[pid_v] must route as bound SI preview (not standalone!)
+    preview_pids = recovery_preview(
+        {
+            "id": "job-r4-pids-empty-req",
+            "kind": "si_acquisition",
+            "status": "FAILED",
+            "parameters": {
+                "library": str(lib.root),
+                "requests": [],
+                "paper_ids": [pid_v],
+                "options": {"include_peer_review": False, "max_files": 20},
+            },
+            "records": [],
+            "result": None,
+        },
+        svc,
+    )
+    assert "recovery_mode" not in preview_pids
+    assert len(preview_pids["rows"]) == 1
+    assert preview_pids["rows"][0]["id"] == pid_v
+    assert preview_pids["rows"][0]["main_verified"] is True
+
+    # P1-03 & Option 1: standalone SI with 2 locally healthy reused files -> saved_count=0 (never 2!)
+    doi_reused = "10.1000/r4-standalone-reused-zero-saved"
+    dh = hashlib.sha256(doi_reused.encode("utf-8")).hexdigest()[:16]
+    sdir = lib.path(ROOT) / dh
+    rdir = sdir / "json"
+    rdir.mkdir(parents=True, exist_ok=True)
+    reused_entries = []
+    reused_items = []
+    for idx, fname in enumerate(("a.csv", "b.csv"), start=1):
+        fpath = sdir / fname
+        fpath.write_text(f"k,v\n{idx},1\n", encoding="utf-8")
+        fsha = sha256_file(fpath)
+        usha = hashlib.sha256(f"https://example.org/{fname}".encode("utf-8")).hexdigest()
+        rid = _id(doi_reused, "SUPPLEMENT", usha, fsha)
+        rpath = sdir / f"{rid}.standalone.json"
+        rpath.write_text(
+            json.dumps(
+                {
+                    "schema": SCHEMA,
+                    "association_status": "DOI_ONLY",
+                    "main_pdf": None,
+                    "id": rid,
+                    "doi": doi_reused,
+                    "title": "Reused Zero Saved",
+                    "role": "SUPPLEMENT",
+                    "file_name": fname,
+                    "sha256": fsha,
+                    "source_url_sha256": usha,
+                }
+            ),
+            encoding="utf-8",
+        )
+        reused_entries.append(
+            {
+                "id": f"e{idx}",
+                "role": "SUPPLEMENT",
+                "source_url_sha256": usha,
+                "delivery": {
+                    "status": "REUSED",
+                    "path": str(fpath),
+                    "sha256": fsha,
+                    "source_record": str(rpath),
+                },
+            }
+        )
+        reused_items.append(
+            {
+                "status": "REUSED",
+                "role": "SUPPLEMENT",
+                "path": str(fpath),
+                "sha256": fsha,
+                "source_record": str(rpath),
+            }
+        )
+    inv_reused = rdir / f"{dh}.si-inventory.json"
+    inv_reused.write_text(
+        json.dumps(
+            {
+                "schema": "aletheia-nexus/supplement-inventory/v1",
+                "doi": doi_reused,
+                "discovery": {"status": "CHECKED", "issues": []},
+                "delivery": {
+                    "status": "COMPLETED",
+                    "all_selected_candidates_delivered": True,
+                },
+                "counts": {"discovered_candidates": 2, "unique_delivered_files": 2},
+                "sources": [{"id": "article", "status": "DISCOVERED"}],
+                "entries": reused_entries,
+            }
+        ),
+        encoding="utf-8",
+    )
+    prev_reused = recovery_preview(
+        {
+            "id": "si-reused-zero-saved",
+            "kind": "si_acquisition",
+            "status": "COMPLETED",
+            "parameters": {"library": str(lib.root), "requests": [{"doi": doi_reused}], "options": {}},
+            "records": [{"id": doi_reused, "status": "COMPLETED", "result": {"status": "COMPLETED", "items": reused_items, "inventory_path": str(inv_reused)}}],
+            "result": {"items": [{"doi": doi_reused, "status": "COMPLETED", "items": reused_items, "inventory_path": str(inv_reused)}]},
+        },
+        svc,
+    )
+    assert prev_reused["main_status"] == "NOT_REQUESTED"
+    row_r = prev_reused["rows"][0]
+    assert row_r["saved_count"] == 0
+    assert row_r["reused_count"] == 2
+    assert row_r["conflict_count"] == 0
+
+    # Mutate a.csv -> all selected candidates were delivered, no pending -> NEEDS_REVIEW + conflict_count=1
+    (sdir / "a.csv").write_text("user_edited,999\n", encoding="utf-8")
+    prev_conf = recovery_preview(
+        {
+            "id": "si-conflict-only",
+            "kind": "si_acquisition",
+            "status": "FAILED",
+            "parameters": {"library": str(lib.root), "requests": [{"doi": doi_reused}], "options": {}},
+            "records": [],
+            "result": None,
+        },
+        svc,
+    )
+    assert prev_conf["main_status"] == "NOT_REQUESTED"
+    assert prev_conf["rows"][0]["category"] == "NEEDS_REVIEW"
+    assert prev_conf["rows"][0]["can_retry"] is False
+    assert prev_conf["rows"][0]["conflict_count"] == 1
+
+
+
+def test_r4_gate2_recovery_preview_guards_nonstring_library_and_blank_paper_ids(tmp_path):
+    from aletheia_nexus.workbench.acquisition_recovery import recovery_preview
+
+    lib = LibraryService(tmp_path / "library", reference_roots=[tmp_path / "workspace"])
+    svc = AcquisitionService(lib.root, tmp_path / "workspace", library=lib)
+    req_v = PaperRequest(doi="10.1000/r4-r3-guard", folder="研究")
+    pdf_v, _ = verified(svc, req_v)
+    pid_v = next(
+        it["id"]
+        for it in lib.scan()["items"]
+        if Path(it["pdf_path"]).resolve() == pdf_v.resolve()
+    )
+
+    for bad_kind in ("acquisition", "si_acquisition"):
+        with pytest.raises(ValueError, match="文库路径"):
+            recovery_preview(
+                {
+                    "id": f"bad-lib-{bad_kind}",
+                    "kind": bad_kind,
+                    "status": "FAILED",
+                    "parameters": {"library": 12345, "requests": [{"doi": req_v.doi}]},
+                    "records": [],
+                    "result": None,
+                },
+                svc,
+            )
+
+    preview_mixed = recovery_preview(
+        {
+            "id": "mixed-blank-pids",
+            "kind": "si_acquisition",
+            "status": "FAILED",
+            "parameters": {
+                "library": str(lib.root),
+                "requests": [],
+                "paper_ids": ["", None, 42, f"  {pid_v}  ", pid_v],
+                "options": {"include_peer_review": False},
+            },
+            "records": [],
+            "result": None,
+        },
+        svc,
+    )
+    assert len(preview_mixed["rows"]) == 1
+    assert preview_mixed["rows"][0]["id"] == pid_v
+    assert preview_mixed["warnings"]
