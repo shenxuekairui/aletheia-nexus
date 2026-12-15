@@ -708,6 +708,7 @@ def library_table_row(
         "si_status_code": reconciled["code"],
         "si_completeness_notice": reconciled["completeness_notice"],
         "parse_badge": _pill_payload("parse", parse_display_code),
+        "year": str(row.get("year") or "").strip() or "—",
         "title_original": display_scientific_text(
             row.get("title_original") or row.get("title") or ""
         ),
@@ -793,9 +794,9 @@ def build_library_columns(
             if key == "source_badge"
             else 124
             if key == "si_badge"
-            else 90
+            else 124
             if key == "parse_badge"
-            else 64
+            else 86
             if key == "year"
             else 128
             if key == "journal"
@@ -810,9 +811,9 @@ def build_library_columns(
             if key == "source_badge"
             else 96
             if key == "si_badge"
-            else 78
+            else 112
             if key == "parse_badge"
-            else 58
+            else 76
             if key == "year"
             else 104
             if key == "journal"
@@ -833,6 +834,8 @@ def build_library_columns(
         if key == "title":
             col[":cellRenderer"] = title_renderer
             col["flex"] = 2
+        if key == "year":
+            col["cellDataType"] = "text"
         if key == "journal":
             col["flex"] = 1
         if key == "tags":

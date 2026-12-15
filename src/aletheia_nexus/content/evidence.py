@@ -1131,6 +1131,32 @@ def evidence_markdown(pack: Mapping[str, object]) -> str:
         size_line,
         "",
     ]
+    if "search_context" in pack:
+        context = pack["search_context"]
+        lines.extend(
+            [
+                "## 检索范围与本次导出",
+                "",
+                f"共命中 {context['total_hits']} 条（含表格 {context['tabular_hit_count']} 条），"
+                f"涉及 {context['total_paper_count']} 篇。"
+                f"本次导出 {context['exported_hits']} 条，涉及 {context['exported_paper_count']} 篇。",
+                "下方 coverage 描述原检索，selection_coverage 仅统计导出子集中的 PDF。"
+                "未能检索的来源不能视为未报告。",
+                "",
+                "~~~json",
+                json.dumps(
+                    {
+                        "query": pack["query"],
+                        "search_context": context,
+                        "selection_coverage": pack["selection_coverage"],
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                ),
+                "~~~",
+                "",
+            ]
+        )
     lines.extend(f"- {note}" for note in pack["notes"])
     lines.extend(
         [

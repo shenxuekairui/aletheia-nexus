@@ -100,6 +100,48 @@ def test_full_metadata_indexes_read_once_per_search_and_scope_is_unchanged(
     )
 
 
+def test_mixed_pages_match_a_single_ranking_even_with_tied_scores(tmp_path):
+    from an_testkit.library import make_attachment, make_verified_paper
+
+    library = LibraryService(tmp_path / "lib")
+    papers = [
+        make_verified_paper(
+            library, doi=f"10.1000/ranking.{i}", title=f"Needle Measurement {i:02d}"
+        )
+        for i in range(7)
+    ]
+    make_attachment(
+        papers[0],
+        suffix=".csv",
+        content=b"material,voltage\nNeedle,0037.4\n",
+        library=library,
+    )
+    research = WorkbenchResearch(library, tmp_path / "ws")
+    try:
+        ids = [r["id"] for r in papers]
+        research.parse(ids)
+        full = research.search("Needle", ids)
+        expected = [h["id"] for h in full["hits"]]
+        assert len(set(expected)) == full["total_hits"] == 8
+        assert full["tabular_hit_count"] == 1 and full["total_paper_count"] == 7
+        pages = [
+            research.search(
+                "Needle",
+                ids,
+                limit=3,
+                offset=offset,
+                expected_snapshot=full["snapshot_id"],
+            )
+            for offset in range(0, len(expected), 3)
+        ]
+        assert [h["id"] for page in pages for h in page["hits"]] == expected
+        assert [h["number"] for page in pages for h in page["hits"]] == list(
+            range(1, 9)
+        )
+    finally:
+        research.close()
+
+
 def test_next_search_sees_new_active_version_not_previous_request_snapshot(workspace):
     service, ids, parsed = workspace
     paper_id = ids[0]

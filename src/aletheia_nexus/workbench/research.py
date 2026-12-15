@@ -29,10 +29,15 @@ from aletheia_nexus.content.backends import (
 from aletheia_nexus.content.corpus import (
     Corpus,
     CorpusDocument,
+    attach_review_locations,
     content_units,
     search_corpus,
 )
-from aletheia_nexus.content.evidence import build_evidence_pack, evidence_markdown
+from aletheia_nexus.content.evidence import (
+    build_evidence_pack,
+    evidence_markdown,
+    finalize_evidence_pack,
+)
 from aletheia_nexus.content.export import write_ai_export
 from aletheia_nexus.content.gate import _pdf_validation_session, sha256_file
 from aletheia_nexus.content.parser import ParserConfig
@@ -2549,6 +2554,8 @@ class WorkbenchResearch:
         section_type=None,
         limit=50,
         offset=0,
+        expected_snapshot=None,
+        selection=None,
     ) -> dict:
         with self._search_lock, _pdf_validation_session():
             try:
@@ -2562,6 +2569,8 @@ class WorkbenchResearch:
                     section_type=section_type,
                     limit=limit,
                     offset=offset,
+                    expected_snapshot=expected_snapshot,
+                    selection=selection,
                 )
             except BaseException:
                 self._search_session = None
@@ -2579,6 +2588,8 @@ class WorkbenchResearch:
         section_type,
         limit,
         offset,
+        expected_snapshot,
+        selection,
     ):
         if not 1 <= limit <= 500 or not 0 <= offset <= 100000:
             raise ValueError("Search page size/offset out of range")
@@ -2631,7 +2642,7 @@ class WorkbenchResearch:
             exact=exact,
             role=role,
             section_type=section_type,
-            limit=offset + limit,
+            limit=None,
         )
         self._validate_search_session(session)
         # Read again, but never adopt a new signature as the old corpus baseline.
@@ -2651,20 +2662,13 @@ class WorkbenchResearch:
             self._search_session = session
         else:
             self._search_session = None
-        corpus_root = corpus.root
-        pdf_hits = [
-            {
-                **h,
-                "paper_id": session["paper_ids"][h["parsed_artifact_id"]],
-                "pdf": str(corpus_root / h["pdf"]),
-                "artifact": str(corpus_root / h["artifact"]),
-                "document": session["configs"][h["parsed_artifact_id"]],
-            }
-            for h in report["hits"]
-        ]
-        tabular_hits = (
+        pdf_hits = report["hits"]
+        for hit in pdf_hits:
+            hit["paper_id"] = session["paper_ids"][hit["parsed_artifact_id"]]
+        tables = session.get("tabular_si") or []
+        table_hits = (
             self._search_tabular_items(
-                session.get("tabular_si") or [],
+                tables,
                 query,
                 mode=mode,
                 exact=exact,
@@ -2674,37 +2678,86 @@ class WorkbenchResearch:
             if include_si
             else []
         )
-        if tabular_hits:
-            combined_hits = sorted(
-                [*pdf_hits, *tabular_hits],
-                key=lambda h: (
-                    h.get("reading_role") == "alternative",
-                    -float(h["score"]),
-                    h.get("id", ""),
-                ),
+        # Stable sort preserves corpus tie breaks (including deferred context
+        # and OCR duplicates). Never truncate the PDF side before the merge.
+        ranked = pdf_hits
+        if table_hits:
+            table_hits.sort(key=lambda h: h["id"])
+            ranked = sorted(
+                [*pdf_hits, *table_hits],
+                key=lambda h: (h.get("deferred", False), -float(h["score"])),
             )
-            report["total_hits"] = report["total_hits"] + len(tabular_hits)
-            report["hits"] = [
-                {**h, "number": idx}
-                for idx, h in enumerate(combined_hits[offset : offset + limit], 1)
-            ]
-        else:
-            report["hits"] = pdf_hits[offset : offset + limit]
-        if include_si:
-            report.setdefault("search_scope", {})["searched_tabular_attachments"] = len(
-                session.get("tabular_si") or []
-            )
-            if session.get("table_notices"):
-                report["table_notices"] = list(session["table_notices"])
-        report["returned_hits"] = len(report["hits"])
-        report["offset"] = offset
-        report["paper_count"] = len({h["paper_id"] for h in report["hits"]})
-        report["network_access"] = False
-        report["interpretation"] = (
-            "关键词命中只表示字面匹配；未命中不表示未报告，解析状态不表示科学准确率。"
+        notices = (
+            list(session.get("table_notices") or [])
+            if (include_si and role != "ARTICLE" and not section_type)
+            else []
         )
-        # Native evidence/source objects alias Corpus internals. Never expose a
-        # retained session through a caller-mutable result dictionary.
+        snapshot_id = digest(
+            {
+                "query": report["query"],
+                "papers": ids,
+                "include_si": bool(include_si),
+                "catalogue": snapshot["signature"],
+                "tables": snapshot["tabular_signature"] if include_si else None,
+                "coverage": report["coverage"],
+                "notices": notices,
+                "hits": [h["id"] for h in ranked],
+            }
+        )
+        if expected_snapshot is not None and (
+            snapshot_id != expected_snapshot
+            or not stable
+            or (
+                include_si
+                and snapshot["tabular_signature"] != after["tabular_signature"]
+            )
+        ):
+            raise ValueError("文库、解析版本或检索范围已变化，请重新检索。")
+        if selection is None:
+            page = ranked[offset : offset + limit]
+        elif not expected_snapshot:
+            raise ValueError("批量选择需要有效的检索快照，请重新检索。")
+        elif selection == "all":
+            page = ranked
+        else:
+            wanted = set(selection)
+            page = [h for h in ranked if h["id"] in wanted]
+            if not wanted or len(page) != len(wanted):
+                raise ValueError("所选证据已变化，请重新检索。")
+
+        visible_pdf = [h for h in page if not h.get("tabular_si")]
+        if selection is None:
+            attach_review_locations(corpus, {**report, "hits": visible_pdf})
+        for hit in visible_pdf:
+            hit.pop("deferred", None)
+            hit.update(
+                pdf=str(corpus.root / hit["pdf"]),
+                artifact=str(corpus.root / hit["artifact"]),
+                document=session["configs"][hit["parsed_artifact_id"]],
+            )
+        if notices:
+            report["table_notices"] = notices
+        if include_si:
+            report["search_scope"]["searched_tabular_attachments"] = (
+                len(tables) if role != "ARTICLE" and not section_type else 0
+            )
+        report.update(
+            snapshot_id=snapshot_id,
+            total_hits=len(ranked),
+            total_paper_count=len({h["paper_id"] for h in ranked}),
+            tabular_hit_count=len(table_hits),
+            returned_hits=len(page),
+            limit=limit,
+            offset=offset,
+            paper_count=len({h["paper_id"] for h in page}),
+            hits=[
+                {**h, "number": n}
+                for n, h in enumerate(page, 1 if selection is not None else offset + 1)
+            ],
+            network_access=False,
+            interpretation="关键词命中只表示字面匹配；未命中不表示未报告，解析状态不表示科学准确率。",
+        )
+        # Never expose aliases to a retained corpus or session.
         return deepcopy(report)
 
     @staticmethod
@@ -4327,7 +4380,7 @@ class WorkbenchResearch:
         return validated_tab
 
     def _verify_tabular_hit_for_export(
-        self, hit: dict
+        self, hit: dict, verified_tables: dict
     ) -> tuple[dict, list[tuple[Path, str]]]:
         tab = hit.get("tabular_si")
         if not isinstance(tab, dict):
@@ -4445,15 +4498,48 @@ class WorkbenchResearch:
         ):
             raise ProcessingError("source_changed")
 
-        paper, parent_source = self._verify_authoritative_paper_on_disk(
-            paper_id,
-            expected_pdf_sha256=expected_parent_pdf,
-            expected_sidecar_sha256=expected_parent_sidecar,
-            expected_article_id=expected_parent_article,
+        # One export may include thousands of rows from a single workbook.
+        # Reuse only an identical, verified binding within this write. Each row
+        # still checks its coordinates and contents; all files are rehashed below.
+        binding = digest(
+            {
+                "parent": [
+                    paper_id,
+                    expected_parent_pdf,
+                    expected_parent_sidecar,
+                    expected_parent_article,
+                ],
+                "attachment": {
+                    name: tab.get(name)
+                    for name in (
+                        "attachment_id",
+                        "role",
+                        "sha256",
+                        "receipt_sha256",
+                        "standalone_sha256",
+                        "standalone_path",
+                        "path",
+                    )
+                },
+            }
         )
-        validated_tab = self._resolve_authoritative_tabular_attachment(
-            paper, tab, paper_id, parent_source.identity
-        )
+        if binding not in verified_tables:
+            paper, parent_source = self._verify_authoritative_paper_on_disk(
+                paper_id,
+                expected_pdf_sha256=expected_parent_pdf,
+                expected_sidecar_sha256=expected_parent_sidecar,
+                expected_article_id=expected_parent_article,
+            )
+            validated_tab = self._resolve_authoritative_tabular_attachment(
+                paper, tab, paper_id, parent_source.identity
+            )
+
+            rows_by_sheet = {
+                sheet["sheet"]: {row["row"]: row for row in sheet.get("rows", [])}
+                for sheet in validated_tab["view"].get("sheets", [])
+            }
+            verified_tables[binding] = parent_source, validated_tab, rows_by_sheet
+        parent_source, validated_tab, rows_by_sheet = verified_tables[binding]
 
         if "id" in hit and hit["id"] is not None:
             raw_hit_id = hit["id"]
@@ -4530,9 +4616,7 @@ class WorkbenchResearch:
             raise ProcessingError("evidence_tabular_coordinate_mismatch")
         actual_sheet_name = str(actual_sheet["sheet"])
 
-        actual_row = next(
-            (r for r in actual_sheet.get("rows", []) if r.get("row") == tab_row), None
-        )
+        actual_row = rows_by_sheet[actual_sheet_name].get(tab_row)
         if actual_row is None:
             raise ProcessingError("evidence_tabular_coordinate_mismatch")
 
@@ -4907,11 +4991,12 @@ class WorkbenchResearch:
 
         return source, doc_config, canonical_pages, canonical_hit_id, toctou_pairs
 
-    def export_evidence(self, hits, *, context_pages=1) -> dict:
+    def export_evidence(self, hits, *, context_pages=1, search_report=None) -> dict:
         if not hits:
             raise ValueError("Select evidence first")
         entries: dict[str, CorpusDocument] = {}
         selections: dict[str, set[int]] = {}
+        verified_tables: dict = {}
         verified_pdf_sources: dict[str, tuple[Any, dict]] = {}
         tabular_entries: list[dict] = []
         selected_ids: list[str] = []
@@ -4921,7 +5006,9 @@ class WorkbenchResearch:
             if not isinstance(hit, dict):
                 raise ProcessingError("evidence_source_missing_or_stale")
             if hit.get("tabular_si") or hit.get("kind") == "tabular_row":
-                tab_entry, pairs = self._verify_tabular_hit_for_export(hit)
+                tab_entry, pairs = self._verify_tabular_hit_for_export(
+                    hit, verified_tables
+                )
                 tabular_entries.append(tab_entry)
                 selected_ids.append(str(tab_entry["id"]))
                 toctou_pairs.extend(pairs)
@@ -4974,6 +5061,40 @@ class WorkbenchResearch:
                 tabular_evidence=tabular_entries,
                 selected_hit_ids=selected_ids,
                 scope="selected_search_results",
+            )
+
+        if search_report is not None:
+            # The PDF subset used to build this pack does not describe what
+            # was searched. Keep both coverages inside the canonical digest.
+            ordered_ids = [h["id"] for h in search_report["hits"]]
+            if ordered_ids != selected_ids or len(set(ordered_ids)) != len(ordered_ids):
+                raise ProcessingError("evidence_source_missing_or_stale")
+            coverage = deepcopy(search_report["coverage"])
+            notices = search_report.get("table_notices", [])
+            if notices:
+                coverage["complete"] = False
+            pack = finalize_evidence_pack(
+                {
+                    **pack,
+                    "query": search_report["query"],
+                    "coverage": coverage,
+                    "selection_coverage": pack["coverage"],
+                    "search_context": {
+                        "scope": search_report["scope"],
+                        "snapshot_id": search_report["snapshot_id"],
+                        "search_scope": search_report["search_scope"],
+                        "total_hits": search_report["total_hits"],
+                        "total_paper_count": search_report["total_paper_count"],
+                        "tabular_hit_count": search_report["tabular_hit_count"],
+                        "export_mode": search_report["export_mode"],
+                        "offset": search_report["offset"],
+                        "limit": search_report["limit"],
+                        "exported_hits": len(ordered_ids),
+                        "exported_paper_count": search_report["paper_count"],
+                        "ordered_hit_ids": ordered_ids,
+                        "table_notices": notices,
+                    },
+                }
             )
 
         # Final atomic pre-write verification of every live file in the batch.

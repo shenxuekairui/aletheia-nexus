@@ -5,6 +5,10 @@ Historical release snapshots and scientific evaluation boundary records remain i
 
 ## [0.9.0] - 2026-12-14
 
+### Fixed
+- Mixed PDF and SI searches now retain stable result order across pages. The workbench invalidates stale results, guards empty scopes, shows skipped tables and supports checked, page and full-result exports with search coverage.
+- Library rows render a missing year as a dash and give parse badges more room.
+
 ### Added
 - **Lightweight Windows Installer (`packaging/windows/`)**: Added reproducible Inno Setup 6 build pipeline (`build_installer.ps1`, `aletheia-nexus.iss`, `launch_workbench.cmd`, `aletheia-nexus.cmd`) bundling embedded Python 3.12, `uv.lock`-pinned `aletheia-nexus[ui,ocr]` wheels, Poppler (`pdftoppm`), and Tesseract (`eng` + `chi_sim`), without bundling Chromium (~700 MB saved). Supports non-admin `/CURRENTUSER` and `/VERYSILENT` installs, Desktop/Start Menu shortcuts (`溯光（Aletheia Nexus）`), `[InstallDelete]` clean app-owned site-packages upgrades, and data-preserving upgrades/uninstalls (`library`, `library_state_dir`, `workspace` untouched).
 - **Optional Non-Blocking Release Check (`core/release_check.py`)**: Added fail-safe, offline-safe GitHub Releases version check with HTTPS + SSRF validation, zero telemetry/library data sent, and on-demand check action in `/settings`.

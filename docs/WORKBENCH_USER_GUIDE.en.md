@@ -499,13 +499,17 @@ Batch parse a filtered scope, fixed collection, or current selection list. Reuse
 old versions are not overwritten. Configure native text/OCR, languages, DPI, page/block/resource limits, paragraph merging, and related settings.
 Complete, partial, and failed parsing, page coverage, warnings, errors, parser versions, and source checks are shown separately.
 
-Research search chooses scope, category/tags, main text/SI, sections, AND/OR, or exact phrases. Evidence view displays paragraphs, tables, and captions;
-paper view groups the current page's evidence by paper. Coverage and total hits remain visible. A displayed page is not the full set of relevant papers.
-A paper grouped from several sources retains all actual matched sources/evidence on that page. Evidence view and export retain original individual hits; presentation grouping does not replace material identities.
-Material-check counts include main texts and SI in the selected scope and need not equal the number contributing hits after source-role filtering.
-Switching paper/evidence views clears old page selections; select again. Leaving and returning retains this client's criteria, and clicking Search reruns them.
-No hit does not establish that a paper did not report something. A translated-title hit is not semantic search of Chinese body text.
-Selected hits can enter the selection list or research, be exported as original evidence, or open the corresponding physical PDF page.
+Choose the entire library, the current basket, a named collection, or a selection handed over from the library.
+Use AND, OR, or an exact phrase to search articles and associated SI. Clearing a collection never expands the search to the entire library.
+Run the search again after changing a filter.
+
+The results show the total hits, page range, papers matched, and any unsearched or partially parsed sources.
+When a table exceeds a limit, check the listed file and sheets. Zero hits applies only to material actually searched.
+Open a hit to inspect the original page or cell. Checked hits survive paging and grouping by paper. A new search clears them.
+
+Actions default to the current page. Checking a hit switches to the checked items across pages. You can also explicitly choose all hits.
+Markdown and JSON exports include the query, original search coverage, omissions, and exported subset.
+The basket and research actions transfer the papers behind those hits. Review the full texts, attachments, and permission to send them on the research page.
 
 ## AI research, results, and revisions
 

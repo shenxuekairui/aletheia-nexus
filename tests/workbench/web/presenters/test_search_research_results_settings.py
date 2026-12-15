@@ -64,6 +64,17 @@ def test_search_presenter_draft_grouping_and_real_evidence_export(tmp_path):
         assert sp.load_draft()["query"] == "overpotential"
         ids = sp.resolve_scope_ids("collection", collection_name="组A")
         assert ids == [item["id"]]
+        ctx.library.save_collection("空集合", [])
+        assert sp.resolve_scope_ids("collection", collection_name="空集合") == []
+        assert sp.resolve_scope_ids("basket", basket_ids=[]) == []
+        for scope, name in [
+            ("collection", None),
+            ("collection", "已删除"),
+            ("handoff", None),
+            ("invalid", None),
+        ]:
+            with pytest.raises(ValueError):
+                sp.resolve_scope_ids(scope, collection_name=name)
 
         res = sp.run_search("overpotential", ids=ids)
         assert len(res["paper_groups"]) == 1
@@ -93,6 +104,43 @@ def test_search_presenter_draft_grouping_and_real_evidence_export(tmp_path):
         for out_path in outputs:
             href = app_ctx.files.register(out_path)
             assert href.startswith("/an-file/")
+
+        params = dict(
+            query="overpotential",
+            scope="collection",
+            collection="组A",
+            role="",
+            section_type="",
+            mode="and",
+            exact=False,
+            include_si=True,
+            handoff_ids=[],
+        )
+        report = sp.scoped_search(params)
+        key = report["snapshot_id"]
+        chosen = sp.scoped_search(
+            params,
+            snapshot=key,
+            export_mode="selected",
+            selected=(report["hits"][-1]["id"],),
+        )
+        bundle = sp.export_hits_pack(chosen["hits"], search_report=chosen)
+        import json
+
+        from aletheia_nexus.content.evidence import verify_evidence_pack
+
+        pack = json.loads((Path(bundle["directory"]) / "evidence.json").read_bytes())
+        verify_evidence_pack(pack)
+        assert pack["query"]["text"] == "overpotential"
+        assert pack["search_context"]["exported_hits"] == 1
+        assert pack["search_context"]["total_hits"] == report["total_hits"]
+        assert pack["coverage"] == report["coverage"]
+        with pytest.raises(ValueError, match="重新检索"):
+            sp.scoped_search({**params, "include_si": False}, snapshot=key)
+        ctx.library.save_collection("组A", [])
+        with pytest.raises(ValueError, match="重新检索"):
+            sp.scoped_search(params, snapshot=key, export_mode="all")
+        assert sp.scoped_search(params)["total_hits"] == 0
 
 
 def test_research_presenter_real_plan_edit_execute_and_results_contract(tmp_path):
