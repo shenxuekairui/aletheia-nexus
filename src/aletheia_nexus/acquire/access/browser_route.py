@@ -3296,7 +3296,7 @@ def _attempt_browser_route(
                 ),
             )
         finally:
-            if not borrowed_capture:
+            if not borrowed_capture and capture is not None:
                 capture.close()
         merged = list(challenge_history)
         for report in recovered.challenge_history:

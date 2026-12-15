@@ -14,6 +14,7 @@ import json
 import os
 import re
 import shutil
+import sys
 import time
 import zipfile
 from contextlib import contextmanager
@@ -866,7 +867,7 @@ def _journal_lock(
                                     cand_handle.write(b"0")
                                     cand_handle.flush()
                                 cand_handle.seek(0)
-                                if os.name == "nt":
+                                if sys.platform == "win32":
                                     import msvcrt
 
                                     msvcrt.locking(
@@ -878,7 +879,7 @@ def _journal_lock(
                                     fcntl.flock(
                                         cand_handle.fileno(),
                                         fcntl.LOCK_EX | fcntl.LOCK_NB,
-                                    )  # type: ignore[attr-defined]
+                                    )
                                     try:
                                         if (
                                             os.fstat(cand_handle.fileno()).st_ino
@@ -886,11 +887,11 @@ def _journal_lock(
                                         ):
                                             fcntl.flock(
                                                 cand_handle.fileno(), fcntl.LOCK_UN
-                                            )  # type: ignore[attr-defined]
+                                            )
                                             cand_handle.close()
                                             continue
                                     except OSError:
-                                        fcntl.flock(cand_handle.fileno(), fcntl.LOCK_UN)  # type: ignore[attr-defined]
+                                        fcntl.flock(cand_handle.fileno(), fcntl.LOCK_UN)
                                         cand_handle.close()
                                         continue
                                 handle = cand_handle
@@ -953,7 +954,7 @@ def _journal_lock(
         finally:
             if handle is not None:
                 try:
-                    if os.name == "nt":
+                    if sys.platform == "win32":
                         import msvcrt
 
                         try:
@@ -970,12 +971,12 @@ def _journal_lock(
                             except OSError:
                                 pass
                         try:
-                            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)  # type: ignore[attr-defined]
+                            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
                         except OSError:
                             pass
                 finally:
                     handle.close()
-                if os.name == "nt" and lock_path is not None:
+                if sys.platform == "win32" and lock_path is not None:
                     try:
                         lock_path.unlink(missing_ok=True)
                     except OSError:
@@ -1236,14 +1237,14 @@ def _acquire_owner_lock(lock_path: Path):
             handle.write(b"0")
             handle.flush()
         handle.seek(0)
-        if os.name == "nt":
+        if sys.platform == "win32":
             import msvcrt
 
             msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
         else:
             import fcntl
 
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)  # type: ignore[attr-defined]
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         return handle
     except OSError as exc:
         handle.close()
@@ -1258,7 +1259,7 @@ def _acquire_owner_lock(lock_path: Path):
 def _release_owner_lock(handle, lock_path: Path | None = None) -> None:
     if handle is not None:
         try:
-            if os.name == "nt":
+            if sys.platform == "win32":
                 import msvcrt
 
                 try:
@@ -1270,7 +1271,7 @@ def _release_owner_lock(handle, lock_path: Path | None = None) -> None:
                 import fcntl
 
                 try:
-                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)  # type: ignore[attr-defined]
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
                 except OSError:
                     pass
         finally:
@@ -1289,7 +1290,7 @@ def _is_owner_lock_held(lock_path: Path) -> bool:
     try:
         handle = lock_path.open("a+b")
         handle.seek(0)
-        if os.name == "nt":
+        if sys.platform == "win32":
             import msvcrt
 
             msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
@@ -1297,8 +1298,8 @@ def _is_owner_lock_held(lock_path: Path) -> bool:
         else:
             import fcntl
 
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)  # type: ignore[attr-defined]
-            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)  # type: ignore[attr-defined]
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
         return False
     except OSError as exc:
         return not _is_lock_unsupported_error(exc)
