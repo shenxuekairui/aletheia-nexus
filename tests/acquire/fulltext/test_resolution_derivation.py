@@ -32,6 +32,7 @@ def _parent(url="https://example.org/article"):
 
 def test_citation_pdf_url_is_high_priority_article_candidate():
     parsed = parse_html(
+        '<meta name="citation_pdf_url" content="/assets/logo.PNG?v=3">'
         '<meta name="citation_pdf_url" content="/paper.pdf">'
         '<a href="/supp_si.pdf">Supporting Information</a>'
     )
@@ -42,6 +43,7 @@ def test_citation_pdf_url_is_high_priority_article_candidate():
         source_page_url="https://example.org/article",
     )
 
+    assert len(candidates) == 2
     assert candidates[0].candidate.url == "https://example.org/paper.pdf"
     assert candidates[0].method == DerivationMethod.CITATION_PDF_URL
     assert candidates[0].role_hint == DocumentRole.ARTICLE

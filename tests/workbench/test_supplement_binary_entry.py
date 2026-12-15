@@ -57,10 +57,16 @@ def test_http_directory_classification_closes_before_reading_any_binary_body(
         )
         init(self, *args, **kwargs)
 
+    checks = []
+
+    def check_url(url, *, allow_fake_ip=False):
+        checks.append(allow_fake_ip)
+        return url
+
     monkeypatch.setattr(httpx.Client, "__init__", client_init)
     monkeypatch.setattr(
         "aletheia_nexus.acquire.fulltext.resolution.transport.validate_safe_url",
-        lambda url: url,
+        check_url,
     )
     result = supplement_pages.expand_supplement_pages(
         DISCOVERY, fetch=supplement_pages.retrieve_page, doi=DOI, title=None, timeout=1
@@ -70,6 +76,17 @@ def test_http_directory_classification_closes_before_reading_any_binary_body(
     assert result["items"][0]["expected_size"] == 120 * 1024**2
     assert result["items"][0]["page"] == PAGE
     assert closed
+    assert checks and not any(checks)
+    checks.clear()
+    result = supplement_pages.expand_supplement_pages(
+        DISCOVERY,
+        fetch=supplement_pages.retrieve_page,
+        doi=DOI,
+        title=None,
+        timeout=1,
+        allow_fake_ip=True,
+    )
+    assert not result["errors"] and checks and all(checks)
 
 
 @pytest.mark.parametrize("final", [ENTRY, "https://untrusted.example/private.zip"])

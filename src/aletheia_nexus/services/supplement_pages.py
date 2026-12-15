@@ -21,9 +21,13 @@ class _BinaryDirectoryResponse(Exception):
         self.page = page
 
 
-def expand_supplement_pages(discovery, *, fetch, doi, title, timeout):
+def expand_supplement_pages(
+    discovery, *, fetch, doi, title, timeout, allow_fake_ip=False
+):
     from .supplements import _official_link, discover_attachments
 
+    if type(allow_fake_ip) is not bool:
+        raise ValueError("allow_fake_ip must be boolean")
     files: list[dict[str, Any]] = []
     errors: list[dict[str, Any]] = []
     diagnostics: list[dict[str, Any]] = []
@@ -127,6 +131,7 @@ def expand_supplement_pages(discovery, *, fetch, doi, title, timeout):
                             timeout=timeout,
                             max_bytes=5 * 1024**2,
                             client=client,
+                            **({"allow_fake_ip": True} if allow_fake_ip else {}),
                         )
                 except _BinaryDirectoryResponse as response:
                     page = response.page

@@ -264,6 +264,12 @@ def _dedupe_and_rank(
 
     for item in candidates:
         key = item.candidate.url
+        # Repository templates can put the site logo in citation_pdf_url.
+        # Do not spend the limited file budget on an obvious static image.
+        if unquote(urlsplit(key).path).lower().endswith(
+            (".png", ".jpg", ".jpeg", ".svg", ".gif", ".webp", ".ico")
+        ) and not _looks_like_pdf_url(key):
+            continue
         if is_known_non_article_asset(key):
             continue
         existing = merged.get(key)

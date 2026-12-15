@@ -272,6 +272,7 @@ def test_review_only_repository_still_discovers_actual_si(portal, monkeypatch):
             "items": [
                 {
                     "role": "PEER_REVIEW",
+                    "association_basis": supplement_repositories._BASIS,
                     "url": "https://www.ncbi.nlm.nih.gov/review.pdf",
                 }
             ],
@@ -291,8 +292,8 @@ def test_review_only_repository_still_discovers_actual_si(portal, monkeypatch):
         ),
     )
     assert [item["role"] for item in result["items"]] == [
+        "SUPPLEMENT",
+        "SUPPLEMENT",
         "PEER_REVIEW",
-        "SUPPLEMENT",
-        "SUPPLEMENT",
     ]
     assert result["inventory"]["counts"]["discovered_candidates"] == 3

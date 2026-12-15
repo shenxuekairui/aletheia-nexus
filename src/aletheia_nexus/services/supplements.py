@@ -1216,13 +1216,13 @@ def discover_supplement_candidates(
     diagnostics: list[dict[str, Any]] = []
     inventory_sources: list[dict[str, Any]] = []
     parent_title = title
+    # Keep the native transport identifiable. Supplement directory responses
+    # can be binary and must use the redirect-gated streaming client.
     if page_fetch is None:
-        if allow_fake_ip:
-
-            def page_fetch(target_url, **fetch_kwargs):
-                return retrieve_page(target_url, allow_fake_ip=True, **fetch_kwargs)
-        else:
-            page_fetch = retrieve_page
+        page_fetch = retrieve_page
+    page_options = (
+        {"allow_fake_ip": True} if allow_fake_ip and page_fetch is retrieve_page else {}
+    )
     from .supplement_pages import expand_supplement_pages
 
     discovery_truncated = False
@@ -1354,6 +1354,7 @@ def discover_supplement_candidates(
             title=title,
             timeout=timeout,
             max_bytes=max_bytes,
+            **({"allow_fake_ip": True} if allow_fake_ip else {}),
             **({"allow_publisher_title": True} if allow_publisher_title else {}),
         )
         if (
@@ -1430,7 +1431,9 @@ def discover_supplement_candidates(
     for url in article_urls[:3]:
         _raise_if_cancelled(cancel_check=cancel_check, cancel_event=cancel_event)
         try:
-            page = page_fetch(url, timeout=timeout, max_bytes=5 * 1024 * 1024)
+            page = page_fetch(
+                url, timeout=timeout, max_bytes=5 * 1024 * 1024, **page_options
+            )
             if not page.text or page.body_truncated:
                 record_source(
                     inventory_sources,
@@ -1486,6 +1489,7 @@ def discover_supplement_candidates(
             expanded = expand_supplement_pages(
                 discovery,
                 fetch=page_fetch,
+                **page_options,
                 doi=doi,
                 title=title,
                 timeout=timeout,
@@ -1702,6 +1706,12 @@ def discover_supplement_candidates(
         )
     from .supplement_aliases import enrich_official_aliases
 
+    # A content duplicate reuses the first saved receipt. Prefer a verified
+    # publisher entry when available, while retaining every PMC observation
+    # and its real origin for fallback. Never rewrite a previously saved receipt.
+    from .supplement_repositories import _BASIS as pmc_basis
+
+    discoveries.sort(key=lambda item: item.get("association_basis") == pmc_basis)
     discoveries = enrich_official_aliases(discoveries)
     inventory = reconcile_inventory(doi, inventory_sources, discoveries)
     if repository_files_found:

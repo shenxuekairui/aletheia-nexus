@@ -10,6 +10,7 @@ import hashlib
 import json
 import re
 import unicodedata
+from functools import partial
 from pathlib import PurePosixPath
 from typing import Any
 from urllib.parse import unquote, urlsplit
@@ -43,10 +44,16 @@ MAX_FILES = 64
 MAX_JSON_BYTES = 2 * 1024 * 1024
 
 
-def _read_json(url, *, timeout, search=None):
+def _read_json(url, *, timeout, search=None, allow_fake_ip=False):
     # No remote URL from a response is followed. Every endpoint is constructed
     # from the fixed API origin and a validated numeric ID; redirects are refused.
-    url = validate_safe_url(url)
+    if type(allow_fake_ip) is not bool:
+        raise ValueError("allow_fake_ip must be boolean")
+    url = (
+        validate_safe_url(url, allow_fake_ip=True)
+        if allow_fake_ip
+        else validate_safe_url(url)
+    )
     with httpx.Client(follow_redirects=False) as client:
         with client.stream(
             "POST" if search is not None else "GET",
@@ -166,6 +173,7 @@ def discover_acs_attachments(
     timeout=30.0,
     max_bytes=100 * 1024 * 1024,
     allow_publisher_title=False,
+    allow_fake_ip=False,
     json_fetch=None,
 ):
     return _discover_attachments(
@@ -175,6 +183,7 @@ def discover_acs_attachments(
         max_bytes=max_bytes,
         allow_publisher_title=allow_publisher_title,
         publisher="ACS",
+        allow_fake_ip=allow_fake_ip,
         json_fetch=json_fetch,
     )
 
@@ -198,8 +207,11 @@ def _discover_attachments(
     timeout=30.0,
     max_bytes=100 * 1024 * 1024,
     allow_publisher_title=False,
+    allow_fake_ip=False,
     json_fetch=None,
 ):
+    if type(allow_fake_ip) is not bool:
+        raise ValueError("allow_fake_ip must be boolean")
     doi = normalize_doi(doi)
     if not doi.startswith(PUBLISHERS[publisher][0]) or (
         not title and not allow_publisher_title
@@ -213,7 +225,9 @@ def _discover_attachments(
         "manifests": [],
     }
     try:
-        read_json = json_fetch or _read_json
+        read_json = json_fetch or (
+            partial(_read_json, allow_fake_ip=True) if allow_fake_ip else _read_json
+        )
         listing, search_hash = read_json(
             API + "/search",
             timeout=timeout,
