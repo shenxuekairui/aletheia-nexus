@@ -71,6 +71,23 @@ _add(
     ("standalone SI path exceeds 240 characters",),
     "独立 SI 保存路径超过 240 个字符，请选择较短的文库路径后重试。",
 )
+_add(
+    (
+        "unsafe_main_pdf_symlink",
+        "unverified_main_pdf",
+        "main_pdf_sha256_changed",
+        "main_library_binding_mismatch",
+    ),
+    "批次结束核验发现已获取正文或来源记录发生变化、缺失或与文库索引不一致，需要人工核对；未自动重新下载正文。",
+)
+_add(
+    (
+        "post_rename_unverified_main",
+        "post_rename_main_sha256_mismatch",
+        "post_rename_library_index_mismatch",
+    ),
+    "自动更名或移动后，正文 PDF、来源记录或文库索引核验不一致，需要人工核对。",
+)
 
 
 _add(
@@ -200,6 +217,22 @@ _add(
 _add(
     ("attachment_entitlement_required",),
     "官方附件需要当前会话尚未取得的访问权限。请按出版社要求登录或联系机构，软件不会绕过限制。",
+)
+_add(
+    ("Invariant violation: si_only recovery must never invoke main acquisition",),
+    "仅补取 SI（si_only）恢复范围严禁重新调用正文获取；已拦截越权调度，请重新打开恢复预览核对后再执行。",
+)
+_add(
+    ("missing_doi",),
+    "缺少有效的文献 DOI，无法继续该条独立 SI 操作；请核对输入或历史记录后重试。",
+)
+_add(
+    ("paper_not_found",),
+    "未在当前文献库中找到对应论文，请刷新文献库或切回原文库后重试。",
+)
+_add(
+    ("corrupt_supplements_payload",),
+    "历史任务中的补充材料记录结构损坏，已拒绝盲目恢复；请打开恢复预览重新核对。",
 )
 
 
@@ -674,6 +707,18 @@ _add(
 _add(
     ("unknown previous task",),
     "找不到要恢复的历史任务。请核对工作区，并从已有记录中新建经过确认的恢复任务。",
+)
+_add(
+    ("invalid job_id",),
+    "任务编号无效；请重新发起任务或检查提交参数。",
+)
+_add(
+    ("duplicate job_id",),
+    "任务编号重复；请重新生成任务编号后再提交。",
+)
+_add(
+    ("resume_of cannot reference self",),
+    "恢复任务不能把自身作为父任务；请核对原任务编号后再提交。",
 )
 _add(
     (

@@ -8,18 +8,26 @@ existing authentication tab.
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import inspect
 import re
+import shutil
 import time
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from urllib.parse import unquote, urlsplit
+from uuid import uuid4
 
 import httpx
 
 from aletheia_nexus.acquire.access.browser import BrowserCapabilityUnavailable
 from aletheia_nexus.acquire.access.browser_engine.downloads import (
     CdpDownloadCapture,
+    _is_attachment_download_response,
+    _response_header_map,
     create_download_capture,
     stage_completed_download,
 )
@@ -42,7 +50,10 @@ from aletheia_nexus.acquire.access.browser_route import (
 from aletheia_nexus.acquire.access.models import ChallengeKind, ChallengeReport
 from aletheia_nexus.acquire.access.security import validate_browser_network_url
 from aletheia_nexus.acquire.discovery.models import FullTextCandidate
-from aletheia_nexus.acquire.fulltext.exceptions import AcquisitionTooLargeError
+from aletheia_nexus.acquire.fulltext.exceptions import (
+    AcquisitionCancelledError,
+    AcquisitionTooLargeError,
+)
 from aletheia_nexus.acquire.fulltext.models import RetrievedResource
 from aletheia_nexus.acquire.fulltext.orchestration.route_expansion import (
     _embedded_redirect_target,
@@ -62,10 +73,45 @@ class SupplementBrowserError(ValueError):
     pass
 
 
+_SSO_AUTH_PATH_RE = re.compile(
+    r"/(?:as/authorization\.oauth2|oauth2?|shibboleth|wayf|idp(?:/|$)|saml(?:/|$)|login(?:/|$)|sign-?in(?:/|$)|sso(?:/|$)|authorize(?:/|$))",
+    re.I,
+)
+
+
+def _is_sso_or_auth_url(url: str) -> bool:
+    try:
+        parts = urlsplit(str(url))
+    except ValueError:
+        return False
+    host = (parts.hostname or "").casefold()
+    if host == "id.elsevier.com" or host.endswith(".id.elsevier.com"):
+        return True
+    return bool(_SSO_AUTH_PATH_RE.search(parts.path or ""))
+
+
+def _comparable_url(raw_url: str) -> str:
+    stripped = str(raw_url).split("#", 1)[0]
+    try:
+        parsed = httpx.URL(stripped)
+        path = parsed.raw_path
+        if b"?" in path:
+            base_path, query = path.split(b"?", 1)
+            if len(base_path) > 1 and base_path.endswith(b"/"):
+                parsed = parsed.copy_with(
+                    raw_path=(base_path.rstrip(b"/") or b"/") + b"?" + query
+                )
+        elif len(path) > 1 and path.endswith(b"/"):
+            parsed = parsed.copy_with(raw_path=path.rstrip(b"/") or b"/")
+        return str(parsed)
+    except Exception:
+        return stripped
+
+
 def _root_request_url(request):
     while request.redirected_from is not None:
         request = request.redirected_from
-    return str(httpx.URL(request.url))
+    return _comparable_url(request.url)
 
 
 def _looks_like_pdf_url(url):
@@ -81,11 +127,12 @@ def _public_si_discovery(html, page_url, *, doi, title, visible_text, challenge)
     Login forms, SSO/MFA, bot gates and pages without DOI-bound binary links
     continue through the normal access wait. Every actual file is still gated.
     """
-    if challenge not in {ChallengeKind.AUTHENTICATION, ChallengeKind.ENTITLEMENT}:
+    if challenge not in {
+        ChallengeKind.AUTHENTICATION,
+        ChallengeKind.ENTITLEMENT,
+    }:
         return None
-    if re.search(
-        r"/(?:login|sign-?in|auth|authorize|sso)(?:/|$)", urlsplit(page_url).path, re.I
-    ):
+    if _is_sso_or_auth_url(page_url):
         return None
     from .supplements import discover_attachments
 
@@ -116,8 +163,41 @@ def _public_si_discovery(html, page_url, *, doi, title, visible_text, challenge)
     return None
 
 
+def _is_page_closed(page, session=None) -> bool:
+    if session is not None:
+        if getattr(session, "_context_closed", False):
+            return True
+        browser = getattr(session, "_attached_browser", None)
+        if browser is not None:
+            is_connected = getattr(browser, "is_connected", None)
+            if callable(is_connected):
+                try:
+                    if not is_connected():
+                        return True
+                except Exception:
+                    return True
+    if page is None:
+        return True
+    is_closed = getattr(page, "is_closed", None)
+    if not callable(is_closed):
+        return False
+    try:
+        return bool(is_closed())
+    except Exception:
+        return True
+
+
 class SupplementBrowserTransport:
-    def __init__(self, session, *, doi, title=None, interaction=None):
+    def __init__(
+        self,
+        session,
+        *,
+        doi,
+        title=None,
+        interaction=None,
+        allow_fake_ip=None,
+        cancel_check=None,
+    ):
         self.session, self.doi, self.title = session, doi, title
         self.pages = {}
         self.diagnostics = []
@@ -125,9 +205,26 @@ class SupplementBrowserTransport:
         self._retained_pages = []
         self.interaction = interaction
         self._optional_article_check = False
-        self._allow_fake_ip = bool(
+        self.cancel_check = cancel_check
+        session_allow = bool(
             getattr(getattr(session, "config", None), "allow_fake_ip", False)
         )
+        self._allow_fake_ip = (
+            session_allow
+            if allow_fake_ip is None
+            else bool(allow_fake_ip or session_allow)
+        )
+
+    def _check_cancelled(self, cancel_check=None) -> None:
+        check = (
+            cancel_check
+            if cancel_check is not None
+            else getattr(self, "cancel_check", None)
+        )
+        if callable(check) and check():
+            from aletheia_nexus.workbench.jobs import TaskCancelled
+
+            raise TaskCancelled("cancelled_during_si_browser")
 
     def _validate_url(self, url: str) -> str:
         return (
@@ -144,10 +241,33 @@ class SupplementBrowserTransport:
             register(page)
         return page
 
-    def _unregister_page(self, page) -> None:
+    def _unregister_page(self, page, *, target_closed: bool | None = None) -> None:
         unregister = getattr(self.session, "_unregister_controlled_page", None)
-        if callable(unregister):
+        if not callable(unregister):
+            return
+        if target_closed is None:
             unregister(page)
+            return
+        try:
+            sig = inspect.signature(unregister)
+            accepts_kw = "target_closed" in sig.parameters or any(
+                param.kind == inspect.Parameter.VAR_KEYWORD
+                for param in sig.parameters.values()
+            )
+        except (TypeError, ValueError):
+            accepts_kw = False
+        if accepts_kw:
+            unregister(page, target_closed=target_closed)
+        else:
+            unregister(page)
+
+    def _close_owned_page(self, page) -> None:
+        if page is None:
+            return
+        closed = _is_page_closed(page, self.session)
+        self._unregister_page(page, target_closed=True if closed else None)
+        if not closed and not _is_page_closed(page, self.session):
+            page.close()
 
     def _challenge_config(self, deadline, stage, page=None):
         config = replace(
@@ -189,14 +309,16 @@ class SupplementBrowserTransport:
 
     def close(self):
         """Release only our clear article tabs after every attachment is handled."""
-        for page in self._owned_pages:
+        for page in list(self._owned_pages):
             if any(page is retained for retained in self._retained_pages):
                 continue
             try:
-                if not page.is_closed():
-                    page.close()
-                self._unregister_page(page)
+                self._close_owned_page(page)
             except Exception as exc:
+                from aletheia_nexus.workbench.jobs import TaskCancelled
+
+                if isinstance(exc, (TaskCancelled, AcquisitionCancelledError)):
+                    raise
                 self.diagnostics.append(
                     {
                         "status": "BROWSER_ARTICLE_CLEANUP_FAILED",
@@ -320,6 +442,8 @@ class SupplementBrowserTransport:
                 ChallengeKind.ENTITLEMENT,
             }:
                 return False
+            if _is_sso_or_auth_url(str(page.url)):
+                return False
             html = self._confirmed_html(
                 page, deadline=time.monotonic() + 3, max_bytes=max_bytes
             )
@@ -350,6 +474,8 @@ class SupplementBrowserTransport:
 
         def returned_article():
             nonlocal observed, consecutive, returned
+            if callable(getattr(self, "cancel_check", None)) and self.cancel_check():
+                return True
             if current_public_si():
                 return True
             scan_deadline = time.monotonic() + 2
@@ -359,7 +485,7 @@ class SupplementBrowserTransport:
                 if candidate is page or candidate.is_closed():
                     continue
                 url = str(candidate.url)
-                if not _official_link(origin, url):
+                if _is_sso_or_auth_url(url) or not _official_link(origin, url):
                     continue
                 try:
                     html = self._confirmed_html(
@@ -406,6 +532,7 @@ class SupplementBrowserTransport:
             return_host=return_host,
             completion_check=returned_article,
         )
+        self._check_cancelled()
         if returned is not None:
             self._retained_pages.append(page)
             self.diagnostics.append(
@@ -470,6 +597,7 @@ class SupplementBrowserTransport:
     ):
         from .supplements import _OFFICIAL_GROUPS, _official_link, _under
 
+        self._check_cancelled()
         url = str(httpx.URL(self._validate_url(url)))
         # Passing this session is an explicit caller decision. Ordinary startup
         # reuses the named profile under its existing lease; never infer CDP.
@@ -510,6 +638,7 @@ class SupplementBrowserTransport:
         # the entire SI source-route budget.
         scan_deadline = min(deadline, time.monotonic() + min(5.0, timeout / 3))
         for page in pages:
+            self._check_cancelled()
             if time.monotonic() >= scan_deadline:
                 self.diagnostics.append({"status": "BROWSER_TAB_SCAN_TRUNCATED"})
                 break
@@ -620,6 +749,10 @@ class SupplementBrowserTransport:
             except SupplementBrowserError:
                 raise
             except Exception as exc:
+                from aletheia_nexus.workbench.jobs import TaskCancelled
+
+                if isinstance(exc, (TaskCancelled, AcquisitionCancelledError)):
+                    raise
                 self.diagnostics.append(
                     {
                         "status": "BROWSER_OBSERVATION_FAILED",
@@ -646,6 +779,7 @@ class SupplementBrowserTransport:
             deadline=deadline,
             max_bytes=max_bytes,
             allow_download=allow_download,
+            cancel_check=getattr(self, "cancel_check", None),
         )
 
     def _open_article_page(
@@ -657,21 +791,94 @@ class SupplementBrowserTransport:
         deadline,
         max_bytes,
         allow_download=False,
+        cancel_check=None,
     ):
+        self._check_cancelled(cancel_check)
         if not callable(getattr(context, "new_page", None)):
             raise SupplementBrowserError("browser_parent_page_not_available")
-        pending, visited = list(candidates), set()
+        pending = list(candidates)
+        visited: set[str] = set()
         route_limit = min(4, self.session.config.max_source_routes)
         while pending and len(visited) < route_limit and time.monotonic() < deadline:
+            self._check_cancelled(cancel_check)
             candidate = pending.pop(0)
             candidate = self._validate_url(candidate)
-            if candidate in visited:
+            if candidate in visited or _is_sso_or_auth_url(candidate):
                 continue
             visited.add(candidate)
             page = self._new_page(context)
             self._owned_pages.append(page)
             blocked, pdf_targets = [], []
             downloads = []
+            probe_downloads: list[dict[str, Any]] = []
+            probe_fetch_session = None
+            probe_fetch_handler = None
+            probe_owned_frame_id = None
+
+            def _safe_probe_send(cdp_session, method, params=None):
+                try:
+                    if params is None:
+                        return cdp_session.send(method)
+                    return cdp_session.send(method, params)
+                except Exception:
+                    return None
+
+            def _on_probe_fetch_paused(event):
+                session = probe_fetch_session
+                if session is None:
+                    return
+                request_id = event.get("requestId")
+                if not request_id:
+                    return
+                resource_type = str(event.get("resourceType") or "")
+                event_frame = str(event.get("frameId") or "")
+                if (
+                    probe_downloads
+                    or resource_type not in ("", "Document", "Other")
+                    or (
+                        probe_owned_frame_id
+                        and event_frame
+                        and event_frame != probe_owned_frame_id
+                    )
+                ):
+                    _safe_probe_send(
+                        session, "Fetch.continueResponse", {"requestId": request_id}
+                    )
+                    return
+                status = int(event.get("responseStatusCode") or 0)
+                headers = _response_header_map(event)
+                mime = headers.get("content-type", "").split(";", 1)[0].strip().lower()
+                disposition = headers.get("content-disposition", "")
+                from .supplement_formats import (
+                    MIME_SUFFIXES,
+                    response_filename_suffix,
+                )
+                from .supplements import _SUFFIXES
+
+                suffix = response_filename_suffix(disposition)
+                if suffix not in _SUFFIXES:
+                    suffix = suffix or MIME_SUFFIXES.get(mime) or ""
+                is_attachment = _is_attachment_download_response(event)
+                is_binary_download = (
+                    status == 200
+                    and suffix in _SUFFIXES
+                    and "html" not in mime
+                    and (not mime.startswith("text/") or bool(disposition))
+                )
+                if is_attachment or is_binary_download:
+                    req_url = str((event.get("request") or {}).get("url") or candidate)
+                    probe_downloads.append(
+                        {"url": req_url, "status": status, "headers": headers}
+                    )
+                    _safe_probe_send(
+                        session,
+                        "Fetch.failRequest",
+                        {"requestId": request_id, "errorReason": "BlockedByClient"},
+                    )
+                    return
+                _safe_probe_send(
+                    session, "Fetch.continueResponse", {"requestId": request_id}
+                )
 
             def download_started(download):
                 downloads.append(download)
@@ -709,21 +916,101 @@ class SupplementBrowserTransport:
                 page.route("**/*", guard)
                 if allow_download:
                     page.on("download", download_started)
+                    if callable(getattr(context, "new_cdp_session", None)):
+                        candidate_probe_session = None
+                        try:
+                            candidate_probe_session = context.new_cdp_session(page)
+                            try:
+                                tree = candidate_probe_session.send("Page.getFrameTree")
+                                if isinstance(tree, dict):
+                                    fid = (
+                                        (tree.get("frameTree") or {})
+                                        .get("frame", {})
+                                        .get("id")
+                                    )
+                                    if isinstance(fid, str) and fid:
+                                        probe_owned_frame_id = fid
+                            except Exception:
+                                pass
+                            candidate_probe_session.on(
+                                "Fetch.requestPaused", _on_probe_fetch_paused
+                            )
+                            candidate_probe_session.send(
+                                "Fetch.enable",
+                                {
+                                    "patterns": [
+                                        {
+                                            "urlPattern": "*",
+                                            "requestStage": "Response",
+                                        }
+                                    ]
+                                },
+                            )
+                            probe_fetch_session = candidate_probe_session
+                            probe_fetch_handler = _on_probe_fetch_paused
+                        except Exception:
+                            if candidate_probe_session is not None:
+                                if probe_fetch_handler is not None:
+                                    remove = getattr(
+                                        candidate_probe_session,
+                                        "remove_listener",
+                                        None,
+                                    )
+                                    if callable(remove):
+                                        try:
+                                            remove(
+                                                "Fetch.requestPaused",
+                                                probe_fetch_handler,
+                                            )
+                                        except Exception:
+                                            pass
+                                if not _is_page_closed(page, self.session):
+                                    try:
+                                        candidate_probe_session.detach()
+                                    except Exception:
+                                        pass
+                            probe_fetch_session = None
+                            probe_fetch_handler = None
                 response, error_type, error_code = None, None, None
                 try:
-                    response = page.goto(
-                        candidate,
-                        wait_until="domcontentloaded",
-                        timeout=min(
-                            self.session.config.navigation_timeout,
-                            max(0.01, deadline - time.monotonic()),
+                    try:
+                        response = page.goto(
+                            candidate,
+                            wait_until="domcontentloaded",
+                            timeout=min(
+                                self.session.config.navigation_timeout,
+                                max(0.01, deadline - time.monotonic()),
+                            )
+                            * 1000,
                         )
-                        * 1000,
-                    )
-                except Exception as exc:
-                    error_type = type(exc).__name__
-                    match = re.search(r"net::[A-Z_]+", str(exc))
-                    error_code = match.group(0) if match else None
+                        self._check_cancelled(cancel_check)
+                    except Exception as exc:
+                        from aletheia_nexus.workbench.jobs import TaskCancelled
+
+                        if isinstance(exc, (TaskCancelled, AcquisitionCancelledError)):
+                            raise
+                        self._check_cancelled(cancel_check)
+                        error_type = type(exc).__name__
+                        match = re.search(r"net::[A-Z_]+", str(exc))
+                        error_code = match.group(0) if match else None
+                finally:
+                    if probe_fetch_session is not None:
+                        if probe_fetch_handler is not None:
+                            remove = getattr(
+                                probe_fetch_session, "remove_listener", None
+                            )
+                            if callable(remove):
+                                try:
+                                    remove("Fetch.requestPaused", probe_fetch_handler)
+                                except Exception:
+                                    pass
+                        if not _is_page_closed(page, self.session):
+                            _safe_probe_send(probe_fetch_session, "Fetch.disable")
+                            try:
+                                probe_fetch_session.detach()
+                            except Exception:
+                                pass
+                        probe_fetch_session = None
                 diagnostic = {
                     "status": "BROWSER_ARTICLE_NAVIGATION",
                     "page": redact_url_for_record(candidate),
@@ -736,11 +1023,50 @@ class SupplementBrowserTransport:
                 self.diagnostics.append(diagnostic)
                 if blocked or pdf_targets:
                     continue
+                if allow_download and probe_downloads:
+                    from .supplement_formats import (
+                        MIME_SUFFIXES,
+                        response_filename_suffix,
+                    )
+                    from .supplements import _SUFFIXES, _official_link
+
+                    probe = probe_downloads[0]
+                    final_url = self._validate_url(probe["url"])
+                    if not _official_link(candidate, final_url):
+                        raise SupplementBrowserError(
+                            "attachment_redirect_host_not_covered"
+                        )
+                    probe_headers = probe["headers"]
+                    disposition = probe_headers.get("content-disposition", "")
+                    mime = (
+                        probe_headers.get("content-type", "")
+                        .split(";", 1)[0]
+                        .strip()
+                        .lower()
+                    )
+                    suffix = response_filename_suffix(disposition)
+                    if not suffix:
+                        suffix = (
+                            MIME_SUFFIXES.get(mime)
+                            or Path(unquote(urlsplit(final_url).path)).suffix.lower()
+                        )
+                    if suffix not in _SUFFIXES:
+                        raise SupplementBrowserError(
+                            "attachment_extension_not_supported"
+                        )
+                    return SimpleNamespace(
+                        requested_url=candidate,
+                        final_url=final_url,
+                        text=None,
+                        body_truncated=False,
+                        size_bytes=0,
+                        redirects=(),
+                        download_hint={"extension": suffix},
+                        transport="browser_download_headers",
+                    )
                 if allow_download and error_type and not downloads:
                     page.wait_for_timeout(100)
                 if allow_download and downloads:
-                    from pathlib import Path
-
                     from .supplements import _SUFFIXES, _official_link
 
                     download = downloads[0]
@@ -948,6 +1274,10 @@ class SupplementBrowserTransport:
             except SupplementBrowserError:
                 raise
             except Exception as exc:
+                from aletheia_nexus.workbench.jobs import TaskCancelled
+
+                if isinstance(exc, (TaskCancelled, AcquisitionCancelledError)):
+                    raise
                 self.diagnostics.append(
                     {
                         "status": "BROWSER_ARTICLE_OBSERVATION_FAILED",
@@ -955,16 +1285,25 @@ class SupplementBrowserTransport:
                     }
                 )
             finally:
+                unroute = getattr(page, "unroute", None)
+                if callable(unroute):
+                    try:
+                        unroute("**/*", guard)
+                    except Exception:
+                        pass
                 if allow_download:
-                    page.remove_listener("download", download_started)
+                    remove_listener = getattr(page, "remove_listener", None)
+                    if callable(remove_listener):
+                        try:
+                            remove_listener("download", download_started)
+                        except Exception:
+                            pass
                 # A valid page stays alive through all file_fetch calls. Every
                 # rejected clear page can be released immediately.
                 remembered = any(value is page for value in self.pages.values())
                 retained = any(value is page for value in self._retained_pages)
                 if not remembered and not retained:
-                    if not page.is_closed():
-                        page.close()
-                    self._unregister_page(page)
+                    self._close_owned_page(page)
         raise SupplementBrowserError("browser_parent_page_not_available")
 
     def _article_expansions(self, page, *, deadline, max_bytes, http_status):
@@ -1004,7 +1343,14 @@ class SupplementBrowserTransport:
             if (
                 _official_link(current, target)
                 and not _looks_like_pdf_url(target)
-                and (embedded is None or _official_link(current, embedded))
+                and not _is_sso_or_auth_url(target)
+                and (
+                    embedded is None
+                    or (
+                        _official_link(current, embedded)
+                        and not _is_sso_or_auth_url(embedded)
+                    )
+                )
             ):
                 output.append((target, item.method.value))
         return output
@@ -1020,7 +1366,14 @@ class SupplementBrowserTransport:
         timeout,
         diagnostics=None,
         attachment=None,
+        cancel_check=None,
     ):
+        effective_cancel = (
+            cancel_check
+            if cancel_check is not None
+            else getattr(self, "cancel_check", None)
+        )
+        self._check_cancelled(effective_cancel)
         start = len(self.diagnostics)
         try:
             if attachment is not None:
@@ -1041,6 +1394,7 @@ class SupplementBrowserTransport:
                         max_bytes=max_bytes,
                         timeout=timeout,
                         attachment=attachment,
+                        cancel_check=effective_cancel,
                     )
             if attachment is not None:
                 from .supplement_figshare import (
@@ -1061,6 +1415,7 @@ class SupplementBrowserTransport:
                         max_bytes=max_bytes,
                         timeout=timeout,
                         attachment=attachment,
+                        cancel_check=effective_cancel,
                     )
             return self._file_fetch(
                 url,
@@ -1070,6 +1425,7 @@ class SupplementBrowserTransport:
                 max_bytes=max_bytes,
                 timeout=timeout,
                 attachment=attachment,
+                cancel_check=effective_cancel,
             )
         finally:
             if diagnostics is not None:
@@ -1085,6 +1441,7 @@ class SupplementBrowserTransport:
         max_bytes,
         timeout,
         attachment=None,
+        cancel_check=None,
     ):
         from .supplements import _attachment_url_allowed
 
@@ -1125,11 +1482,9 @@ class SupplementBrowserTransport:
                     blocked.append(True)
                     route.abort("blockedbyclient")
                     return
-                if _root_request_url(
-                    route.request
-                ) == url and not _attachment_url_allowed(
-                    source_page, target, attachment
-                ):
+                if _root_request_url(route.request) == _comparable_url(
+                    url
+                ) and not _attachment_url_allowed(source_page, target, attachment):
                     blocked.append(True)
                     route.abort("blockedbyclient")
                 else:
@@ -1146,6 +1501,9 @@ class SupplementBrowserTransport:
                     max_bytes=max_bytes,
                     timeout=timeout,
                     allowed_url=allowed,
+                    cancel_check=cancel_check
+                    if cancel_check is not None
+                    else getattr(self, "cancel_check", None),
                 )
             except AcquisitionTooLargeError:
                 raise
@@ -1160,6 +1518,10 @@ class SupplementBrowserTransport:
                     }
                 )
             except Exception as exc:
+                from aletheia_nexus.workbench.jobs import TaskCancelled
+
+                if isinstance(exc, (TaskCancelled, AcquisitionCancelledError)):
+                    raise
                 self.diagnostics.append(
                     {
                         "status": "BROWSER_PDF_STREAM_UNAVAILABLE",
@@ -1168,7 +1530,12 @@ class SupplementBrowserTransport:
                     }
                 )
             finally:
-                source.unroute("**/*", safe_fetch)
+                unroute = getattr(source, "unroute", None)
+                if callable(unroute):
+                    try:
+                        unroute("**/*", safe_fetch)
+                    except Exception:
+                        pass
             if blocked:
                 if resource is not None and resource.local_path is not None:
                     resource.local_path.unlink(missing_ok=True)
@@ -1194,6 +1561,11 @@ class SupplementBrowserTransport:
                     output_dir=output_dir,
                     max_bytes=max_bytes,
                     timeout=timeout,
+                    **(
+                        {"cancel_check": cancel_check}
+                        if cancel_check is not None
+                        else {}
+                    ),
                 )
                 if resource is not None:
                     return resource
@@ -1205,6 +1577,7 @@ class SupplementBrowserTransport:
                 max_bytes=max_bytes,
                 timeout=timeout,
                 attachment=attachment,
+                **({"cancel_check": cancel_check} if cancel_check is not None else {}),
             )
             if resource is not None:
                 return resource
@@ -1215,10 +1588,19 @@ class SupplementBrowserTransport:
             max_bytes=max_bytes,
             timeout=timeout,
             attachment=attachment,
+            **({"cancel_check": cancel_check} if cancel_check is not None else {}),
         )
 
     def _origin_media_fetch(
-        self, url, *, source_page, output_dir, max_bytes, timeout, attachment
+        self,
+        url,
+        *,
+        source_page,
+        output_dir,
+        max_bytes,
+        timeout,
+        attachment,
+        cancel_check=None,
     ):
         """Read an entitled full media response in an owned background origin."""
         from .supplements import _attachment_url_allowed
@@ -1271,6 +1653,9 @@ class SupplementBrowserTransport:
                 max_bytes=max_bytes,
                 timeout=timeout,
                 allowed_url=allowed,
+                cancel_check=cancel_check
+                if cancel_check is not None
+                else getattr(self, "cancel_check", None),
             )
             if blocked:
                 resource.local_path.unlink(missing_ok=True)
@@ -1295,6 +1680,10 @@ class SupplementBrowserTransport:
             )
             return None
         except Exception as exc:
+            from aletheia_nexus.workbench.jobs import TaskCancelled
+
+            if isinstance(exc, (TaskCancelled, AcquisitionCancelledError)):
+                raise
             self.diagnostics.append(
                 {
                     "status": "BROWSER_MEDIA_STREAM_UNAVAILABLE",
@@ -1303,11 +1692,24 @@ class SupplementBrowserTransport:
             )
             return None
         finally:
-            if not page.is_closed():
-                page.close()
-            self._unregister_page(page)
+            unroute = getattr(page, "unroute", None)
+            if callable(unroute):
+                try:
+                    unroute("**/*", guard)
+                except Exception:
+                    pass
+            self._close_owned_page(page)
 
-    def _origin_pdf_fetch(self, url, *, source_page, output_dir, max_bytes, timeout):
+    def _origin_pdf_fetch(
+        self,
+        url,
+        *,
+        source_page,
+        output_dir,
+        max_bytes,
+        timeout,
+        cancel_check=None,
+    ):
         """Read a CDN PDF in its normal origin via chunked streaming.
 
         This fallback uses only an owned background tab. Parent association was
@@ -1367,6 +1769,9 @@ class SupplementBrowserTransport:
                 max_bytes=max_bytes,
                 timeout=budget,
                 allowed_url=allowed,
+                cancel_check=cancel_check
+                if cancel_check is not None
+                else getattr(self, "cancel_check", None),
             )
             if blocked:
                 resource.local_path.unlink(missing_ok=True)
@@ -1393,6 +1798,10 @@ class SupplementBrowserTransport:
             )
             return None
         except Exception as exc:
+            from aletheia_nexus.workbench.jobs import TaskCancelled
+
+            if isinstance(exc, (TaskCancelled, AcquisitionCancelledError)):
+                raise
             self.diagnostics.append(
                 {
                     "status": "BROWSER_SAME_ORIGIN_PDF_UNAVAILABLE",
@@ -1401,9 +1810,13 @@ class SupplementBrowserTransport:
             )
             return None
         finally:
-            if not page.is_closed():
-                page.close()
-            self._unregister_page(page)
+            unroute = getattr(page, "unroute", None)
+            if callable(unroute):
+                try:
+                    unroute("**/*", guard)
+                except Exception:
+                    pass
+            self._close_owned_page(page)
 
     def _native_file(
         self,
@@ -1415,9 +1828,15 @@ class SupplementBrowserTransport:
         timeout,
         attachment=None,
         allowed_url=None,
+        cancel_check=None,
     ):
         from .supplements import _attachment_url_allowed
 
+        effective_cancel = (
+            cancel_check
+            if cancel_check is not None
+            else getattr(self, "cancel_check", None)
+        )
         context = self.session._context
         page = self._new_page(context)
         capture = create_download_capture(
@@ -1428,15 +1847,35 @@ class SupplementBrowserTransport:
             max_bytes=max_bytes,
             timeout=timeout,
         )
-        owned_urls, owned_guids, too_large, blocked = {url}, {}, [], []
-        owned_frames, cancelled, completed = set(), set(), set()
-        pdf_responses, inline_responses = [], []
-        finished_requests, read_responses = set(), set()
+        comparable_url = _comparable_url(url)
+        owned_urls, owned_guids, too_large, blocked = (
+            {url, comparable_url},
+            {},
+            [],
+            [],
+        )
+        owned_frames: set[str] = set()
+        cancelled: set[str] = set()
+        completed: set[str] = set()
+        pdf_responses: list[Any] = []
+        inline_responses: list[Any] = []
+        finished_requests: set[int] = set()
+        read_responses: set[int] = set()
+        captured_inline_pdfs: list[Any] = []
+        network_responses: dict[str, dict[str, Any]] = {}
+        network_finished: set[str] = set()
+        network_read_ids: set[str] = set()
         viewer_attempted = False
         frame_session = None
+        inline_fetch_session = None
+        inline_fetch_handler = None
+        navigated_handler: Any = None
+        attached_handler: Any = None
+        unclaimed_tab_download_seen = False
         retained = False
         started = time.monotonic()
-        progress_bytes, progressed_at = {}, [started]
+        progress_bytes: dict[str, int] = {}
+        progressed_at = [started]
         navigation_response, navigation_error, navigation_error_code = None, None, None
 
         def guard(route):
@@ -1455,7 +1894,7 @@ class SupplementBrowserTransport:
                 blocked.append(True)
                 route.abort("blockedbyclient")
                 return
-            if _root_request_url(route.request) == url:
+            if _root_request_url(route.request) == comparable_url:
                 if not (
                     allowed_url(target)
                     if allowed_url
@@ -1465,40 +1904,52 @@ class SupplementBrowserTransport:
                     route.abort("blockedbyclient")
                     return
                 owned_urls.add(target)
+                owned_urls.add(_comparable_url(target))
             route.fallback()
 
         def begun(event):
+            nonlocal unclaimed_tab_download_seen
             guid = event.get("guid")
+            event_url = event.get("url")
             if (
                 (attachment is not None or allowed_url is not None)
                 and event.get("frameId") in owned_frames
-                and isinstance(event.get("url"), str)
+                and isinstance(event_url, str)
                 and (
-                    allowed_url(event["url"])
+                    allowed_url(event_url)
                     if allowed_url
-                    else _attachment_url_allowed(source_page, event["url"], attachment)
+                    else _attachment_url_allowed(source_page, event_url, attachment)
                 )
             ):
                 # Chromium may report only the final CDN URL for a download,
                 # without dispatching another Playwright route callback. The
                 # exact manifest file id/name/bucket plus owned frame authorizes
                 # that URL; checksum/size are still checked before registration.
-                owned_urls.add(event["url"])
+                owned_urls.add(event_url)
+                owned_urls.add(_comparable_url(event_url))
+            url_matched = isinstance(event_url, str) and (
+                event_url in owned_urls or _comparable_url(event_url) in owned_urls
+            )
+            event_frame = event.get("frameId")
             if (
-                event.get("url") in owned_urls
-                and event.get("frameId") in owned_frames
+                url_matched
+                and event_frame in owned_frames
                 and isinstance(guid, str)
                 and re.fullmatch(r"[A-Za-z0-9-]{1,128}", guid)
             ):
-                owned_guids[guid] = event["url"]
-            elif event.get("url") in owned_urls or event.get("frameId") in owned_frames:
+                owned_guids[guid] = event_url
+            elif url_matched or event_frame in owned_frames:
+                if event_frame not in owned_frames:
+                    unclaimed_tab_download_seen = True
                 self.diagnostics.append(
                     {
                         "status": "BROWSER_NATIVE_DOWNLOAD_NOT_CORRELATED",
-                        "request_url_matched": event.get("url") in owned_urls,
-                        "owned_frame_matched": event.get("frameId") in owned_frames,
+                        "request_url_matched": url_matched,
+                        "owned_frame_matched": event_frame in owned_frames,
                     }
                 )
+            elif event_frame not in owned_frames:
+                unclaimed_tab_download_seen = True
 
         def progress(event):
             guid = event.get("guid")
@@ -1529,7 +1980,7 @@ class SupplementBrowserTransport:
             from .supplement_formats import MIME_SUFFIXES
 
             try:
-                if _root_request_url(response.request) == url:
+                if _root_request_url(response.request) == comparable_url:
                     self.diagnostics.append(
                         {
                             "status": "NATIVE_ATTACHMENT_RESPONSE",
@@ -1570,11 +2021,324 @@ class SupplementBrowserTransport:
             try:
                 if (
                     request.frame == page.main_frame
-                    and _root_request_url(request) == url
+                    and _root_request_url(request) == comparable_url
                 ):
                     finished_requests.add(id(request))
             except Exception:
                 pass
+
+        def _safe_cdp_send(cdp_session, method, params=None):
+            try:
+                if params is None:
+                    return cdp_session.send(method)
+                return cdp_session.send(method, params)
+            except Exception:
+                return None
+
+        def _on_network_response(event):
+            rid = event.get("requestId")
+            resp = event.get("response") or {}
+            if not isinstance(rid, str) or not rid or not isinstance(resp, dict):
+                return
+            network_responses[rid] = {
+                "url": str(resp.get("url") or ""),
+                "status": int(resp.get("status") or 0),
+                "mime": str(resp.get("mimeType") or "")
+                .split(";", 1)[0]
+                .strip()
+                .lower(),
+                "headers": {
+                    str(k).casefold(): str(v)
+                    for k, v in (resp.get("headers") or {}).items()
+                },
+                "frameId": str(event.get("frameId") or ""),
+            }
+
+        def _on_network_finished(event):
+            rid = event.get("requestId")
+            if isinstance(rid, str) and rid:
+                network_finished.add(rid)
+
+        def _on_inline_fetch_paused(event):
+            session = inline_fetch_session
+            if session is None:
+                return
+            request_id = event.get("requestId")
+            if not request_id:
+                return
+            status = int(event.get("responseStatusCode") or 0)
+            headers = _response_header_map(event)
+            mime = headers.get("content-type", "").split(";", 1)[0].strip().lower()
+            resource_type = str(event.get("resourceType") or "")
+            req_url = str((event.get("request") or {}).get("url") or "")
+            event_frame = str(event.get("frameId") or "")
+            if (
+                captured_inline_pdfs
+                or status != 200
+                or mime != "application/pdf"
+                or resource_type not in ("", "Document", "Other")
+                or _is_attachment_download_response(event)
+                or (event_frame and owned_frames and event_frame not in owned_frames)
+            ):
+                _safe_cdp_send(
+                    session, "Fetch.continueResponse", {"requestId": request_id}
+                )
+                return
+            try:
+                final = self._validate_url(req_url)
+            except (TypeError, ValueError):
+                blocked.append(True)
+                _safe_cdp_send(
+                    session,
+                    "Fetch.failRequest",
+                    {"requestId": request_id, "errorReason": "BlockedByClient"},
+                )
+                return
+            is_allowed = (
+                allowed_url(final)
+                if allowed_url
+                else _attachment_url_allowed(source_page, final, attachment)
+            )
+            if not is_allowed:
+                blocked.append(True)
+                _safe_cdp_send(
+                    session,
+                    "Fetch.failRequest",
+                    {"requestId": request_id, "errorReason": "BlockedByClient"},
+                )
+                return
+            try:
+                declared_bytes = max(0, int(headers.get("content-length") or 0))
+            except ValueError:
+                declared_bytes = 0
+            if declared_bytes > max_bytes:
+                too_large.append(True)
+                _safe_cdp_send(
+                    session,
+                    "Fetch.failRequest",
+                    {"requestId": request_id, "errorReason": "BlockedByClient"},
+                )
+                return
+
+            stream_handle = None
+            stream_resp = _safe_cdp_send(
+                session, "Fetch.takeResponseBodyAsStream", {"requestId": request_id}
+            )
+            if isinstance(stream_resp, dict):
+                stream_handle = stream_resp.get("stream")
+            if stream_handle:
+                directory = Path(output_dir)
+                directory.mkdir(parents=True, exist_ok=True)
+                temp_path = directory / f".an-inline-{uuid4().hex}.part"
+                received = 0
+                oversized = False
+                digest = hashlib.sha256()
+                try:
+                    with temp_path.open("xb") as handle:
+                        while True:
+                            read_size = min(262144, max(1, (max_bytes - received) + 1))
+                            part = _safe_cdp_send(
+                                session,
+                                "IO.read",
+                                {"handle": stream_handle, "size": read_size},
+                            )
+                            data = (
+                                part.get("data", "") if isinstance(part, dict) else ""
+                            )
+                            if data:
+                                chunk = (
+                                    base64.b64decode(data)
+                                    if part.get("base64Encoded")
+                                    else data.encode("utf-8")
+                                )
+                                received += len(chunk)
+                                if received > max_bytes:
+                                    oversized = True
+                                    break
+                                digest.update(chunk)
+                                handle.write(chunk)
+                            if not isinstance(part, dict) or part.get("eof"):
+                                break
+                except Exception:
+                    oversized = False
+                    received = 0
+                finally:
+                    _safe_cdp_send(session, "IO.close", {"handle": stream_handle})
+                if oversized:
+                    temp_path.unlink(missing_ok=True)
+                    too_large.append(True)
+                    _safe_cdp_send(
+                        session,
+                        "Fetch.failRequest",
+                        {"requestId": request_id, "errorReason": "BlockedByClient"},
+                    )
+                    return
+                if received > 0:
+                    try:
+                        with temp_path.open("rb") as check_handle:
+                            prefix = check_handle.read(1024)
+                    except OSError:
+                        prefix = b""
+                    if not is_native_pdf_placeholder(prefix) and b"%PDF-" in prefix:
+                        self.diagnostics.append(
+                            {
+                                "status": "BROWSER_NATIVE_PDF_RESPONSE",
+                                "reason": "PDF_BYTES_RECEIVED",
+                                "capture_method": "cdp_fetch_stream",
+                                "received_bytes": received,
+                                "http_status": status,
+                            }
+                        )
+                        captured_inline_pdfs.append(
+                            RetrievedResource(
+                                requested_url=url,
+                                final_url=final,
+                                http_status=status,
+                                content_type=headers.get("content-type"),
+                                size_bytes=received,
+                                sha256=digest.hexdigest(),
+                                local_path=temp_path,
+                            )
+                        )
+                        _safe_cdp_send(
+                            session,
+                            "Fetch.failRequest",
+                            {"requestId": request_id, "errorReason": "BlockedByClient"},
+                        )
+                        return
+                    raw_non_pdf = (
+                        temp_path.read_bytes() if received <= 2 * 1024 * 1024 else None
+                    )
+                    temp_path.unlink(missing_ok=True)
+                    if raw_non_pdf is not None:
+                        _safe_cdp_send(
+                            session,
+                            "Fetch.fulfillRequest",
+                            {
+                                "requestId": request_id,
+                                "responseCode": status,
+                                "responseHeaders": event.get("responseHeaders") or [],
+                                "body": base64.b64encode(raw_non_pdf).decode("ascii"),
+                            },
+                        )
+                    else:
+                        _safe_cdp_send(
+                            session,
+                            "Fetch.failRequest",
+                            {"requestId": request_id, "errorReason": "BlockedByClient"},
+                        )
+                    return
+                temp_path.unlink(missing_ok=True)
+
+            if 0 < declared_bytes <= max_bytes:
+                body_resp = _safe_cdp_send(
+                    session, "Fetch.getResponseBody", {"requestId": request_id}
+                )
+                if isinstance(body_resp, dict) and isinstance(
+                    body_resp.get("body"), str
+                ):
+                    raw = (
+                        base64.b64decode(body_resp["body"])
+                        if body_resp.get("base64Encoded")
+                        else body_resp["body"].encode("utf-8")
+                    )
+                    if len(raw) > max_bytes:
+                        too_large.append(True)
+                        _safe_cdp_send(
+                            session,
+                            "Fetch.failRequest",
+                            {"requestId": request_id, "errorReason": "BlockedByClient"},
+                        )
+                        return
+                    if not is_native_pdf_placeholder(raw) and b"%PDF-" in raw[:1024]:
+                        self.diagnostics.append(
+                            {
+                                "status": "BROWSER_NATIVE_PDF_RESPONSE",
+                                "reason": "PDF_BYTES_RECEIVED",
+                                "capture_method": "cdp_fetch_body",
+                                "received_bytes": len(raw),
+                                "http_status": status,
+                            }
+                        )
+                        captured_inline_pdfs.append(
+                            _resource_from_bytes(
+                                candidate=FullTextCandidate(
+                                    doi=self.doi, url=url, provenance=()
+                                ),
+                                final_url=final,
+                                status=status,
+                                content_type=headers.get("content-type"),
+                                body=raw,
+                                output_dir=output_dir,
+                            )
+                        )
+                        _safe_cdp_send(
+                            session,
+                            "Fetch.failRequest",
+                            {"requestId": request_id, "errorReason": "BlockedByClient"},
+                        )
+                        return
+            _safe_cdp_send(session, "Fetch.continueResponse", {"requestId": request_id})
+
+        def _take_captured_inline_pdf(timeout_s: float = 0.0):
+            wait_inline = getattr(capture, "wait_inline_pdf", None)
+            if not callable(wait_inline):
+                return None
+            inline = wait_inline(
+                page,
+                timeout_s,
+                expected_frame_ids=owned_frames or None,
+            )
+            if inline is None:
+                return None
+            inline_path, inline_final = inline
+            try:
+                final = self._validate_url(inline_final)
+            except (TypeError, ValueError):
+                Path(inline_path).unlink(missing_ok=True)
+                blocked.append(True)
+                raise SupplementBrowserError("unsafe_attachment_redirect")
+            is_allowed = (
+                allowed_url(final)
+                if allowed_url
+                else _attachment_url_allowed(source_page, final, attachment)
+            )
+            if not is_allowed:
+                Path(inline_path).unlink(missing_ok=True)
+                blocked.append(True)
+                raise SupplementBrowserError("unsafe_attachment_redirect")
+            try:
+                inline_size = Path(inline_path).stat().st_size
+            except OSError:
+                return None
+            if inline_size > max_bytes:
+                Path(inline_path).unlink(missing_ok=True)
+                too_large.append(True)
+                raise AcquisitionTooLargeError(
+                    "Browser attachment exceeds the byte limit"
+                )
+            temporary, size, digest = stage_completed_download(
+                inline_path, output_dir, max_bytes=max_bytes
+            )
+            Path(inline_path).unlink(missing_ok=True)
+            self.diagnostics.append(
+                {
+                    "status": "BROWSER_NATIVE_PDF_RESPONSE",
+                    "reason": "PDF_BYTES_RECEIVED",
+                    "capture_method": "cdp_capture_inline_pdf",
+                    "received_bytes": size,
+                    "http_status": 200,
+                }
+            )
+            return RetrievedResource(
+                requested_url=url,
+                final_url=final,
+                http_status=200,
+                content_type="application/pdf",
+                local_path=temporary,
+                size_bytes=size,
+                sha256=digest,
+            )
 
         try:
             page.route("**/*", guard)
@@ -1600,6 +2364,7 @@ class SupplementBrowserTransport:
                 ) and isinstance(frame.get("id"), str):
                     owned_frames.add(frame["id"])
 
+            navigated_handler = navigated
             frame_session.on("Page.frameNavigated", navigated)
 
             def attached(event):
@@ -1608,7 +2373,37 @@ class SupplementBrowserTransport:
                 ):
                     owned_frames.add(event["frameId"])
 
+            attached_handler = attached
             frame_session.on("Page.frameAttached", attached)
+            try:
+                frame_session.on("Network.responseReceived", _on_network_response)
+                frame_session.on("Network.loadingFinished", _on_network_finished)
+                frame_session.send("Network.enable", {})
+            except Exception:
+                pass
+            if getattr(capture, "uses_browser_download_behavior", True) and callable(
+                getattr(context, "new_cdp_session", None)
+            ):
+                candidate_fetch_session = None
+                try:
+                    candidate_fetch_session = context.new_cdp_session(page)
+                    candidate_fetch_session.on(
+                        "Fetch.requestPaused", _on_inline_fetch_paused
+                    )
+                    candidate_fetch_session.send(
+                        "Fetch.enable",
+                        {"patterns": [{"urlPattern": "*", "requestStage": "Response"}]},
+                    )
+                    inline_fetch_session = candidate_fetch_session
+                    inline_fetch_handler = _on_inline_fetch_paused
+                except Exception:
+                    if candidate_fetch_session is not None and not _is_page_closed(
+                        page, self.session
+                    ):
+                        try:
+                            candidate_fetch_session.detach()
+                        except Exception:
+                            pass
             try:
                 navigation_response = page.goto(
                     url,
@@ -1616,7 +2411,13 @@ class SupplementBrowserTransport:
                     timeout=timeout * 1000,
                     referer=source_page.split("?", 1)[0].split("#", 1)[0],
                 )
+                self._check_cancelled(effective_cancel)
             except Exception as exc:
+                from aletheia_nexus.workbench.jobs import TaskCancelled
+
+                if isinstance(exc, (TaskCancelled, AcquisitionCancelledError)):
+                    raise
+                self._check_cancelled(effective_cancel)
                 # Native attachment navigation commonly reports download-started.
                 # Only a correlated completed transfer below is accepted.
                 navigation_error = type(exc).__name__
@@ -1632,11 +2433,19 @@ class SupplementBrowserTransport:
             )
             deadline = started + timeout
             hard_deadline = started + timeout * 4
-            if not owned_guids:
+            if (
+                not owned_guids
+                and not captured_inline_pdfs
+                and not getattr(capture, "inline_pdf_started", False)
+                and not too_large
+                and not blocked
+            ):
                 current_url = str(getattr(page, "url", "") or "")
+                # The browser already timed out. Its timer and the host's
+                # monotonic clock may disagree by a tick. A blank tab has no
+                # challenge to inspect, but keep polling owned downloads below.
                 if (
                     navigation_error == "TimeoutError"
-                    and time.monotonic() >= deadline
                     and self.interaction is None
                     and current_url in {"", "about:blank"}
                 ):
@@ -1659,18 +2468,26 @@ class SupplementBrowserTransport:
                         # its CAPTCHA/blank redirect document. Only a completed,
                         # frame-and-URL-owned transfer may end that human wait;
                         # normal size/format/hash validation still follows below.
-                        completion_check=lambda: any(
-                            capture.wait(
-                                page,
-                                0,
-                                expected_url=observed,
-                                expected_guid=guid,
-                                expected_frame_ids=owned_frames,
+                        completion_check=lambda: bool(
+                            (callable(effective_cancel) and effective_cancel())
+                            or captured_inline_pdfs
+                            or getattr(capture, "inline_pdf_started", False)
+                            or too_large
+                            or blocked
+                            or any(
+                                capture.wait(
+                                    page,
+                                    0,
+                                    expected_url=observed,
+                                    expected_guid=guid,
+                                    expected_frame_ids=owned_frames,
+                                )
+                                is not None
+                                for guid, observed in tuple(owned_guids.items())
                             )
-                            is not None
-                            for guid, observed in tuple(owned_guids.items())
                         ),
                     )
+                    self._check_cancelled(effective_cancel)
                     if human_wait:
                         waited = time.monotonic() - wait_started
                         deadline += waited
@@ -1718,6 +2535,7 @@ class SupplementBrowserTransport:
                     if report.kind == ChallengeKind.ENTITLEMENT:
                         raise SupplementBrowserError("attachment_entitlement_required")
             while True:
+                self._check_cancelled(effective_cancel)
                 loop_end = min(hard_deadline, max(deadline, progressed_at[0] + timeout))
                 if time.monotonic() >= loop_end:
                     break
@@ -1730,6 +2548,11 @@ class SupplementBrowserTransport:
                     raise AcquisitionTooLargeError(
                         "Browser attachment exceeds the byte limit"
                     )
+                if captured_inline_pdfs:
+                    return captured_inline_pdfs.pop(0)
+                inline_resource = _take_captured_inline_pdf(0.0)
+                if inline_resource is not None:
+                    return inline_resource
                 for response in [*pdf_responses, *inline_responses]:
                     if id(response) in read_responses:
                         continue
@@ -1756,6 +2579,22 @@ class SupplementBrowserTransport:
                     )
                     if resource is not None:
                         return resource
+                if frame_session is not None and network_finished:
+                    resource = self._network_pdf_resource(
+                        frame_session,
+                        network_responses=network_responses,
+                        network_finished=network_finished,
+                        network_read_ids=network_read_ids,
+                        url=url,
+                        source_page=source_page,
+                        output_dir=output_dir,
+                        max_bytes=max_bytes,
+                        attachment=attachment,
+                        allowed_url=allowed_url,
+                        owned_frames=owned_frames,
+                    )
+                    if resource is not None:
+                        return resource
                 if pdf_responses and not viewer_attempted and not owned_guids:
                     viewer_attempted = True
                     if not owned_guids:
@@ -1774,6 +2613,7 @@ class SupplementBrowserTransport:
                             owned_guids=owned_guids,
                             blocked=blocked,
                             too_large=too_large,
+                            cancel_check=effective_cancel,
                         )
                         if resource is not None:
                             return resource
@@ -1785,11 +2625,30 @@ class SupplementBrowserTransport:
                         output_dir=output_dir,
                         max_bytes=max_bytes,
                         deadline=deadline,
+                        cancel_check=effective_cancel,
                     )
                     if resource is not None:
                         return resource
-                    if not owned_guids and str(page.url).split("#", 1)[0] in {
-                        str(response.url).split("#", 1)[0] for response in pdf_responses
+                    if captured_inline_pdfs:
+                        return captured_inline_pdfs.pop(0)
+                    if frame_session is not None and network_finished:
+                        resource = self._network_pdf_resource(
+                            frame_session,
+                            network_responses=network_responses,
+                            network_finished=network_finished,
+                            network_read_ids=network_read_ids,
+                            url=url,
+                            source_page=source_page,
+                            output_dir=output_dir,
+                            max_bytes=max_bytes,
+                            attachment=attachment,
+                            allowed_url=allowed_url,
+                            owned_frames=owned_frames,
+                        )
+                        if resource is not None:
+                            return resource
+                    if not owned_guids and _comparable_url(str(page.url)) in {
+                        _comparable_url(str(response.url)) for response in pdf_responses
                     }:
                         retained = True
                         self.diagnostics.append(
@@ -1840,6 +2699,7 @@ class SupplementBrowserTransport:
                     break
                 if not capture.active or page.is_closed():
                     break
+                self._check_cancelled(effective_cancel)
                 sleep_ms = min(
                     100, max(10, int(max(0.0, loop_end - time.monotonic()) * 1000))
                 )
@@ -1876,6 +2736,7 @@ class SupplementBrowserTransport:
         finally:
             # Restore browser defaults, but do not delete unrelated transfers the
             # user may have initiated in another tab of this owned AN context.
+            unconfirmed_cancel_guids: set[str] = set()
             if capture.active and getattr(
                 capture, "uses_browser_download_behavior", True
             ):
@@ -1888,6 +2749,7 @@ class SupplementBrowserTransport:
                         cancelled.add(guid)
                     except Exception:
                         if guid not in completed:
+                            unconfirmed_cancel_guids.add(guid)
                             self.diagnostics.append(
                                 {
                                     "status": "BROWSER_DOWNLOAD_CANCEL_UNCONFIRMED",
@@ -1897,36 +2759,220 @@ class SupplementBrowserTransport:
                                     "needs_manual_check": True,
                                 }
                             )
-            if not retained and frame_session is not None:
+            page_closed = _is_page_closed(page, self.session)
+            if not retained and frame_session is not None and not page_closed:
                 try:
                     frame_session.send("Page.stopLoading")
                 except Exception:
                     pass
-            capture.close(remove_files=False)
-            if frame_session is not None:
+            if inline_fetch_session is not None:
+                if inline_fetch_handler is not None:
+                    remove = getattr(inline_fetch_session, "remove_listener", None)
+                    if callable(remove):
+                        try:
+                            remove("Fetch.requestPaused", inline_fetch_handler)
+                        except Exception:
+                            pass
+                if not page_closed and not _is_page_closed(page, self.session):
+                    try:
+                        inline_fetch_session.send("Fetch.disable")
+                    except Exception:
+                        pass
+                    try:
+                        inline_fetch_session.detach()
+                    except Exception:
+                        pass
+            page_unroute = getattr(page, "unroute", None)
+            if callable(page_unroute):
                 try:
-                    frame_session.detach()
+                    page_unroute("**/*", guard)
                 except Exception:
                     pass
+            page_remove_listener = getattr(page, "remove_listener", None)
+            if callable(page_remove_listener):
+                for event_name, handler in (
+                    ("response", observed_response),
+                    ("requestfinished", request_finished),
+                ):
+                    try:
+                        page_remove_listener(event_name, handler)
+                    except Exception:
+                        pass
+            if getattr(capture, "session", None) is not None:
+                cap_remove = getattr(capture.session, "remove_listener", None)
+                if callable(cap_remove):
+                    for event_name, handler in (
+                        ("Browser.downloadWillBegin", begun),
+                        ("Browser.downloadProgress", progress),
+                    ):
+                        try:
+                            cap_remove(event_name, handler)
+                        except Exception:
+                            pass
+            capture.close(remove_files=False)
+            for leftover in captured_inline_pdfs:
+                if leftover.local_path is not None:
+                    Path(leftover.local_path).unlink(missing_ok=True)
+            if frame_session is not None:
+                frame_remove = getattr(frame_session, "remove_listener", None)
+                if callable(frame_remove):
+                    handler_pairs: tuple[tuple[str, Any], ...] = (
+                        ("Page.frameNavigated", navigated_handler),
+                        ("Page.frameAttached", attached_handler),
+                        ("Network.responseReceived", _on_network_response),
+                        ("Network.loadingFinished", _on_network_finished),
+                    )
+                    for event_name, handler in handler_pairs:
+                        if handler is not None:
+                            try:
+                                frame_remove(event_name, handler)
+                            except Exception:
+                                pass
+                if not page_closed and not _is_page_closed(page, self.session):
+                    try:
+                        frame_session.detach()
+                    except Exception:
+                        pass
             if capture.staging_dir is not None:
-                for guid in owned_guids.keys() & (completed | cancelled):
+                cleanup_guids: set[str] = set(owned_guids.keys())
+                capture_transfers = getattr(capture, "_transfers", None)
+                if isinstance(capture_transfers, dict):
+                    lock_fn = getattr(capture, "_get_state_lock", None)
+                    if callable(lock_fn):
+                        with lock_fn():
+                            transfer_items = list(capture_transfers.items())
+                    else:
+                        transfer_items = list(capture_transfers.items())
+                    for t_guid, transfer in transfer_items:
+                        if getattr(transfer, "frame_id", None) in owned_frames:
+                            if isinstance(t_guid, str):
+                                cleanup_guids.add(t_guid)
+                            t_path = getattr(transfer, "path", None)
+                            if t_guid not in unconfirmed_cancel_guids and isinstance(
+                                t_path, Path
+                            ):
+                                try:
+                                    if t_path.resolve().is_relative_to(
+                                        capture.staging_dir.resolve()
+                                    ):
+                                        t_path.unlink(missing_ok=True)
+                                except OSError:
+                                    pass
+                cleanup_guids -= unconfirmed_cancel_guids
+                for guid in cleanup_guids:
                     if isinstance(guid, str) and re.fullmatch(
                         r"[A-Za-z0-9-]{1,128}", guid
                     ):
-                        for name in (guid, guid + ".crdownload"):
+                        for name in (guid, guid + ".crdownload", guid + ".part"):
                             try:
                                 (capture.staging_dir / name).unlink(missing_ok=True)
                             except OSError:
                                 pass
-                if not getattr(capture, "uses_browser_download_behavior", True):
+                has_unclaimed = unclaimed_tab_download_seen
+                has_unclaimed_fn = getattr(capture, "has_unclaimed_downloads", None)
+                if callable(has_unclaimed_fn):
                     try:
-                        capture.staging_dir.rmdir()
-                    except OSError:
-                        pass
+                        has_unclaimed = has_unclaimed or bool(
+                            has_unclaimed_fn(owned_frames)
+                        )
+                    except Exception:
+                        has_unclaimed = True
+                if not has_unclaimed and not unconfirmed_cancel_guids:
+                    shutil.rmtree(capture.staging_dir, ignore_errors=True)
+                    if capture.staging_dir.parent.name == "_browser-downloads":
+                        try:
+                            capture.staging_dir.parent.rmdir()
+                        except OSError:
+                            pass
             if not retained:
-                if not page.is_closed():
-                    page.close()
-                self._unregister_page(page)
+                self._close_owned_page(page)
+
+    def _network_pdf_resource(
+        self,
+        frame_session,
+        *,
+        network_responses: dict[str, dict],
+        network_finished: set[str],
+        network_read_ids: set[str],
+        url: str,
+        source_page: str,
+        output_dir,
+        max_bytes: int,
+        attachment=None,
+        allowed_url=None,
+        owned_frames: set[str] | None = None,
+    ):
+        from .supplements import _attachment_url_allowed
+
+        for rid in list(network_finished):
+            if rid in network_read_ids:
+                continue
+            network_read_ids.add(rid)
+            info = network_responses.get(rid)
+            if (
+                not info
+                or info.get("status") != 200
+                or info.get("mime") != "application/pdf"
+            ):
+                continue
+            event_frame = info.get("frameId") or ""
+            if event_frame and owned_frames and event_frame not in owned_frames:
+                continue
+            try:
+                final = self._validate_url(info["url"])
+            except (TypeError, ValueError):
+                continue
+            is_allowed = (
+                allowed_url(final)
+                if allowed_url
+                else _attachment_url_allowed(source_page, final, attachment)
+            )
+            if not is_allowed:
+                continue
+            headers = info.get("headers") or {}
+            try:
+                declared = int(headers.get("content-length") or 0)
+            except (TypeError, ValueError):
+                declared = 0
+            if declared > max_bytes:
+                raise AcquisitionTooLargeError(
+                    "Browser attachment exceeds the byte limit"
+                )
+            try:
+                resp = frame_session.send("Network.getResponseBody", {"requestId": rid})
+            except Exception:
+                continue
+            if not isinstance(resp, dict) or not isinstance(resp.get("body"), str):
+                continue
+            raw = (
+                base64.b64decode(resp["body"])
+                if resp.get("base64Encoded")
+                else resp["body"].encode("utf-8")
+            )
+            if len(raw) > max_bytes:
+                raise AcquisitionTooLargeError(
+                    "Browser attachment exceeds the byte limit"
+                )
+            if is_native_pdf_placeholder(raw) or b"%PDF-" not in raw[:1024]:
+                continue
+            self.diagnostics.append(
+                {
+                    "status": "BROWSER_NATIVE_PDF_RESPONSE",
+                    "reason": "PDF_BYTES_RECEIVED",
+                    "capture_method": "cdp_network_body",
+                    "received_bytes": len(raw),
+                    "http_status": 200,
+                }
+            )
+            return _resource_from_bytes(
+                candidate=FullTextCandidate(doi=self.doi, url=url, provenance=()),
+                final_url=final,
+                status=200,
+                content_type=headers.get("content-type"),
+                body=raw,
+                output_dir=output_dir,
+            )
+        return None
 
     def _inline_pdf_response(
         self,
@@ -2075,9 +3121,15 @@ class SupplementBrowserTransport:
         owned_guids,
         blocked,
         too_large,
+        cancel_check=None,
     ):
         from .supplements import _official_link
 
+        effective_cancel = (
+            cancel_check
+            if cancel_check is not None
+            else getattr(self, "cancel_check", None)
+        )
         current = self._validate_url(str(page.url))
         if current.split("#", 1)[0] not in {
             value.split("#", 1)[0] for value in expected_urls
@@ -2090,6 +3142,7 @@ class SupplementBrowserTransport:
         def wait_owned_pdf(owner, seconds):
             end = time.monotonic() + seconds
             while time.monotonic() < end:
+                self._check_cancelled(effective_cancel)
                 poll = getattr(capture, "poll", None)
                 if callable(poll):
                     poll()
@@ -2148,6 +3201,10 @@ class SupplementBrowserTransport:
             )
             return None
         except Exception as exc:
+            from aletheia_nexus.workbench.jobs import TaskCancelled
+
+            if isinstance(exc, (TaskCancelled, AcquisitionCancelledError)):
+                raise
             self.diagnostics.append(
                 {
                     "status": "BROWSER_NATIVE_VIEWER_SAVE",
@@ -2189,7 +3246,16 @@ class SupplementBrowserTransport:
         )
 
     def _inline_pdf_viewer(
-        self, page, *, url, expected_urls, source_page, output_dir, max_bytes, deadline
+        self,
+        page,
+        *,
+        url,
+        expected_urls,
+        source_page,
+        output_dir,
+        max_bytes,
+        deadline,
+        cancel_check=None,
     ):
         """Use the core bounded stream only on our exact observed PDF document."""
         from .supplements import _official_link
@@ -2215,6 +3281,9 @@ class SupplementBrowserTransport:
                 max_bytes=max_bytes,
                 timeout=remaining,
                 allowed_url=allowed,
+                cancel_check=cancel_check
+                if cancel_check is not None
+                else getattr(self, "cancel_check", None),
             )
         except AcquisitionTooLargeError:
             raise
@@ -2228,6 +3297,10 @@ class SupplementBrowserTransport:
             )
             return None
         except Exception as exc:
+            from aletheia_nexus.workbench.jobs import TaskCancelled
+
+            if isinstance(exc, (TaskCancelled, AcquisitionCancelledError)):
+                raise
             self.diagnostics.append(
                 {
                     "status": "BROWSER_NATIVE_VIEWER_FETCH",

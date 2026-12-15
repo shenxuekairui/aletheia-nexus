@@ -261,3 +261,79 @@ def test_check_schema_version_rejects_invalid_inputs() -> None:
     ):
         with pytest.raises(ValueError):
             check_schema_version(bad_payload, "storage-paths")  # type: ignore[arg-type]
+
+
+def test_all_registered_schemas_have_existing_owner_modules_and_roundtrip() -> None:
+    """Every schema in SCHEMA_REGISTRY has a real owner_module and projects read-only."""
+    assert len(SCHEMA_REGISTRY) >= 47
+    for schema_id, spec in SCHEMA_REGISTRY.items():
+        owner_path = SRC_PACKAGE_DIR / spec.owner_module
+        assert owner_path.is_file(), (
+            f"Missing owner_module {spec.owner_module} for {schema_id}"
+        )
+
+        raw_input: dict[str, object] = {"schema": schema_id}
+        if schema_id == "aletheia-nexus/parsed-document/v2":
+            raw_input["source"] = {"doi": "10.1000/roundtrip"}
+        elif schema_id in {
+            "aletheia-nexus/acquisition-record/v1",
+            "aletheia-nexus/access-acquisition-record/v1",
+        }:
+            raw_input["identity_validation"] = {"status": "MATCH"}
+
+        snapshot = copy.deepcopy(raw_input)
+        projected = check_schema_version(MappingProxyType(raw_input), spec.family)
+        assert raw_input == snapshot
+        assert isinstance(projected, dict)
+        assert projected["schema"] == schema_id
+
+
+@pytest.mark.parametrize(
+    ("schema_id", "family", "extra"),
+    [
+        (
+            "aletheia-nexus/si-temp-registry/v1",
+            "si-temp-registry",
+            {"pid": 1234, "temp_paths": ["SI/json/a.attachment.json.deadbeef.part"]},
+        ),
+        (
+            "aletheia-nexus/supplement-inventory/v1",
+            "supplement-inventory",
+            {
+                "doi": "10.1000/si",
+                "discovery": {"status": "CHECKED"},
+                "delivery": {"status": "COMPLETED"},
+            },
+        ),
+        (
+            "aletheia-nexus/attachment-source/v1",
+            "attachment-source",
+            {"sha256": "a" * 64, "role": "SUPPLEMENT"},
+        ),
+        (
+            "aletheia-nexus/standalone-attachment-source/v1",
+            "standalone-attachment-source",
+            {"doi": "10.1000/standalone", "sha256": "b" * 64, "role": "SUPPLEMENT"},
+        ),
+        (
+            "aletheia-nexus/attachment-commit/v1",
+            "attachment-commit",
+            {"status": "PENDING", "sha256": "c" * 64},
+        ),
+        (
+            "aletheia-nexus/workbench-task/v1",
+            "workbench-task",
+            {"id": "job-1", "kind": "si_acquisition", "status": "COMPLETED"},
+        ),
+    ],
+)
+def test_si_lifecycle_schemas_roundtrip_without_mutation(
+    schema_id: str, family: str, extra: dict[str, object]
+) -> None:
+    """SI temp registry, inventory, receipts, and workbench task schemas validate read-only."""
+    payload = {"schema": schema_id, **extra}
+    before = copy.deepcopy(payload)
+    projected = check_schema_version(payload, family)
+    assert payload == before
+    assert projected is not payload
+    assert projected["schema"] == schema_id

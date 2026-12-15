@@ -254,3 +254,126 @@ def test_si_acquisition_4_stage_progress_contract_across_lifecycle():
         assert term_stages["SI"]["state"] == expected_state
         assert term_stages["SI"]["tone"] == "warn"
         assert term_stages["正文"]["pct"] == 0
+
+
+def test_stage_progress_explicit_control_and_cancelled_states_across_real_kinds():
+    control_expectations = [
+        ("QUEUED", "排队中", "neutral"),
+        ("PAUSE_REQUESTED", "等待暂停", "warn"),
+        ("PAUSED", "已暂停", "warn"),
+        ("CANCEL_REQUESTED", "等待取消", "warn"),
+        ("CANCELLED", "已取消", "warn"),
+    ]
+    for status, expected_state, expected_tone in control_expectations:
+        acq = {
+            s["name"]: s
+            for s in compute_task_stages(
+                {
+                    "kind": "acquisition",
+                    "status": status,
+                    "total": 4,
+                    "current_index": 2,
+                    "parameters": {"include_si": True},
+                }
+            )
+        }
+        assert acq["正文"]["state"] == expected_state
+        assert acq["正文"]["tone"] == expected_tone
+        assert acq["SI"]["state"] == expected_state
+        assert acq["SI"]["tone"] == expected_tone
+
+        si_only = {
+            s["name"]: s
+            for s in compute_task_stages(
+                {
+                    "kind": "si_acquisition",
+                    "status": status,
+                    "total": 4,
+                    "current_index": 2,
+                }
+            )
+        }
+        assert si_only["SI"]["state"] == expected_state
+        assert si_only["SI"]["tone"] == expected_tone
+
+        parse_job = {
+            s["name"]: s
+            for s in compute_task_stages(
+                {"kind": "parse", "status": status, "total": 4, "current_index": 2}
+            )
+        }
+        assert parse_job["解析"]["state"] == expected_state
+        assert parse_job["解析"]["tone"] == expected_tone
+
+        org_rename = {
+            s["name"]: s
+            for s in compute_task_stages(
+                {
+                    "kind": "organization_rename",
+                    "status": status,
+                    "total": 4,
+                    "current_index": 2,
+                }
+            )
+        }
+        assert org_rename["翻译命名"]["state"] == expected_state
+        assert org_rename["翻译命名"]["tone"] == expected_tone
+
+        research_job = {
+            s["name"]: s
+            for s in compute_task_stages(
+                {"kind": "research", "status": status, "total": 4, "current_index": 2}
+            )
+        }
+        assert research_job["解析"]["state"] == expected_state
+        assert research_job["解析"]["tone"] == expected_tone
+
+
+def test_stage_progress_surfaces_persistence_incomplete_and_needs_review():
+    acq_pi = {
+        s["name"]: s
+        for s in compute_task_stages(
+            {
+                "kind": "acquisition",
+                "status": "PARTIAL",
+                "parameters": {"include_si": True},
+                "result": {
+                    "items": [
+                        {
+                            "id": "1",
+                            "status": "VERIFIED",
+                            "main_status": "VERIFIED",
+                            "si_status": "PERSISTENCE_INCOMPLETE",
+                        }
+                    ]
+                },
+            }
+        )
+    }
+    assert acq_pi["正文"]["state"] == "已核验"
+    assert acq_pi["SI"]["state"] == "已交付但持久化未完成"
+    assert acq_pi["SI"]["tone"] == "warn"
+
+    acq_nr = {
+        s["name"]: s
+        for s in compute_task_stages(
+            {
+                "kind": "acquisition",
+                "status": "FAILED",
+                "parameters": {"include_si": True, "recovery_scope": "si_only"},
+                "result": {
+                    "needs_review": True,
+                    "items": [
+                        {
+                            "id": "1",
+                            "status": "NEEDS_REVIEW",
+                            "main_status": "NEEDS_REVIEW",
+                            "si_status": "NOT_ATTEMPTED",
+                        }
+                    ],
+                },
+            }
+        )
+    }
+    assert acq_nr["正文"]["state"] == "需要重新核对"
+    assert acq_nr["正文"]["tone"] == "warn"

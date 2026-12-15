@@ -60,10 +60,21 @@ def portal(request, monkeypatch):
 
     monkeypatch.setattr(module, "_read_json", read)
 
-    def unavailable_article(*_a, **_k):
-        raise OSError("article fixture unavailable; public manifest still works")
+    article_host = {
+        "AIP": "pubs.aip.org",
+        "Royal_Society": "royalsocietypublishing.org",
+        "Taylor_Francis": "www.tandfonline.com",
+    }[publisher]
 
-    monkeypatch.setattr(supplements, "retrieve_page", unavailable_article)
+    def clean_article(*_a, **_k):
+        return SimpleNamespace(
+            text=f'<meta name="citation_doi" content="{doi}"><p>No extra SI</p>',
+            final_url=f"https://{article_host}/doi/{doi}",
+            body_truncated=False,
+            redirects=(),
+        )
+
+    monkeypatch.setattr(supplements, "retrieve_page", clean_article)
     return state
 
 
@@ -285,3 +296,25 @@ def test_review_only_repository_still_discovers_actual_si(portal, monkeypatch):
         "SUPPLEMENT",
     ]
     assert result["inventory"]["counts"]["discovered_candidates"] == 3
+
+
+def test_portal_article_failure_keeps_partial_discovery_incomplete(
+    portal, monkeypatch, tmp_path
+):
+    def failing_article(*_a, **_k):
+        raise OSError("article route unavailable")
+
+    def fetch(url, *, output_dir, **_):
+        path = output_dir / "file.part"
+        path.write_bytes(portal["body"])
+        return SimpleNamespace(local_path=path, final_url=url, sha256=sha256_file(path))
+
+    monkeypatch.setattr(supplements, "retrieve_page", failing_article)
+    result = StandaloneSupplementService(LibraryService(tmp_path / "library")).acquire(
+        portal["doi"],
+        pmc_lookup=lambda *_: None,
+        file_fetch=fetch,
+    )
+    assert result["status"] == "PARTIAL"
+    assert result["inventory"]["discovery"]["status"] == "INCOMPLETE"
+    assert any(err.get("status") == "PAGE_FAILED" for err in result["errors"])

@@ -1,6 +1,7 @@
 """Publisher-neutral Chromium PDF viewer recovery primitives."""
 
 import base64
+import hashlib
 import json
 import re
 import threading
@@ -571,6 +572,110 @@ def trigger_pdf_viewer_save(
             getattr(capture, "uses_browser_download_behavior", True),
         )
     ):
+        wait_inline = getattr(capture, "wait_inline_pdf", None)
+        if (
+            callable(wait_inline)
+            and staging_dir is not None
+            and getattr(capture, "inline_pdf_started", False)
+        ):
+            inline_frames = set(owned_frame_ids)
+            if (
+                scoped
+                and not inline_frames
+                and callable(getattr(context, "new_cdp_session", None))
+            ):
+                owner = None
+                try:
+                    owner = context.new_cdp_session(page)
+                    inline_frames.update(
+                        _frame_tree_ids(owner.send("Page.getFrameTree"))
+                    )
+                except Exception:
+                    pass
+                finally:
+                    if owner is not None:
+                        try:
+                            owner.detach()
+                        except Exception:
+                            pass
+            inline_saved = wait_inline(
+                page,
+                0.0,
+                expected_frame_ids=inline_frames
+                if (scoped and inline_frames)
+                else None,
+            )
+            if inline_saved is not None:
+                saved, _ = inline_saved
+                if saved.stat().st_size > max_bytes:
+                    if owns_capture:
+                        capture.close()
+                    if owned_page_only:
+                        raise NativeViewerDownloadError(
+                            "NativeDownloadSizeLimit", str(page.url)
+                        )
+                    return unavailable("NativePdfViewerDownloadSizeLimit")
+                raw_bytes = saved.read_bytes()
+                if b"%PDF-" not in raw_bytes[:1024]:
+                    if owns_capture:
+                        capture.close()
+                    return unavailable("NativePdfViewerNonPdfDelivery")
+                expected_sha = (
+                    capture.inline_pdf_sha256(saved)
+                    if callable(getattr(capture, "inline_pdf_sha256", None))
+                    else None
+                )
+                if (
+                    expected_sha is not None
+                    and hashlib.sha256(raw_bytes).hexdigest() != expected_sha
+                ):
+                    if owns_capture:
+                        capture.close()
+                    return unavailable("NativePdfViewerNonPdfDelivery")
+                if owns_capture:
+                    capture.close(remove_files=False)
+                return saved, staging_dir
+
+        if getattr(capture, "too_large_detected", False):
+            if owns_capture:
+                capture.close()
+            if owned_page_only:
+                raise NativeViewerDownloadError(
+                    "NativeDownloadSizeLimit", str(page.url)
+                )
+            return unavailable("NativePdfViewerDownloadSizeLimit")
+
+        network_hook = getattr(page, "_an_capture_inline_pdf", None)
+        if callable(network_hook):
+            try:
+                net_result = network_hook(output_dir=output_dir, max_bytes=max_bytes)
+            except ValueError:
+                if owns_capture:
+                    capture.close()
+                if owned_page_only:
+                    raise NativeViewerDownloadError(
+                        "NativeDownloadSizeLimit", str(page.url)
+                    )
+                return unavailable("NativePdfViewerDownloadSizeLimit")
+            except Exception:
+                net_result = None
+            if net_result is not None:
+                net_saved, net_stage, _net_url, net_sha = net_result
+                if net_saved.stat().st_size <= max_bytes:
+                    net_bytes = net_saved.read_bytes()
+                    if (
+                        b"%PDF-" in net_bytes[:1024]
+                        and hashlib.sha256(net_bytes).hexdigest() == net_sha
+                    ):
+                        if owns_capture:
+                            capture.close()
+                        return net_saved, net_stage
+                net_saved.unlink(missing_ok=True)
+                try:
+                    net_stage.rmdir()
+                except OSError:
+                    pass
+
         if owns_capture:
             capture.close()
         return unavailable("NativePdfViewerCaptureUnavailable")

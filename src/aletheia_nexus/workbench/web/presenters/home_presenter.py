@@ -8,6 +8,10 @@ from aletheia_nexus.workbench.catalog_groups import catalog_groups
 from aletheia_nexus.workbench.jobs import TERMINAL
 from aletheia_nexus.workbench.scientific_text import scientific_filename_text
 from aletheia_nexus.workbench.web.components.stage_progress import compute_task_stages
+from aletheia_nexus.workbench.web.presenters.library_presenter import (
+    _safe_jobs_list,
+    reconcile_paper_si_status,
+)
 from aletheia_nexus.workbench.web.status_registry import (
     job_status_dimension,
     status_spec,
@@ -94,7 +98,7 @@ class HomePresenter:
 
     def snapshot(self) -> dict[str, Any]:
         papers = self.ctx.library.scan()["items"]
-        jobs = self.ctx.jobs.list()
+        jobs = _safe_jobs_list(self.ctx)
         results = self.ctx.research.results()
         selection_ids = set(self.ctx.library.selection())
 
@@ -131,20 +135,16 @@ class HomePresenter:
                 )
                 if part
             ]
-            si_count = sum(
-                int(v.get("si_count") or 0) for v in grp.get("variants", [grp])
-            )
+            si_reconciled = reconcile_paper_si_status(grp, jobs=jobs)
             recent_papers.append(
                 {
                     "id": grp["id"],
                     "title": title,
                     "subtitle": " · ".join(meta_parts),
                     "source_spec": status_spec("source", _paper_source_code(grp)),
-                    "si_spec": status_spec(
-                        "supplement",
-                        "MAIN_LINKED" if si_count > 0 else "SI_NOT_FOUND",
-                    ),
-                    "si_label": f"SI · {si_count} 份" if si_count > 0 else "SI · 暂无",
+                    "si_spec": si_reconciled["spec"],
+                    "si_label": si_reconciled["badge"]["text"],
+                    "si_completeness_notice": si_reconciled["completeness_notice"],
                     "parse_spec": status_spec(
                         "parse", grp.get("parse_status") or "UNPARSED"
                     ),

@@ -64,9 +64,29 @@ def test_external_cdp_context_installs_ssrf_and_file_guard(monkeypatch, tmp_path
 
     routed_callbacks = []
 
+    class GuardedPage:
+        def __init__(self):
+            self.routes = []
+            self.unroutes = []
+            self.closed = False
+
+        def is_closed(self):
+            return self.closed
+
+        def route(self, pattern, callback):
+            assert pattern == "**/*"
+            self.routes.append(callback)
+
+        def unroute(self, pattern, callback):
+            self.unroutes.append(callback)
+
+        def on(self, event, callback):
+            pass
+
     class GuardedContext:
         def __init__(self):
-            self.pages = []
+            self.user_page = GuardedPage()
+            self.pages = [self.user_page]
             self.closed = False
 
         def set_default_timeout(self, value):
@@ -76,14 +96,21 @@ def test_external_cdp_context_installs_ssrf_and_file_guard(monkeypatch, tmp_path
             assert pattern == "**/*"
             routed_callbacks.append(callback)
 
+        def new_page(self):
+            page = GuardedPage()
+            self.pages.append(page)
+            return page
+
         def on(self, event, callback):
             pass
 
     class GuardedChromium:
         def __init__(self, context):
             self.browser = _AttachedBrowser(context)
+            self.connect_kwargs = []
 
         def connect_over_cdp(self, endpoint, **kwargs):
+            self.connect_kwargs.append(kwargs)
             return self.browser
 
     class GuardedManager:
@@ -121,8 +148,12 @@ def test_external_cdp_context_installs_ssrf_and_file_guard(monkeypatch, tmp_path
         )
     ) as session:
         session._ensure_started()
-        assert len(routed_callbacks) == 1
-        guard = routed_callbacks[0]
+        assert routed_callbacks == []  # no global context route on external CDP
+        assert ctx.user_page.routes == []  # pre-existing unrelated tab untouched
+        owned = ctx.new_page()
+        session.register_controlled_page(owned)
+        assert len(owned.routes) == 1
+        guard = owned.routes[0]
         for bad in (
             "file:///etc/passwd",
             "chrome://settings/",
@@ -150,6 +181,10 @@ def test_external_cdp_context_installs_ssrf_and_file_guard(monkeypatch, tmp_path
             assert r.continued is True and r.aborted is None
 
     routed_callbacks.clear()
+    ctx2 = GuardedContext()
+    monkeypatch.setattr(
+        browser, "_load_playwright", lambda: lambda: GuardedManager(ctx2)
+    )
     with browser.BrowserSession(
         BrowserAccessConfig(
             profile_root=tmp_path / "p2",
@@ -158,7 +193,11 @@ def test_external_cdp_context_installs_ssrf_and_file_guard(monkeypatch, tmp_path
         )
     ) as session:
         session._ensure_started()
-        guard = routed_callbacks[0]
+        assert routed_callbacks == []
+        assert ctx2.user_page.routes == []
+        owned2 = ctx2.new_page()
+        session.register_controlled_page(owned2)
+        guard = owned2.routes[0]
         ok_fake = Route("https://198.18.0.5/article")
         guard(ok_fake)
         assert ok_fake.continued is True

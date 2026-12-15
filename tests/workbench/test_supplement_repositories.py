@@ -515,3 +515,123 @@ def test_malformed_source_origins_do_not_make_network_requests(official, value):
     _, state = official
     assert discover(value)["status"] == "NOT_SUPPORTED"
     assert not state["calls"]
+
+
+def test_pmc_repository_discovery_forwards_allow_fake_ip_default_false_and_true(
+    official, monkeypatch
+):
+    from aletheia_nexus.workbench import supplements
+
+    source, state = official
+
+    # Default is False for both metadata JSON and JATS XML retrieval.
+    res_default = module.discover_pmc_attachments(source, doi=DOI, title=TITLE)
+    assert res_default["status"] == "DISCOVERED"
+    assert [kw.get("allow_fake_ip") for _, kw in state["calls"]] == [False, False]
+
+    state["calls"].clear()
+    res_true = module.discover_pmc_attachments(
+        source, doi=DOI, title=TITLE, allow_fake_ip=True
+    )
+    assert res_true["status"] == "DISCOVERED"
+    assert [kw.get("allow_fake_ip") for _, kw in state["calls"]] == [True, True]
+
+    state["calls"].clear()
+    res_version_true = module.discover_pmc_version_attachments(
+        prefix=PREFIX, doi=DOI, title=TITLE, allow_fake_ip=True
+    )
+    assert res_version_true["status"] == "DISCOVERED"
+    assert [kw.get("allow_fake_ip") for _, kw in state["calls"]] == [True, True]
+
+    # Verify supplements.discover_supplement_candidates forwards allow_fake_ip
+    # to both discover_pmc_attachments and discover_pmc_version_attachments.
+    recorded: list[tuple[str, bool | None]] = []
+
+    monkeypatch.setattr(
+        module,
+        "discover_pmc_attachments",
+        lambda *a, **kw: (
+            recorded.append(("pmc_attachments", kw.get("allow_fake_ip")))
+            or {"status": "FAILED", "items": [], "errors": []}
+        ),
+    )
+    monkeypatch.setattr(
+        module,
+        "discover_pmc_version_attachments",
+        lambda **kw: (
+            recorded.append(("pmc_version", kw.get("allow_fake_ip")))
+            or {"status": "NOT_FOUND", "items": [], "errors": []}
+        ),
+    )
+    browser = SimpleNamespace(
+        page_fetch=lambda *a, **k: (_ for _ in ()).throw(ValueError("unavailable"))
+    )
+
+    supplements.discover_supplement_candidates(
+        doi=DOI,
+        title=TITLE,
+        source_record=source,
+        browser=browser,
+        page_fetch=lambda *a, **k: (_ for _ in ()).throw(OSError()),
+    )
+    supplements.discover_supplement_candidates(
+        doi=DOI,
+        title=TITLE,
+        source_record=source,
+        browser=browser,
+        page_fetch=lambda *a, **k: (_ for _ in ()).throw(OSError()),
+        allow_fake_ip=True,
+    )
+    supplements.discover_supplement_candidates(
+        doi=DOI,
+        title=TITLE,
+        pmc_version_prefix=PREFIX,
+        browser=browser,
+        page_fetch=lambda *a, **k: (_ for _ in ()).throw(OSError()),
+        allow_fake_ip=True,
+    )
+    assert recorded == [
+        ("pmc_attachments", False),
+        ("pmc_version", False),
+        ("pmc_attachments", True),
+        ("pmc_version", True),
+        ("pmc_version", True),
+    ]
+
+
+def test_pmc_repository_discovery_default_allow_fake_ip_preserves_four_arg_read_patch(
+    official, monkeypatch
+):
+    source, _ = official
+    metadata_bytes = json.dumps(
+        {
+            "doi": DOI,
+            "pmcid": "PMC12922741",
+            "version": 1,
+            "title": TITLE,
+            "is_pmc_openaccess": True,
+            "is_retracted": False,
+            "xml_url": f"s3://pmc-oa-opendata/{PREFIX}/{PREFIX}.xml?md5="
+            + hashlib.md5(jats()).hexdigest(),
+            "media_urls": [
+                f"s3://pmc-oa-opendata/{PREFIX}/si.pdf?md5=" + "a" * 32,
+            ],
+        }
+    ).encode()
+    xml_bytes = jats()
+    seen_urls: list[str] = []
+
+    def four_arg_read(url, directory, maximum, timeout):
+        seen_urls.append(url)
+        data = metadata_bytes if url.endswith(".json") else xml_bytes
+        return data, {
+            "url": url,
+            "final_url": url,
+            "sha256": hashlib.sha256(data).hexdigest(),
+            "size_bytes": len(data),
+        }
+
+    monkeypatch.setattr(module, "_read", four_arg_read)
+    res = module.discover_pmc_attachments(source, doi=DOI, title=TITLE)
+    assert res["status"] == "DISCOVERED"
+    assert len(seen_urls) == 2

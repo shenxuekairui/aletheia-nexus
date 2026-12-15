@@ -444,6 +444,7 @@ class CNKIFileCapture:
         self._failed_requests: set[int] = set()
         self.context_closed = False
         self._rate_limited_page = None
+        self._seen_native_paths: set[object] = set()
         self._native = (
             create_download_capture(
                 CdpDownloadCapture,
@@ -451,10 +452,19 @@ class CNKIFileCapture:
                 output_dir,
                 page=page,
                 max_bytes=max_bytes,
+                track_popups=True,
             )
             if output_dir is not None
             else None
         )
+        # Attached default profiles can write an unclaimed attachment straight
+        # to the user's Downloads. Do not click without pre-navigation capture.
+        if getattr(context, "_an_cdp_endpoint", None) and not getattr(
+            self._native, "popup_capture_ready", False
+        ):
+            if self._native is not None:
+                self._native.close()
+            raise CNKIFileError("CNKI isolated popup capture unavailable")
         self._subscriptions: list[tuple[object, str, object]] = []
         self._listen(page, "download", self._on_download)
         self._listen(context, "page", self._on_page)
@@ -547,23 +557,39 @@ class CNKIFileCapture:
             self._native is not None
             and self._native.active
             and not getattr(self._native, "uses_browser_download_behavior", True)
-            and self._native.started
         ):
             page = next((p for p in self.pages if not p.is_closed()), None)
             if page is not None:
-                saved = self._native.wait(page, 0)
-                if saved is not None:
-                    path, url = saved
-                    matched_dl = next((d for d in self.downloads if d.url == url), None)
-                    if matched_dl is not None:
-                        self.downloads.remove(matched_dl)
-                    return LocalBrowserDownload(
-                        path,
-                        url,
-                        getattr(matched_dl, "suggested_filename", "")
-                        if matched_dl is not None
-                        else "",
-                    )
+                if self._native.started:
+                    saved = self._native.wait(page, 0)
+                    if saved is not None and saved[0] not in self._seen_native_paths:
+                        path, url = saved
+                        self._seen_native_paths.add(path)
+                        matched_dl = next(
+                            (d for d in self.downloads if d.url == url), None
+                        )
+                        if matched_dl is not None:
+                            self.downloads.remove(matched_dl)
+                        suggested_fn = (
+                            getattr(matched_dl, "suggested_filename", "")
+                            if matched_dl is not None
+                            else ""
+                        )
+                        if not suggested_fn and callable(
+                            getattr(self._native, "suggested_filename_for", None)
+                        ):
+                            suggested_fn = self._native.suggested_filename_for(path)
+                        return LocalBrowserDownload(path, url, suggested_fn)
+                wait_inline = getattr(self._native, "wait_inline_pdf", None)
+                if callable(wait_inline):
+                    inline_saved = wait_inline(page, 0)
+                    if (
+                        inline_saved is not None
+                        and inline_saved[0] not in self._seen_native_paths
+                    ):
+                        path, url = inline_saved
+                        self._seen_native_paths.add(path)
+                        return LocalBrowserDownload(path, url, "")
         if self.downloads:
             uses_behavior = (
                 self._native is not None
@@ -677,6 +703,11 @@ class CNKIFileCapture:
                 )
         return (
             pending_downloads
+            or bool(
+                self._native is not None
+                and self._native.active
+                and getattr(self._native, "in_progress", False)
+            )
             or bool(
                 self._pending_requests - self._finished_requests - self._failed_requests
             )

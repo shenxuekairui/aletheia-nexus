@@ -9,7 +9,6 @@ from typing import Any
 from aletheia_nexus.workbench.defaults import browser_profile_choices
 from aletheia_nexus.workbench.file_delivery import split_tags
 from aletheia_nexus.workbench.standalone_supplements import StandaloneSupplementService
-from aletheia_nexus.workbench.task_view import task_rows
 from aletheia_nexus.workbench.web.components.action_guard import action_guard, json_view
 from aletheia_nexus.workbench.web.components.browser_diagnostic_card import (
     render_browser_diagnostic_cards,
@@ -34,13 +33,59 @@ from aletheia_nexus.workbench.web.components.si_inventory_panel import (
 from aletheia_nexus.workbench.web.components.stage_progress import render_stage_progress
 from aletheia_nexus.workbench.web.components.status_chip import status_chip
 from aletheia_nexus.workbench.web.presenters.acquire_presenter import AcquirePresenter
-from aletheia_nexus.workbench.web.presenters.tasks_presenter import (
-    allowed_job_controls,
-    extract_job_inventories,
-)
+from aletheia_nexus.workbench.web.presenters.tasks_presenter import TasksPresenter
 
 MAX_LIST_UPLOAD_BYTES = 5 * 1024 * 1024
 MAX_PDF_UPLOAD_BYTES = 200 * 1024 * 1024
+
+
+def resolve_browser_profile_selector(params: dict[str, Any]) -> dict[str, Any]:
+    """Build browser profile dropdown options, safe initial selection, and notices."""
+    browser_cfg = (
+        params.get("browser") if isinstance(params.get("browser"), dict) else None
+    )
+    if browser_cfg:
+        try:
+            choices = browser_profile_choices(browser_cfg)
+        except TypeError:
+            choices = browser_profile_choices()
+    else:
+        choices = browser_profile_choices()
+    choices_dict = choices if isinstance(choices, dict) else {}
+    raw_options = choices_dict.get("options") or []
+    profiles = {
+        str(name): str(name) for name in raw_options if isinstance(name, str) and name
+    }
+    first_prof = next(iter(profiles), None)
+    saved_profile = (
+        (browser_cfg.get("profile_name") if browser_cfg else None)
+        or params.get("browser_profile")
+        or choices_dict.get("current")
+    )
+    selected = (
+        str(saved_profile)
+        if isinstance(saved_profile, str) and saved_profile in profiles
+        else first_prof
+    )
+    warnings = [str(w) for w in (choices_dict.get("warnings") or []) if w]
+    message = str(choices_dict.get("message") or "")
+    return {
+        "profiles": profiles,
+        "selected": selected,
+        "warnings": warnings,
+        "message": message,
+        "current": choices_dict.get("current"),
+    }
+
+
+def _set_browser_profile(params: dict[str, Any], value: str | None) -> None:
+    if not value:
+        return
+    browser = params.get("browser")
+    if not isinstance(browser, dict):
+        browser = {}
+        params["browser"] = browser
+    browser["profile_name"] = str(value)
 
 
 def render_acquire_page(app_ctx, query_params=None) -> None:
@@ -142,6 +187,7 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                                 ui.label("01").classes("an-step-badge")
                                 ui.label("输入论文清单").classes("an-section-title")
                             with ui.row().classes("gap-2 items-center"):
+                                text_box: Any
                                 ui.upload(
                                     label="上传 TXT / CSV / JSON",
                                     auto_upload=True,
@@ -291,6 +337,8 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                                 "title_translation", {}
                             )
                             trans_opts = trans_cfg.setdefault("options", {})
+                            trans_consent_cb: Any
+                            trans_consent_box: Any
 
                             def _toggle_translation(checked: bool) -> None:
                                 trans_cfg["enabled"] = checked
@@ -403,13 +451,12 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                                         ),
                                     ).props("dense")
 
-                                profiles = {
-                                    p["name"]: p["label"]
-                                    for p in browser_profile_choices()
-                                    if isinstance(p, dict) and "name" in p
-                                }
-                                if profiles:
-                                    first_prof = next(iter(profiles))
+                                profile_info = resolve_browser_profile_selector(
+                                    state["params"]
+                                )
+                                profiles = profile_info["profiles"]
+                                profile_select = None
+                                if profiles or profile_info["warnings"]:
                                     with ui.element("div").classes(
                                         "an-option-row w-full items-center"
                                     ):
@@ -420,16 +467,27 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                                                 "text-[13px] font-medium"
                                             )
                                             ui.label(
-                                                "复用该会话中保存的机构登录状态，减少重复登录操作。"
+                                                profile_info["message"]
+                                                or "复用该会话中保存的机构登录状态，减少重复登录操作。"
                                             ).classes("an-field-hint")
-                                        ui.select(
-                                            profiles,
-                                            value=state["params"].get("browser_profile")
-                                            or first_prof,
-                                            on_change=lambda e: state[
-                                                "params"
-                                            ].__setitem__("browser_profile", e.value),
-                                        ).props("outlined dense").classes("w-56")
+                                            for warn in profile_info["warnings"]:
+                                                ui.label(warn).classes(
+                                                    "an-warn-banner w-full text-xs mt-1"
+                                                )
+                                        if profiles:
+                                            profile_select = (
+                                                ui.select(
+                                                    profiles,
+                                                    value=profile_info["selected"],
+                                                    on_change=lambda e: (
+                                                        _set_browser_profile(
+                                                            state["params"], e.value
+                                                        )
+                                                    ),
+                                                )
+                                                .props("outlined dense")
+                                                .classes("w-56")
+                                            )
 
                                 with ui.element("div").classes("an-option-row w-full"):
                                     with ui.column().classes("gap-0.5 min-w-0 flex-1"):
@@ -655,6 +713,65 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                                 si_peer = ui.checkbox("", value=False).props("dense")
                             with ui.element("div").classes("an-option-row w-full"):
                                 with ui.column().classes("gap-0.5 min-w-0 flex-1"):
+                                    ui.label(
+                                        "遇到登录或人机验证时使用 AN 受控浏览器"
+                                    ).classes("text-[13px] font-medium")
+                                    ui.label(
+                                        "默认仅走公开 HTTP；开启后在遇登录、机构认证或验证码时启动所选 AN 受控浏览器会话。"
+                                    ).classes("an-field-hint")
+                                si_browser_enabled = ui.checkbox("", value=False).props(
+                                    "dense"
+                                )
+                            si_profile_info = resolve_browser_profile_selector(
+                                state["params"]
+                            )
+                            si_profiles = si_profile_info["profiles"]
+                            si_profile_state: dict[str, Any] = {
+                                "selected": si_profile_info["selected"]
+                            }
+                            if si_profiles or si_profile_info["warnings"]:
+                                with ui.element("div").classes(
+                                    "an-option-row w-full items-center"
+                                ):
+                                    with ui.column().classes("gap-0.5 min-w-0 flex-1"):
+                                        ui.label("独立 SI 浏览器会话").classes(
+                                            "text-[13px] font-medium"
+                                        )
+                                        ui.label(
+                                            si_profile_info["message"]
+                                            or "开启上方受控浏览器开关后，使用该会话目录承接登录或验证。"
+                                        ).classes("an-field-hint")
+                                        for warn in si_profile_info["warnings"]:
+                                            ui.label(warn).classes(
+                                                "an-warn-banner w-full text-xs mt-1"
+                                            )
+                                    if si_profiles:
+                                        si_profile_btn = ui.button(
+                                            f"会话：{si_profile_state['selected'] or '未选择'}",
+                                            icon="account_circle",
+                                        ).props("outline dense")
+                                        with si_profile_btn:
+                                            with ui.menu() as si_prof_menu:
+
+                                                def _pick_si_profile(val: str) -> None:
+                                                    si_profile_state["selected"] = val
+                                                    si_profile_btn.set_text(
+                                                        f"会话：{val}"
+                                                    )
+                                                    si_prof_menu.close()
+
+                                                for (
+                                                    prof_key,
+                                                    prof_label,
+                                                ) in si_profiles.items():
+                                                    ui.menu_item(
+                                                        prof_label,
+                                                        on_click=lambda _e=None, pk=prof_key: (
+                                                            _pick_si_profile(pk)
+                                                        ),
+                                                    )
+                            with ui.element("div").classes("an-option-row w-full"):
+                                with ui.column().classes("gap-0.5 min-w-0 flex-1"):
                                     ui.label("自动检测人工验证完成").classes(
                                         "text-[13px] font-medium"
                                     )
@@ -672,10 +789,24 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                                 lambda: (
                                     presenter.submit_standalone_si(
                                         si_doi_box.value or "",
-                                        max_files=int(si_max_files.value or 20),
-                                        max_size_mib=int(si_max_mib.value or 100),
+                                        max_files=(
+                                            int(si_max_files.value)
+                                            if si_max_files.value is not None
+                                            else 20
+                                        ),
+                                        max_size_mib=(
+                                            int(si_max_mib.value)
+                                            if si_max_mib.value is not None
+                                            else 100
+                                        ),
                                         include_peer_review=bool(si_peer.value),
-                                        interaction_timeout=int(si_timeout.value or 0),
+                                        browser_enabled=bool(si_browser_enabled.value),
+                                        browser_profile=si_profile_state["selected"],
+                                        interaction_timeout=(
+                                            float(si_timeout.value)
+                                            if si_timeout.value is not None
+                                            else 0
+                                        ),
                                         auto_resume_interaction=bool(
                                             si_auto_resume.value
                                         ),
@@ -683,6 +814,8 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                                     ui.notify(
                                         "已启动独立 SI 获取任务", type="positive"
                                     ),
+                                    state.update(jobs=ctx.jobs.list()),
+                                    render_live_panel(),
                                     refresh_si_pool(),
                                 )
                             ),
@@ -794,6 +927,13 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
         trans_enable_cb.set_value(t_enabled)
         trans_consent_cb.set_value(False)
         trans_consent_box.set_visibility(t_enabled)
+        if profile_select is not None:
+            refreshed_profile = resolve_browser_profile_selector(state["params"])
+            if (
+                refreshed_profile["selected"] is not None
+                and refreshed_profile["selected"] in profiles
+            ):
+                profile_select.set_value(refreshed_profile["selected"])
 
     async def _on_list_upload(e):
         raw_bytes = e.content.read()
@@ -1138,10 +1278,12 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
         with live_panel:
             if not relevant:
                 return
+            tasks_presenter = TasksPresenter(ctx)
             ui.label("实时获取 / 后处理进度与续取控制台").classes("text-base font-bold")
             for job in relevant:
                 jid = str(job.get("id") or "")
-                controls = allowed_job_controls(job)
+                details = tasks_presenter.job_details(job)
+                controls = details["controls"]
                 with ui.element("div").classes(
                     "an-inset-panel w-full flex flex-col gap-3"
                 ):
@@ -1153,11 +1295,15 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                                 job.get("label") or job.get("kind") or jid
                             ).classes("font-bold text-sm")
                             ui.label(job.get("stage") or "").classes("an-muted text-xs")
-                        with ui.row().classes("items-center gap-2"):
+                        with ui.row().classes("items-center gap-2 flex-wrap"):
                             status_chip(
                                 "human"
                                 if job.get("status") == "INTERACTION_REQUIRED"
-                                else "acquisition",
+                                else (
+                                    "supplement"
+                                    if job.get("kind") == "si_acquisition"
+                                    else "acquisition"
+                                ),
                                 job.get("status"),
                             )
                             if controls["pause"]:
@@ -1213,6 +1359,29 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                                         )
                                     ),
                                 ).props("outline dense size=sm color=primary")
+                            if (
+                                job.get("kind")
+                                in {"acquisition", "acquire", "si_acquisition"}
+                                and job.get("status") == "COMPLETED"
+                            ):
+                                ui.button(
+                                    "核对证据 / 检查 SI",
+                                    icon="fact_check",
+                                    on_click=action_guard(
+                                        lambda id_=jid: open_recovery_dialog(
+                                            presenter,
+                                            id_,
+                                            parameters=state["params"],
+                                            workflow=state["workflow"],
+                                            on_submitted=lambda _: (
+                                                state.update(jobs=ctx.jobs.list()),
+                                                render_live_panel(),
+                                            ),
+                                        )
+                                    ),
+                                ).props("outline dense size=sm").tooltip(
+                                    "重新核对磁盘文件、来源回执与清单；仅补齐缺失或重查 SI，不重下已验证正文"
+                                )
                             if controls.get("refresh_acq"):
                                 ui.button(
                                     "重新获取",
@@ -1229,16 +1398,53 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                                     ),
                                 ).props("outline dense size=sm")
 
-                    reused_cnt = sum(1 for r in task_rows(job) if r.get("reused"))
-                    if reused_cnt:
+                    live_rows = details["rows"]
+                    is_bound_si_job = bool(details.get("is_bound_paper_ids"))
+                    is_standalone_job = bool(details.get("is_standalone_si"))
+                    reused_cnt = sum(1 for r in live_rows if r.get("reused"))
+                    reused_si_files = int(details.get("reused_count") or 0) or sum(
+                        int(r.get("reused_count") or 0) for r in live_rows
+                    )
+                    if is_standalone_job and (reused_cnt or reused_si_files):
+                        ui.label(
+                            f"本次任务已复用 {reused_si_files or reused_cnt} 份本地已核验独立 SI 附件与来源回执（未重复下载）；正文保持未请求。"
+                        ).classes("an-info-banner w-full text-xs")
+                    elif is_bound_si_job and (reused_cnt or reused_si_files):
+                        ui.label(
+                            f"库内关联 SI 核对 / 补取（未重下正文）：本次任务已复用 {reused_si_files or reused_cnt} 份本地已核验附件与来源回执。"
+                        ).classes("an-info-banner w-full text-xs")
+                    elif reused_cnt:
                         ui.label(
                             f"本次任务有 {reused_cnt} 篇论文复用已验证正文（未重复下载）；如需忽略缓存重新从来源下载，可点击“重新获取”。"
                         ).classes("an-info-banner w-full text-xs")
+                    live_ev = details.get("live_evidence")
+                    if details.get("needs_review") or (
+                        isinstance(live_ev, dict) and live_ev.get("degraded")
+                    ):
+                        ui.label(
+                            details.get("guidance")
+                            or details.get("needs_review_notice")
+                            or (
+                                "独立 SI 附件来源回执、提交冲突或归属证据需要人工核对；未修改既有附件，正文保持未请求。请重新打开恢复预览核查。"
+                                if is_standalone_job
+                                else (
+                                    "库内关联 SI 核对 / 补取（未重下正文）发现附件、来源回执或正文绑定证据需要人工核对；请刷新文库或点击“核对证据 / 检查 SI”打开恢复预览。"
+                                    if is_bound_si_job
+                                    else "正文或 SI 依据已发生变化，需要重新核对；请刷新文库或点击“核对证据 / 检查 SI”打开恢复预览。"
+                                )
+                            )
+                        ).classes("an-warn-banner w-full text-xs")
+                    if details.get("persistence_incomplete"):
+                        ui.label(
+                            details.get("persistence_incomplete_notice")
+                            or "已交付 SI 附件与单件回执，但批次清单（.si-inventory.json）持久化未完成；恢复目录写入权限后可点击“部分失败重试 / 补 SI”重建清单，无需重复下载。"
+                        ).classes("an-warn-banner w-full text-xs")
 
                     render_stage_progress(job)
                     render_interaction_console(
                         ctx,
                         job,
+                        controls=controls,
                         on_control=lambda _: (
                             state.update(jobs=ctx.jobs.list()),
                             render_live_panel(),
@@ -1255,7 +1461,7 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                             )
                         ),
                     )
-                    for inv in extract_job_inventories(job):
+                    for inv in details["inventories"]:
                         render_si_inventory_panel(inv)
 
     app_ctx.hub.subscribe_page(

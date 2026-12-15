@@ -917,10 +917,19 @@ def test_supplements_browser_registers_controlled_pages_and_supports_per_page_ca
         )
 
 
+@pytest.mark.parametrize(
+    "page_url, elapsed, interactive, expect_probe",
+    [
+        ("about:blank", 0.0625, False, False),
+        ("about:blank", 0.046875, False, False),
+        ("", 0.046875, False, False),
+        (FILE, 0.0625, False, True),
+        ("about:blank", 0.0625, True, True),
+    ],
+)
 def test_native_file_passes_timeout_and_skips_challenge_probe_after_blank_timeout(
-    monkeypatch, tmp_path
+    monkeypatch, tmp_path, page_url, elapsed, interactive, expect_probe
 ):
-    import time as _time
 
     from aletheia_nexus.acquire.access.models import (
         BrowserAccessConfig,
@@ -953,17 +962,27 @@ def test_native_file_passes_timeout_and_skips_challenge_probe_after_blank_timeou
         def close(self, *, remove_files=True):
             pass
 
+    # A 50 ms browser timeout can land between two host clock ticks.
+    # Patch this module's clock only, leaving the event loop clock intact.
+    clock = SimpleNamespace(now=10.0)
+    monkeypatch.setattr(
+        supplements_browser, "time", SimpleNamespace(monotonic=lambda: clock.now)
+    )
+
+    def advance(ms):
+        clock.now += ms / 1000
+
     def timed_out_goto(url, **kwargs):
-        _time.sleep(0.06)
+        clock.now += elapsed
         raise TimeoutError("Page.goto: Timeout 50ms exceeded.")
 
     page = SimpleNamespace(
-        url="about:blank",
+        url=page_url,
         main_frame=object(),
         on=lambda *a: None,
         route=lambda *a: None,
         goto=timed_out_goto,
-        wait_for_timeout=lambda *a: None,
+        wait_for_timeout=advance,
         is_closed=lambda: False,
         close=lambda: None,
     )
@@ -993,7 +1012,10 @@ def test_native_file_passes_timeout_and_skips_challenge_probe_after_blank_timeou
         )[1],
     )
 
-    transport = supplements_browser.SupplementBrowserTransport(session, doi=DOI)
+    handoff = SimpleNamespace(config=lambda cfg, *_: cfg) if interactive else None
+    transport = supplements_browser.SupplementBrowserTransport(
+        session, doi=DOI, interaction=handoff
+    )
     out = tmp_path / "stalled-out"
     out.mkdir()
     with pytest.raises(
@@ -1004,5 +1026,1041 @@ def test_native_file_passes_timeout_and_skips_challenge_probe_after_blank_timeou
             FILE, source_page=PAGE, output_dir=out, max_bytes=1024, timeout=0.05
         )
     assert captured_timeouts == [0.05]
-    assert challenge_calls == []
+    assert challenge_calls == ([True] if expect_probe else [])
+    assert any(
+        d.get("reason") == "NAVIGATION_TIMEOUT" for d in transport.diagnostics
+    ) is (not expect_probe)
+    assert clock.now >= 10.05
     assert list(out.rglob("*")) == []
+
+
+def test_internal_schemes_allow_pdf_viewer_resources_and_reject_unsafe_chrome_schemes(
+    tmp_path, monkeypatch
+):
+    from aletheia_nexus.acquire.access.browser_engine import streaming
+
+    source = page()
+    handlers = []
+    source.route = lambda pattern, handler: handlers.append(handler)
+    source.unroute = lambda *args: None
+    transport = supplements_browser.SupplementBrowserTransport(
+        fake_session(source), doi=DOI
+    )
+    transport.pages[PAGE] = source
+
+    actions = []
+
+    def read(_page, _operation, script, _params, *args, **kwargs):
+        if script is not streaming._START:
+            return None
+        for allowed_url in (
+            "chrome://resources/js/cr.js",
+            "chrome://theme/IDR_PDF_ICON",
+        ):
+            handlers[0](
+                SimpleNamespace(
+                    request=SimpleNamespace(url=allowed_url, redirected_from=None),
+                    fallback=lambda u=allowed_url: actions.append(("allowed", u)),
+                    abort=lambda reason: pytest.fail(f"must allow {allowed_url}"),
+                )
+            )
+        for blocked_url in (
+            "chrome://settings/passwords",
+            "chrome://flags/",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+        ):
+            handlers[0](
+                SimpleNamespace(
+                    request=SimpleNamespace(url=blocked_url, redirected_from=None),
+                    fallback=lambda u=blocked_url: pytest.fail(f"must block {u}"),
+                    abort=lambda reason, u=blocked_url: actions.append(
+                        ("blocked", u, reason)
+                    ),
+                )
+            )
+        return None
+
+    monkeypatch.setattr(streaming, "bounded_read", read)
+    with pytest.raises(
+        supplements_browser.SupplementBrowserError, match="unsafe_attachment_redirect"
+    ):
+        transport.file_fetch(
+            FILE,
+            source_page=PAGE,
+            extension=".pdf",
+            output_dir=tmp_path,
+            max_bytes=1024,
+            timeout=1,
+        )
+    assert actions == [
+        ("allowed", "chrome://resources/js/cr.js"),
+        ("allowed", "chrome://theme/IDR_PDF_ICON"),
+        ("blocked", "chrome://settings/passwords", "blockedbyclient"),
+        ("blocked", "chrome://flags/", "blockedbyclient"),
+        ("blocked", "file:///etc/passwd", "blockedbyclient"),
+        ("blocked", "javascript:alert(1)", "blockedbyclient"),
+    ]
+
+
+def test_root_request_url_normalizes_fragment_and_trailing_slash_without_cross_origin_weakening(
+    tmp_path, monkeypatch
+):
+    from aletheia_nexus.acquire.access.models import (
+        BrowserAccessConfig,
+        ChallengeKind,
+        ChallengeReport,
+    )
+
+    actions = []
+
+    class Capture:
+        active = True
+        uses_browser_download_behavior = True
+        too_large_detected = False
+
+        def __init__(self, context, output_dir, **kwargs):
+            self.staging_dir = tmp_path / "staging"
+            self.staging_dir.mkdir(exist_ok=True)
+            self.session = SimpleNamespace(on=lambda *a: None)
+
+        def poll(self):
+            pass
+
+        def wait(self, *args, **kwargs):
+            return None
+
+        def close(self, *, remove_files=True):
+            pass
+
+    target_url = "https://pubs.acs.org/doi/pdf/10.1021/ja0659323_si_001"
+    pdf_bytes = b"%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\n%%EOF\n"
+
+    class FakePage:
+        url = target_url
+        main_frame = object()
+
+        def __init__(self):
+            self.handlers = {}
+            self.guard = None
+
+        def on(self, ev, cb):
+            self.handlers[ev] = cb
+
+        def route(self, pattern, fn):
+            self.guard = fn
+
+        def goto(self, u, **kwargs):
+            # Same URL with trailing slash + fragment matches root request;
+            # redirect to evil.example is still blocked; unrelated cross-origin
+            # URL on another host is checked via _validate_url, not treated as root.
+            root_req = SimpleNamespace(
+                url=target_url + "/#page=1", redirected_from=None
+            )
+            self.guard(
+                SimpleNamespace(
+                    request=SimpleNamespace(
+                        url="https://evil.example/payload.pdf",
+                        redirected_from=root_req,
+                    ),
+                    abort=lambda reason: actions.append(("abort_redirect", reason)),
+                    fallback=lambda: pytest.fail("cross-origin redirect must abort"),
+                )
+            )
+            self.guard(
+                SimpleNamespace(
+                    request=SimpleNamespace(
+                        url="chrome://resources/pdf/viewer.js",
+                        redirected_from=None,
+                    ),
+                    abort=lambda reason: pytest.fail(
+                        "chrome://resources/ must be allowed"
+                    ),
+                    fallback=lambda: actions.append(("allow_resources", True)),
+                )
+            )
+            self.guard(
+                SimpleNamespace(
+                    request=SimpleNamespace(
+                        url="chrome://settings/security",
+                        redirected_from=None,
+                    ),
+                    abort=lambda reason: actions.append(("abort_settings", reason)),
+                    fallback=lambda: pytest.fail("chrome://settings must be blocked"),
+                )
+            )
+
+        def wait_for_timeout(self, ms):
+            pass
+
+        def is_closed(self):
+            return False
+
+        def close(self):
+            pass
+
+    context = SimpleNamespace(
+        pages=[],
+        new_page=FakePage,
+        new_cdp_session=lambda p: SimpleNamespace(
+            send=lambda m: {"frameTree": {"frame": {"id": "owned-frame"}}},
+            on=lambda *a: None,
+            detach=lambda: None,
+        ),
+    )
+    session = SimpleNamespace(
+        _context=context,
+        config=BrowserAccessConfig(auto_challenge_grace=0),
+    )
+    monkeypatch.setattr(supplements_browser, "CdpDownloadCapture", Capture)
+    monkeypatch.setattr(
+        supplements_browser,
+        "_resolve_page_challenge",
+        lambda *a, **kw: (ChallengeReport(ChallengeKind.NONE), (), False),
+    )
+    transport = supplements_browser.SupplementBrowserTransport(session, doi=DOI)
+    with pytest.raises(
+        supplements_browser.SupplementBrowserError, match="unsafe_attachment_redirect"
+    ):
+        transport._native_file(
+            target_url + "#view=Fit",
+            source_page=PAGE,
+            output_dir=tmp_path,
+            max_bytes=len(pdf_bytes) + 100,
+            timeout=1,
+        )
+    assert actions == [
+        ("abort_redirect", "blockedbyclient"),
+        ("allow_resources", True),
+        ("abort_settings", "blockedbyclient"),
+    ]
+
+
+def test_normal_mode_inline_pdf_captured_via_per_page_cdp_fetch_without_download_behavior(
+    tmp_path, monkeypatch
+):
+    from aletheia_nexus.acquire.access.models import (
+        BrowserAccessConfig,
+        ChallengeKind,
+        ChallengeReport,
+    )
+
+    pdf_bytes = b"%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\n%%EOF\n"
+    expected_sha = hashlib.sha256(pdf_bytes).hexdigest()
+    cdp_commands = []
+    stream_chunks = [
+        {
+            "data": base64.b64encode(pdf_bytes[:15]).decode("ascii"),
+            "base64Encoded": True,
+            "eof": False,
+        },
+        {
+            "data": base64.b64encode(pdf_bytes[15:]).decode("ascii"),
+            "base64Encoded": True,
+            "eof": True,
+        },
+    ]
+
+    class Capture:
+        active = True
+        uses_browser_download_behavior = True
+        too_large_detected = False
+
+        def __init__(self, context, output_dir, **kwargs):
+            self.staging_dir = tmp_path / "staging"
+            self.staging_dir.mkdir(exist_ok=True)
+            self.session = SimpleNamespace(
+                on=lambda *a: None,
+                send=lambda method, *_: pytest.fail(f"Must never call {method}"),
+            )
+
+        def poll(self):
+            pass
+
+        def wait(self, *args, **kwargs):
+            return None
+
+        def close(self, *, remove_files=True):
+            pass
+
+    class FetchCdpSession:
+        def __init__(self):
+            self.handlers = {}
+
+        def on(self, event, cb):
+            self.handlers[event] = cb
+
+        def remove_listener(self, event, cb):
+            self.handlers.pop(event, None)
+
+        def send(self, method, params=None):
+            cdp_commands.append(method)
+            if method == "Browser.setDownloadBehavior":
+                pytest.fail("Must never call Browser.setDownloadBehavior")
+            if method == "Page.getFrameTree":
+                return {"frameTree": {"frame": {"id": "owned-frame"}}}
+            if method == "Fetch.takeResponseBodyAsStream":
+                return {"stream": "inline-stream-1"}
+            if method == "IO.read":
+                return stream_chunks.pop(0)
+            return {}
+
+        def detach(self):
+            cdp_commands.append("detach")
+
+    sessions = []
+
+    def new_cdp_session(_page):
+        s = FetchCdpSession()
+        sessions.append(s)
+        return s
+
+    target_url = "https://pubs.acs.org/doi/pdf/10.1021/ja0659323_si_001"
+
+    class FakePage:
+        url = target_url
+        main_frame = object()
+
+        def on(self, *a):
+            pass
+
+        def route(self, *a):
+            pass
+
+        def goto(self, u, **kwargs):
+            fetch_sess = sessions[-1]
+            cb = fetch_sess.handlers["Fetch.requestPaused"]
+            cb(
+                {
+                    "requestId": "req-inline-pdf",
+                    "responseStatusCode": 200,
+                    "resourceType": "Document",
+                    "frameId": "owned-frame",
+                    "request": {"url": u},
+                    "responseHeaders": [
+                        {"name": "Content-Type", "value": "application/pdf"},
+                        {"name": "Content-Disposition", "value": "inline"},
+                        {"name": "Content-Length", "value": str(len(pdf_bytes))},
+                    ],
+                }
+            )
+            raise RuntimeError("Page.goto: net::ERR_BLOCKED_BY_CLIENT")
+
+        def wait_for_timeout(self, ms):
+            pass
+
+        def is_closed(self):
+            return False
+
+        def close(self):
+            pass
+
+    context = SimpleNamespace(
+        pages=[],
+        new_page=FakePage,
+        new_cdp_session=new_cdp_session,
+    )
+    session = SimpleNamespace(
+        _context=context,
+        config=BrowserAccessConfig(launch_mode="normal", auto_challenge_grace=0),
+    )
+    monkeypatch.setattr(supplements_browser, "CdpDownloadCapture", Capture)
+    monkeypatch.setattr(
+        supplements_browser,
+        "_resolve_page_challenge",
+        lambda *a, **kw: (ChallengeReport(ChallengeKind.NONE), (), False),
+    )
+
+    transport = supplements_browser.SupplementBrowserTransport(session, doi=DOI)
+    res = transport._native_file(
+        target_url,
+        source_page=PAGE,
+        output_dir=tmp_path,
+        max_bytes=1024 * 1024,
+        timeout=1,
+    )
+    assert res.local_path.read_bytes() == pdf_bytes
+    assert res.sha256 == expected_sha
+    assert "Browser.setDownloadBehavior" not in cdp_commands
+    assert "Fetch.enable" in cdp_commands
+    assert "Fetch.takeResponseBodyAsStream" in cdp_commands
+    assert any(
+        d.get("capture_method") == "cdp_fetch_stream" for d in transport.diagnostics
+    )
+
+
+def test_normal_mode_inline_pdf_falls_back_to_network_get_response_body(
+    tmp_path, monkeypatch
+):
+    from aletheia_nexus.acquire.access.models import (
+        BrowserAccessConfig,
+        ChallengeKind,
+        ChallengeReport,
+    )
+
+    pdf_bytes = b"%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\n%%EOF\n"
+    expected_sha = hashlib.sha256(pdf_bytes).hexdigest()
+
+    class Capture:
+        active = True
+        uses_browser_download_behavior = True
+        too_large_detected = False
+
+        def __init__(self, context, output_dir, **kwargs):
+            self.staging_dir = tmp_path / "staging"
+            self.staging_dir.mkdir(exist_ok=True)
+            self.session = SimpleNamespace(on=lambda *a: None)
+
+        def poll(self):
+            pass
+
+        def wait(self, *args, **kwargs):
+            return None
+
+        def close(self, *, remove_files=True):
+            pass
+
+    class NetworkCdpSession:
+        def __init__(self):
+            self.handlers = {}
+
+        def on(self, event, cb):
+            self.handlers[event] = cb
+
+        def remove_listener(self, event, cb):
+            self.handlers.pop(event, None)
+
+        def send(self, method, params=None):
+            if method == "Fetch.enable":
+                raise RuntimeError("Fetch unavailable")
+            if method == "Page.getFrameTree":
+                return {"frameTree": {"frame": {"id": "owned-frame"}}}
+            if method == "Network.getResponseBody":
+                return {
+                    "body": base64.b64encode(pdf_bytes).decode("ascii"),
+                    "base64Encoded": True,
+                }
+            return {}
+
+        def detach(self):
+            pass
+
+    frame_sessions = []
+
+    def new_cdp_session(_page):
+        s = NetworkCdpSession()
+        frame_sessions.append(s)
+        return s
+
+    target_url = "https://pubs.acs.org/doi/pdf/10.1021/ja0659323_si_001"
+
+    class FakePage:
+        url = target_url
+        main_frame = object()
+
+        def on(self, *a):
+            pass
+
+        def route(self, *a):
+            pass
+
+        def goto(self, u, **kwargs):
+            fs = frame_sessions[0]
+            fs.handlers["Network.responseReceived"](
+                {
+                    "requestId": "net-req-1",
+                    "frameId": "owned-frame",
+                    "response": {
+                        "url": u,
+                        "status": 200,
+                        "mimeType": "application/pdf",
+                        "headers": {"content-type": "application/pdf"},
+                    },
+                }
+            )
+            fs.handlers["Network.loadingFinished"]({"requestId": "net-req-1"})
+
+        def wait_for_timeout(self, ms):
+            pass
+
+        def is_closed(self):
+            return False
+
+        def close(self):
+            pass
+
+    context = SimpleNamespace(
+        pages=[],
+        new_page=FakePage,
+        new_cdp_session=new_cdp_session,
+    )
+    session = SimpleNamespace(
+        _context=context,
+        config=BrowserAccessConfig(launch_mode="normal", auto_challenge_grace=0),
+    )
+    monkeypatch.setattr(supplements_browser, "CdpDownloadCapture", Capture)
+    monkeypatch.setattr(
+        supplements_browser,
+        "_resolve_page_challenge",
+        lambda *a, **kw: (ChallengeReport(ChallengeKind.NONE), (), False),
+    )
+
+    transport = supplements_browser.SupplementBrowserTransport(session, doi=DOI)
+    res = transport._native_file(
+        target_url,
+        source_page=PAGE,
+        output_dir=tmp_path,
+        max_bytes=1024 * 1024,
+        timeout=1,
+    )
+    assert res.local_path.read_bytes() == pdf_bytes
+    assert res.sha256 == expected_sha
+    assert any(
+        d.get("capture_method") == "cdp_network_body" for d in transport.diagnostics
+    )
+
+
+def test_sso_renavigation_guard_skips_oauth_urls_and_allows_fake_ip_forwarding():
+    from aletheia_nexus.acquire.access.models import BrowserAccessConfig
+
+    sidecar = {
+        "access": {
+            "source_page_url": "https://id.elsevier.com/as/authorization.oauth2?state=secret"
+        },
+        "candidate": {
+            "url": "https://pdf.sciencedirectassets.com/271355/1-s2.0-S0013468624004353/main.pdf?token=secret"
+        },
+    }
+    candidates = supplements._source_page_candidates(
+        sidecar, "10.1016/j.electacta.2024.144193"
+    )
+    assert not any("id.elsevier.com" in c for c in candidates)
+    assert (
+        candidates[0]
+        == "https://www.sciencedirect.com/science/article/pii/S0013468624004353"
+    )
+
+    fake_url = "https://198.18.0.10/article"
+    default_transport = supplements_browser.SupplementBrowserTransport(
+        SimpleNamespace(config=BrowserAccessConfig(allow_fake_ip=False)),
+        doi=DOI,
+    )
+    with pytest.raises(ValueError):
+        default_transport._validate_url(fake_url)
+    forwarded_transport = supplements_browser.SupplementBrowserTransport(
+        SimpleNamespace(config=BrowserAccessConfig(allow_fake_ip=False)),
+        doi=DOI,
+        allow_fake_ip=True,
+    )
+    assert forwarded_transport._validate_url(fake_url) == fake_url
+
+
+def test_open_article_page_allow_download_intercepts_attachment_via_cdp_fetch_without_native_download(
+    monkeypatch,
+):
+    from aletheia_nexus.acquire.access.models import BrowserAccessConfig
+
+    cdp_calls = []
+
+    class ProbeCdpSession:
+        def __init__(self):
+            self.handlers = {}
+            self.detached = False
+
+        def on(self, event, cb):
+            self.handlers[event] = cb
+
+        def remove_listener(self, event, cb):
+            self.handlers.pop(event, None)
+
+        def send(self, method, params=None):
+            cdp_calls.append((method, params))
+            if method == "Page.getFrameTree":
+                return {"frameTree": {"frame": {"id": "main-frame"}}}
+            return {}
+
+        def detach(self):
+            self.detached = True
+            cdp_calls.append(("detach", None))
+
+    def run_probe(url, *, final_url, headers, expected_error=None):
+        cdp_calls.clear()
+        sessions = []
+        native_downloads = []
+
+        class ProbePage:
+            def __init__(self):
+                self.url = "about:blank"
+                self.main_frame = object()
+                self.handlers = {}
+                self._closed = False
+
+            def route(self, *a):
+                pass
+
+            def on(self, ev, cb):
+                self.handlers[ev] = cb
+
+            def remove_listener(self, ev, cb):
+                self.handlers.pop(ev, None)
+
+            def goto(self, target_url, **kwargs):
+                cb = sessions[-1].handlers["Fetch.requestPaused"]
+                cb(
+                    {
+                        "requestId": "probe-req-1",
+                        "responseStatusCode": 200,
+                        "resourceType": "Document",
+                        "frameId": "main-frame",
+                        "request": {"url": final_url},
+                        "responseHeaders": headers,
+                    }
+                )
+                raise RuntimeError("Page.goto: net::ERR_BLOCKED_BY_CLIENT")
+
+            def wait_for_timeout(self, ms):
+                pass
+
+            def is_closed(self):
+                return self._closed
+
+            def close(self):
+                self._closed = True
+
+        def new_cdp_session(_page):
+            s = ProbeCdpSession()
+            sessions.append(s)
+            return s
+
+        context = SimpleNamespace(
+            pages=[],
+            new_page=ProbePage,
+            new_cdp_session=new_cdp_session,
+        )
+        session = SimpleNamespace(
+            _context=context,
+            _ensure_started=lambda: context,
+            _register_controlled_page=lambda p: None,
+            _unregister_controlled_page=lambda p: None,
+            pump_events=lambda *a, **kw: None,
+            config=BrowserAccessConfig(launch_mode="normal", auto_challenge_grace=0),
+        )
+        transport = supplements_browser.SupplementBrowserTransport(
+            session, doi="10.3390/molecules29071518"
+        )
+        if expected_error is not None:
+            with pytest.raises(
+                supplements_browser.SupplementBrowserError, match=expected_error
+            ):
+                transport.supplement_page_fetch(url, timeout=5, max_bytes=1024 * 1024)
+            return None, sessions, native_downloads
+        result = transport.supplement_page_fetch(url, timeout=5, max_bytes=1024 * 1024)
+        return result, sessions, native_downloads
+
+    res, sessions, native_downloads = run_probe(
+        "https://www.mdpi.com/article/10.3390/molecules29071518/s1",
+        final_url="https://www.mdpi.com/article/10.3390/molecules29071518/s1",
+        headers=[
+            {"name": "Content-Type", "value": "application/zip"},
+            {
+                "name": "Content-Disposition",
+                "value": 'attachment; filename="molecules-29-01518-s001.zip"',
+            },
+        ],
+    )
+    assert res is not None
+    assert res.transport == "browser_download_headers"
+    assert res.download_hint == {"extension": ".zip"}
+    assert native_downloads == []
+    assert sessions[-1].detached is True
+    assert (
+        "Fetch.failRequest",
+        {"requestId": "probe-req-1", "errorReason": "BlockedByClient"},
+    ) in cdp_calls
+    assert ("Fetch.disable", None) in cdp_calls
+
+    # Uncovered redirect host and unsupported extension fail closed after aborting native download
+    run_probe(
+        "https://www.mdpi.com/article/10.3390/molecules29071518/s1",
+        final_url="https://evil.example/payload.zip",
+        headers=[
+            {"name": "Content-Type", "value": "application/zip"},
+            {"name": "Content-Disposition", "value": 'attachment; filename="si.zip"'},
+        ],
+        expected_error="attachment_redirect_host_not_covered",
+    )
+    assert (
+        "Fetch.failRequest",
+        {"requestId": "probe-req-1", "errorReason": "BlockedByClient"},
+    ) in cdp_calls
+
+    run_probe(
+        "https://www.mdpi.com/article/10.3390/molecules29071518/s1",
+        final_url="https://www.mdpi.com/article/10.3390/molecules29071518/s1",
+        headers=[
+            {"name": "Content-Type", "value": "application/octet-stream"},
+            {"name": "Content-Disposition", "value": 'attachment; filename="bad.exe"'},
+        ],
+        expected_error="attachment_extension_not_supported",
+    )
+    assert (
+        "Fetch.failRequest",
+        {"requestId": "probe-req-1", "errorReason": "BlockedByClient"},
+    ) in cdp_calls
+
+
+def test_native_file_skips_competing_fetch_session_when_capture_owns_fetch(
+    tmp_path, monkeypatch
+):
+    from aletheia_nexus.acquire.access.models import (
+        BrowserAccessConfig,
+        ChallengeKind,
+        ChallengeReport,
+    )
+
+    attachment_url = (
+        "https://pubs.rsc.org/en/content/articlepdf/2024/sc/d4sc01841a-si.zip"
+    )
+    attachment_bytes = b"PK\x03\x04rsc-zip-bytes"
+    pdf_url = "https://pubs.rsc.org/en/content/articlepdf/2024/sc/d4sc01841a-si.pdf"
+    pdf_bytes = b"%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\n%%EOF\n"
+    cdp_methods = []
+
+    class CaptureOwningFetch:
+        active = True
+        uses_browser_download_behavior = False
+        too_large_detected = False
+        inline_pdf_started = False
+
+        def __init__(self, context, output_dir, **kwargs):
+            self.staging_dir = tmp_path / "staging"
+            self.staging_dir.mkdir(exist_ok=True)
+            self.handlers = {}
+            self.completed_path = None
+            self.inline_path = None
+            self.session = SimpleNamespace(
+                on=lambda ev, cb: self.handlers.setdefault(ev, []).append(cb),
+                send=lambda *a: pytest.fail("Must not send Browser.* commands"),
+            )
+            captures.append(self)
+
+        def poll(self):
+            pass
+
+        def wait(
+            self,
+            page,
+            timeout,
+            *,
+            expected_url=None,
+            expected_guid=None,
+            expected_frame_ids=None,
+        ):
+            if self.completed_path is not None:
+                return self.completed_path, expected_url
+            return None
+
+        def wait_inline_pdf(
+            self, page, timeout=0.0, *, expected_url=None, expected_frame_ids=None
+        ):
+            if self.inline_path is not None:
+                return self.inline_path, pdf_url
+            return None
+
+        def close(self, *, remove_files=True):
+            pass
+
+    class FrameOnlyCdp:
+        def on(self, *a):
+            pass
+
+        def send(self, method, params=None):
+            cdp_methods.append(method)
+            if method == "Fetch.enable":
+                pytest.fail(
+                    "_native_file must NOT open competing Fetch.enable when capture owns Fetch"
+                )
+            if method == "Page.getFrameTree":
+                return {"frameTree": {"frame": {"id": "owned-frame"}}}
+            return {}
+
+        def detach(self):
+            pass
+
+    def make_page(mode):
+        class Page:
+            url = attachment_url if mode == "attachment" else pdf_url
+            main_frame = object()
+
+            def on(self, *a):
+                pass
+
+            def route(self, *a):
+                pass
+
+            def goto(self, target, **kwargs):
+                cap = captures[-1]
+                if mode == "attachment":
+                    dest = cap.staging_dir / "dl-rsc"
+                    dest.write_bytes(attachment_bytes)
+                    cap.completed_path = dest
+                    for cb in cap.handlers.get("Browser.downloadWillBegin", ()):
+                        cb({"guid": "dl-rsc", "url": target, "frameId": "owned-frame"})
+                    for cb in cap.handlers.get("Browser.downloadProgress", ()):
+                        cb(
+                            {
+                                "guid": "dl-rsc",
+                                "state": "completed",
+                                "receivedBytes": len(attachment_bytes),
+                                "filePath": str(dest),
+                            }
+                        )
+                    raise RuntimeError("Page.goto: net::ERR_BLOCKED_BY_CLIENT")
+                dest = cap.staging_dir / "inline-rsc.pdf"
+                dest.write_bytes(pdf_bytes)
+                cap.inline_path = dest
+                cap.inline_pdf_started = True
+                return SimpleNamespace(
+                    status=200, headers={"content-type": "application/pdf"}, url=target
+                )
+
+            def wait_for_timeout(self, ms):
+                pass
+
+            def is_closed(self):
+                return False
+
+            def close(self):
+                pass
+
+        return Page()
+
+    monkeypatch.setattr(supplements_browser, "CdpDownloadCapture", CaptureOwningFetch)
+    monkeypatch.setattr(
+        supplements_browser,
+        "_resolve_page_challenge",
+        lambda *a, **kw: (ChallengeReport(ChallengeKind.NONE), (), False),
+    )
+
+    # Case 1: Attachment download via CdpDownloadCapture without competing Fetch.enable
+    captures = []
+    ctx_att = SimpleNamespace(
+        pages=[],
+        new_page=lambda: make_page("attachment"),
+        new_cdp_session=lambda _p: FrameOnlyCdp(),
+    )
+    sess_att = SimpleNamespace(
+        _context=ctx_att,
+        config=BrowserAccessConfig(launch_mode="normal", auto_challenge_grace=0),
+    )
+    transport_att = supplements_browser.SupplementBrowserTransport(
+        sess_att, doi="10.1039/d4sc01841a"
+    )
+    res_att = transport_att._native_file(
+        attachment_url,
+        source_page="https://pubs.rsc.org/en/content/articlelanding/2024/sc/d4sc01841a",
+        output_dir=tmp_path / "out_att",
+        max_bytes=1024 * 1024,
+        timeout=1,
+    )
+    assert res_att.local_path.read_bytes() == attachment_bytes
+    assert "Fetch.enable" not in cdp_methods
+
+    # Case 2: Inline PDF captured by CdpDownloadCapture.wait_inline_pdf without competing Fetch.enable
+    cdp_methods.clear()
+    captures.clear()
+    ctx_pdf = SimpleNamespace(
+        pages=[],
+        new_page=lambda: make_page("inline_pdf"),
+        new_cdp_session=lambda _p: FrameOnlyCdp(),
+    )
+    sess_pdf = SimpleNamespace(
+        _context=ctx_pdf,
+        config=BrowserAccessConfig(launch_mode="normal", auto_challenge_grace=0),
+    )
+    transport_pdf = supplements_browser.SupplementBrowserTransport(
+        sess_pdf, doi="10.1039/d4sc01841a"
+    )
+    res_pdf = transport_pdf._native_file(
+        pdf_url,
+        source_page="https://pubs.rsc.org/en/content/articlelanding/2024/sc/d4sc01841a",
+        output_dir=tmp_path / "out_pdf",
+        max_bytes=1024 * 1024,
+        timeout=1,
+    )
+    assert res_pdf.local_path.read_bytes() == pdf_bytes
+    assert "Fetch.enable" not in cdp_methods
+    assert any(
+        d.get("capture_method") == "cdp_capture_inline_pdf"
+        for d in transport_pdf.diagnostics
+    )
+
+
+def test_close_owned_page_unregisters_before_close_across_all_five_sites(
+    tmp_path, monkeypatch
+):
+    from aletheia_nexus.acquire.access.models import (
+        BrowserAccessConfig,
+        ChallengeKind,
+        ChallengeReport,
+    )
+    from aletheia_nexus.services import supplements_browser as sb_mod
+
+    events: list[tuple[str, str, object]] = []
+
+    class TrackingPage:
+        def __init__(self, url: str = PAGE, *, closed: bool = False):
+            self.url = url
+            self._closed = closed
+            self.main_frame = object()
+
+        def is_closed(self):
+            return self._closed
+
+        def close(self):
+            events.append(("page.close", self.url, self._closed))
+            self._closed = True
+
+        def route(self, *_a):
+            pass
+
+        def unroute(self, *_a):
+            pass
+
+        def on(self, *_a):
+            pass
+
+        def remove_listener(self, *_a):
+            pass
+
+        def goto(self, *_a, **_k):
+            return SimpleNamespace(status=200, headers={"content-type": "text/html"})
+
+        def wait_for_timeout(self, _ms):
+            pass
+
+    def make_session(default_url: str = PAGE):
+        context = SimpleNamespace(
+            pages=[],
+            new_page=lambda: TrackingPage(default_url),
+            new_cdp_session=lambda _p: SimpleNamespace(
+                send=lambda *_a, **_k: {"frameTree": {"frame": {"id": "f1"}}},
+                on=lambda *_a: None,
+                remove_listener=lambda *_a: None,
+                detach=lambda: events.append(("frame_session.detach", "", None)),
+            ),
+        )
+        return SimpleNamespace(
+            _context=context,
+            config=BrowserAccessConfig(launch_mode="normal", auto_challenge_grace=0),
+            _ensure_started=lambda: context,
+            new_background_page=lambda: TrackingPage(default_url),
+            pump_events=lambda *_a, **_k: None,
+            _unregister_controlled_page=lambda p, *, target_closed=False: events.append(
+                ("unregister", getattr(p, "url", ""), target_closed)
+            ),
+        )
+
+    # Site 1: SupplementBrowserTransport.close() unregisters before closing owned pages, skips already-closed page.close()
+    p_alive = TrackingPage("https://example.org/alive")
+    p_dead = TrackingPage("https://example.org/dead", closed=True)
+    sess1 = make_session()
+    t1 = sb_mod.SupplementBrowserTransport(sess1, doi=DOI)
+    t1._owned_pages.extend([p_alive, p_dead])
+    t1.close()
+    assert events == [
+        ("unregister", "https://example.org/alive", False),
+        ("page.close", "https://example.org/alive", False),
+        ("unregister", "https://example.org/dead", True),
+    ]
+
+    # Site 2: page_fetch cleanup unregisters owned page before close
+    events.clear()
+    sess2 = make_session(PAGE)
+    t2 = sb_mod.SupplementBrowserTransport(sess2, doi=DOI)
+    monkeypatch.setattr(sb_mod, "validate_browser_network_url", lambda u: u)
+    monkeypatch.setattr(
+        sb_mod,
+        "_resolve_page_challenge",
+        lambda *_a, **_k: (ChallengeReport(ChallengeKind.NONE), (), False),
+    )
+    monkeypatch.setattr(
+        t2,
+        "_confirmed_html",
+        lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("boom")),
+    )
+    with pytest.raises(sb_mod.SupplementBrowserError):
+        t2.page_fetch(PAGE)
+    assert events.index(("unregister", PAGE, False)) < events.index(
+        ("page.close", PAGE, False)
+    )
+
+    # Site 3: _origin_media_fetch unregisters owned page before close
+    events.clear()
+    sess3 = make_session("https://www.nature.com/movie.mp4")
+    t3 = sb_mod.SupplementBrowserTransport(sess3, doi=DOI)
+    monkeypatch.setattr(
+        sb_mod,
+        "stream_browser_file",
+        lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("stream_err")),
+    )
+    t3._origin_media_fetch(
+        "https://www.nature.com/movie.mp4",
+        source_page=PAGE,
+        output_dir=tmp_path,
+        max_bytes=1024,
+        timeout=1,
+        attachment={"url": "https://www.nature.com/movie.mp4", "page": PAGE},
+    )
+    assert events.index(
+        ("unregister", "https://www.nature.com/movie.mp4", False)
+    ) < events.index(("page.close", "https://www.nature.com/movie.mp4", False))
+
+    # Site 4: _origin_pdf_fetch unregisters owned page before close
+    events.clear()
+    sess4 = make_session(FILE)
+    t4 = sb_mod.SupplementBrowserTransport(sess4, doi=DOI)
+    t4._origin_pdf_fetch(
+        FILE,
+        source_page=PAGE,
+        output_dir=tmp_path,
+        max_bytes=1024,
+        timeout=1,
+    )
+    assert events.index(("unregister", FILE, False)) < events.index(
+        ("page.close", FILE, False)
+    )
+
+    # Site 5: _native_file unregisters owned page before close AND skips frame_session.detach() when page already closed
+    events.clear()
+    p_native_closed = TrackingPage("https://www.nature.com/s1.csv", closed=True)
+    sess5 = make_session("https://www.nature.com/s1.csv")
+    sess5._context.new_page = lambda: p_native_closed
+    sess5.new_background_page = lambda: p_native_closed
+
+    class DeadCapture:
+        active = False
+        uses_browser_download_behavior = False
+        too_large_detected = False
+        inline_pdf_started = False
+        session = None
+
+        def __init__(self, _ctx, _dir):
+            self.staging_dir = None
+
+        def close(self, **_k):
+            pass
+
+    monkeypatch.setattr(sb_mod, "CdpDownloadCapture", DeadCapture)
+    t5 = sb_mod.SupplementBrowserTransport(sess5, doi=DOI, cancel_check=lambda: True)
+    with pytest.raises(Exception):
+        t5._native_file(
+            "https://www.nature.com/s1.csv",
+            source_page=PAGE,
+            output_dir=tmp_path,
+            max_bytes=1024,
+            timeout=1,
+        )
+    assert ("frame_session.detach", "", None) not in events
+    assert ("unregister", "https://www.nature.com/s1.csv", True) in events
+    assert not any(ev[0] == "page.close" for ev in events)

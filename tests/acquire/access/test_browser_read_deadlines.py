@@ -205,3 +205,25 @@ def test_readiness_cancellation_signal_is_not_converted_to_clearance(monkeypatch
     monkeypatch.setattr(cnki_runtime, "bounded_read", cancel)
     with pytest.raises(Cancel):
         cnki_runtime._resume_ready(object())
+
+
+def test_bounded_cdp_call_preserves_cancellation_and_handles_target_closed(monkeypatch):
+    import asyncio
+
+    from aletheia_nexus.acquire.access import browser as browser_mod
+
+    fake_cdp = SimpleNamespace(_impl_obj=object())
+    monkeypatch.setattr(
+        browser_mod,
+        "bounded_read",
+        lambda *_a, **_k: (_ for _ in ()).throw(asyncio.CancelledError()),
+    )
+    with pytest.raises(asyncio.CancelledError):
+        browser_mod._bounded_cdp_call(fake_cdp, "send", "Fetch.disable")
+
+    monkeypatch.setattr(
+        browser_mod,
+        "bounded_read",
+        lambda *_a, **_k: (_ for _ in ()).throw(TimeoutError("cdp_timeout")),
+    )
+    assert browser_mod._bounded_cdp_call(fake_cdp, "send", "Fetch.disable") is None

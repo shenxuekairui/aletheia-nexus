@@ -2027,6 +2027,17 @@ def test_chain_a_cdp_fake_ip_carsi_revisit_capture_no_resume_and_incremental_rep
         def on(self, event, callback):
             self.handlers.setdefault(event, []).append(callback)
 
+        def route(self, pattern, fn):
+            assert pattern == "**/*"
+            self.route_guard = fn
+            self.installed_route_guards.append(fn)
+
+        def unroute(self, pattern, fn):
+            assert pattern == "**/*"
+            self.unrouted_guards.append(fn)
+            if self.route_guard is fn:
+                self.route_guard = None
+
         def send(self, method, params=None):
             params = dict(params or {})
             self.commands.append((method, params))
@@ -2126,6 +2137,9 @@ def test_chain_a_cdp_fake_ip_carsi_revisit_capture_no_resume_and_incremental_rep
             self.url = "about:blank"
             self._closed = False
             self.handlers = {}
+            self.route_guard = None
+            self.installed_route_guards = []
+            self.unrouted_guards = []
             self.cdp_session = _FakeCdpSession(
                 context=context, kind="page", target_id=target_id
             )
@@ -2148,6 +2162,17 @@ def test_chain_a_cdp_fake_ip_carsi_revisit_capture_no_resume_and_incremental_rep
 
         def on(self, event, callback):
             self.handlers.setdefault(event, []).append(callback)
+
+        def route(self, pattern, fn):
+            assert pattern == "**/*"
+            self.route_guard = fn
+            self.installed_route_guards.append(fn)
+
+        def unroute(self, pattern, fn):
+            assert pattern == "**/*"
+            self.unrouted_guards.append(fn)
+            if self.route_guard is fn:
+                self.route_guard = None
 
         def wait_for_timeout(self, ms):
             if self._mode == "p2_auth":
@@ -2177,8 +2202,8 @@ def test_chain_a_cdp_fake_ip_carsi_revisit_capture_no_resume_and_incremental_rep
                         )
 
         def goto(self, url, **kwargs):
-            # Exercise the installed context request guard for real URLs!
-            if self.context.route_guard is not None:
+            # Exercise the installed per-owned-page request guard for real URLs!
+            if self.route_guard is not None:
                 aborted = []
 
                 class _CheckRoute:
@@ -2192,7 +2217,7 @@ def test_chain_a_cdp_fake_ip_carsi_revisit_capture_no_resume_and_incremental_rep
                     def abort(reason=None):
                         aborted.append(reason)
 
-                self.context.route_guard(_CheckRoute())
+                self.route_guard(_CheckRoute())
                 if aborted:
                     raise RuntimeError(f"Blocked by guard: {aborted[0]}")
 
@@ -2367,9 +2392,13 @@ def test_chain_a_cdp_fake_ip_carsi_revisit_capture_no_resume_and_incremental_rep
     class _FakePlaywright:
         def __init__(self, context):
             self.context = context
-            self.chromium = SimpleNamespace(
-                connect_over_cdp=lambda endpoint, **kw: self.context.browser
-            )
+            self.connect_kwargs = []
+
+            def _connect(endpoint, **kw):
+                self.connect_kwargs.append(kw)
+                return self.context.browser
+
+            self.chromium = SimpleNamespace(connect_over_cdp=_connect)
 
     class _FakeManager:
         def __init__(self, context):
@@ -2515,43 +2544,70 @@ def test_chain_a_cdp_fake_ip_carsi_revisit_capture_no_resume_and_incremental_rep
     )
     assert any(isinstance(h, cli._NoRedirect) for h in cdp_probe_handlers)
 
-    # Assert _install_context_request_guard(allow_fake_ip=True) blocks SSRF/HTTP fake-IP
-    # while permitting HTTPS fake-IP (https://198.18.0.5/...).
-    assert fake_context.route_guard is not None
+    # Assert external CDP attach used no_defaults=True, never installed a
+    # global context.route guard, left pre-existing user tab unguarded, and
+    # used per-owned-page CDP Fetch.enable(Request) (skipping redundant
+    # page.route("**/*", ...)) blocking SSRF/HTTP fake-IP while permitting
+    # HTTPS fake-IP (https://198.18.0.5/...).
+    assert fake_context.route_guard is None
+    assert fake_context.pages[0].installed_route_guards == []
+    assert not any(
+        m == "Fetch.enable" for m, _ in fake_context.pages[0].cdp_session.commands
+    )
+    owned_page = fake_context.p1_page
+    assert owned_page is not None
+    assert owned_page.installed_route_guards == []
+    owned_cdp = owned_page.cdp_session
+    assert any(
+        m == "Fetch.enable"
+        and any(
+            pat.get("requestStage") == "Request"
+            for pat in (params or {}).get("patterns", ())
+        )
+        for m, params in owned_cdp.commands
+    )
+    assert ("Fetch.disable", {}) in owned_cdp.commands
+    assert owned_cdp.detached is True
+
     guard_decisions = {}
-    for test_url in (
-        "file:///etc/passwd",
-        "http://127.0.0.1:8080/admin",
-        "http://169.254.169.254/latest/meta-data",
-        "http://198.18.0.5/plain",
-        "https://198.18.0.5/article.pdf",
+    for idx, test_url in enumerate(
+        (
+            "file:///etc/passwd",
+            "http://127.0.0.1:8080/admin",
+            "http://169.254.169.254/latest/meta-data",
+            "http://198.18.0.5/plain",
+            "https://198.18.0.5/article.pdf",
+        )
     ):
-        decision = []
-
-        class _GuardProbe:
-            request = SimpleNamespace(url=test_url)
-
-            @staticmethod
-            def continue_():
-                decision.append("continue")
-
-            @staticmethod
-            def abort(reason=None):
-                decision.append(("abort", reason))
-
-        fake_context.route_guard(_GuardProbe())
-        guard_decisions[test_url] = decision[0]
-    assert guard_decisions["file:///etc/passwd"] == ("abort", "blockedbyclient")
+        before_len = len(owned_cdp.commands)
+        req_id = f"guard-probe-{idx}"
+        owned_cdp.emit(
+            "Fetch.requestPaused",
+            {"requestId": req_id, "request": {"url": test_url}},
+        )
+        emitted = owned_cdp.commands[before_len:]
+        assert emitted, f"No CDP Fetch decision recorded for {test_url}"
+        guard_decisions[test_url] = emitted[-1]
+    assert guard_decisions["file:///etc/passwd"] == (
+        "Fetch.failRequest",
+        {"requestId": "guard-probe-0", "errorReason": "BlockedByClient"},
+    )
     assert guard_decisions["http://127.0.0.1:8080/admin"] == (
-        "abort",
-        "blockedbyclient",
+        "Fetch.failRequest",
+        {"requestId": "guard-probe-1", "errorReason": "BlockedByClient"},
     )
     assert guard_decisions["http://169.254.169.254/latest/meta-data"] == (
-        "abort",
-        "blockedbyclient",
+        "Fetch.failRequest",
+        {"requestId": "guard-probe-2", "errorReason": "BlockedByClient"},
     )
-    assert guard_decisions["http://198.18.0.5/plain"] == ("abort", "blockedbyclient")
-    assert guard_decisions["https://198.18.0.5/article.pdf"] == "continue"
+    assert guard_decisions["http://198.18.0.5/plain"] == (
+        "Fetch.failRequest",
+        {"requestId": "guard-probe-3", "errorReason": "BlockedByClient"},
+    )
+    assert guard_decisions["https://198.18.0.5/article.pdf"] == (
+        "Fetch.continueRequest",
+        {"requestId": "guard-probe-4"},
+    )
 
     # Assert Paper 1 was attempted once initially and revisited exactly once (no loop).
     assert acquire_calls == [doi_p1, doi_p2, doi_p1]

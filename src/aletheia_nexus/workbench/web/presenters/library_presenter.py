@@ -8,7 +8,13 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
 
+from aletheia_nexus.core.artifact_paths import find_json_path
+from aletheia_nexus.services.supplement_evidence import validate_inventory_payload
+from aletheia_nexus.workbench.acquisition_workflow import (
+    reacquire_supplements_for_papers,
+)
 from aletheia_nexus.workbench.catalog_groups import catalog_groups
+from aletheia_nexus.workbench.jobs import TERMINAL
 from aletheia_nexus.workbench.labels import value_label
 from aletheia_nexus.workbench.scientific_text import (
     scientific_filename_text as display_scientific_text,
@@ -19,6 +25,9 @@ from aletheia_nexus.workbench.web.components.ag_table import (
     metadata_column_state,
     status_pill_cell_renderer,
     title_cell_renderer,
+)
+from aletheia_nexus.workbench.web.presenters.si_inventory_presenter import (
+    summarize_si_inventory,
 )
 from aletheia_nexus.workbench.web.status_registry import status_spec
 
@@ -211,26 +220,632 @@ def _source_code(row: dict[str, Any]) -> str:
 
 
 def _pill_payload(
-    dimension: str, code: str, custom_text: str | None = None
+    dimension: str,
+    code: str,
+    custom_text: str | None = None,
+    *,
+    extra_tooltip: str | None = None,
 ) -> dict[str, str]:
     spec = status_spec(dimension, code)  # type: ignore[arg-type]
+    tooltip = f"[{spec.dimension}:{spec.code}] {spec.explanation}"
+    if extra_tooltip:
+        tooltip = f"{tooltip}（{extra_tooltip}）"
     return {
         "text": f"{spec.dimension_label} · {custom_text}"
         if custom_text
         else spec.badge_text,
         "tone": spec.tone,
-        "tooltip": f"[{spec.dimension}:{spec.code}] {spec.explanation}",
+        "tooltip": tooltip,
     }
 
 
-def library_table_row(row: dict[str, Any], title: str) -> dict[str, Any]:
+_SI_FAILED_CODES = {
+    "FAILED",
+    "BROWSER_UNAVAILABLE",
+    "RUNNER_ERROR",
+    "ACCESS_DENIED",
+    "ACCESS_BLOCKED",
+    "NETWORK_ERROR",
+    "REQUEST_ERROR",
+    "SERVICE_ERROR",
+    "RATE_LIMITED",
+    "REDIRECT_ERROR",
+    "UNSAFE_URL",
+    "ENTITLEMENT_REQUIRED",
+    "INVALID_PDF",
+    "SUPPLEMENT_PAGE_FAILED",
+    "INTERACTION_REQUIRED",
+    "SKIPPED_TOO_LARGE",
+}
+
+
+def _norm_doi(value: Any) -> str:
+    text = str(value or "").strip().casefold()
+    if text.startswith("https://doi.org/"):
+        text = text[len("https://doi.org/") :]
+    elif text.startswith("http://doi.org/"):
+        text = text[len("http://doi.org/") :]
+    elif text.startswith("doi:"):
+        text = text[4:]
+    return text.strip()
+
+
+def _safe_jobs_list(ctx: Any) -> list[dict[str, Any]]:
+    jobs_svc = getattr(ctx, "jobs", None)
+    if jobs_svc is None or not callable(getattr(jobs_svc, "list", None)):
+        return []
+    try:
+        raw = jobs_svc.list()
+        return [j for j in raw if isinstance(j, dict)] if isinstance(raw, list) else []
+    except Exception:
+        return []
+
+
+def _inspect_si_inventory_for_variants(
+    variants: list[dict[str, Any]],
+) -> tuple[dict[str, Any] | None, str]:
+    """Load on-disk .si-inventory.json for variants and report disk status."""
+    saw_invalid = False
+    saw_missing = False
+    for v in variants:
+        if v.get("si_inventory_status") == "INVALID_INVENTORY":
+            saw_invalid = True
+        raw_pdf = v.get("pdf_path") or v.get("path")
+        if not raw_pdf:
+            continue
+        try:
+            pdf_path = Path(str(raw_pdf))
+            si_dir = pdf_path.parent / "SI"
+            if si_dir.is_symlink() or (
+                hasattr(si_dir, "is_junction") and si_dir.is_junction()
+            ):
+                saw_invalid = True
+                continue
+            cand = find_json_path(si_dir / f"{pdf_path.stem}.si-inventory.json")
+            has_entry = (
+                cand.exists()
+                or cand.is_symlink()
+                or (hasattr(cand, "is_junction") and cand.is_junction())
+            )
+            if not has_entry:
+                saw_missing = True
+                continue
+            if cand.is_symlink() or not cand.is_file():
+                saw_invalid = True
+                continue
+            resolved_cand = cand.resolve()
+            if not resolved_cand.is_relative_to(pdf_path.parent.resolve()):
+                saw_invalid = True
+                continue
+            payload = json.loads(resolved_cand.read_text(encoding="utf-8"))
+            if isinstance(payload, dict) and payload:
+                return payload, "PRESENT"
+            saw_invalid = True
+        except (OSError, UnicodeError, ValueError, TypeError, json.JSONDecodeError):
+            saw_invalid = True
+            continue
+    if saw_invalid:
+        return None, "INVALID_INVENTORY"
+    if saw_missing:
+        return None, "MISSING"
+    return None, "UNAVAILABLE"
+
+
+def _load_si_inventory_for_variants(
+    variants: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    payload, _status = _inspect_si_inventory_for_variants(variants)
+    return payload
+
+
+def _match_job_for_paper(
+    variants: list[dict[str, Any]],
+    jobs: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    if not jobs:
+        return None
+    paper_ids = {str(v["id"]) for v in variants if v.get("id")}
+    pdf_paths = {
+        str(v.get("pdf_path") or v.get("path"))
+        for v in variants
+        if v.get("pdf_path") or v.get("path")
+    }
+    dois = {_norm_doi(v.get("doi")) for v in variants if _norm_doi(v.get("doi"))}
+    titles = {
+        str(v.get("title_original") or v.get("title") or "").strip().casefold()
+        for v in variants
+        if str(v.get("title_original") or v.get("title") or "").strip()
+    }
+
+    def _matches_item(entry: dict[str, Any]) -> bool:
+        if entry.get("paper_id") and str(entry["paper_id"]) in paper_ids:
+            return True
+        doc = entry.get("document") if isinstance(entry.get("document"), dict) else {}
+        for pkey in (
+            entry.get("new_path"),
+            entry.get("pdf"),
+            doc.get("pdf"),
+            entry.get("path"),
+        ):
+            if pkey and str(pkey) in pdf_paths:
+                return True
+        req = entry.get("request") if isinstance(entry.get("request"), dict) else {}
+        src = entry.get("source") if isinstance(entry.get("source"), dict) else {}
+        for dval in (req.get("doi"), entry.get("doi"), src.get("doi")):
+            nd = _norm_doi(dval)
+            if nd and nd in dois:
+                return True
+        if not dois:
+            for tval in (
+                req.get("title"),
+                entry.get("title_original"),
+                entry.get("title"),
+            ):
+                nt = str(tval or "").strip().casefold()
+                if nt and nt in titles:
+                    return True
+        return False
+
+    def _matches_req(req: Any) -> bool:
+        if not isinstance(req, dict):
+            return False
+        nd = _norm_doi(req.get("doi"))
+        if nd and nd in dois:
+            return True
+        if not dois:
+            nt = str(req.get("title") or "").strip().casefold()
+            if nt and nt in titles:
+                return True
+        return False
+
+    relevant = [
+        j
+        for j in jobs
+        if isinstance(j, dict)
+        and j.get("kind") in {"acquisition", "acquire", "si_acquisition"}
+    ]
+    if not relevant:
+        return None
+    if any(j.get("updated_at") or j.get("created_at") for j in relevant):
+        relevant = sorted(
+            relevant,
+            key=lambda j: str(j.get("updated_at") or j.get("created_at") or ""),
+            reverse=True,
+        )
+    relevant = sorted(
+        relevant,
+        key=lambda j: 0 if j.get("status") not in TERMINAL else 1,
+    )
+
+    for job in relevant:
+        is_si_job = job.get("kind") == "si_acquisition"
+        params = (
+            job.get("parameters") if isinstance(job.get("parameters"), dict) else {}
+        )
+        include_si = True if is_si_job else bool(params.get("include_si", False))
+        job_status = str(job.get("status") or "")
+
+        matched_item: dict[str, Any] | None = None
+        result = job.get("result") if isinstance(job.get("result"), dict) else {}
+        raw_res_items = result.get("items")
+        for it in raw_res_items if isinstance(raw_res_items, list) else []:
+            if not isinstance(it, dict):
+                continue
+            cand = (
+                {**it, **(it.get("result") or {})}
+                if is_si_job and isinstance(it.get("result"), dict)
+                else it
+            )
+            if _matches_item(cand):
+                matched_item = cand
+                break
+        if matched_item is None:
+            raw_recs = job.get("records")
+            for rec in reversed(raw_recs) if isinstance(raw_recs, list) else []:
+                if not isinstance(rec, dict):
+                    continue
+                cand = (
+                    {**rec, **(rec.get("result") or {})}
+                    if is_si_job and isinstance(rec.get("result"), dict)
+                    else rec
+                )
+                if _matches_item(cand):
+                    matched_item = cand
+                    break
+
+        interaction_matched = False
+        interaction = job.get("interaction")
+        if isinstance(interaction, dict):
+            inter_paper = (
+                interaction.get("paper")
+                if isinstance(interaction.get("paper"), dict)
+                else {}
+            )
+            interaction_matched = _matches_item(
+                {**interaction, "request": inter_paper}
+            ) or _matches_req(inter_paper)
+
+        raw_reqs = params.get("requests") or job.get("items")
+        req_matched = any(
+            _matches_req(r) for r in (raw_reqs if isinstance(raw_reqs, list) else [])
+        )
+
+        if matched_item is None and not req_matched and not interaction_matched:
+            continue
+
+        item_si_status = ""
+        item_inventory: dict[str, Any] | None = None
+        if matched_item is not None:
+            if is_si_job:
+                item_si_status = str(matched_item.get("status") or "")
+                if isinstance(matched_item.get("inventory"), dict):
+                    item_inventory = matched_item["inventory"]
+            else:
+                supp = (
+                    matched_item.get("supplements")
+                    if isinstance(matched_item.get("supplements"), dict)
+                    else {}
+                )
+                item_si_status = str(
+                    matched_item.get("si_status") or supp.get("status") or ""
+                )
+                if isinstance(supp.get("inventory"), dict):
+                    item_inventory = supp["inventory"]
+                elif isinstance(matched_item.get("inventory"), dict):
+                    item_inventory = matched_item["inventory"]
+
+        if not include_si and (not item_si_status or item_si_status == "NOT_REQUESTED"):
+            continue
+
+        live_si_state = None
+        if job_status not in TERMINAL and item_si_status not in {
+            "COMPLETED",
+            "SI_NOT_FOUND",
+            "SKIPPED",
+        }:
+            if job_status == "INTERACTION_REQUIRED" and (
+                interaction_matched
+                or is_si_job
+                or item_si_status == "INTERACTION_REQUIRED"
+            ):
+                live_si_state = "INTERACTION_REQUIRED"
+            elif job_status in {"PAUSED", "PAUSE_REQUESTED"}:
+                live_si_state = "PAUSED"
+            elif job_status == "CANCEL_REQUESTED":
+                live_si_state = "CANCEL_REQUESTED"
+            elif job_status == "RUNNING":
+                live_si_state = "RUNNING"
+            elif job_status == "QUEUED":
+                live_si_state = "QUEUED"
+
+        return {
+            "job_id": job.get("id"),
+            "job_status": job_status,
+            "include_si": include_si,
+            "is_si_job": is_si_job,
+            "item_si_status": item_si_status,
+            "item_inventory": item_inventory,
+            "live_si_state": live_si_state,
+        }
+    return None
+
+
+def reconcile_paper_si_status(
+    row: dict[str, Any],
+    *,
+    jobs: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Reconcile per-paper SI state from (a) local files, (b) .si-inventory.json, and (c) job receipts."""
+    raw_variants = row.get("matched_variants") or row.get("variants") or [row]
+    variants = (
+        [v for v in raw_variants if isinstance(v, dict)]
+        if isinstance(raw_variants, list)
+        else [row]
+    ) or [row]
+    if any("si_count" in v for v in variants):
+        si_total = sum(
+            v["si_count"]
+            if type(v.get("si_count")) is int and v["si_count"] >= 0
+            else 0
+            for v in variants
+        )
+    else:
+        raw_attachments = row.get("attachments")
+        attachments = raw_attachments if isinstance(raw_attachments, list) else []
+        si_total = sum(
+            1
+            for a in attachments
+            if isinstance(a, dict) and a.get("role", "SUPPLEMENT") == "SUPPLEMENT"
+        )
+
+    variant_attachments: list[dict[str, Any]] = []
+    for v in variants:
+        raw_v_atts = v.get("attachments")
+        if isinstance(raw_v_atts, list):
+            variant_attachments.extend(a for a in raw_v_atts if isinstance(a, dict))
+    if not variant_attachments and isinstance(row.get("attachments"), list):
+        variant_attachments = [a for a in row["attachments"] if isinstance(a, dict)]
+
+    disk_inventory, disk_inv_status = _inspect_si_inventory_for_variants(variants)
+    job_info = _match_job_for_paper(variants, jobs or [])
+    has_real_attachments = any(
+        a.get("role", "SUPPLEMENT") == "SUPPLEMENT" for a in variant_attachments
+    )
+    missing_disk_inventory = (
+        disk_inv_status == "MISSING"
+        and si_total > 0
+        and (has_real_attachments or job_info is not None)
+    )
+    disk_inventory_invalid = disk_inv_status == "INVALID_INVENTORY"
+    if disk_inventory_invalid or missing_disk_inventory:
+        raw_inventory = None
+    else:
+        raw_inventory = disk_inventory or (
+            job_info.get("item_inventory") if job_info else None
+        )
+    inv_valid = False
+    if isinstance(raw_inventory, dict) and raw_inventory:
+        validated_inv, _ = validate_inventory_payload(raw_inventory)
+        inv_valid = validated_inv is not None
+        inv_summary = summarize_si_inventory(raw_inventory)
+    else:
+        inv_summary = None
+    completeness_notice = (
+        inv_summary["completeness_notice"]
+        if inv_summary and inv_summary["completeness_spec"].code != "CONFIRMED"
+        else None
+    )
+    if inv_summary and not inv_valid and inv_summary.get("validation_notice"):
+        completeness_notice = str(inv_summary["validation_notice"])
+
+    def _safe_entries(inv_obj: Any) -> list[dict[str, Any]]:
+        if not isinstance(inv_obj, dict):
+            return []
+        raw_entries = inv_obj.get("entries")
+        if not isinstance(raw_entries, list):
+            return []
+        return [e for e in raw_entries if isinstance(e, dict)]
+
+    def _entry_delivery_status(entry: dict[str, Any]) -> Any:
+        deliv = entry.get("delivery")
+        return deliv.get("status") if isinstance(deliv, dict) else None
+
+    live_state = job_info.get("live_si_state") if job_info else None
+    degraded_attachments: list[dict[str, Any]] = []
+    for v in variants:
+        raw_atts = v.get("attachments")
+        if not isinstance(raw_atts, list):
+            continue
+        for att in raw_atts:
+            if not isinstance(att, dict):
+                continue
+            src_st = att.get("source_status")
+            int_st = att.get("integrity_status")
+            if (
+                att.get("exists") is False
+                or att.get("valid") is False
+                or (src_st is not None and src_st != "PRESENT")
+                or (int_st is not None and int_st != "VERIFIED")
+            ):
+                degraded_attachments.append(att)
+
+    has_attachment_degradation = bool(degraded_attachments) or any(
+        v.get("si_integrity_status") not in (None, "VERIFIED") for v in variants
+    )
+    has_conflict = bool(inv_summary and int(inv_summary.get("conflict_count") or 0) > 0)
+
+    if live_state in {
+        "INTERACTION_REQUIRED",
+        "PAUSED",
+        "CANCEL_REQUESTED",
+        "RUNNING",
+        "QUEUED",
+    } and (si_total == 0 or live_state in {"INTERACTION_REQUIRED", "PAUSED"}):
+        code = live_state
+        custom_map = {
+            "INTERACTION_REQUIRED": "待人工验证",
+            "PAUSED": "已暂停",
+            "CANCEL_REQUESTED": "等待安全取消",
+            "RUNNING": "获取中",
+            "QUEUED": "待调度",
+        }
+        custom_label = custom_map[code]
+    elif has_attachment_degradation or has_conflict or disk_inventory_invalid:
+        code = "NEEDS_REVIEW"
+        if has_conflict and not degraded_attachments and not disk_inventory_invalid:
+            custom_label = "存在冲突需核对"
+        elif disk_inventory_invalid and not degraded_attachments and not has_conflict:
+            custom_label = "清单损坏需核对"
+        else:
+            custom_label = "证据异常需核对"
+        reasons: list[str] = []
+        if any(
+            a.get("exists") is False or a.get("integrity_status") == "MISSING_FILE"
+            for a in degraded_attachments
+        ):
+            reasons.append("部分 SI 附件文件在磁盘上缺失")
+        if any(
+            a.get("integrity_status") in {"CORRUPT_FILE", "FILE_CONFLICT"}
+            for a in degraded_attachments
+        ):
+            reasons.append("部分 SI 附件内容已变化或损坏")
+        if any(
+            (a.get("source_status") is not None and a.get("source_status") != "PRESENT")
+            or a.get("integrity_status")
+            in {"MISSING_RECEIPT", "INVALID_RECEIPT", "UNSAFE_PATH"}
+            for a in degraded_attachments
+        ):
+            reasons.append("SI 附件来源回执缺失、损坏或路径不安全")
+        if any(
+            a.get("integrity_status") in {"INVENTORY_MISMATCH", "LIBRARY_CONFLICT"}
+            for a in degraded_attachments
+        ):
+            reasons.append("SI 批次清单或文库索引归属存在冲突")
+        if disk_inventory_invalid:
+            reasons.append("磁盘 SI 批次清单（.si-inventory.json）损坏或格式无效")
+        if has_conflict:
+            reasons.append("存在文件内容冲突（FILE_CONFLICT）")
+        detail_msg = (
+            "、".join(dict.fromkeys(reasons)) or "SI 附件文件或来源回执核验未通过"
+        )
+        completeness_notice = f"{detail_msg}；正文与 SI 独立核对，请点击“核对 / 补取 SI（仅 SI）”或检查磁盘原件。"
+    elif si_total > 0:
+        if missing_disk_inventory:
+            code = "SI_INCOMPLETE"
+            custom_label = "清单缺失 / 待核对"
+            completeness_notice = (
+                "磁盘 SI 批次清单（.si-inventory.json）缺失，无法核对交付与发现完整性；"
+                "请点击“核对 / 补取 SI（仅 SI）”重建或核查清单。"
+            )
+        else:
+            has_unresolved = False
+            if inv_summary is not None:
+                entries = _safe_entries(raw_inventory)
+                has_entry_issue = any(
+                    _entry_delivery_status(e)
+                    in {
+                        "FAILED",
+                        "INTERACTION_REQUIRED",
+                        "SKIPPED_TOO_LARGE",
+                        "NOT_ATTEMPTED",
+                        "UNHANDLED_ATTACHMENT",
+                    }
+                    for e in entries
+                )
+                has_unresolved = (
+                    not inv_valid
+                    or inv_summary["delivery_spec"].code == "PARTIAL"
+                    or inv_summary["discovery_spec"].code
+                    in {"INCOMPLETE", "DISCOVERY_INCOMPLETE"}
+                    or bool(inv_summary.get("discovery_incomplete"))
+                    or bool(inv_summary["incomplete_errors"])
+                    or inv_summary["skipped_too_large_count"] > 0
+                    or any(
+                        m["status_spec"].code == "MISMATCH"
+                        for m in inv_summary["manifest_rows"]
+                    )
+                    or has_entry_issue
+                )
+            elif job_info and job_info.get("item_si_status") in {
+                "PARTIAL",
+                "FAILED",
+                "SKIPPED_TOO_LARGE",
+                "INTERACTION_REQUIRED",
+            }:
+                has_unresolved = True
+
+            if has_unresolved:
+                code = "PARTIAL"
+                custom_label = f"部分交付 ({si_total} 份)"
+            else:
+                code = "MAIN_LINKED"
+                custom_label = f"已交付 {si_total} 份"
+            if completeness_notice is None:
+                completeness_notice = (
+                    "已交付本地 SI 文件；仍不保证已穷尽整篇论文全部潜在补充材料。"
+                )
+    elif inv_summary is not None:
+        entries = _safe_entries(raw_inventory)
+        has_failed_entry = any(
+            _entry_delivery_status(e)
+            in {"FAILED", "INTERACTION_REQUIRED", "UNHANDLED_ATTACHMENT"}
+            for e in entries
+        )
+        discovery_incomplete = (
+            inv_summary["discovery_spec"].code in {"INCOMPLETE", "DISCOVERY_INCOMPLETE"}
+            or bool(inv_summary.get("discovery_incomplete"))
+            or bool(inv_summary["incomplete_errors"])
+        )
+        job_failed = bool(
+            job_info
+            and (
+                job_info.get("item_si_status") in _SI_FAILED_CODES
+                or job_info.get("item_si_status") == "PARTIAL"
+            )
+        )
+        if not inv_valid:
+            code = "NEEDS_REVIEW"
+            custom_label = "清单损坏需核对"
+        elif (
+            has_failed_entry
+            or discovery_incomplete
+            or job_failed
+            or inv_summary["skipped_too_large_count"] > 0
+        ):
+            code = "FAILED"
+            custom_label = "获取失败"
+        elif inv_summary["discovery_spec"].code == "CHECKED" or inv_summary.get(
+            "discovery_complete"
+        ):
+            code = "SI_NOT_FOUND"
+            custom_label = "已查路线未见"
+            if completeness_notice is None:
+                completeness_notice = inv_summary["completeness_notice"]
+        else:
+            code = "NOT_REQUESTED"
+            custom_label = "未请求"
+    elif job_info is not None:
+        item_st = job_info.get("item_si_status") or ""
+        job_st = job_info.get("job_status") or ""
+        if item_st == "SI_NOT_FOUND":
+            code = "SI_NOT_FOUND"
+            custom_label = "已查路线未见"
+            completeness_notice = (
+                "仅表示已核对适用路线未发现可交付 SI，不代表整篇论文绝对无 SI。"
+            )
+        elif (
+            item_st in _SI_FAILED_CODES
+            or item_st == "PARTIAL"
+            or (job_st in {"FAILED", "INTERRUPTED"} and job_info.get("include_si"))
+        ):
+            code = "FAILED"
+            custom_label = "获取失败"
+        elif item_st in {"NOT_ATTEMPTED", "SKIPPED"} and job_info.get("include_si"):
+            code = "NOT_ATTEMPTED"
+            custom_label = "尚未尝试"
+        else:
+            code = "NOT_REQUESTED"
+            custom_label = "未请求"
+    else:
+        code = "NOT_REQUESTED"
+        custom_label = "未请求"
+
+    spec = status_spec("supplement", code)
+    badge = _pill_payload(
+        "supplement",
+        code,
+        custom_text=custom_label,
+        extra_tooltip=completeness_notice,
+    )
+    return {
+        "code": code,
+        "spec": spec,
+        "custom_label": custom_label,
+        "badge": badge,
+        "si_total": si_total,
+        "raw_inventory": raw_inventory,
+        "inventory_summary": inv_summary,
+        "completeness_notice": completeness_notice,
+    }
+
+
+def library_table_row(
+    row: dict[str, Any],
+    title: str,
+    *,
+    jobs: list[dict[str, Any]] | None = None,
+    si_reconciled: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Project a catalog group or source row into a compact AG Grid row dict."""
     variants = row.get("matched_variants", [row])
     count = len(variants)
     si_total = sum(int(v.get("si_count") or 0) for v in variants)
     src_code = _source_code(row)
-    si_code = "MAIN_LINKED" if si_total > 0 else "SI_NOT_FOUND"
-    si_custom = f"{si_total} 份" if si_total > 0 else "暂无"
+    reconciled = (
+        si_reconciled
+        if si_reconciled is not None
+        else reconcile_paper_si_status(row, jobs=jobs)
+    )
     parse_code = row.get("parse_status") or "UNPARSED"
     parse_display_code = (
         "PARSED_REVIEW"
@@ -243,7 +858,9 @@ def library_table_row(row: dict[str, Any], title: str) -> dict[str, Any]:
         "_view_row_key": _group_row_key(row),
         "title": title,
         "source_badge": _pill_payload("source", src_code),
-        "si_badge": _pill_payload("supplement", si_code, custom_text=si_custom),
+        "si_badge": reconciled["badge"],
+        "si_status_code": reconciled["code"],
+        "si_completeness_notice": reconciled["completeness_notice"],
         "parse_badge": _pill_payload("parse", parse_display_code),
         "title_original": display_scientific_text(
             row.get("title_original") or row.get("title") or ""
@@ -328,7 +945,7 @@ def build_library_columns(
             if key == "title"
             else 110
             if key == "source_badge"
-            else 76
+            else 124
             if key == "si_badge"
             else 90
             if key == "parse_badge"
@@ -345,7 +962,7 @@ def build_library_columns(
             if key == "title"
             else 96
             if key == "source_badge"
-            else 68
+            else 96
             if key == "si_badge"
             else 78
             if key == "parse_badge"
@@ -680,9 +1297,12 @@ class LibraryPresenter:
         else:
             visible_groups = catalog_groups(all_rows, matching_ids=matched_ids)
 
+        jobs = _safe_jobs_list(self.ctx)
         grid_rows = [
             library_table_row(
-                grp, view_title(grp, view_cfg, default_mode=default_title_mode)
+                grp,
+                view_title(grp, view_cfg, default_mode=default_title_mode),
+                jobs=jobs,
             )
             for grp in visible_groups
         ]
@@ -740,6 +1360,8 @@ class LibraryPresenter:
             if parse_status == "PARSED" and paper.get("parse_manual_review_required")
             else parse_status
         )
+        jobs = _safe_jobs_list(self.ctx)
+        si_reconciled = reconcile_paper_si_status(paper, jobs=jobs)
         return {
             **paper,
             "display_title": display_scientific_text(
@@ -750,8 +1372,94 @@ class LibraryPresenter:
             ),
             "source_spec": status_spec("source", _source_code(paper)),
             "parse_spec": status_spec("parse", parse_display),
-            "si_spec": status_spec(
-                "supplement",
-                "MAIN_LINKED" if paper.get("attachments") else "SI_NOT_FOUND",
-            ),
+            "si_spec": si_reconciled["spec"],
+            "si_status_code": si_reconciled["code"],
+            "si_badge": si_reconciled["badge"],
+            "si_custom_label": si_reconciled["custom_label"],
+            "si_inventory": si_reconciled["raw_inventory"],
+            "si_inventory_summary": si_reconciled["inventory_summary"],
+            "si_completeness_notice": si_reconciled["completeness_notice"],
         }
+
+    def submit_bound_si_reacquire(
+        self,
+        paper_id: str,
+        *,
+        include_peer_review: bool = False,
+    ) -> dict[str, Any]:
+        """Submit a bound SI-only acquisition/repair job (`paper_ids`) without re-downloading main PDF."""
+        if not isinstance(paper_id, str) or not paper_id.strip():
+            raise ValueError("缺少有效的文献 ID，无法发起 SI 修复任务。")
+        pid = paper_id.strip()
+        paper = self.ctx.library.get(pid)
+        if not isinstance(paper, dict):
+            raise ValueError("未在文献库中找到该论文记录，请刷新后重试。")
+        if paper.get("integrity") in {"missing", "hash_mismatch"}:
+            raise ValueError(
+                "该论文正文文件缺失或指纹不符，请先核对或恢复正文后再修复 SI。"
+            )
+        if not paper.get("doi"):
+            raise ValueError("该论文缺少 DOI，无法执行在线 SI 核对与补取。")
+
+        settings_store = getattr(self.ctx, "settings", None)
+        acq_cfg = (
+            settings_store.get("acquisition")
+            if settings_store is not None and hasattr(settings_store, "get")
+            else None
+        )
+        raw_max_files = (
+            acq_cfg.get("max_si_files", 20) if isinstance(acq_cfg, dict) else 20
+        )
+        max_files = (
+            raw_max_files
+            if type(raw_max_files) is int and 1 <= raw_max_files <= 100
+            else 20
+        )
+        raw_max_bytes = (
+            acq_cfg.get("si_max_bytes", 100 * 1024 * 1024)
+            if isinstance(acq_cfg, dict)
+            else 100 * 1024 * 1024
+        )
+        max_bytes = (
+            raw_max_bytes
+            if type(raw_max_bytes) is int and raw_max_bytes >= 1
+            else 100 * 1024 * 1024
+        )
+
+        display_title = display_scientific_text(
+            paper.get("title_zh")
+            or paper.get("title_original")
+            or paper.get("title")
+            or paper.get("doi")
+            or pid
+        )
+        lib_root = str(Path(self.ctx.library.root).resolve())
+        submit_params: dict[str, Any] = {
+            "library": lib_root,
+            "paper_ids": [pid],
+            "max_files": max_files,
+            "max_bytes": max_bytes,
+            "include_peer_review": bool(include_peer_review),
+        }
+        items_payload = [
+            {
+                "id": pid,
+                "paper_id": pid,
+                "doi": paper.get("doi"),
+                "title": paper.get("title"),
+            }
+        ]
+        return self.ctx.jobs.submit(
+            "si_acquisition",
+            f"核对 / 修复关联 SI（{display_title}）",
+            items_payload,
+            lambda job_ctx: reacquire_supplements_for_papers(
+                self.ctx,
+                [pid],
+                include_peer_review=bool(include_peer_review),
+                max_files=max_files,
+                max_bytes=max_bytes,
+                context=job_ctx,
+            ),
+            parameters=submit_params,
+        )

@@ -656,3 +656,47 @@ def test_global_tag_failure_restores_all_mutable_labels(library, tmp_path, monke
     assert library.get(one["id"])["tags"] == ["待阅读"]
     assert library.get(two["id"])["tags"] == ["待阅读"]
     assert library.tag_groups()["阅读"] == ["待阅读"]
+
+
+def test_execute_rename_moves_si_inventory_atomically_and_rolls_back(library, tmp_path):
+    row = add(library, tmp_path, name="old_paper")
+    old_pdf = Path(row["pdf_path"])
+    old_inv = old_pdf.parent / "SI" / "json" / f"{old_pdf.stem}.si-inventory.json"
+    old_inv.parent.mkdir(parents=True, exist_ok=True)
+    inv_payload = {
+        "schema": "aletheia-nexus/supplement-inventory/v1",
+        "doi": "10.1000/inv-test",
+        "article_completeness": "UNCONFIRMED",
+        "discovery": {
+            "status": "INCOMPLETE",
+            "issues": [{"source": "article", "reason": "PAGE_FAILED"}],
+        },
+        "delivery": {
+            "status": "NOT_DELIVERED",
+            "all_selected_candidates_delivered": False,
+        },
+        "counts": {"discovered_candidates": 0},
+        "sources": [],
+        "manifests": [],
+        "entries": [],
+    }
+    old_inv.write_text(json.dumps(inv_payload), encoding="utf-8")
+    before_bytes = old_inv.read_bytes()
+
+    preview = library.preview_rename([row["id"]], "renamed_paper", folder="moved")
+    assert preview["executable"] == 1
+    assert any(m["role"] == "SI_INVENTORY" for m in preview["items"][0]["moves"])
+    result = library.execute_rename(preview)
+    assert result["status"] == "COMPLETED"
+
+    new_pdf = Path(preview["items"][0]["new_path"])
+    new_inv = new_pdf.parent / "SI" / "json" / f"{new_pdf.stem}.si-inventory.json"
+    assert not old_inv.exists()
+    assert new_inv.is_file()
+    assert new_inv.read_bytes() == before_bytes
+
+    rollback = library.rollback(result["id"])
+    assert rollback["status"] == "ROLLED_BACK"
+    assert not new_inv.exists()
+    assert old_inv.is_file()
+    assert old_inv.read_bytes() == before_bytes

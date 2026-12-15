@@ -117,6 +117,11 @@ def test_attachment_challenge_is_observed_and_owned_page_retained_without_main_c
                     body=f'<title>Local article</title><meta name="citation_doi" content="{doi}">',
                 )
 
+        observed = []
+        context.on(
+            "response",
+            lambda r: observed.append(r.status) if r.url == attachment else None,
+        )
         context.route("https://pubs.acs.org/**", respond)
         source = context.new_page()
         source.goto(parent)
@@ -136,16 +141,13 @@ def test_attachment_challenge_is_observed_and_owned_page_retained_without_main_c
                 timeout=10,
                 diagnostics=diagnostics,
             )
-        fetched = next(
-            d
-            for d in diagnostics
-            if d["status"] in {"BROWSER_PDF_FETCH", "NATIVE_ATTACHMENT_RESPONSE"}
-            and d.get("http_status") == 403
+        navigation = next(
+            d for d in diagnostics if d["status"] == "NATIVE_ATTACHMENT_NAVIGATION"
         )
         gate = next(d for d in diagnostics if d["status"] == "NATIVE_ATTACHMENT_PAGE")
-        assert fetched["http_status"] == 403
-        if fetched["status"] == "BROWSER_PDF_FETCH":
-            assert fetched["reason"] == "HTTP_STATUS"
+        assert observed and set(observed) == {403}
+        assert navigation["http_status"] == 403 and not navigation["error_type"]
+        assert not list((tmp_path / "files").rglob("*.pdf"))
         assert gate["challenge"] in {"BOT_CHALLENGE", "CAPTCHA"}
         assert gate["content_type"] == "text/html" and gate["page_retained"] is True
         assert gate["needs_manual_check"] is True
@@ -156,7 +158,7 @@ def test_attachment_challenge_is_observed_and_owned_page_retained_without_main_c
             json.dumps(
                 {
                     "transport": "attachment_gate_fixture",
-                    "fetch_http_status": 403,
+                    "fetch_http_status": navigation["http_status"],
                     "challenge": gate["challenge"],
                     "page_retained": True,
                     "main_tab_unchanged": True,
