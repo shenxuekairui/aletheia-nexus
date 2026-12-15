@@ -7,6 +7,7 @@ from aletheia_nexus.acquire.fulltext import transport
 from aletheia_nexus.acquire.fulltext.exceptions import (
     AcquisitionAccessBlockedError,
     AcquisitionAuthRequiredError,
+    AcquisitionCancelledError,
     AcquisitionNotFoundError,
     AcquisitionRedirectError,
     AcquisitionTooLargeError,
@@ -150,3 +151,43 @@ def test_redirect_without_location_is_rejected(tmp_path, monkeypatch):
                 output_dir=tmp_path,
                 client=client,
             )
+
+
+def test_cancel_at_eof_discards_partial_bytes_and_preserves_shared_client(
+    tmp_path, monkeypatch
+):
+    _unsafe_checks_off(monkeypatch)
+    hooks = []
+
+    class Partial(httpx.SyncByteStream):
+        def __iter__(self):
+            yield b"partial"
+            hooks[0]()
+
+    class SharedStream:
+        def get_extra_info(self, key):
+            pytest.fail("Cancellation must not affect a caller-owned socket")
+
+    def handler(request):
+        if request.url.path == "/cancel":
+            return httpx.Response(
+                200,
+                stream=Partial(),
+                extensions={"network_stream": SharedStream()},
+            )
+        return httpx.Response(200, content=b"ok")
+
+    def register(callback):
+        hooks.append(callback)
+        return hooks.clear
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(AcquisitionCancelledError):
+            transport.retrieve_to_temp(
+                "https://example.org/cancel",
+                output_dir=tmp_path,
+                client=client,
+                register_cancel_hook=register,
+            )
+        assert not hooks and not list(tmp_path.iterdir())
+        assert client.get("https://example.org/other").content == b"ok"

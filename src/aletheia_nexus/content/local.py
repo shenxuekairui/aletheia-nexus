@@ -179,7 +179,9 @@ def register_local_pdf(
         if pdf.is_file():
             return pdf
     temp_pdf = destination / f".{uuid4().hex}.part"
-    temp_sidecar = sidecar.with_name(f".{uuid4().hex}.part")
+    # Keep the acquisition marker used by SI crash recovery without copying
+    # an arbitrarily long article filename into the temporary basename.
+    temp_sidecar = sidecar.with_name(f".an.acquisition.json.{uuid4().hex}.part")
     try:
         if not pdf.exists():
             with source.open("rb") as src_fh, temp_pdf.open("xb") as dst_fh:

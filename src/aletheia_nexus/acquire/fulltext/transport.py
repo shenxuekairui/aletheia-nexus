@@ -1,4 +1,5 @@
 import hashlib
+import socket
 import tempfile
 import threading
 import time
@@ -115,7 +116,11 @@ def retrieve_to_temp(
     started_monotonic = time.monotonic()
     file_deadline = started_monotonic + effective_file_timeout
 
+    abort_requested = threading.Event()
+
     def _is_cancelled() -> bool:
+        if abort_requested.is_set():
+            return True
         if cancel_event is not None and cancel_event.is_set():
             return True
         if cancel_check is not None:
@@ -146,9 +151,24 @@ def retrieve_to_temp(
 
     def _abort_transfer() -> None:
         with abort_lock:
+            if done_event.is_set() or abort_requested.is_set():
+                return
+            abort_requested.set()
             resp = active_response
             cli = active_client if owns_client else None
         if resp is not None:
+            # On POSIX another thread closing a socket need not wake a blocked
+            # recv. Only interrupt a socket on our private per-transfer client.
+            # Caller-owned clients may have other streams on the connection.
+            if cli is not None:
+                try:
+                    stream = resp.extensions.get("network_stream")
+                    if stream is not None:
+                        sock = stream.get_extra_info("socket")
+                        if isinstance(sock, socket.socket):
+                            sock.shutdown(socket.SHUT_RDWR)
+                except (AttributeError, OSError, ValueError):
+                    pass
             try:
                 resp.close()
             except Exception:
@@ -335,6 +355,12 @@ def retrieve_to_temp(
                                             speed_below_since = None
                                     digest.update(chunk)
                                     handle.write(chunk)
+                                # A cancelled connection-delimited stream can
+                                # end with plain EOF instead of a read error.
+                                if _is_cancelled():
+                                    raise AcquisitionCancelledError(
+                                        "Transfer cancelled before completion"
+                                    )
                         except BaseException:
                             temp_path.unlink(missing_ok=True)
                             temp_path = None
