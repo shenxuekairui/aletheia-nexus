@@ -102,6 +102,10 @@ def safe_installed_browser() -> tuple[str, Path] | None:
                 return channel, candidate
         return None
     if sys.platform.startswith("linux"):
+        # PATH only confirms that a launcher exists. Prefer AN's validated
+        # runtime when provisioned. Explicit channels and paths still win.
+        if fixed_portable_browser() is not None:
+            return None
         for channel, binary in (
             ("msedge", "microsoft-edge"),
             ("msedge", "microsoft-edge-stable"),

@@ -110,6 +110,43 @@ def test_launcher_prefers_safe_installed_edge_or_chrome_over_portable_and_bundle
     assert selected2 == chrome_exe.resolve()
 
 
+@pytest.mark.parametrize("provisioned", [False, True])
+def test_linux_default_runtime_uses_provisioned_browser_before_unversioned_path(
+    monkeypatch, tmp_path, provisioned
+):
+    installed = tmp_path / "google-chrome"
+    portable = tmp_path / "chrome"
+    installed.touch()
+    if provisioned:
+        portable.touch()
+
+    def which(name):
+        return str(installed) if name == "google-chrome" else None
+
+    for module in (runtime, launcher):
+        monkeypatch.setattr(module, "os", SimpleNamespace(name="posix"))
+        monkeypatch.setattr(module, "sys", SimpleNamespace(platform="linux"))
+        monkeypatch.setattr(module, "shutil", SimpleNamespace(which=which))
+        monkeypatch.setattr(
+            module, "fixed_portable_browser", lambda: portable if provisioned else None
+        )
+
+    chromium = SimpleNamespace(executable_path=str(tmp_path / "bundled"))
+    assert (
+        launcher._executable(chromium, channel=None, executable_path=None)
+        == (portable if provisioned else installed).resolve()
+    )
+    assert browser._default_browser_channel() == (None if provisioned else "chrome")
+    assert (
+        launcher._executable(chromium, channel="chrome", executable_path=None)
+        == installed.resolve()
+    )
+    assert (
+        launcher._executable(chromium, channel=None, executable_path=installed)
+        == installed.resolve()
+    )
+
+
 def test_default_browser_channel_respects_safe_installed_browser_below_155(
     monkeypatch, tmp_path
 ):
