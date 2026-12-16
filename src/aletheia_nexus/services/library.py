@@ -935,7 +935,10 @@ class LibraryService:
             # lacks the main sidecar hash and cannot distinguish two declarations
             # of identical PDF bytes. Never infer which declaration owns its SI.
             explicit_paths = {
-                _key(self.path(info["path"])) for info in state["attachments"].values()
+                # Reserve the registered name without following the file. Each
+                # row validates its own paths and reports unsafe SI separately.
+                _key(self.root / os.path.normpath(info["path"]))
+                for info in state["attachments"].values()
             }
             legacy_by_parent = {row["id"]: [] for row in rows}
             for supplement in supplements:

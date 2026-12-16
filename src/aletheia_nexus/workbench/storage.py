@@ -117,7 +117,8 @@ class StorageManager:
                     self.paths.workspace,
                     self.paths.workspace / "research-workspace",
                 ):
-                    for owner_path in (base / "jobs").glob("*/.owner"):
+                    # Keep lock acquisition independent of filesystem order.
+                    for owner_path in sorted((base / "jobs").glob("*/.owner")):
                         check_real_path(owner_path)
                         try:
                             owner = _lock_job_owner(owner_path)
