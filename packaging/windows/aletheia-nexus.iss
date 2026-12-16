@@ -57,6 +57,10 @@ ReadyLabel1=请仅将溯光用于您有合法访问权限的内容。%nUse Aleth
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
+[Dirs]
+; The build supplies only packaged directories. Nonempty ones remain in place.
+#include OwnedDirs
+
 [Files]
 Source: "{#StagingDir}\an-owned-files.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StagingDir}\*"; DestDir: "{app}"; Excludes: "\an-owned-files.txt"; Flags: ignoreversion recursesubdirs createallsubdirs

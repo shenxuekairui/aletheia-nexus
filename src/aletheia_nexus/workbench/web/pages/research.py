@@ -11,7 +11,10 @@ from aletheia_nexus.workbench.web.components.action_guard import action_guard, j
 from aletheia_nexus.workbench.web.components.catalog_source_picker import (
     submit_catalog_sources,
 )
-from aletheia_nexus.workbench.web.components.status_chip import status_chip
+from aletheia_nexus.workbench.web.components.status_chip import (
+    job_status_chip,
+    status_chip,
+)
 from aletheia_nexus.workbench.web.presenters.research_presenter import (
     RESEARCH_MODE_OPTIONS,
     ResearchPresenter,
@@ -991,7 +994,7 @@ def render_research_page(
                             ui.label(
                                 f"{j.get('label') or j.get('kind')} · {notice or j.get('stage') or ''}"
                             ).classes("font-semibold text-xs truncate grow")
-                            status_chip(spec.dimension, spec.code)
+                            job_status_chip(j, spec.dimension, spec.code)
                             if spec.code == "PREPARED":
                                 ui.link(
                                     "查看原文材料",

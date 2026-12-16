@@ -571,8 +571,21 @@ Invoke-LockHelper -BuildPy $BuildPy -HelperArgs @(
 )
 
 # 8. Compile Inno Setup installer
+# Overwrite replaces the previous uninstall log. Register the packaged
+# directories again so an upgrade followed by uninstall leaves no empty
+# runtime tree blocking a fresh install. Never use a recursive delete.
+$OwnedDirs = Join-Path $OutDir "installed-directories.iss"
+$DirectoryEntries = @(Get-ChildItem -LiteralPath $StagingDir -Recurse -Directory -Force |
+    Sort-Object FullName | ForEach-Object {
+        $Rel = $_.FullName.Substring($StagingDir.Length + 1)
+        if ($Rel -match '[{}"\r\n]' -or ($_.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "Unexpected staged directory: $Rel"
+        }
+        'Name: "{app}\' + $Rel + '"; Flags: uninsalwaysuninstall'
+    })
+[IO.File]::WriteAllLines($OwnedDirs, [string[]]$DirectoryEntries, [Text.UTF8Encoding]::new($true))
 $IssPath = Join-Path $PSScriptRoot "aletheia-nexus.iss"
-& $Iscc "/DMyAppVersion=$AppVersion" "/DStagingDir=$StagingDir" "/DOutputDir=$InstallerOutDir" $IssPath
+& $Iscc "/DMyAppVersion=$AppVersion" "/DStagingDir=$StagingDir" "/DOutputDir=$InstallerOutDir" "/DOwnedDirs=$OwnedDirs" $IssPath
 if ($LASTEXITCODE -ne 0) {
     throw "ISCC.exe compilation failed with exit code $LASTEXITCODE"
 }

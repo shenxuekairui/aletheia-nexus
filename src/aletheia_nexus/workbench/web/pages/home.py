@@ -10,7 +10,10 @@ from aletheia_nexus.workbench.web.components.stage_progress import (
     render_stages,
 )
 from aletheia_nexus.workbench.web.components.stat_card import stat_card
-from aletheia_nexus.workbench.web.components.status_chip import status_chip
+from aletheia_nexus.workbench.web.components.status_chip import (
+    job_status_chip,
+    status_chip,
+)
 from aletheia_nexus.workbench.web.copy import HERO_COPY, HOME_COPY, ONBOARDING_STEPS
 from aletheia_nexus.workbench.web.presenters.home_presenter import (
     HomePresenter,
@@ -470,7 +473,8 @@ def render_home_page(app_ctx) -> None:
                                             "text-[13px] font-semibold line-clamp-2 leading-snug grow min-w-0"
                                         )
                                         with ui.element("div").classes("shrink-0"):
-                                            status_chip(
+                                            job_status_chip(
+                                                task,
                                                 task["status_spec"].dimension,
                                                 task["status_spec"].code,
                                             )

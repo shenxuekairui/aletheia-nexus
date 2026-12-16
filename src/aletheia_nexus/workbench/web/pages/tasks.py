@@ -20,24 +20,16 @@ from aletheia_nexus.workbench.web.components.si_inventory_panel import (
     render_si_inventory_panel,
 )
 from aletheia_nexus.workbench.web.components.stage_progress import render_stage_progress
-from aletheia_nexus.workbench.web.components.status_chip import status_chip
+from aletheia_nexus.workbench.web.components.status_chip import (
+    job_status_chip,
+    status_chip,
+)
 from aletheia_nexus.workbench.web.presenters.acquire_presenter import AcquirePresenter
 from aletheia_nexus.workbench.web.presenters.tasks_presenter import (
     ATTENTION_STATUSES,
     TasksPresenter,
     group_tasks_for_queue,
 )
-
-
-def _job_status_chip(job, spec) -> None:
-    # Several job types share the acquisition status codes. Keep their
-    # actual task kind instead of calling an import or a study a download.
-    status_chip(
-        spec.dimension,
-        spec.code,
-        show_dimension=spec.dimension != "acquisition"
-        or job.get("kind") in {"acquisition", "acquire"},
-    )
 
 
 def render_tasks_page(app_ctx, query_params=None) -> None:
@@ -109,7 +101,8 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                         "text-base font-bold leading-snug break-words"
                     )
                     with ui.row().classes("items-center gap-1.5 flex-wrap"):
-                        status_chip(
+                        job_status_chip(
+                            job_obj,
                             row.get("status_dimension") or "acquisition",
                             row.get("display_status") or row.get("status"),
                         )
@@ -500,7 +493,11 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                                         ui.label(kind_lbl).classes(
                                             "an-queue-kind-pill shrink-0"
                                         )
-                                        _job_status_chip(j, card["status_spec"])
+                                        job_status_chip(
+                                            j,
+                                            card["status_spec"].dimension,
+                                            card["status_spec"].code,
+                                        )
                                     ui.label(card["label"]).classes(
                                         "text-[13px] font-semibold leading-snug text-left line-clamp-2 w-full"
                                     )
@@ -582,7 +579,11 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                                         ui.label(details["stage_text"]).classes(
                                             "an-muted text-xs"
                                         )
-                                _job_status_chip(job_obj, details["status_spec"])
+                                job_status_chip(
+                                    job_obj,
+                                    details["status_spec"].dimension,
+                                    details["status_spec"].code,
+                                )
 
                             if details["status_spec"].code == "PREPARED":
                                 ui.button(
@@ -923,7 +924,8 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                                                         "recycling", size="12px"
                                                     ).props("aria-hidden=true")
                                                     ui.label(str(row["reused_label"]))
-                                            status_chip(
+                                            job_status_chip(
+                                                job_obj,
                                                 row.get("status_dimension")
                                                 or "acquisition",
                                                 row.get("display_status")
