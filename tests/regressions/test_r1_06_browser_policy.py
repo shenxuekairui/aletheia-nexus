@@ -17,10 +17,10 @@ from an_testkit.workbench import wait_job, workbench_app_context
 
 from aletheia_nexus.acquire.access import browser as browser_mod
 from aletheia_nexus.acquire.access.models import BrowserAccessConfig
+from aletheia_nexus.services import browser_policy
 from aletheia_nexus.services import standalone_supplements as ss_mod
 from aletheia_nexus.services.library import LibraryService
 from aletheia_nexus.services.standalone_supplements import StandaloneSupplementService
-from aletheia_nexus.workbench import defaults
 from aletheia_nexus.workbench import supplements as sup_mod
 from aletheia_nexus.workbench.acquisition_workflow import (
     acquisition_worker,
@@ -150,7 +150,9 @@ def test_r1_06_policy_resolver_empty_config_and_invalid_profiles_never_fallback(
 
     # Reparse-point / junction profile must NOT silently fall back to "default"
     linked_path = profile_root / "linked-prof"
-    monkeypatch.setattr(defaults, "is_reparse_point", lambda p: Path(p) == linked_path)
+    monkeypatch.setattr(
+        browser_policy, "is_reparse_point", lambda p: Path(p) == linked_path
+    )
     linked_info = resolve_browser_profile_selector(
         {
             "public_only": False,
@@ -397,7 +399,9 @@ def test_r1_06_reacquire_si_rejects_reparse_point_without_fallback(
                 },
             },
         )
-        monkeypatch.setattr(defaults, "is_reparse_point", lambda p: Path(p) == bad_prof)
+        monkeypatch.setattr(
+            browser_policy, "is_reparse_point", lambda p: Path(p) == bad_prof
+        )
         with patch.object(browser_mod, "BrowserSession") as mock_bs:
             with pytest.raises(ValueError, match="符号链接|目录联接"):
                 LibraryPresenter(ctx).submit_reacquire_si([paper["id"]])
