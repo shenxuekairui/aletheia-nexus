@@ -103,7 +103,7 @@ aletheia-nexus acquire 10.1371/journal.pone.0310216 --public-only --output-dir "
 aletheia-nexus mcp serve --allow-dir "./papers" --workspace "./results"
 ```
 
-获取支持公开来源及已有合法机构权限；需要登录或验证码时，在专用浏览器中由用户完成。MCP 默认使用本地 stdio，文献访问受允许目录限制，远程操作需要独立授权。详细配置见[自然语言与 MCP 指南](https://github.com/shenxuekairui/aletheia-nexus/blob/main/docs/V08_ENTRYPOINTS.md)。
+请仅将溯光用于您有合法访问权限的内容。可使用公开来源或您已有的机构权限。需要登录或验证码时，请在专用浏览器中自行完成。MCP 默认使用本地 stdio，文献访问受允许目录限制，远程操作需要独立授权。详细配置见[自然语言与 MCP 指南](https://github.com/shenxuekairui/aletheia-nexus/blob/main/docs/V08_ENTRYPOINTS.md)。
 
 ## 你的资料，持续保留在本地
 

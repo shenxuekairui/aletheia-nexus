@@ -103,7 +103,7 @@ aletheia-nexus acquire 10.1371/journal.pone.0310216 --public-only --output-dir "
 aletheia-nexus mcp serve --allow-dir "./papers" --workspace "./results"
 ```
 
-Acquisition uses public sources or existing authorized institutional access. Complete logins and CAPTCHAs yourself in the dedicated browser when required. MCP uses local stdio by default, restricts document access to allowed directories and requires independent authorization for remote operations. See the [natural-language and MCP guide](https://github.com/shenxuekairui/aletheia-nexus/blob/main/docs/V08_ENTRYPOINTS.en.md).
+Use Aletheia Nexus only for content you have permission to access, including public sources and material covered by your institutional access. Complete logins and CAPTCHAs yourself in the dedicated browser when required. MCP uses local stdio by default, restricts document access to allowed directories and requires independent authorization for remote operations. See the [natural-language and MCP guide](https://github.com/shenxuekairui/aletheia-nexus/blob/main/docs/V08_ENTRYPOINTS.en.md).
 
 ## Your materials remain local
 

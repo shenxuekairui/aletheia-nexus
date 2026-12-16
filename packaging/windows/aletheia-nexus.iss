@@ -34,6 +34,7 @@ PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 UsePreviousAppDir=yes
 DisableDirPage=no
+DisableReadyPage=no
 ; Never append the legacy recursive deletion rules to the new uninstall log.
 UninstallLogMode=overwrite
 CloseApplications=yes
@@ -49,6 +50,9 @@ UninstallDisplayName={#MyAppName}
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
+
+[Messages]
+ReadyLabel1=请仅将溯光用于您有合法访问权限的内容。%nUse Aletheia Nexus only for content you have permission to access.
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"

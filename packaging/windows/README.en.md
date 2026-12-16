@@ -2,6 +2,8 @@
 
 [中文](README.md)
 
+Before you select Install, the setup wizard reminds you in Chinese and English to use Aletheia Nexus only for content you have permission to access. New installations and upgrades use the same confirmation page.
+
 This directory contains the reproducible Inno Setup 6 build and dependency-pinning pipeline for the lightweight Windows installer of **溯光 (Aletheia Nexus)**.
 
 ## Bundled Components (No Chromium Bundled)

@@ -2,6 +2,8 @@
 
 [English](README.en.md)
 
+安装向导在点击“安装”前显示中英文使用说明，提醒用户仅将溯光用于有合法访问权限的内容。首次安装和升级沿用同一确认页。
+
 本目录包含 **溯光（Aletheia Nexus）** Windows 轻量安装包的锁定与 Inno Setup 6 构建流水线。
 
 ## 打包内容（不捆绑 Chromium）

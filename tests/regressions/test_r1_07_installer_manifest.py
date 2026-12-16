@@ -265,6 +265,10 @@ def test_07_build_installer_ps1_enforces_locked_offline_pipeline() -> None:
     assert "a5fcb6f0db1e1d6d8522f39db4e848f05984669172e584e8d76b6b3141e1f730" in ps1
 
     assert "PrivilegesRequired=lowest" in iss
+    assert "DisableReadyPage=no" in iss
+    ready = iss.split("[Messages]", 1)[1].split("[Tasks]", 1)[0]
+    assert "ReadyLabel1=请仅将溯光用于您有合法访问权限的内容。" in ready
+    assert "only for content you have permission to access" in ready
     assert "AppId={{7D5D2E38-9E8A-4B46-A8B3-7A7C5E8F0900}" in iss
     assert "[InstallDelete]" in iss
     assert "[UninstallDelete]" in iss
