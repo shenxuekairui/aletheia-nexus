@@ -361,7 +361,14 @@ jobs:
         env:
           AN_RUN_BROWSER_SMOKE: "1"
           AN_RUN_VISIBLE_BROWSER_SMOKE: "1"
-        run: python -m pytest -vv -o faulthandler_timeout=120 -m "browser_live or browser_visible"
+        # On hosted Chrome 159, the default nested pytest profile can
+        # leave the port file outside the expected test-owned directory.
+        # Give this run a short, fresh root and keep endpoint checks intact.
+        shell: pwsh
+        run: |
+          $base = Join-Path $env:RUNNER_TEMP "test-browser"
+          if (Test-Path -LiteralPath $base) { throw 'Expected a fresh browser test directory' }
+          python -m pytest -vv -o faulthandler_timeout=120 --basetemp="$base" -m "browser_live or browser_visible"
 
   macos:
     name: macos (3.11)
