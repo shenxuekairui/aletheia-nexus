@@ -1428,6 +1428,7 @@ def task_rows(job: dict) -> list[dict]:
         rows.append(
             {
                 "id": str(item.get("id") or item.get("item_id") or index),
+                "receipt_index": index,
                 "paper_id": paper_id,
                 "job_kind": kind,
                 "title": scientific_filename_text(title),

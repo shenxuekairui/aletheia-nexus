@@ -21,14 +21,18 @@ class LoopbackGuard:
         origin = headers.get("origin")
         valid_origin = True
         if origin:
-            parsed = urlsplit(origin)
-            valid_origin = (
-                parsed.scheme == "http"
-                and parsed.netloc.lower() == host
-                and not parsed.path
-                and not parsed.query
-                and not parsed.fragment
-            )
+            try:
+                parsed = urlsplit(origin)
+            except ValueError:
+                valid_origin = False
+            else:
+                valid_origin = (
+                    parsed.scheme == "http"
+                    and parsed.netloc.lower() == host
+                    and not parsed.path
+                    and not parsed.query
+                    and not parsed.fragment
+                )
         denied = (
             host not in self.authorities
             or not valid_origin
@@ -63,5 +67,27 @@ class LoopbackGuard:
                     ]
                 )
             await send(message)
+
+        if scope.get("path", "").rstrip("/") == "/_nicegui_ws/socket.io":
+            # A reconnect can end before its very first event. Engine.IO cannot
+            # build a request from a disconnect and expects REQUEST_METHOD.
+            first = await receive()
+            if first["type"] == "http.disconnect":
+                # Complete the HTTP middleware chain without starting a session.
+                await secure_send({"type": "http.response.start", "status": 499})
+                await secure_send({"type": "http.response.body", "body": b""})
+                return
+            if first["type"] == "websocket.disconnect":
+                return
+
+            async def replay_first():
+                nonlocal first
+                if first is not None:
+                    event, first = first, None
+                    return event
+                return await receive()
+
+            await self.app(scope, replay_first, secure_send)
+            return
 
         await self.app(scope, receive, secure_send)

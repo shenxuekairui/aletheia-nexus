@@ -460,6 +460,64 @@ def extract_job_inventories(job: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
+def _mark_changed_deliveries(
+    rows: list[dict], attachments: list[dict], issues: list[dict]
+) -> None:
+    """Project a failed live check only onto its own original receipt row."""
+    changed = {
+        str(att.get("id", "")).partition(":")[0]: "ATTACHMENT"
+        for att in attachments
+        if att.get("evidence_issue")
+        and not str(att.get("id", "")).endswith(":coverage")
+    }
+    # A missing parent or inventory may fail before any individual file is checked.
+    for issue in issues:
+        if isinstance(issue, dict) and type(issue.get("receipt_index")) is int:
+            changed[str(issue["receipt_index"])] = str(issue.get("evidence_issue"))
+    notices = {}
+    for row in rows:
+        key = str(row.get("receipt_index"))
+        if key not in changed:
+            continue
+        code = changed[key]
+        main_changed = code in {"MAIN_EVIDENCE_MISSING", "MAIN_EVIDENCE_CORRUPT"}
+        if row.get("si_status") != "COMPLETED" and not (
+            main_changed and row.get("status") == "VERIFIED"
+        ):
+            continue
+        if main_changed:
+            notice = "正文文件或来源回执未通过当前核验，请先核对正文及其归属。"
+        elif "INVENTORY" in code:
+            notice = "附件清单缺失或未通过核验，请检查已保存的文件和回执后恢复清单。"
+        else:
+            notice = "当前附件文件或来源回执未通过核验，请查看附件详情并按需恢复。"
+        notices[key] = notice
+        row.update(
+            coverage_notice="",
+            needs_review=True,
+            phase="正文需重新核对" if main_changed else "附件需重新核对",
+            reason=notice,
+        )
+        if row.get("si_status") == "COMPLETED":
+            row["si_status"] = "NEEDS_REVIEW"
+        if row.get("job_kind") == "si_acquisition" or main_changed:
+            row.update(
+                status="NEEDS_REVIEW",
+                display_status="NEEDS_REVIEW",
+                reused=False,
+                reused_label="",
+                reused_tooltip="",
+            )
+    for att in attachments:
+        key, _, suffix = str(att.get("id", "")).partition(":")
+        if (
+            key in notices
+            and suffix == "coverage"
+            and att.get("status") == "DISCOVERY_INCOMPLETE"
+        ):
+            att.update(status="NEEDS_REVIEW", reason=notices[key])
+
+
 class TasksPresenter:
     """Computes /tasks lists, detail projections, file transactions, and native CLI runs."""
 
@@ -772,7 +830,6 @@ class TasksPresenter:
             if "unexpected keyword argument 'library'" not in str(exc):
                 raise
             att_rows = attachment_rows(job)
-        counts = task_counts(rows)
         costs = task_costs(job)
         controls = allowed_job_controls(job)
         lineage = task_lineage(job)
@@ -1086,6 +1143,11 @@ class TasksPresenter:
                         else:
                             att["validation_status"] = "UNKNOWN"
 
+                if ev_degraded:
+                    _mark_changed_deliveries(
+                        rows, att_rows, ev_report.get("issues") or []
+                    )
+
         discovery_incomplete = bool(result_dict.get("discovery_incomplete")) or (
             live_evidence.get("checked")
             and "DISCOVERY_INCOMPLETE" in (live_evidence.get("issue_codes") or ())
@@ -1174,7 +1236,7 @@ class TasksPresenter:
             "rows": rows,
             "reused_summary": self.reused_summary(job.get("kind"), rows),
             "attachment_rows": att_rows,
-            "counts": counts,
+            "counts": task_counts(rows),
             "costs": costs,
             "browser_cards": browser_connection_summaries(job),
             "inventories": inventories,

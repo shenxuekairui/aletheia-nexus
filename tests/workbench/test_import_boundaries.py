@@ -30,6 +30,9 @@ def test_http_and_websocket_origin_boundary(headers, allowed, transport):
 
     async def inner(scope, receive, send):
         called.append(True)
+        if scope.get("path"):
+            assert await receive() == handshake
+            assert await receive() == disconnect
 
     async def send(message):
         messages.append(message)
@@ -48,6 +51,32 @@ def test_http_and_websocket_origin_boundary(headers, allowed, transport):
     assert bool(called) == allowed
     if not allowed:
         assert messages[0].get("status", messages[0].get("code")) in {403, 1008}
+        return
+
+    scope = {
+        "type": transport,
+        "path": "/_nicegui_ws/socket.io/",
+        "headers": [(k.encode(), v.encode()) for k, v in headers.items()],
+    }
+    handshake = (
+        {"type": "http.request", "body": b"first packet", "more_body": True}
+        if transport == "http"
+        else {"type": "websocket.connect"}
+    )
+    disconnect = {"type": transport + ".disconnect"}
+    events = iter([disconnect, handshake, disconnect])
+
+    async def receive():
+        return next(events)
+
+    asyncio.run(guard(scope, receive, send))
+    assert len(called) == 1
+    if transport == "http":
+        assert messages[0]["status"] == 499 and messages[-1]["body"] == b""
+    else:
+        assert not messages
+    asyncio.run(guard(scope, receive, send))
+    assert len(called) == 2
 
 
 def test_ui_help_keeps_existing_cli_lazy(capsys):

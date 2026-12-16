@@ -4026,8 +4026,10 @@ def inspect_job_evidence(
     )
     raw_items = result_dict.get("items")
     if isinstance(raw_items, list):
-        items_stream: list[Mapping[str, Any]] = [
-            it for it in raw_items if isinstance(it, Mapping)
+        # Preserve the original one-based position through filtering and DOI
+        # deduplication. UI rows must not inherit another paper's issue.
+        items_stream: list[tuple[int | None, Mapping[str, Any]]] = [
+            (pos, it) for pos, it in enumerate(raw_items, 1) if isinstance(it, Mapping)
         ]
     else:
         latest: dict[object, dict[str, Any]] = {}
@@ -4042,7 +4044,7 @@ def inspect_job_evidence(
             }
             key = rec.get("item_id", f"__idx_{idx}")
             latest[key] = merged
-        items_stream = list(latest.values())
+        items_stream = [(None, it) for it in latest.values()]
 
     job_top_items = job.get("items")
     has_bound_stream_hint = any(
@@ -4057,7 +4059,7 @@ def inspect_job_evidence(
                 and it["item_id"].startswith("paper_")
             )
         )
-        for it in items_stream
+        for _, it in items_stream
     ) or (
         isinstance(job_top_items, list)
         and any(
@@ -4122,9 +4124,9 @@ def inspect_job_evidence(
             if getattr(effective_library, "root", None) is not None
             else SimpleNamespace(root=effective_root)
         )
-        entries_to_check: list[tuple[str, dict[str, Any]]] = []
+        entries_to_check: list[tuple[int | None, str, dict[str, Any]]] = []
         seen_dois: set[str] = set()
-        for entry in items_stream:
+        for position, entry in items_stream:
             raw_d = entry.get("doi") or (
                 entry.get("request", {}).get("doi")
                 if isinstance(entry.get("request"), Mapping)
@@ -4149,7 +4151,7 @@ def inspect_job_evidence(
                 if not (effective_root / "SI" / "independent" / d_hash).exists():
                     continue
             seen_dois.add(norm_d)
-            entries_to_check.append((norm_d, dict(entry)))
+            entries_to_check.append((position, norm_d, dict(entry)))
         if not entries_to_check and isinstance(raw_reqs, list):
             for req in raw_reqs:
                 raw_d = (
@@ -4166,12 +4168,12 @@ def inspect_job_evidence(
                 if norm_d in seen_dois:
                     continue
                 seen_dois.add(norm_d)
-                entries_to_check.append((norm_d, {}))
+                entries_to_check.append((None, norm_d, {}))
 
         if not entries_to_check:
             return {**empty, "status": "NOT_CHECKED"}
 
-        for norm_d, entry_dict in entries_to_check:
+        for position, norm_d, entry_dict in entries_to_check:
             prior_inv = (
                 entry_dict.get("inventory")
                 if isinstance(entry_dict.get("inventory"), dict)
@@ -4214,6 +4216,7 @@ def inspect_job_evidence(
                 any_needs_network |= item_needs_net
                 issues.append(
                     {
+                        "receipt_index": position,
                         "doi": norm_d,
                         "category": cat,
                         "evidence_issue": eff_issue,
@@ -4235,7 +4238,7 @@ def inspect_job_evidence(
                 }
             )
     else:
-        bound_entries: list[Mapping[str, Any]] = list(items_stream)
+        bound_entries = list(items_stream)
         if (
             not bound_entries
             and is_bound_paper_ids
@@ -4249,19 +4252,22 @@ def inspect_job_evidence(
                         p_row = None
                     if isinstance(p_row, Mapping):
                         bound_entries.append(
-                            {
-                                "paper_id": pid,
-                                "request": {
-                                    "doi": p_row.get("doi"),
-                                    "title": p_row.get("title"),
+                            (
+                                None,
+                                {
+                                    "paper_id": pid,
+                                    "request": {
+                                        "doi": p_row.get("doi"),
+                                        "title": p_row.get("title"),
+                                    },
+                                    "status": "VERIFIED",
+                                    "main_status": "VERIFIED",
+                                    "pdf": p_row.get("pdf_path"),
                                 },
-                                "status": "VERIFIED",
-                                "main_status": "VERIFIED",
-                                "pdf": p_row.get("pdf_path"),
-                            }
+                            )
                         )
 
-        for entry in bound_entries:
+        for position, entry in bound_entries:
             pdf_raw = (
                 entry.get("new_path")
                 or entry.get("pdf")
@@ -4335,6 +4341,7 @@ def inspect_job_evidence(
                 any_needs_network = True
                 issues.append(
                     {
+                        "receipt_index": position,
                         "paper_id": entry_pid,
                         "doi": entry_doi,
                         "category": "NEEDS_REVIEW",
@@ -4370,6 +4377,7 @@ def inspect_job_evidence(
                 any_needs_network = True
                 issues.append(
                     {
+                        "receipt_index": position,
                         "paper_id": entry_pid,
                         "doi": main.doi or entry_doi,
                         "category": "NEEDS_REVIEW",
@@ -4457,6 +4465,7 @@ def inspect_job_evidence(
                 any_needs_network |= item_needs_net
                 issues.append(
                     {
+                        "receipt_index": position,
                         "paper_id": entry_pid,
                         "doi": main.doi or entry_doi,
                         "category": cat,

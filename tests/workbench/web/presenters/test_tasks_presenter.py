@@ -1129,9 +1129,58 @@ def test_tasks_presenter_job_details_live_evidence_on_completed_jobs_and_minimal
         assert healthy["needs_review"] is False
         assert healthy["controls"]["retry_acq"] is False
 
+        # A recorded source-only warning must yield to later, actual disk damage.
+        covered = json.loads(json.dumps(done))
+        selection = covered["result"]["items"][0]
+        selection.update(
+            status="PARTIAL",
+            task_status="COMPLETED",
+            delivery_status="VERIFIED",
+            discovery_status="INCOMPLETE",
+            coverage_notice="所选附件已核验，部分来源未核完。",
+            inventory_persisted=True,
+            errors=[{"status": "PAGE_FAILED"}],
+        )
+        selection["inventory"]["discovery"] = {
+            "status": "INCOMPLETE",
+            "issues": [{"source": "article", "reason": "SOURCE_ERRORS"}],
+        }
+        inv_path.write_text(json.dumps(selection["inventory"]), encoding="utf-8")
+        before = json.dumps(covered, sort_keys=True)
+        from aletheia_nexus.workbench.acquisition import AcquisitionService
+        from aletheia_nexus.workbench.acquisition_recovery import recovery_preview
+
+        service = AcquisitionService(ctx.library.root, library=ctx.library)
+        selected = tp.job_details(covered)
+        optional = recovery_preview(covered, service)["rows"][0]
+        assert optional["can_retry"] and not optional["selected"]
+        assert selected["rows"][0]["coverage_notice"]
+        assert not selected["needs_review"]
+        assert not selected["needs_network"]
+
+        # No attachment may be marked as damaged when only the listing is missing.
+        saved_inventory = inv_path.read_bytes()
+        inv_path.unlink()
+        no_inventory = tp.job_details(covered)
+        assert no_inventory["rows"][0]["si_status"] == "NEEDS_REVIEW"
+        assert not no_inventory["rows"][0]["coverage_notice"]
+        assert no_inventory["attachment_rows"][-1]["status"] == "NEEDS_REVIEW"
+        assert "清单" in no_inventory["rows"][0]["reason"]
+        inv_path.write_bytes(saved_inventory)
+
         # Post-completion missing SI file
         held_file = tmp_path / "held_a.csv"
         si_file.rename(held_file)
+        failed_selection = tp.job_details(covered)
+        assert failed_selection["live_evidence"]["degraded"]
+        missing = recovery_preview(covered, service)["rows"][0]
+        assert missing["can_retry"] and missing["selected"]
+        assert failed_selection["rows"][0]["si_status"] == "NEEDS_REVIEW"
+        assert not failed_selection["rows"][0]["coverage_notice"]
+        assert failed_selection["attachment_rows"][-1]["status"] == "NEEDS_REVIEW"
+        assert failed_selection["counts"]["success"] == 0
+        assert json.dumps(covered, sort_keys=True) == before
+        inv_path.write_text(json.dumps(inv_payload), encoding="utf-8")
         det_missing = tp.job_details(done)
         assert done["status"] == "COMPLETED"
         assert det_missing["live_evidence"]["degraded"] is True
@@ -1155,6 +1204,7 @@ def test_tasks_presenter_job_details_live_evidence_on_completed_jobs_and_minimal
         det_sha = tp.job_details(done)
         assert det_sha["live_evidence"]["degraded"] is True
         assert det_sha["needs_review"] is True
+        assert det_sha["rows"][0]["si_status"] == "NEEDS_REVIEW"
         assert det_sha["controls"]["retry_acq"] is True
         assert det_sha["attachment_rows"][0]["evidence_issue"] in {
             "FILE_CONFLICT",
@@ -1167,6 +1217,8 @@ def test_tasks_presenter_job_details_live_evidence_on_completed_jobs_and_minimal
         det_rc = tp.job_details(done)
         assert det_rc["live_evidence"]["degraded"] is True
         assert det_rc["needs_review"] is True
+        assert det_rc["rows"][0]["si_status"] == "NEEDS_REVIEW"
+        assert not recovery_preview(done, service)["rows"][0]["selected"]
         assert det_rc["controls"]["retry_acq"] is True
 
     # 3. Real bound COMPLETED job: healthy -> post_missing SI -> tampered main PDF
@@ -1286,10 +1338,22 @@ def test_tasks_presenter_job_details_live_evidence_on_completed_jobs_and_minimal
         assert b_healthy["needs_review"] is False
         assert b_healthy["controls"]["retry_acq"] is False
 
+        # Parent verification can fail before attachment rows are inspected.
+        main_bytes = pdf.read_bytes()
+        pdf.write_bytes(main_bytes + b"changed")
+        changed_main = tp.job_details(bound_done)
+        assert changed_main["rows"][0]["status"] == "NEEDS_REVIEW"
+        assert changed_main["rows"][0]["si_status"] == "NEEDS_REVIEW"
+        assert "正文" in changed_main["rows"][0]["reason"]
+        pdf.write_bytes(main_bytes)
+        assert tp.job_details(bound_done)["rows"][0]["status"] == "VERIFIED"
+
         # Delete SI file after completion -> degraded + retry_acq enabled
         bound_si.unlink()
         b_missing = tp.job_details(bound_done)
         assert b_missing["live_evidence"]["degraded"] is True
+        assert b_missing["rows"][0]["status"] == "VERIFIED"
+        assert b_missing["rows"][0]["si_status"] == "NEEDS_REVIEW"
         assert b_missing["needs_review"] is True
         assert b_missing["controls"]["retry_acq"] is True
 

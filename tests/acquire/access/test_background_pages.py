@@ -19,7 +19,10 @@ def test_background_creation_uses_exact_context_and_ignores_concurrent_user_tab(
     original = SimpleNamespace(target="old", is_closed=lambda: False)
     user = SimpleNamespace(target="user", is_closed=lambda: False)
     owned = SimpleNamespace(target="owned", is_closed=lambda: False)
-    context = SimpleNamespace(pages=[original])
+    # A tab may close between enumeration and CDP attach. In a private
+    # context this can also be the tab used to infer the context id.
+    stale = SimpleNamespace(target="closing", is_closed=lambda: False)
+    context = SimpleNamespace(pages=[stale, original] if incognito else [original])
     commands = []
 
     def send(method, params=None):
@@ -27,20 +30,29 @@ def test_background_creation_uses_exact_context_and_ignores_concurrent_user_tab(
         if method == "Target.getBrowserContexts":
             return {"browserContextIds": ["private"] if incognito else []}
         if method == "Target.createTarget":
-            context.pages.extend([user, owned])
+            context.pages.extend([user, owned] if incognito else [stale, user, owned])
             return {"targetId": "owned"}
         return {}
 
     context.browser = SimpleNamespace(
         new_browser_cdp_session=lambda: SimpleNamespace(send=send, detach=lambda: None)
     )
-    context.new_cdp_session = lambda page: SimpleNamespace(
-        send=lambda *_: {
-            "targetInfo": {"targetId": page.target, "browserContextId": "private"}
-        },
-        detach=lambda: None,
-    )
+
+    def attach(page):
+        if page is stale:
+            stale.is_closed = lambda: True
+            raise RuntimeError("target closed while attaching")
+        return SimpleNamespace(
+            send=lambda *_: {
+                "targetInfo": {"targetId": page.target, "browserContextId": "private"}
+            },
+            detach=lambda: None,
+        )
+
+    context.new_cdp_session = attach
     assert new_background_page(context) is owned
+    assert stale.is_closed()
+    assert sum(method == "Target.createTarget" for method, _ in commands) == 1
     params = next(
         params for method, params in commands if method == "Target.createTarget"
     )
