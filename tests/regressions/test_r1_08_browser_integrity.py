@@ -5,9 +5,9 @@ from __future__ import annotations
 import hashlib
 import io
 import json
-import os
 import socket
 from pathlib import Path
+from types import SimpleNamespace
 from zipfile import ZipFile
 
 import httpx
@@ -92,7 +92,7 @@ def test_r1_08_official_install_creates_provenance_and_validates_cached_reuse(
     )
     monkeypatch.setattr(installer, "windows_browser_major", lambda p: 155)
     monkeypatch.setattr(runtime, "windows_browser_major", lambda p: 155)
-    monkeypatch.setattr(runtime.os, "name", "nt")
+    monkeypatch.setattr(runtime, "os", SimpleNamespace(name="nt"))
 
     version = "155.0.1.2"
     archive_url = f"https://storage.googleapis.com/chrome-for-testing-public/{version}/win64/chrome-win64.zip"
@@ -158,7 +158,7 @@ def test_r1_08_mirror_install_and_explicit_sha256_mismatch_fails_unconditionally
     monkeypatch.setattr(installer, "windows_browser_version", lambda p: (155, 0, 1, 2))
     monkeypatch.setattr(installer, "windows_browser_major", lambda p: 155)
     monkeypatch.setattr(runtime, "windows_browser_major", lambda p: 155)
-    monkeypatch.setattr(runtime.os, "name", "nt")
+    monkeypatch.setattr(runtime, "os", SimpleNamespace(name="nt"))
 
     version = "155.0.1.2"
     official_url = f"https://storage.googleapis.com/chrome-for-testing-public/{version}/win64/chrome-win64.zip"
@@ -298,7 +298,7 @@ def test_r1_08_windows_without_sha_accepts_google_authenticode_and_4part_pe_matc
     monkeypatch.setattr(installer, "windows_browser_version", lambda p: (155, 0, 1, 2))
     monkeypatch.setattr(installer, "windows_browser_major", lambda p: 155)
     monkeypatch.setattr(runtime, "windows_browser_major", lambda p: 155)
-    monkeypatch.setattr(runtime.os, "name", "nt")
+    monkeypatch.setattr(runtime, "os", SimpleNamespace(name="nt"))
 
     version = "155.0.1.2"
     archive_url = f"https://storage.googleapis.com/chrome-for-testing-public/{version}/win64/chrome-win64.zip"
@@ -374,8 +374,8 @@ def test_r1_08_linux_without_sha_fails_closed_before_archive_or_runtime_major_an
     assert len(major_calls) == 1
 
     # Simulate Linux runtime discovery: fixed_portable_browser verifies provenance+SHA without executing.
-    monkeypatch.setattr(runtime.os, "name", "posix")
-    monkeypatch.setattr(runtime.sys, "platform", "linux")
+    monkeypatch.setattr(runtime, "os", SimpleNamespace(name="posix"))
+    monkeypatch.setattr(runtime, "sys", SimpleNamespace(platform="linux"))
     expected_exe = (
         fake_home
         / ".aletheia-nexus/browser-runtimes"
@@ -401,7 +401,7 @@ def test_r1_08_tampered_or_provenanceless_cache_rejected_and_prior_runtime_prese
     )
     monkeypatch.setattr(installer, "windows_browser_major", lambda p: 155)
     monkeypatch.setattr(runtime, "windows_browser_major", lambda p: 155)
-    monkeypatch.setattr(runtime.os, "name", "nt")
+    monkeypatch.setattr(runtime, "os", SimpleNamespace(name="nt"))
 
     root = fake_home / ".aletheia-nexus/browser-runtimes"
     # 1. Install valid prior runtime 155.0.1.2
@@ -503,8 +503,7 @@ def test_r1_08_system_installed_browser_discovery_remains_separate(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """System-installed browser discovery via fixed_installed_browser() does not require managed provenance."""
-    if os.name != "nt":
-        pytest.skip("Windows installed browser discovery")
+    monkeypatch.setattr(runtime, "os", SimpleNamespace(name="nt"))
     fake_chrome = tmp_path / "Google/Chrome/Application/chrome.exe"
     fake_chrome.parent.mkdir(parents=True)
     fake_chrome.write_bytes(b"system-chrome")
@@ -537,7 +536,7 @@ def test_r1_08_proxy_dns_trust_boundary_documented_and_offline_fails_cleanly(
     )
     monkeypatch.setattr(installer, "windows_browser_major", lambda p: 155)
     monkeypatch.setattr(runtime, "windows_browser_major", lambda p: 155)
-    monkeypatch.setattr(runtime.os, "name", "nt")
+    monkeypatch.setattr(runtime, "os", SimpleNamespace(name="nt"))
 
     def fail_local_dns(*args, **kwargs):
         raise AssertionError("Proxy mode must delegate hostname DNS to the proxy")

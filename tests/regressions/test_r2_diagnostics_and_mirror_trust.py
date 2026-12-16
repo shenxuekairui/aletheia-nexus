@@ -10,6 +10,7 @@ import re
 import secrets
 import socket
 from pathlib import Path
+from types import SimpleNamespace
 from zipfile import ZipFile
 
 import httpx
@@ -484,8 +485,8 @@ def test_r2_linux_custom_mirror_rejects_self_attestation_without_explicit_sha256
     assert prov["source_type"] == "mirror"
     assert prov["authenticode_verified"] is False
 
-    monkeypatch.setattr(runtime.os, "name", "posix")
-    monkeypatch.setattr(runtime.sys, "platform", "linux")
+    monkeypatch.setattr(runtime, "os", SimpleNamespace(name="posix"))
+    monkeypatch.setattr(runtime, "sys", SimpleNamespace(platform="linux"))
     assert (
         runtime.fixed_portable_browser()
         == root / f"chrome-{version}/chrome-linux64/chrome"
@@ -504,7 +505,7 @@ def test_r2_windows_custom_mirror_requires_authenticode_and_pe_version_without_e
     )
     monkeypatch.setattr(installer, "windows_browser_major", lambda p: 155)
     monkeypatch.setattr(runtime, "windows_browser_major", lambda p: 155)
-    monkeypatch.setattr(runtime.os, "name", "nt")
+    monkeypatch.setattr(runtime, "os", SimpleNamespace(name="nt"))
 
     version = "155.0.8.2"
     mirror_base = "https://mirror.example.edu/cft"

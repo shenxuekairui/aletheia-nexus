@@ -54,7 +54,7 @@ def test_installed_browser_candidates_prefers_chrome_over_edge_and_falls_back_to
     chrome_exe.write_bytes(b"MZ")
     edge_exe.write_bytes(b"MZ")
 
-    monkeypatch.setattr(runtime.os, "name", "nt")
+    monkeypatch.setattr(runtime, "os", SimpleNamespace(name="nt"))
     monkeypatch.setattr(
         runtime,
         "installed_browser_candidates",
