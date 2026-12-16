@@ -101,7 +101,12 @@ def test_web_python_sources_have_no_hardcoded_colors_or_retired_deepseek_mode():
         encoding="utf-8"
     )
     settings_content = (web_root / "pages/settings.py").read_text(encoding="utf-8")
-    assert '"parsed"' in settings_content and '"hybrid"' in settings_content
+    from aletheia_nexus.workbench.web.pages.settings import _SECTION_FIELDS
+
+    (mode,) = (field for field in _SECTION_FIELDS["research"] if field[0] == "mode")
+    assert mode[3] == "select"
+    assert mode[4]["default"] == "local"
+    assert mode[4]["options"] == RESEARCH_MODE_OPTIONS
     tabular_hint = "同时阅读已绑定且通过校验的 SI PDF、Excel (.xlsx) 与 CSV/TSV 原始数据表，精确关联页码与工作表单元格。"
     assert tabular_hint in (web_root / "pages/research.py").read_text(encoding="utf-8")
     assert tabular_hint in settings_content

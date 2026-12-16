@@ -76,40 +76,46 @@ def build_route_table(app_ctx) -> dict[str, Callable[..., Any]]:
     """Build explicit ui.sub_pages route mapping for the full AN workbench."""
     from nicegui import PageArguments
 
+    def render(page: Callable[..., Any], **kwargs: Any) -> None:
+        # NiceGUI can notify a path change without rebuilding the current page.
+        # Drop its live listeners only when a replacement is actually mounted.
+        app_ctx.hub.clear_page_subscribers()
+        page(app_ctx, **kwargs)
+
     def home_view() -> None:
-        render_home_page(app_ctx)
+        render(render_home_page)
 
     def acquire_view(args: PageArguments) -> None:
-        render_acquire_page(app_ctx, query_params=_qp(args))
+        render(render_acquire_page, query_params=_qp(args))
 
     def library_view(args: PageArguments) -> None:
-        render_library_page(app_ctx, query_params=_qp(args))
+        render(render_library_page, query_params=_qp(args))
 
     def search_view(args: PageArguments) -> None:
-        render_search_page(app_ctx, query_params=_qp(args))
+        render(render_search_page, query_params=_qp(args))
 
     def research_view(args: PageArguments) -> None:
-        render_research_page(app_ctx, query_params=_qp(args))
+        render(render_research_page, query_params=_qp(args))
 
     def research_detail_view(args: PageArguments) -> None:
         tid = (args.path_parameters or {}).get("task_id") if args else None
-        render_research_page(app_ctx, query_params=_qp(args), task_id=tid)
+        render(render_research_page, query_params=_qp(args), task_id=tid)
 
     def results_view(args: PageArguments) -> None:
-        render_results_page(app_ctx, query_params=_qp(args))
+        render(render_results_page, query_params=_qp(args))
 
     def results_detail_view(args: PageArguments) -> None:
         aid = (args.path_parameters or {}).get("artifact_id") if args else None
-        render_results_page(app_ctx, query_params=_qp(args), artifact_id=aid)
+        render(render_results_page, query_params=_qp(args), artifact_id=aid)
 
     def tasks_view(args: PageArguments) -> None:
-        render_tasks_page(app_ctx, query_params=_qp(args))
+        render(render_tasks_page, query_params=_qp(args))
 
     def settings_view(args: PageArguments) -> None:
-        render_settings_page(app_ctx, query_params=_qp(args))
+        render(render_settings_page, query_params=_qp(args))
 
     def guide_view() -> None:
-        render_guide_page(app_ctx)
+        render(render_guide_page)
 
     # Preserve runtime PageArguments type objects despite `from __future__ import annotations`.
     for handler in (

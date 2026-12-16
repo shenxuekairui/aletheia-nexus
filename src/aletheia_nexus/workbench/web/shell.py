@@ -300,7 +300,6 @@ class AppShell:
     def _on_route_changed(self, new_path: str) -> None:
         from nicegui import ui
 
-        self.app_ctx.hub.clear_page_subscribers()
         ui.run_javascript(
             "document.querySelectorAll('.q-notification').forEach((el) => el.remove());"
         )
