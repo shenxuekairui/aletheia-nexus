@@ -848,6 +848,7 @@ class TasksPresenter:
         )
 
         kind = str(job.get("kind") or "")
+        coverage_update = None
         live_evidence: dict[str, Any] = {
             "checked": False,
             "degraded": False,
@@ -963,6 +964,20 @@ class TasksPresenter:
                     "guidance": safe_guidance or None,
                 }
 
+                # Older receipts have no delivery summary. Show the current
+                # read-only check separately from the original task outcome.
+                if (
+                    ev_status == "VERIFIED"
+                    and not ev_degraded
+                    and not has_needs_review
+                    and not has_persistence_incomplete
+                    and ev_report.get("coverage_warning_count")
+                    and safe_guidance
+                    and not any(r.get("coverage_notice") for r in rows)
+                ):
+                    coverage_update = (
+                        f"本次复核显示，{safe_guidance}下方保留原任务记录。"
+                    )
                 preserve_prior_notice = already_needs_review and st != "COMPLETED"
                 if ev_degraded:
                     has_needs_review = True
@@ -1174,6 +1189,7 @@ class TasksPresenter:
             "conflict_count": si_conflict_count,
             "discovery_incomplete": discovery_incomplete,
             "live_evidence": live_evidence,
+            "coverage_update": coverage_update,
             "guidance": guidance,
             "is_bound_paper_ids": is_bound_paper_ids,
             "is_standalone_si": is_standalone_si,

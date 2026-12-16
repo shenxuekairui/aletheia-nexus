@@ -975,6 +975,7 @@ def test_job_details_forwards_library_and_resolves_relocated_path(
 
 def test_tasks_presenter_job_details_live_evidence_on_completed_jobs_and_minimal_mock(
     tmp_path,
+    monkeypatch,
 ):
     import hashlib
     import json
@@ -1106,6 +1107,25 @@ def test_tasks_presenter_job_details_live_evidence_on_completed_jobs_and_minimal
         healthy = tp.job_details(done)
         assert healthy["live_evidence"]["checked"] is True
         assert healthy["live_evidence"]["degraded"] is False
+        assert not healthy["coverage_update"]
+        with monkeypatch.context() as patch:
+            from aletheia_nexus.services import supplement_evidence
+
+            previous = json.dumps(done, sort_keys=True)
+            patch.setattr(
+                supplement_evidence,
+                "inspect_job_evidence",
+                lambda *a, **kw: {
+                    "checked": True,
+                    "status": "VERIFIED",
+                    "coverage_warning_count": 1,
+                    "guidance": "所选附件均已核验，部分来源未核完。",
+                },
+            )
+            notice = tp.job_details(done)
+            assert "部分来源未核完" in notice["coverage_update"]
+            assert not notice["needs_review"]
+            assert json.dumps(done, sort_keys=True) == previous
         assert healthy["needs_review"] is False
         assert healthy["controls"]["retry_acq"] is False
 
@@ -1115,6 +1135,7 @@ def test_tasks_presenter_job_details_live_evidence_on_completed_jobs_and_minimal
         det_missing = tp.job_details(done)
         assert done["status"] == "COMPLETED"
         assert det_missing["live_evidence"]["degraded"] is True
+        assert not det_missing["coverage_update"]
         assert det_missing["needs_review"] is True
         assert det_missing["controls"]["retry_acq"] is True
         assert det_missing["needs_network"] is True

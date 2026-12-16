@@ -1814,6 +1814,11 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                                 )
                             )
                         ).classes("an-warn-banner w-full text-xs")
+                    elif details.get("coverage_update"):
+                        ui.label(details["coverage_update"]).classes(
+                            "an-info-banner w-full text-xs"
+                        )
+
                     if details.get("persistence_incomplete"):
                         ui.label(
                             details.get("persistence_incomplete_notice")

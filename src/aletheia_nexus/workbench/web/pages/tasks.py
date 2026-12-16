@@ -661,6 +661,11 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                                             for code in live_ev["issue_codes"][:5]:
                                                 status_chip("supplement", code)
 
+                            elif details.get("coverage_update"):
+                                ui.label(details["coverage_update"]).classes(
+                                    "an-info-banner w-full text-xs"
+                                )
+
                             if job_obj.get("kind") == "si_acquisition" and (
                                 details.get("inventory_rebuilt")
                                 or details.get("needs_network")

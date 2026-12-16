@@ -574,7 +574,7 @@ def test_windows_long_path_precheck_headroom_and_early_materials_abort(
 
 
 @pytest.mark.slow
-def test_ag_table_and_source_compile_zero_syntax_warnings() -> None:
+def test_ag_table_and_source_compile_zero_syntax_warnings(tmp_path: Path) -> None:
     ag_path = Path(ag_table.__file__)
     source = ag_path.read_text(encoding="utf-8")
     with warnings.catch_warnings():
@@ -586,6 +586,9 @@ def test_ag_table_and_source_compile_zero_syntax_warnings() -> None:
     proc = subprocess.run(
         [
             sys.executable,
+            # Keep forced recompilation away from the running workbench's cache.
+            "-X",
+            f"pycache_prefix={tmp_path}",
             "-W",
             "error::SyntaxWarning",
             "-m",
