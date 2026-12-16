@@ -1012,9 +1012,12 @@ def test_r1_t10_pre_s2_3a4e79e_tabular_result_compatibility(
 
         # 4) MCP server read_research_result (when mcp SDK is available)
         if importlib.util.find_spec("mcp") is not None:
-            from aletheia_nexus.mcp_server import create_server
+            # The SDK binds stderr on first import. Keep the temporary capsys
+            # stream out of subsequent Windows stdio subprocess launches.
+            with capsys.disabled():
+                from aletheia_nexus.mcp_server import create_server
 
-            server = create_server(ws.app)
+                server = create_server(ws.app)
             tools = getattr(getattr(server, "_tool_manager", None), "_tools", {})
             if "read_research_result" in tools:
                 mcp_out = tools["read_research_result"].fn(str(legacy_path))
