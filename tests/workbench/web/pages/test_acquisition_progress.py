@@ -191,16 +191,20 @@ def test_reacquire_supplements_emits_si_acquisition_4_stage_progress(
             "main_status_unchanged": True,
         },
     )
+    job["parameters"] = {"paper_ids": [p1["id"], p2["id"]]}
     ctx = SimpleNamespace(library=library)
     result = reacquire_supplements_for_papers(
         ctx, [p1["id"], p2["id"]], context=Context()
     )
     assert result["status"] == "COMPLETED"
     assert any(
-        s.get("current_index") == 1 and s.get("stage") == "独立 SI 获取"
+        s.get("current_index") == 1 and s.get("stage") == "库内关联 SI 核对 / 补取"
         for s in snapshots
     )
     assert snapshots[-1]["current_index"] == 2
+    assert all(
+        s["stage"] == "库内关联 SI 核对 / 补取" for s in snapshots if s.get("stage")
+    )
     mid_stages = {s["name"]: s for s in compute_task_stages(snapshots[-2])}
     assert mid_stages["正文"]["pct"] == 0 and mid_stages["SI"]["pct"] == 50
 

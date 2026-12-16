@@ -4,6 +4,11 @@ from __future__ import annotations
 
 from typing import Any
 
+from aletheia_nexus.workbench.si_progress import (
+    is_bound_paper_ids_si_job,
+    sanitize_bound_si_text,
+)
+
 _TERMINAL_WARN_STATES = {
     "PARTIAL": "部分完成",
     "FAILED": "失败",
@@ -74,6 +79,10 @@ def compute_task_stages(job: dict[str, Any]) -> list[dict[str, Any]]:
     base_pct = 100 if status == "COMPLETED" else int((idx / total) * 100)
 
     if kind == "si_acquisition":
+        bound = is_bound_paper_ids_si_job(job)
+        if bound:
+            # Older receipts used the standalone label even for library repairs.
+            stage_text = sanitize_bound_si_text(stage_text)
         has_persistence_incomplete = (
             status == "PERSISTENCE_INCOMPLETE"
             or bool(result.get("persistence_incomplete"))
@@ -102,10 +111,20 @@ def compute_task_stages(job: dict[str, Any]) -> list[dict[str, Any]]:
                 tone="primary",
             )
         return [
-            {"name": "正文", "pct": 0, "state": "未请求", "tone": "neutral"},
+            {
+                "name": "正文",
+                "pct": 0,
+                "state": "不重下正文" if bound else "未请求",
+                "tone": "neutral",
+            },
             {"name": "SI", "pct": si_pct, "state": si_state, "tone": si_tone},
             {"name": "翻译命名", "pct": 0, "state": "保留原名", "tone": "neutral"},
-            {"name": "解析", "pct": 0, "state": "独立池", "tone": "neutral"},
+            {
+                "name": "解析",
+                "pct": 0,
+                "state": "未请求" if bound else "独立池",
+                "tone": "neutral",
+            },
         ]
 
     if kind == "parse":

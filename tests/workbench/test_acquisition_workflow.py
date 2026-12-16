@@ -777,7 +777,7 @@ def test_chain_b_si_reacquisition_browser_transport_formats_inventory_and_recove
 
         job = ctx.jobs.submit(
             "si_acquisition",
-            "Chain B 独立 SI 获取",
+            "Chain B 库内关联 SI 核对 / 补取",
             [p1["id"], p2["id"]],
             lambda job_ctx: reacquire_supplements_for_papers(
                 ctx,
@@ -795,9 +795,11 @@ def test_chain_b_si_reacquisition_browser_transport_formats_inventory_and_recove
         assert mid_snapshot["status"] == "RUNNING"
         mid_stages = {s["name"]: s for s in compute_task_stages(mid_snapshot)}
         assert (
-            mid_stages["正文"]["pct"] == 0 and mid_stages["正文"]["state"] == "未请求"
+            mid_stages["正文"]["pct"] == 0
+            and mid_stages["正文"]["state"] == "不重下正文"
         )
         assert mid_stages["SI"]["pct"] >= 35 and mid_stages["SI"]["tone"] == "primary"
+        assert mid_stages["SI"]["state"] == "库内关联 SI 核对 / 补取"
         assert mid_stages["翻译命名"]["pct"] == 0
         assert mid_stages["解析"]["pct"] == 0
         mid_run_continue.set()
@@ -806,7 +808,8 @@ def test_chain_b_si_reacquisition_browser_transport_formats_inventory_and_recove
         assert done["status"] == "PARTIAL"
         post_stages = {s["name"]: s for s in compute_task_stages(done)}
         assert (
-            post_stages["正文"]["pct"] == 0 and post_stages["正文"]["state"] == "未请求"
+            post_stages["正文"]["pct"] == 0
+            and post_stages["正文"]["state"] == "不重下正文"
         )
         assert post_stages["SI"]["tone"] == "warn"
         assert (
@@ -814,7 +817,7 @@ def test_chain_b_si_reacquisition_browser_transport_formats_inventory_and_recove
             and post_stages["翻译命名"]["state"] == "保留原名"
         )
         assert (
-            post_stages["解析"]["pct"] == 0 and post_stages["解析"]["state"] == "独立池"
+            post_stages["解析"]["pct"] == 0 and post_stages["解析"]["state"] == "未请求"
         )
 
         result = done["result"]

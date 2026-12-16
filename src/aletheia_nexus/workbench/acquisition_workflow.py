@@ -1243,6 +1243,7 @@ def reacquire_supplements_for_papers(
     from .acquisition import _call_checkpoint, _PumpBoundContext
     from .defaults import ui_acquisition_defaults, validate_browser_profile_policy
     from .jobs import TaskCancelled
+    from .si_progress import BOUND_SI_STAGE
 
     if type(include_peer_review) is not bool:
         raise ValueError("include_peer_review must be boolean")
@@ -1380,7 +1381,7 @@ def reacquire_supplements_for_papers(
         )
         if context is not None:
             _call_checkpoint(context, session_pump)
-            context.progress(0, total, stage="独立 SI 获取")
+            context.progress(0, total, stage=BOUND_SI_STAGE)
         for index, paper_id in enumerate(prepared, 1):
             if context is not None:
                 _call_checkpoint(context, session_pump)
@@ -1390,7 +1391,7 @@ def reacquire_supplements_for_papers(
                     context.progress(
                         index - 1,
                         total,
-                        stage="独立 SI 获取",
+                        stage=BOUND_SI_STAGE,
                         current={"paper_id": paper_id},
                     )
                 row = {
@@ -1403,7 +1404,7 @@ def reacquire_supplements_for_papers(
                 }
                 if context is not None:
                     context.record(paper_id, "FAILED", result=row)
-                    context.progress(index, total, stage="独立 SI 获取", item=row)
+                    context.progress(index, total, stage=BOUND_SI_STAGE, item=row)
                 items.append(row)
                 continue
 
@@ -1418,7 +1419,7 @@ def reacquire_supplements_for_papers(
                     context.progress(
                         index - 1,
                         total,
-                        stage="独立 SI 获取",
+                        stage=BOUND_SI_STAGE,
                         current={
                             "paper_id": paper_id,
                             "doi": paper.get("doi"),
@@ -1445,7 +1446,7 @@ def reacquire_supplements_for_papers(
                         doi=paper.get("doi"),
                         title=paper.get("title"),
                     )
-                    context.progress(index, total, stage="独立 SI 获取", item=row)
+                    context.progress(index, total, stage=BOUND_SI_STAGE, item=row)
                 items.append(row)
                 continue
 
@@ -1455,7 +1456,7 @@ def reacquire_supplements_for_papers(
                     context.progress(
                         index - 1,
                         total,
-                        stage="独立 SI 获取",
+                        stage=BOUND_SI_STAGE,
                         current={
                             "paper_id": paper_id,
                             "doi": None,
@@ -1480,7 +1481,7 @@ def reacquire_supplements_for_papers(
                         doi=None,
                         title=paper_title,
                     )
-                    context.progress(index, total, stage="独立 SI 获取", item=row)
+                    context.progress(index, total, stage=BOUND_SI_STAGE, item=row)
                 items.append(row)
                 continue
 
@@ -1488,7 +1489,7 @@ def reacquire_supplements_for_papers(
                 context.progress(
                     index - 1,
                     total,
-                    stage="独立 SI 获取",
+                    stage=BOUND_SI_STAGE,
                     current={
                         "paper_id": paper_id,
                         "doi": main.doi,
@@ -1513,7 +1514,7 @@ def reacquire_supplements_for_papers(
                         doi=main.doi,
                         title=paper_title,
                     )
-                    context.progress(index, total, stage="独立 SI 获取", item=row)
+                    context.progress(index, total, stage=BOUND_SI_STAGE, item=row)
                     items.append(row)
                     continue
 
@@ -1625,7 +1626,7 @@ def reacquire_supplements_for_papers(
                     doi=main.doi,
                     title=paper_title,
                 )
-                context.progress(index, total, stage="独立 SI 获取", item=row)
+                context.progress(index, total, stage=BOUND_SI_STAGE, item=row)
             items.append(row)
 
     from aletheia_nexus.services.supplement_evidence import verify_bound_supplements
