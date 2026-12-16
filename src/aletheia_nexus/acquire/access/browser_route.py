@@ -60,6 +60,7 @@ from aletheia_nexus.acquire.discovery.models import (
     FullTextCandidate,
     HostType,
 )
+from aletheia_nexus.acquire.fulltext.exceptions import AcquisitionCancelledError
 from aletheia_nexus.acquire.fulltext.models import (
     AcquisitionResult,
     AcquisitionStatus,
@@ -75,6 +76,7 @@ from aletheia_nexus.acquire.fulltext.urls import (
 )
 from aletheia_nexus.acquire.metadata.titles import page_validation_title
 from aletheia_nexus.core.identifiers.doi import normalize_doi
+from aletheia_nexus.core.task_control import TaskCancelled
 
 _BROWSER_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 _SAFE_INTERNAL_SCHEMES = (
@@ -480,6 +482,17 @@ def _report_for_page(page) -> ChallengeReport:
             if remaining <= 0:
                 incomplete = True
                 break
+            # A native viewer can stall JS on every poll. The URL only selects
+            # a probe: require current browser MIME before skipping the read.
+            if is_pdf_document_url(str(getattr(frame, "url", ""))):
+                if native_pdf_url(
+                    page, frame=frame, timeout=min(_OBSERVATION_TIMEOUT, remaining)
+                ):
+                    continue
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    incomplete = True
+                    break
             frame_title, frame_url, frame_text, frame_html = _page_snapshot(
                 frame, timeout=min(_OBSERVATION_TIMEOUT, remaining)
             )
@@ -492,6 +505,8 @@ def _report_for_page(page) -> ChallengeReport:
             )
             if embedded.kind in _AUTH_KINDS:
                 return embedded
+        except (TaskCancelled, AcquisitionCancelledError):
+            raise
         except Exception:
             if native_pdf_url(page, frame=frame, timeout=_OBSERVATION_TIMEOUT):
                 # Native embedded viewers may not expose a usable JS context.

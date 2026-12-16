@@ -10,15 +10,19 @@
 [自然语言与 MCP 指南](V08_ENTRYPOINTS.md)及 [v0.8 科研任务指南](V08_USER_GUIDE.md)。
 `research run/export/revise`、DeepSeek 配置、自定义字段、原页核对、结果复用和修订均走同一科研引擎。
 新建自然语言任务和工作台任务默认先读后组装；既有任务省略策略时保持原直接提取行为。
-质量与发布状态分别见 [科研验收记录](archive/V08_ACCEPTANCE.md)、
+v0.8 的历史资料包括[科研验收记录](archive/V08_ACCEPTANCE.md)、
 [十篇论文对照](V08_TEN_PAPER_COMPARISON.md)、[整合发布检查](archive/V08_RELEASE_ACCEPTANCE.md)和
-[v0.8 发布说明](archive/RELEASE_NOTES_v0.8.1.md)。工程测试通过不代表科研内容已获确认。
+[发布说明](archive/RELEASE_NOTES_v0.8.1.md)。科研结论仍需回到原文核对。
 
 ### Windows 安装包首次使用
 
 安装前核对 [GitHub Releases](https://github.com/shenxuekairui/aletheia-nexus/releases) 中同版本安装包的 SHA-256。首次安装选空目录，文库、索引和工作区保存在程序目录之外。安装后从开始菜单打开“溯光（Aletheia Nexus）”。工作台可使用本机兼容的 Edge 或 Chrome，无需另装 Python。登录或验证由本人在专用浏览器中完成。
 
-在“文献库”导入本地 PDF 并打开原文。解析后，到“科研检索”查找一个词并跳回原页。只需要附件时，可在“获取论文 → 独立 SI 获取池”输入 DOI。重试前在“任务中心”查看缺件与来源提示。
+在“获取论文 → 本地 PDF 导入”选择文件，提交后到“任务中心”查看逐份结果。导入成功后，在“文献库”打开论文并解析，再到“科研检索”查找一个词并跳回原页。
+已有正文时，在“文献库”选中论文，点击“联网补抓 SI”。只需要附件时，在“获取论文 → 独立 SI 获取池”输入 DOI。
+重试前在“任务中心”查看缺件与来源提示。
+
+在“研究任务”选择本地模式，程序会整理原文材料，供你核对。任务显示“材料已准备”时，可在任务详情下载 Markdown 报告。报告可能含有原文片段和本机路径，分享前请检查。本地备料不提取字段，也不产生模型调用费用。需要 AI 分析时，请另选相应模式，核对发送范围和费用后再授权。
 
 若要使用随包命令行，在安装目录打开 PowerShell 并运行 `.\aletheia-nexus.cmd doctor`。MCP 需单独安装 Python 版。
 
@@ -39,13 +43,13 @@ aletheia-nexus ui
 下文保留从 **v0.7.2** 延续的获取、核验、解析和本地文库 CLI，面向需要获取、核验、整理和解析文献的研究人员。
 AN 提供从 DOI/书目输入，到本地 PDF 与来源记录，再到可检索、可导出的结构化内容的工作流。
 支持无 DOI 文献、本地登记、PDF 补充材料、跨文献检索及按结果导出。
-科研日常操作见 [0.7.2 工作流程](archive/V072_RESEARCH_WORKFLOW.md)，首次使用建议先看
-[README](../README.md#快速开始)。[v0.7.2 发布说明](archive/RELEASE_NOTES_v0.7.2.md)和第 10 节保留历史版本语境，
-仅用于查阅当时的工作流程。
+首次使用请先看 [README](../README.md#快速开始)，日常操作见[工作台手册](WORKBENCH_USER_GUIDE.md)。
+[0.7.2 工作流程](archive/V072_RESEARCH_WORKFLOW.md)、[v0.7.2 发布说明](archive/RELEASE_NOTES_v0.7.2.md)和第 10 节保留当时的操作及验收记录。
 
 AN 尽可能使用公开路径、已授权的官方 API 和用户自己的浏览器会话获取文件；只有 PDF 结构、论文身份和正文角色通过检查，才标记为 `VERIFIED`。AN 不提供订阅权限，也不会代替用户输入密码、MFA 或验证码。
 
-当前解析能力与量化边界见[实际科研验收说明](archive/V072_PRACTICAL_ACCEPTANCE.md)。使用重点是数值、单位、指标和条件对应、检索与原页回查，完整图形重建不作为硬性要求。图内细小化学式仍需核对；原文真实冲突分别保留。`PARSED` 表示解析状态，不表示所有实验数据已核实。
+解析后请核对数值、单位、指标与实验条件，尤其要回到原页查看图内的小字和化学式。
+`PARSED` 表示解析已完成，科研数据仍需逐项核实。v0.7.2 的样本与量化结果见[历史科研验收说明](archive/V072_PRACTICAL_ACCEPTANCE.md)。
 
 ## 1. 环境与安装
 
@@ -59,7 +63,9 @@ aletheia-nexus doctor
 aletheia-nexus acquire 10.1371/journal.pone.0310216 --public-only --output-dir downloads/first-paper
 ```
 
-公开 HTTP 路径无需浏览器依赖，单 DOI 的 `--public-only` 可以用于首次体验；外部来源不能提供可信正文时会如实返回非成功状态。只安装基础 CLI 后若需交互式获取，运行 `python -m pip install "aletheia-nexus[browser]"`，再用 `aletheia-nexus doctor` 检查本机浏览器是否可用。开发者从仓库根目录执行 `python -m pip install -e ".[dev,browser]"`。如果 PyPI 项目页尚未显示目标版本，不要误以为仅有 GitHub Release 就代表上传成功。正式使用时可将输出目录放在仓库外，以便代码与下载文件分开管理。需要联网访问 DOI、元数据服务和出版社；机构授权仍由出版社和当前账号决定。浏览器使用独立的持久配置目录，可能包含登录状态，应像账号资料一样保护，不要提交或分享。
+`--public-only` 仅使用公开渠道，可输入单篇 DOI 或每篇均含 DOI 的清单，无需浏览器依赖。请查看每篇的核验状态。脚本需要在任一篇未核验时返回非零退出码，可加 `--fail-on-unverified`。
+
+只安装基础 CLI 后若需交互式获取，运行 `python -m pip install "aletheia-nexus[browser]"`，再用 `aletheia-nexus doctor` 检查本机浏览器是否可用。开发者从仓库根目录执行 `python -m pip install -e ".[dev,browser]"`。如果 PyPI 项目页尚未显示目标版本，不要误以为仅有 GitHub Release 就代表上传成功。正式使用时可将输出目录放在仓库外，以便代码与下载文件分开管理。需要联网访问 DOI、元数据服务和出版社；机构授权仍由出版社和当前账号决定。浏览器使用独立的持久配置目录，可能包含登录状态，应像账号资料一样保护，不要提交或分享。
 
 ## 2. 准备文献清单
 
@@ -84,7 +90,7 @@ aletheia-nexus acquire 10.1371/journal.pone.0310216 --public-only --output-dir d
 
 ## 3. 最常用的批量运行方式
 
-以下命令在可见浏览器中顺序处理论文。若登录、MFA 或 CAPTCHA 被识别，AN 会暂停在页面上；用户完成后自动续跑。不传 `--interaction-timeout` 时没有预设等待上限。
+批量获取按顺序处理论文。公开渠道或已获授权的 API 可以直接交付正文时，无需操作浏览器。需要机构登录、MFA 或验证码时，请在溯光专用窗口中完成操作，并保留目标论文页供程序复查。未传 `--interaction-timeout` 时，人工等待没有预设时限。
 
 通常无需配置调试端口：直接执行 `aletheia-nexus acquire dois.json --output-dir downloads/my-batch` 即可。默认普通启动模式使用 AN 独立配置、跟随系统代理设置，并在客户端结束后保留窗口与认证；需要绕过浏览器代理时显式使用 `--direct-connection`。任务结束后可手动关闭该 AN 窗口；下次运行复用同一配置。需要程序托管窗口生命周期时使用 `--browser-launch-mode managed`。以下 CDP 示例保留给明确需要接管本地端口的用户。
 
@@ -141,7 +147,7 @@ aletheia-nexus acquire dois.txt `
 | `--interaction-timeout N` | 最多等待人工登录/验证 N 秒；省略则持续等待。 |
 | `--stop-on-interaction` | 当前 DOI 仍需交互时停止整批；默认继续后续 DOI。 |
 | `--non-interactive` | 无人值守，不等待人工登录或验证码。 |
-| `--no-resume` | 不复用检查点，重新尝试所有输入。 |
+| `--no-resume` | 重新尝试本次输入，保留检查点中其他论文的记录。 |
 | `--local-pdf DOI=PATH` | 导入已有 PDF，并重新执行完整验证。可重复传入。 |
 | `--manual-ieee-fallback` | 交互式终端中 IEEE 自动获取失败时，才提示输入用户自行保存的本地 PDF 路径。 |
 | `--keep-unverified` | 保留未通过正文身份验证的 PDF，便于诊断。 |
@@ -166,7 +172,9 @@ aletheia-nexus acquire dois.txt `
 
 Elsevier 等站点可能按网络 IP 自动推荐机构。即使 AN 复用同一浏览器配置，出版社仍可能重新选择机构。若自动选中的机构没有该期刊权限，请在网站提供的入口切换至有权限的机构；AN 不修改系统代理或伪造机构身份。切换成功后的 cookie 可能被复用，但不保证永久有效。
 
-如果确认没有订阅权限，可以关闭当前挑战页面，或设置有限的 `--interaction-timeout N`；当前 DOI 可结束为 `INTERACTION_REQUIRED`，默认继续后续 DOI。这与“已确认无权限”的人工判断应分别记录，不要把没有完成的登录自动解释成 `ENTITLEMENT_REQUIRED`。`Ctrl+C` 会中断整个命令：之前已写入检查点的论文仍可在下次复用，但本次完整 `batch-report.json` 不保证更新。若出版社明确显示购买或无权限页面，AN 才可能自动归类 `ENTITLEMENT_REQUIRED`。
+若没有订阅，可关闭当前验证页，或在启动时设置 `--interaction-timeout N`。当前条目可能保留 `INTERACTION_REQUIRED`，默认继续后续条目。尚未完成登录时，不能仅据此认定 `ENTITLEMENT_REQUIRED`。
+
+`Ctrl+C` 会中断整个命令。批量获取会逐篇更新 `batch-report.json`。中断后请先核对报告中已记录的条目，再用原输出目录与检查点续跑。当前正在处理的条目可能还没有写入。
 
 IEEE DOI 也进入同一浏览器流程。出现已记住的 “Access Through …” 机构按钮时，AN 会尝试点击、等待约 5 秒并重试 PDF；账号密码、MFA 和其他人工验证仍由用户完成。所有文件都受同样的正文验证规则约束。
 
@@ -289,8 +297,8 @@ aletheia-nexus export downloads\paper.parsed.json --format chunks `
 
 ## 8. 故障排查
 
-- **浏览器连接超时：** 先确认 `http://127.0.0.1:9222/json/version` 可访问。即使端点响应，浏览器内部调试连接也可能卡住；关闭仅用于 AN 的浏览器后重跑，持久配置目录中的登录状态通常仍在。不要关闭日常浏览器或删除整个用户配置目录。
-- **`TargetClosedError` 且配置目录有锁：** 通常表示同一 AN 浏览器配置已被另一个 Edge/Chrome 进程占用。连接现有进程时传入它的 `--cdp-endpoint`；否则只关闭专用 AN 浏览器，或为新运行指定不同的 `--profile`。不要让两个浏览器进程同时写同一配置目录。
+- **浏览器连接超时**。普通启动请先在“设置 → 默认参数与环境诊断”检查浏览器，或运行 `aletheia-nexus doctor`。仅在显式指定 `--cdp-endpoint` 时检查所配置的本地调试端点。例如，使用端口 9222 时可查看 `http://127.0.0.1:9222/json/version`。
+- **`TargetClosedError` 或配置目录被占用**。请先确认其他任务是否仍在使用同一专用窗口。任务结束后只关闭溯光专用窗口再试，或为新任务指定不同的 `--profile`。保留日常浏览器和原有配置目录。
 - **Linux 普通启动未能建立连接：** 除配置占用外，还需检查是否有图形会话、浏览器依赖以及系统沙箱支持。Ubuntu 的 AppArmor 策略可能限制单独下载的浏览器；优先选择系统安装且版本受支持的 Chrome（`--channel chrome`），或由管理员按 [Chromium 官方说明](https://chromium.googlesource.com/chromium/src/+/main/docs/security/apparmor-userns-restrictions.md) 配置沙箱支持。不要用关闭沙箱的方式访问出版社或机构账户。
 - **登录完成却未继续：** 确认返回到同一 AN 浏览器会话；若站点在新标签完成认证，AN 会检查新旧出版社标签和仍留空白的身份验证标签。若仍卡住，可安全中断并从检查点重跑，保留现场与报告用于复现。
 - **ScienceDirect / RSC 验证页反复出现：** 等待期间 AN 不主动刷新网页；站点自身可能重定向或重建验证组件。检查页面是否仍显示验证码、是否已返回目标论文，以及当前机构是否有授权。AN 不会把短暂空白当作验证成功；重复验证或超时应记为需人工处理，避免连续对同一 PDF 地址发请求。不要通过增大重试次数来应对站点风控。
@@ -322,9 +330,8 @@ v0.7 检查脚本会优先导入当前仓库的 `src`，避免复用环境时测
 
 ## 10. 历史：v0.7.3 合并 main 前的发布检查
 
-本节封存 v0.7.3 的原发布要求和历史数字，不要求把 v0.8 版本改回 0.7.3。
-当前版本的检查与发行状态见 [v0.8 整合发布检查](archive/V08_RELEASE_ACCEPTANCE.md)；
-准备记录、正式发布和公开安装验证应分别记录。
+本节保留 v0.7.3 的原始检查要求和历史数字。v0.8 的结果见[整合发布检查](archive/V08_RELEASE_ACCEPTANCE.md)。
+核对 v0.9.0 时，请分别查看 [GitHub Releases](https://github.com/shenxuekairui/aletheia-nexus/releases) 的发布文件和 [PyPI](https://pypi.org/project/aletheia-nexus/) 的包版本。准备记录、正式发布和公开安装验证应分别记录。
 
 v0.7.3 的最终 PR 必须直接面向 `main`；不要把功能分支直接推送到
 `main`，也不要把受版权保护的真实论文、机构配置、Cookie、令牌或带

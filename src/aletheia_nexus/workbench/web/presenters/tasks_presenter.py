@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import json
 import os
+import re
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
 from aletheia_nexus.services import supplement_evidence as _supplement_evidence
+from aletheia_nexus.storage_paths import relocate_path
+from aletheia_nexus.workbench.file_delivery import FileRegistry, is_reparse_point
 from aletheia_nexus.workbench.jobs import TERMINAL
 from aletheia_nexus.workbench.si_progress import (
     is_bound_paper_ids_si_job as is_bound_paper_ids_si_job,
@@ -31,7 +35,7 @@ from aletheia_nexus.workbench.task_view import (
 )
 from aletheia_nexus.workbench.web.components.stage_progress import compute_task_stages
 from aletheia_nexus.workbench.web.status_registry import (
-    job_status_dimension,
+    job_status_summary,
     status_spec,
 )
 
@@ -524,6 +528,67 @@ class TasksPresenter:
     def __init__(self, ctx):
         self.ctx = ctx
 
+    def prepared_report_url(self, job_id: str, files: FileRegistry) -> str | None:
+        """Register only the local report bound to this task and its native receipt."""
+        try:
+            job = self.ctx.jobs.get(job_id)
+            if not (
+                job.get("id") == job_id
+                and job.get("kind") == "research"
+                and job.get("status") == "COMPLETED"
+                and job_status_summary(job)[0].code == "PREPARED"
+            ):
+                return None
+            result = job["result"]
+            native_id = job["native_job_id"]
+            fingerprint = job["parameters"]["task_digest"]
+            if not (
+                re.fullmatch(r"[0-9a-f]{32}", native_id)
+                and re.fullmatch(r"[0-9a-f]{64}", fingerprint)
+                and job["task_fingerprint"] == fingerprint
+                and job["parameters"]["mode"] == "local"
+            ):
+                return None
+
+            research = self.ctx.research
+            root = research.workspace
+            run_id = Path(result["run_directory"]).name
+            if not re.fullmatch(r"[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}", run_id):
+                return None
+            run = root / "research" / "runs" / run_id
+            receipt = root / "jobs" / native_id / "status.json"
+            manifest = run / "manifest.json"
+            report = run / "report.md"
+            for path in (receipt, manifest, report):
+                if (
+                    any(is_reparse_point(part) for part in (path, *path.parents))
+                    or not path.is_file()
+                ):
+                    return None
+            status = json.loads(receipt.read_text("utf-8-sig"))
+            record = json.loads(manifest.read_text("utf-8-sig"))
+            for entry in (result, status, record):
+                if not (
+                    isinstance(entry, dict)
+                    and entry.get("status") == "PREPARED"
+                    and entry.get("task_fingerprint") == fingerprint
+                    and isinstance(entry.get("outputs"), list)
+                    and "report.md" in entry["outputs"]
+                    and relocate_path(entry["run_directory"], research.app.relocations)
+                    == run
+                ):
+                    return None
+            if not (
+                status["job_id"] == result["job_id"] == native_id
+                and record["schema"] == "aletheia-nexus/research-run/v1"
+                and record["mode"] == "local"
+                and record["run_id"] == run_id
+            ):
+                return None
+            return files.register(report) + "?download=true"
+        except (OSError, ValueError, TypeError, KeyError, RecursionError):
+            return None
+
     def filter_jobs(
         self,
         jobs: list[dict[str, Any]],
@@ -575,10 +640,9 @@ class TasksPresenter:
 
     def job_summary_card(self, job: dict[str, Any]) -> dict[str, Any]:
         st = str(job.get("status") or "QUEUED")
-        dim = job_status_dimension(job.get("kind"), st)
-        spec = status_spec(dim, st)
+        spec, notice = job_status_summary(job)
         lineage = task_lineage(job)
-        stage_txt = str(task_stage_text(job) or "")
+        stage_txt = notice or str(task_stage_text(job) or "")
         if is_bound_paper_ids_si_job(job):
             stage_txt = _sanitize_bound_si_text(stage_txt)
         return {
@@ -834,7 +898,7 @@ class TasksPresenter:
         controls = allowed_job_controls(job)
         lineage = task_lineage(job)
         st = str(job.get("status") or "QUEUED")
-        dim = job_status_dimension(job.get("kind"), st)
+        spec, notice = job_status_summary(job)
         raw_result = job.get("result")
         result_dict: dict[str, Any] = raw_result if isinstance(raw_result, dict) else {}
         inventories = extract_job_inventories(job)
@@ -1181,7 +1245,7 @@ class TasksPresenter:
                 or needs_review_notice
                 or persistence_incomplete_notice
             )
-        stage_txt = str(task_stage_text(job) or "")
+        stage_txt = notice or str(task_stage_text(job) or "")
         if is_bound_paper_ids:
             stage_txt = _sanitize_bound_si_text(stage_txt)
             if isinstance(needs_review_notice, str):
@@ -1227,7 +1291,7 @@ class TasksPresenter:
             rows = sanitized_rows
         return {
             "job": job,
-            "status_spec": status_spec(dim, st),
+            "status_spec": spec,
             "stage_text": stage_txt,
             "stages": compute_task_stages(job),
             "progress": compute_job_progress(job),

@@ -35,7 +35,7 @@ from aletheia_nexus.workbench.web.drafts import (
 RESEARCH_DRAFT_SLOT = "research_task_draft"
 VALID_EXTRACTION_STRATEGIES = {"source_first", "direct"}
 RESEARCH_MODE_OPTIONS = {
-    "local": "本地规则提取（零费用）",
+    "local": "本地整理原文材料（零费用）",
     "parsed": "AI 深度文本分析（调用外部模型）",
     "hybrid": "AI 图文混合分析（解析文本 + 关键原页图）",
 }

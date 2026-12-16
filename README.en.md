@@ -64,7 +64,7 @@ All three entrypoints share core capabilities, provenance and results. Your mate
 ### Windows installer
 
 1. Choose a [GitHub release](https://github.com/shenxuekairui/aletheia-nexus/releases) with a Windows x64 installer. Compare the SHA-256 digest with the one for that release, then run the installer. It includes Python, the workbench, Poppler and English and simplified Chinese OCR. It uses a compatible Edge or Chrome installation.
-2. Open “溯光（Aletheia Nexus）” from the Start menu. Import a local PDF in “文献库”, open it, parse it and look up a phrase from the paper in “科研检索”. These steps work without a model API key.
+2. Open “溯光（Aletheia Nexus）” from the Start menu. Import a PDF under “获取论文 → 本地 PDF 导入”, open and parse it in “文献库”, then look up a phrase from the paper in “科研检索”. These steps work without a model API key.
 3. Use “获取论文” to download papers or supplements. Complete any sign-in or verification in the dedicated browser opened by the app. Check saved files in “任务中心” before choosing which items to retry.
 
 Record the library, index and workspace locations before upgrading. To move them, use “设置 → 三类目录与迁移” and restart when prompted. See the [workbench guide](docs/WORKBENCH_USER_GUIDE.en.md#data-storage-management).

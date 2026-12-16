@@ -285,6 +285,17 @@ def test_tasks_presenter_legacy_reason_sanitization_and_historical_vs_coexisting
         research=SimpleNamespace(history=lambda: []),
     )
     p = TasksPresenter(ctx)
+    old_import = {
+        "kind": "import",
+        "status": "PARTIAL",
+        "result": {"items": [{"status": "FAILED"}]},
+    }
+    assert "没有文件导入成功" in p.job_summary_card(old_import)["stage_text"]
+    assert "没有文件导入成功" in p.job_details(old_import)["stage_text"]
+    assert old_import["status"] == "PARTIAL"
+    old_import["result"]["items"].append({"status": "REGISTERED"})
+    assert "没有文件导入成功" not in p.job_details(old_import)["stage_text"]
+
     conn_diag = {
         "schema": "aletheia-nexus/browser-connection-diagnostic/v1",
         "code": "browser_cdp_attach_timeout",

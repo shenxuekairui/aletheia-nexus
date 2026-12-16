@@ -8,6 +8,7 @@ from aletheia_nexus.workbench.si_progress import (
     is_bound_paper_ids_si_job,
     sanitize_bound_si_text,
 )
+from aletheia_nexus.workbench.web.status_registry import job_status_summary
 
 _TERMINAL_WARN_STATES = {
     "PARTIAL": "部分完成",
@@ -178,7 +179,11 @@ def compute_task_stages(job: dict[str, Any]) -> list[dict[str, Any]]:
 
     if kind in {"research", "research_plan", "input_normalization"}:
         res_pct, res_state, res_tone = _single_stage_state(
-            status, base_pct, stage_text, done_label="已完成", tone="secondary"
+            status,
+            base_pct,
+            stage_text,
+            done_label=job_status_summary(job)[0].label,
+            tone="secondary",
         )
         return [
             {"name": "正文", "pct": 0, "state": "未请求", "tone": "neutral"},

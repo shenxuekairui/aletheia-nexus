@@ -29,6 +29,7 @@ from aletheia_nexus.core.logging_utils import (
     redact_sensitive,
     sanitize_diagnostic_value,
 )
+from aletheia_nexus.core.task_control import import_failure_code
 from aletheia_nexus.core.urls import redact_url_for_record
 
 DIAGNOSTIC_BUNDLE_SCHEMA = "aletheia-nexus/diagnostic-bundle/v1"
@@ -565,11 +566,18 @@ def project_task_for_diagnostics(
     if isinstance(records, list):
         projected["record_count"] = len(records)
         status_counts: dict[str, int] = {}
+        import_errors: dict[str, int] = {}
         for rec in records:
             if isinstance(rec, Mapping):
                 st = _safe_status(rec.get("status"))
                 if st is not None:
                     status_counts[st] = status_counts.get(st, 0) + 1
+                if payload.get("kind") == "import" and st == "FAILED":
+                    code = import_failure_code(rec.get("error"), rec.get("error_code"))
+                    if code:
+                        import_errors[code] = import_errors.get(code, 0) + 1
+        if import_errors:
+            projected["import_error_counts"] = import_errors
         if status_counts:
             projected["record_status_counts"] = status_counts
 

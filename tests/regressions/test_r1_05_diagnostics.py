@@ -287,6 +287,15 @@ def test_r1_05_diagnostic_bundle_strict_allowlist_and_disk_immutability(
             },
             "legacy_failed_task": {
                 "id": "legacy_failed_task",
+                "kind": "import",
+                "records": [
+                    {
+                        "status": "FAILED",
+                        "error": f"[WinError 2] C:\\lost\\{marker}.pdf",
+                    },
+                    {"status": "FAILED", "error_code": "IMPORT_PDF_ENCRYPTED"},
+                    {"status": "FAILED", "error_code": f"PRIVATE_{marker}"},
+                ],
                 "status": "FAILED",
                 "updated_at": "2025-05-01T00:00:00Z",
                 "error_code": "legacy_io_error",
@@ -433,6 +442,10 @@ def test_r1_05_diagnostic_bundle_strict_allowlist_and_disk_immutability(
                 legacy_entry = next(
                     row for row in failed_tasks if row["id"] == "legacy_failed_task"
                 )
+                assert legacy_entry["import_error_counts"] == {
+                    "IMPORT_FILE_MISSING": 1,
+                    "IMPORT_PDF_ENCRYPTED": 1,
+                }
                 assert legacy_entry["error_code"] == "legacy_io_error"
                 assert legacy_entry["errno"] == 2
                 assert legacy_entry["http_status"] == 502

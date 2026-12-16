@@ -107,7 +107,7 @@ def render_results_page(
             ):
                 ui.label("尚未生成研究结果文件").classes("text-base font-semibold")
                 ui.label(
-                    "可在科研检索或选材篮选定已解析论文后前往“研究任务”发起本地提取或模型分析。"
+                    "本地整理的原文材料可在“任务中心”下载。这里展示已生成的研究结果及修订版本。"
                 ).classes("an-muted text-xs")
                 ui.button(
                     "前往研究任务",

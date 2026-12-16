@@ -28,6 +28,7 @@ from aletheia_nexus.workbench.web.presenters.search_presenter import (
     group_hits_by_paper,
 )
 from aletheia_nexus.workbench.web.presenters.settings_presenter import SettingsPresenter
+from aletheia_nexus.workbench.web.presenters.tasks_presenter import TasksPresenter
 
 
 def test_search_presenter_draft_grouping_and_real_evidence_export(tmp_path):
@@ -239,6 +240,15 @@ def test_research_presenter_real_plan_edit_execute_and_results_contract(tmp_path
         assert job["items"] == edited["documents"]
         stored = wait_job(ctx.jobs, job["id"])
         assert stored["status"] == "COMPLETED"
+        tasks = TasksPresenter(app_ctx.lease)
+        details = tasks.job_details(stored)
+        assert details["status_spec"].code == "PREPARED"
+        assert "尚未提取字段" in details["stage_text"]
+        url = tasks.prepared_report_url(job["id"], app_ctx.files)
+        assert url and url.endswith("?download=true")
+        report = app_ctx.files.resolve(url.split("?")[0].split("/")[-1])
+        assert "215 mV" in report.read_text(encoding="utf-8")
+        assert not ResultsPresenter(ctx).list_results()
 
         # Produce a persisted result artifact from the validated task & package, then
         # verify ResultsPresenter real bundle & result_material_papers -> basket sync

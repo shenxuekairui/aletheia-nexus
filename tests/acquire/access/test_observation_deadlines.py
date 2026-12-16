@@ -467,6 +467,23 @@ def test_persistent_observation_unavailable_exits_at_deadline_or_close_preservin
     assert closed_page.polls == 4
 
 
+def _stall_frame_read(monkeypatch, frame, step="evaluate"):
+    evaluate = frame._impl_obj.evaluate
+    cancelled = asyncio.Event()
+
+    async def stalled(*args, **kwargs):
+        try:
+            # The private implementation requires the serialized argument even
+            # for an expression that takes no input. A TypeError is not a stall.
+            return await evaluate("() => new Promise(() => {})", None)
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    monkeypatch.setattr(frame._impl_obj, step, stalled)
+    return cancelled
+
+
 @pytest.mark.browser_live
 def test_embedded_native_pdf_with_unreadable_js_does_not_block_article(
     browser_page, monkeypatch
@@ -482,34 +499,58 @@ def test_embedded_native_pdf_with_unreadable_js_does_not_block_article(
     writer.write(data)
 
     def respond(route):
-        if route.request.url.endswith("document.pdf"):
-            route.fulfill(content_type="application/pdf", body=data.getvalue())
-        else:
+        if route.request.url.endswith("/article"):
             route.fulfill(
                 content_type="text/html",
-                body='<title>Article PDF</title><iframe src="/document.pdf"></iframe>',
+                body='<title>Article PDF</title><iframe src="/document"></iframe>',
             )
+        else:
+            route.fulfill(content_type="application/pdf", body=data.getvalue())
 
     page.route("**/*", respond)
     page.goto("https://publisher.example/article")
-    frame = next(f for f in page.frames if f.url.endswith("document.pdf"))
-    original = frame._impl_obj.evaluate
+    frame = next(f for f in page.frames if f.url.endswith("/document"))
+    # An opaque endpoint still needs the bounded JS read and MIME fallback.
+    with monkeypatch.context() as patch:
+        cancelled = _stall_frame_read(patch, frame)
+        snapshot = browser_route._page_snapshot
 
-    async def stalled(*args, **kwargs):
-        return await original("() => new Promise(() => {})")
+        def snapshot_with_stalled_pdf(target, *, timeout=None):
+            # Shorten only the injected stall. Keep the article, visibility and
+            # CDP MIME checks at their normal deadlines.
+            if target is frame:
+                timeout = min(timeout, 0.2) if timeout is not None else 0.2
+            return snapshot(target, timeout=timeout)
 
-    monkeypatch.setattr(frame._impl_obj, "evaluate", stalled)
-    monkeypatch.setattr(browser_route, "_OBSERVATION_TIMEOUT", 0.2)
-    assert browser_route._report_for_page(page).kind == ChallengeKind.NONE
-    result = browser_route._wait_until_challenge_changes(
-        page,
-        initial=ChallengeReport(ChallengeKind.SSO),
-        seconds=4,
-        poll_interval=0.01,
-        history=[],
-        return_host="publisher.example",
+        patch.setattr(browser_route, "_page_snapshot", snapshot_with_stalled_pdf)
+        assert browser_route._report_for_page(page).kind == ChallengeKind.NONE
+        assert cancelled.is_set()
+        result = browser_route._wait_until_challenge_changes(
+            page,
+            initial=ChallengeReport(ChallengeKind.SSO),
+            seconds=4,
+            poll_interval=0.01,
+            history=[],
+            return_host="publisher.example",
+        )
+        assert result.kind == ChallengeKind.NONE
+
+        # The viewer now has a PDF route. Recheck MIME on each visit, even when
+        # the same URL starts returning an institution selector.
+        pdf_url = "https://publisher.example/document.pdf"
+        frame.goto(pdf_url)
+        cancelled.clear()
+        assert browser_route._report_for_page(page).kind == ChallengeKind.NONE
+        assert not cancelled.is_set()
+    page.route(
+        pdf_url,
+        lambda route: route.fulfill(
+            content_type="text/html",
+            body="<title>Choose your institution</title><p>Choose your institution</p>",
+        ),
     )
-    assert result.kind == ChallengeKind.NONE
+    frame.goto(pdf_url)
+    assert browser_route._report_for_page(page).kind == ChallengeKind.SSO
 
 
 @pytest.fixture
@@ -549,18 +590,13 @@ def test_real_visible_frame_read_failure_is_bounded_and_does_not_clear_login(
         '<title>Article</title><p>Article abstract</p><iframe srcdoc="&lt;title&gt;Choose your institution&lt;/title&gt;&lt;p&gt;Choose your institution&lt;/p&gt;"></iframe>'
     )
     frame = page.frames[1]
-    original_evaluate = frame._impl_obj.evaluate
-
-    async def stalled(*args, **kwargs):
-        # A genuinely unfinished browser protocol operation, not time.sleep.
-        return await original_evaluate("() => new Promise(() => {})")
-
     with monkeypatch.context() as patch:
-        patch.setattr(frame._impl_obj, stalled_step, stalled)
+        cancelled = _stall_frame_read(patch, frame, stalled_step)
         patch.setattr(browser_route, "_OBSERVATION_TIMEOUT", 0.2)
         start = time.monotonic()
         assert browser_route._report_for_page(page).kind == ChallengeKind.UNKNOWN
         assert time.monotonic() - start < 2
+        assert cancelled.is_set()
     assert browser_route._report_for_page(page).kind == ChallengeKind.SSO
     assert not page.is_closed()
 
@@ -572,18 +608,13 @@ def test_multiple_stalled_frames_share_one_scan_budget(browser_page, monkeypatch
         "<title>Article</title><p>Abstract</p>"
         + '<iframe srcdoc="Loading"></iframe>' * 8
     )
-    for frame in page.frames[1:]:
-        original_evaluate = frame._impl_obj.evaluate
-
-        async def stalled(*args, original=original_evaluate, **kwargs):
-            return await original("() => new Promise(() => {})")
-
-        monkeypatch.setattr(frame._impl_obj, "evaluate", stalled)
+    cancelled = [_stall_frame_read(monkeypatch, frame) for frame in page.frames[1:]]
     monkeypatch.setattr(browser_route, "_OBSERVATION_TIMEOUT", 0.25)
     monkeypatch.setattr(browser_route, "_FRAME_SCAN_TIMEOUT", 0.4)
     start = time.monotonic()
     assert browser_route._report_for_page(page).kind == ChallengeKind.UNKNOWN
     assert time.monotonic() - start < 1.5
+    assert 0 < sum(event.is_set() for event in cancelled) < len(cancelled)
 
 
 def test_bounded_read_preserves_fakes_cancellation_and_sync_defaults():

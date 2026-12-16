@@ -8,6 +8,9 @@ from copy import deepcopy
 from typing import Any
 
 from aletheia_nexus.workbench.web.components.action_guard import action_guard, json_view
+from aletheia_nexus.workbench.web.presenters.research_presenter import (
+    RESEARCH_MODE_OPTIONS,
+)
 from aletheia_nexus.workbench.web.presenters.settings_presenter import SettingsPresenter
 
 _TEMPLATE_OPTIONS = {
@@ -185,15 +188,11 @@ _SECTION_FIELDS: dict[str, list[tuple[str, str, str, str, dict[str, Any], bool]]
         (
             "mode",
             "默认执行方式",
-            "决定新建研究任务时的初始模式；调用外部模型前每次仍需人工授权。",
+            "本地模式只整理原文材料。选择外部模型提取字段时，每次执行前仍需授权。",
             "select",
             {
                 "default": "local",
-                "options": {
-                    "local": "本地规则提取（零费用）",
-                    "parsed": "AI 深度文本分析（调用外部模型）",
-                    "hybrid": "AI 图文混合分析（解析文本 + 关键原页图）",
-                },
+                "options": RESEARCH_MODE_OPTIONS,
             },
             False,
         ),

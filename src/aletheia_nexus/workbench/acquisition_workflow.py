@@ -13,6 +13,8 @@ from dataclasses import fields
 from pathlib import Path
 from typing import Any
 
+from aletheia_nexus.core.task_control import import_failure_code
+
 
 def acquisition_workflow_preferences(value=None, *, translation_defaults=None):
     """Persist a workflow choice, never the permission granted for one request."""
@@ -1092,14 +1094,11 @@ def import_papers_worker(
                     )
                     context.record(str(incoming), "REGISTERED", path=row["pdf_path"])
                 except Exception as exc:
-                    rows.append(
-                        {
-                            "path": str(incoming),
-                            "status": "FAILED",
-                            "error": str(exc)[:500],
-                        }
-                    )
-                    context.record(str(incoming), "FAILED", error=str(exc)[:500])
+                    failure = {"error": str(exc)[:500]}
+                    if code := import_failure_code(exc):
+                        failure["error_code"] = code
+                    rows.append({"path": str(incoming), "status": "FAILED", **failure})
+                    context.record(str(incoming), "FAILED", **failure)
             unused_skip = context.should_skip()
             context.progress(
                 len(paths),
@@ -1116,14 +1115,16 @@ def import_papers_worker(
             translated = translate_missing_english(
                 ctx, imported, translation, _ImportPostprocessContext(context)
             )
-            return {
-                "items": rows,
-                "translation": translated,
-                "status": "COMPLETED"
-                if all(row["status"] == "REGISTERED" for row in rows)
-                and translated["status"] in {"COMPLETED", "NOT_REQUESTED"}
-                else "PARTIAL",
-            }
+            if rows and all(row["status"] == "FAILED" for row in rows):
+                status = "FAILED"
+            elif len(imported) == len(rows) and translated["status"] in {
+                "COMPLETED",
+                "NOT_REQUESTED",
+            }:
+                status = "COMPLETED"
+            else:
+                status = "PARTIAL"
+            return {"items": rows, "translation": translated, "status": status}
         finally:
             _cleanup_staged_uploads(ctx, paths)
 

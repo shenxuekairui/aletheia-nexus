@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 
 from aletheia_nexus.content.schema import classify_parse_warning
 from aletheia_nexus.core.paper_request import normalize_doi
+from aletheia_nexus.core.task_control import import_failure_code
 from aletheia_nexus.services.supplement_evidence import has_verified_selection
 
 from .acquisition_labels import (
@@ -1146,6 +1147,23 @@ def task_rows(job: dict) -> list[dict]:
     for index, item in enumerate(items, 1):
         if not isinstance(item, dict):
             continue
+        receipt_item = item
+        if job.get("kind") == "import":
+            # Keep the source receipt for expert diagnostics. Navigation must use
+            # the registered paper, even if its temporary upload is already gone.
+            paper = item.get("paper")
+            if item.get("status") == "REGISTERED" and isinstance(paper, dict):
+                item = {
+                    **item,
+                    "paper_id": paper.get("id") or item.get("paper_id"),
+                    "title": paper.get("title_display") or paper.get("title_original"),
+                    "folder": paper.get("folder") or "文库根目录",
+                    "path": paper.get("pdf_path") or item.get("path"),
+                }
+            elif item.get("status") == "FAILED":
+                code = import_failure_code(item.get("error"), item.get("error_code"))
+                if code:
+                    item = {**item, "error": code}
         si_acq_item = job.get("kind") == "si_acquisition"
         bound_paper_ids_si = _is_bound_paper_ids_si_job(job, item)
         if si_acq_item:
@@ -1477,8 +1495,8 @@ def task_rows(job: dict) -> list[dict]:
                     }
                 ),
                 "raw_item": (
-                    deepcopy(item)
-                    if kind in {"parse", "translation", "translate"}
+                    deepcopy(receipt_item)
+                    if kind in {"parse", "translation", "translate", "import"}
                     else None
                 ),
             }

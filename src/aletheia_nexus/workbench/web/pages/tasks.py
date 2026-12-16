@@ -68,6 +68,16 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
         "att_show_all": False,
     }
 
+    def download_materials(job_id: str) -> None:
+        url = presenter.prepared_report_url(job_id, app_ctx.files)
+        if url:
+            ui.download.from_url(url, f"本地原文材料-{job_id[:8]}.md")
+        else:
+            ui.notify(
+                "无法核对这次任务的材料报告。请检查研究工作区中的文件，或重新整理原文材料。",
+                type="warning",
+            )
+
     def open_row_detail_dialog(row: dict[str, Any], job_obj: dict[str, Any]) -> None:
         diag = presenter.summarize_item_diagnostics(row)
         cov = diag["coverage"]
@@ -566,6 +576,17 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                                 status_chip(
                                     details["status_spec"].dimension,
                                     details["status_spec"].code,
+                                )
+
+                            if details["status_spec"].code == "PREPARED":
+                                ui.button(
+                                    "下载原文材料（Markdown）",
+                                    icon="download",
+                                    on_click=action_guard(
+                                        lambda task_id=jid: download_materials(task_id)
+                                    ),
+                                ).props("outline dense").tooltip(
+                                    "报告包含原文片段和本机 PDF 路径，请谨慎分享。"
                                 )
 
                             lineage = details["lineage"]

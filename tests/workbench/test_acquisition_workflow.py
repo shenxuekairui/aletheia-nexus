@@ -1821,6 +1821,42 @@ def test_process_item_uses_targeted_lookup_without_full_library_scan(
     assert [r["paper_id"] for r in report["items"]] == [p["id"] for p in papers]
 
 
+def test_import_without_a_registered_paper_reports_failure_and_safe_recovery(tmp_path):
+    from an_testkit.workbench import wait_job, workbench_app_context
+
+    from aletheia_nexus.core.diagnostics import project_task_for_diagnostics
+    from aletheia_nexus.workbench.task_view import task_rows
+
+    empty = tmp_path / "empty.pdf"
+    PdfWriter().write(str(empty))
+    protected = tmp_path / "protected.pdf"
+    writer = PdfWriter()
+    writer.add_blank_page(width=180, height=240)
+    writer.encrypt("fixture")
+    writer.write(str(protected))
+    paths = [tmp_path / "moved.pdf", protected, empty]
+    with workbench_app_context(tmp_path / "app") as app:
+        ctx = app.lease
+        job = ctx.jobs.submit(
+            "import",
+            "导入本地 PDF",
+            [{"path": str(p)} for p in paths],
+            import_papers_worker(ctx, paths),
+        )
+        done = wait_job(ctx.jobs, job["id"])
+        assert done["status"] == done["result"]["status"] == "FAILED"
+        missing, encrypted, blank = task_rows(done)
+        assert "重新选择文件" in missing["reason"]
+        assert "密码" in encrypted["reason"]
+        assert "没有可读取的页面" in blank["reason"]
+        assert project_task_for_diagnostics(done)["import_error_counts"] == {
+            "IMPORT_FILE_MISSING": 1,
+            "IMPORT_PDF_ENCRYPTED": 1,
+            "IMPORT_PDF_EMPTY": 1,
+        }
+        assert not ctx.library.scan()["items"]
+
+
 def test_import_papers_worker_cleans_staged_uploads_and_respects_symlink_safety(
     tmp_path, monkeypatch
 ):
@@ -1861,6 +1897,14 @@ def test_import_papers_worker_cleans_staged_uploads_and_respects_symlink_safety(
         ctx, [staged_pdf, staged_bad, external_pdf], folder="导入"
     )(Ctx())
     assert report["status"] == "PARTIAL"
+    from aletheia_nexus.workbench.task_view import task_rows
+
+    saved, failed, _ = task_rows({"kind": "import", "result": report})
+    assert saved["paper_id"] == report["items"][0]["paper"]["id"]
+    assert saved["folder"] == "导入"
+    assert failed["errors"][0]["code"] == "IMPORT_PDF_UNREADABLE"
+    assert "重新下载" in failed["reason"]
+    assert failed["raw_item"] == report["items"][1]
     assert not staged_pdf.exists()
     assert not staged_bad.exists()
     assert not stage_ok.exists()

@@ -2,15 +2,19 @@
 
 [中文](USER_MANUAL.md) · Chinese is the primary document; this is its complete section-by-section English counterpart. Commands and example data are reproduced unchanged, including Chinese placeholders.
 
-This manual covers the **v0.9.0**, including the graphical workbench, natural-language CLI, and local stdio MCP. Official release status is determined by [GitHub Releases](https://github.com/shenxuekairui/aletheia-nexus/releases) and [PyPI](https://pypi.org/project/aletheia-nexus/); a version number in source does not establish that a package has been uploaded.
+This manual covers **v0.9.0**, including the graphical workbench, natural-language CLI, and local stdio MCP. Check [GitHub Releases](https://github.com/shenxuekairui/aletheia-nexus/releases) for release files and [PyPI](https://pypi.org/project/aletheia-nexus/) for published Python packages. The source version alone does not establish that a package has been published.
 
-For everyday use, start with the [workbench manual](WORKBENCH_USER_GUIDE.en.md), [natural-language and MCP guide](V08_ENTRYPOINTS.en.md), and [v0.8 research-task guide](V08_USER_GUIDE.en.md). `research run/export/revise`, DeepSeek configuration, custom fields, original-page checking, result reuse, and revisions use the same research engine. New natural-language and workbench tasks default to reading sources before assembling results; saved tasks that omit the strategy retain the original direct-extraction behavior. Quality and release status are documented separately in the [scientific acceptance record](archive/V08_ACCEPTANCE.md), [ten-paper comparison](V08_TEN_PAPER_COMPARISON.en.md), [integrated release checks](archive/V08_RELEASE_ACCEPTANCE.en.md), and [v0.8 release notes](archive/RELEASE_NOTES_v0.8.1.en.md). Passing engineering tests does not confirm scientific content.
+For everyday use, start with the [workbench manual](WORKBENCH_USER_GUIDE.en.md), [natural-language and MCP guide](V08_ENTRYPOINTS.en.md), and [v0.8 research-task guide](V08_USER_GUIDE.en.md). `research run/export/revise`, DeepSeek configuration, custom fields, original-page checking, result reuse, and revisions use the same research engine. New natural-language and workbench tasks default to reading sources before assembling results; saved tasks that omit the strategy retain the original direct-extraction behavior.
+
+Historical v0.8 records include the [scientific acceptance record](archive/V08_ACCEPTANCE.md), [ten-paper comparison](V08_TEN_PAPER_COMPARISON.en.md), [integrated release checks](archive/V08_RELEASE_ACCEPTANCE.en.md), and [release notes](archive/RELEASE_NOTES_v0.8.1.en.md). Verify scientific conclusions against the original sources.
 
 ### First use on Windows
 
 Compare the installer SHA-256 with the digest for the same version on [GitHub Releases](https://github.com/shenxuekairui/aletheia-nexus/releases). Choose an empty directory for a fresh install. Keep the library, index and workspace outside the application directory. Open “溯光（Aletheia Nexus）” from the Start menu. The installer includes Python and uses a compatible Edge or Chrome browser. Complete any sign-in or verification yourself in the dedicated browser.
 
-Import a local PDF in “文献库” and open the original. Parse it, find a word in “科研检索” and return to the source page. For supplements alone, enter the DOI under “获取论文 → 独立 SI 获取池”. Check missing files and source warnings in “任务中心” before retrying.
+Select a local PDF under “获取论文 → 本地 PDF 导入”. After submitting the import, check each file in “任务中心”. Open the imported paper in “文献库”, parse it, find a word in “科研检索” and return to the source page. For a paper already in the library, select it in “文献库” and choose “联网补抓 SI”. For supplements alone, enter the DOI under “获取论文 → 独立 SI 获取池”. Check missing files and source warnings in “任务中心” before retrying.
+
+Local mode in “研究任务” prepares source material for review. When you see “材料已准备”, download the Markdown report from the task details. Check the report for excerpts and local paths before sharing it. This step does not extract fields or incur model charges. For AI analysis, select the corresponding mode and check the materials and costs before authorizing the request.
 
 For the bundled CLI, open PowerShell in the installation directory and run `.\aletheia-nexus.cmd doctor`. MCP requires a separate Python installation.
 
@@ -24,11 +28,11 @@ aletheia-nexus ui
 
 Visit `http://127.0.0.1:8080`. Restart the service after closing it; no reinstall is needed. Omitting locations uses saved preferences, then `.aletheia-nexus/library` and `.aletheia-nexus/workbench` under your home directory, independently of the launch directory and without administrator privileges. The index remains JSON under `<library>/.an-workbench`; `--library-state-dir` overrides it. “设置 → 三类目录与迁移” (Settings → Storage) opens folders or switches them after verified copying or with an empty directory. Path preferences are independent of the workspace. After upgrading, check all three paths before importing files. If a custom path is missing, start with the original `--library`, `--library-state-dir` or `--workspace` as needed. Select an empty destination only when moving data. See [data storage management](WORKBENCH_USER_GUIDE.en.md#data-storage-management). MCP uses the same saved locations when path arguments are omitted.
 
-The following acquisition, verification, parsing, and local-library CLI instructions are retained from **v0.7.2** for researchers obtaining, verifying, organizing, and parsing papers. AN connects DOI/bibliographic input to local PDFs and source records, then to searchable, exportable structured content. It supports papers without DOIs, local registration, PDF supplements, cross-paper search, and result-based export. See the [0.7.2 research workflow](archive/V072_RESEARCH_WORKFLOW.md) for routine operations and the [README](../README.en.md) for first use. The [v0.7.2 release notes](archive/RELEASE_NOTES_v0.7.2.md) and section 10 preserve their historical context; they are not the current release gates.
+The following acquisition, verification, parsing, and local-library CLI instructions are retained from **v0.7.2** for researchers obtaining, verifying, organizing, and parsing papers. AN connects DOI/bibliographic input to local PDFs and source records, then to searchable, exportable structured content. It supports papers without DOIs, local registration, PDF supplements, cross-paper search, and result-based export. Start with the [README](../README.en.md) and use the [workbench manual](WORKBENCH_USER_GUIDE.en.md) for daily tasks. The [0.7.2 research workflow](archive/V072_RESEARCH_WORKFLOW.md), [v0.7.2 release notes](archive/RELEASE_NOTES_v0.7.2.md), and section 10 document earlier procedures and checks.
 
 AN obtains files through public routes, authorized official APIs, and the user's own browser session wherever possible. A file is marked `VERIFIED` only after PDF structure, paper identity, and main-text role checks pass. AN does not provide subscriptions or enter passwords, MFA responses, or CAPTCHAs for the user.
 
-See the [practical research acceptance report](archive/V072_PRACTICAL_ACCEPTANCE.md) for parsing capabilities and quantitative limits. The emphasis is on numbers, units, metrics, their associated conditions, search, and checking original pages; complete graphical reconstruction is not a hard requirement. Small chemical formulae inside figures still require checking, and genuine conflicts in the source are retained separately. `PARSED` is a parsing status, not confirmation that all experimental data are correct.
+After parsing, check numbers, units, metrics, and the corresponding experimental conditions. Return to the original page to inspect small labels and chemical formulas in figures. `PARSED` indicates that parsing completed. Scientific data still require verification. The [historical research acceptance report](archive/V072_PRACTICAL_ACCEPTANCE.md) covers the v0.7.2 samples and results.
 
 ## 1. Environment and installation
 
@@ -42,7 +46,9 @@ aletheia-nexus doctor
 aletheia-nexus acquire 10.1371/journal.pone.0310216 --public-only --output-dir downloads/first-paper
 ```
 
-Public HTTP routes do not require browser dependencies. A single DOI with `--public-only` is suitable for an initial trial; when external sources cannot supply a trustworthy main text, AN reports a non-success status. For interactive acquisition with a CLI-only installation, add `python -m pip install "aletheia-nexus[browser]"`. Run `aletheia-nexus doctor` to check for a compatible browser before downloading another one. Developers can run `python -m pip install -e ".[dev,browser]"` from the repository root. A GitHub Release alone does not prove that PyPI upload succeeded; check the target version on PyPI. Keep output outside the repository to separate code and downloaded files. DOI services, metadata services, and publishers require network access; institutional access remains subject to publisher policy and the current account. The browser uses a separate persistent profile that may contain login state. Protect it as account information and do not commit or share it.
+`--public-only` uses public sources for a single DOI or a list in which every entry has a DOI. It needs no browser dependencies. Inspect each paper’s verification status. Add `--fail-on-unverified` if your script needs a nonzero exit code when any paper remains unverified.
+
+For interactive acquisition with a CLI-only installation, add `python -m pip install "aletheia-nexus[browser]"`. Run `aletheia-nexus doctor` to check for a compatible browser before downloading another one. Developers can run `python -m pip install -e ".[dev,browser]"` from the repository root. A GitHub Release alone does not prove that PyPI upload succeeded; check the target version on PyPI. Keep output outside the repository to separate code and downloaded files. DOI services, metadata services, and publishers require network access; institutional access remains subject to publisher policy and the current account. The browser uses a separate persistent profile that may contain login state. Protect it as account information and do not commit or share it.
 
 ## 2. Preparing a paper list
 
@@ -67,7 +73,7 @@ For real DOI-only input, see [`benchmarks/user_20260923_20_with_titles.json`](..
 
 ## 3. The common batch workflow
 
-The commands below process papers sequentially in a visible browser. If login, MFA, or a CAPTCHA is detected, AN pauses on the page and resumes after the user completes it. Without `--interaction-timeout`, there is no preset waiting limit.
+Batch acquisition processes papers in sequence. Public sources or authorized APIs may deliver the full text without any browser interaction. If an institution login, MFA, or CAPTCHA is needed, complete it in the dedicated AN window and leave the target paper open for rechecking. Without `--interaction-timeout`, the wait for user interaction has no preset time limit.
 
 A debugging port is normally unnecessary: run `aletheia-nexus acquire dois.json --output-dir downloads/my-batch`. The normal launch mode uses a dedicated AN profile, follows system proxy settings, and preserves the window and authentication after the client exits. Explicitly choose `--direct-connection` to bypass the browser proxy. You can close that AN window after the task and reuse the same profile next time. Use `--browser-launch-mode managed` when AN should own the window lifecycle. The following CDP example is for users who specifically need to attach to a local debugging port.
 
@@ -124,7 +130,7 @@ The normal acquisition workflow also supports an on-demand Crossref fallback. On
 | `--interaction-timeout N` | Wait at most N seconds for login/verification; omission means continued waiting. |
 | `--stop-on-interaction` | Stop the batch if the current DOI still needs interaction; otherwise continue with later items. |
 | `--non-interactive` | Do not wait for human login or CAPTCHA handling. |
-| `--no-resume` | Ignore checkpoints and retry all inputs. |
+| `--no-resume` | Retry the current inputs and preserve checkpoint entries for other papers. |
 | `--local-pdf DOI=PATH` | Import an existing PDF and repeat full verification; repeatable. |
 | `--manual-ieee-fallback` | After automatic IEEE acquisition fails in an interactive terminal, request the path to a PDF saved by the user. |
 | `--keep-unverified` | Keep PDFs that fail main-text identity verification for diagnosis. |
@@ -149,7 +155,9 @@ Run `aletheia-nexus acquire --help` for all options; `benchmarks/batch_v06_downl
 
 Publishers such as Elsevier may suggest an institution from the network IP and repeat institution selection even with the same browser profile. If the suggested institution lacks that journal, switch using the publisher's own interface. AN does not change the system proxy or impersonate an institution. Cookies after a successful switch may be reused but are not guaranteed to remain valid.
 
-If you confirm that no subscription is available, close the current challenge page or set a finite `--interaction-timeout N`. The DOI may finish as `INTERACTION_REQUIRED`, with later items continuing by default. Record the human conclusion “no entitlement” separately; incomplete login must not automatically become `ENTITLEMENT_REQUIRED`. `Ctrl+C` interrupts the entire command: checkpointed papers can be reused next time, but this run's full `batch-report.json` may not be updated. AN may automatically classify `ENTITLEMENT_REQUIRED` only when the publisher explicitly displays a purchase/no-entitlement page.
+If you have no subscription, close the current challenge tab or set `--interaction-timeout N` at launch. The item may remain `INTERACTION_REQUIRED`. The batch continues by default. An incomplete login alone does not establish `ENTITLEMENT_REQUIRED`.
+
+`Ctrl+C` interrupts the command. Batch acquisition updates `batch-report.json` after each item. Check which entries the report contains before resuming with the same output directory and checkpoint. The item being processed at interruption may still be missing.
 
 IEEE DOIs use the same browser workflow. When a remembered “Access Through …” institution button appears, AN attempts to click it, waits about five seconds, and retries the PDF. Passwords, MFA, and other human verification remain the user's responsibility. Every file undergoes the same main-text verification.
 
@@ -272,8 +280,8 @@ Public regression uses small project-authored Apache-2.0 redistributable PDFs in
 
 ## 8. Troubleshooting
 
-- **Browser connection timeout:** Check `http://127.0.0.1:9222/json/version`. A responding endpoint does not rule out a stuck internal debugging connection. Close only the dedicated AN browser and retry; login state generally remains in the persistent profile. Do not close everyday browsers or delete an entire user profile.
-- **`TargetClosedError` and a locked profile:** Another Edge/Chrome likely owns the same AN profile. Pass its `--cdp-endpoint` to attach, or close only the dedicated AN browser/use another `--profile`. Do not let two processes write the same profile.
+- **Browser connection timeout**. For a normal launch, check the browser under “设置 → 默认参数与环境诊断” or run `aletheia-nexus doctor`. Only check a local debugging endpoint if you specified `--cdp-endpoint`. For example, if you selected port 9222, check `http://127.0.0.1:9222/json/version`.
+- **`TargetClosedError` or a locked profile**. Check whether another task still uses the dedicated AN window. Once that task finishes, close only the dedicated AN window and retry, or use a different `--profile` for the new task. Keep your everyday browser and existing profile directory intact.
 - **Linux normal launch cannot connect:** Besides profile contention, check the graphical session, browser dependencies, and system sandbox support. Ubuntu AppArmor may constrain a separately downloaded browser. Prefer a supported system Chrome (`--channel chrome`), or ask an administrator to follow [Chromium's official sandbox instructions](https://chromium.googlesource.com/chromium/src/+/main/docs/security/apparmor-userns-restrictions.md). Do not disable sandboxing to visit publisher/institutional accounts.
 - **Login completed but no continuation:** Return to the same AN browser session. AN checks old/new publisher tabs and authentication tabs left blank after new-tab authentication. If stuck, safely interrupt and resume from the checkpoint, retaining the scene/report for reproduction.
 - **Repeated ScienceDirect/RSC verification:** AN does not actively refresh while waiting; the site may redirect or rebuild its challenge. Check whether the CAPTCHA remains, the paper has reopened, and the institution has entitlement. A brief blank page is not verification success. Repeated challenges/timeouts require human handling, not repeated requests to the same PDF. Increasing retries is not a remedy for site risk controls.
@@ -305,7 +313,7 @@ The current CNKI bibliographic check is `cnki_bibliographic/v5`. A complete matc
 
 ## 10. Historical: v0.7.3 checks before merging main
 
-This section preserves v0.7.3's original release requirements and figures. It does not instruct maintainers to change v0.8 back to 0.7.3. For current checks/release status, see [v0.8 integrated release checks](archive/V08_RELEASE_ACCEPTANCE.en.md); preparation records, official publication, and public-install verification must be recorded separately.
+This section preserves the original v0.7.3 checks and results. See the [integrated release checks](archive/V08_RELEASE_ACCEPTANCE.en.md) for v0.8. To verify v0.9.0, check release files on [GitHub Releases](https://github.com/shenxuekairui/aletheia-nexus/releases) and Python package versions on [PyPI](https://pypi.org/project/aletheia-nexus/). Record preparation, publication, and public installation checks separately.
 
 The final v0.7.3 PR must target `main`. Do not push a feature branch directly to `main` or commit copyrighted papers, institutional profiles, cookies, tokens, or reports containing signed URL parameters. Maintainers must retain the final commit SHA, test output, and private report locations. Do not merge or tag a stable release when code gates fail or evidence is missing.
 

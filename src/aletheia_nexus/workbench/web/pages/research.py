@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from typing import Any
+from urllib.parse import quote
 
 from aletheia_nexus.workbench.jobs import TERMINAL
 from aletheia_nexus.workbench.web.components.action_guard import action_guard, json_view
@@ -18,6 +19,7 @@ from aletheia_nexus.workbench.web.presenters.research_presenter import (
     normalize_research_mode,
     task_requires_extra_pages_consent,
 )
+from aletheia_nexus.workbench.web.status_registry import job_status_summary
 
 from ..copy import table_limit_label
 
@@ -168,7 +170,7 @@ def render_research_page(
                                         "text-[13px] font-medium"
                                     )
                                     ui.label(
-                                        "本地模式完全免费且数据不出本机；选择 AI 深度分析会在执行前请你单独确认内容授权。"
+                                        "本地模式整理原文材料，不提取字段。选择 AI 分析时，执行前需单独授权发送材料。"
                                     ).classes("an-field-hint")
                                 mode_select = (
                                     ui.select(
@@ -591,7 +593,7 @@ def render_research_page(
                 else "直接按目标提取"
             )
             mode_label = (
-                "本地零费用规则提取"
+                RESEARCH_MODE_OPTIONS["local"]
                 if task_mode == "local"
                 else "AI 图文混合分析（需确认下方授权）"
                 if task_mode == "hybrid"
@@ -659,7 +661,7 @@ def render_research_page(
                     model_cfg = task.get("model") or {}
                     budget_cfg = task.get("budget") or {}
                     model_name = (
-                        "本地规则提取（零费用）"
+                        RESEARCH_MODE_OPTIONS["local"]
                         if task_mode == "local"
                         else str(model_cfg.get("name") or "未指定模型")
                     )
@@ -981,14 +983,20 @@ def render_research_page(
                 "an-reading-sheet w-full px-5 py-2 flex flex-col"
             ):
                 for j in jobs:
+                    spec, notice = job_status_summary(j)
                     with ui.element("div").classes("an-list-row w-full flex-col gap-2"):
                         with ui.row().classes(
                             "w-full items-center justify-between gap-2"
                         ):
                             ui.label(
-                                f"{j.get('label') or j.get('kind')} · {j.get('stage') or ''}"
+                                f"{j.get('label') or j.get('kind')} · {notice or j.get('stage') or ''}"
                             ).classes("font-semibold text-xs truncate grow")
-                            status_chip("acquisition", j.get("status"))
+                            status_chip(spec.dimension, spec.code)
+                            if spec.code == "PREPARED":
+                                ui.link(
+                                    "查看原文材料",
+                                    "/tasks?job=" + quote(str(j["id"]), safe=""),
+                                )
                             if (
                                 j.get("kind") == "research_plan"
                                 and j.get("status") in TERMINAL
