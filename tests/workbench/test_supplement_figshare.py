@@ -617,6 +617,12 @@ def test_article_page_failure_with_figshare_items_marks_discovery_incomplete_and
         result["inventory"]["discovery"],
         result["errors"],
     )
+    from aletheia_nexus.cli import _safe_si_summary
+
+    summary = _safe_si_summary(result)
+    assert summary["status"] == "PARTIAL" and summary["task_status"] == "COMPLETED"
+    assert summary["discovery_status"] == "INCOMPLETE"
+    assert "errors" not in summary and "coverage_notice" not in summary
     batch = with_delivery_summary(
         {
             "status": "PARTIAL",
@@ -627,6 +633,27 @@ def test_article_page_failure_with_figshare_items_marks_discovery_incomplete_and
     )
     assert batch["status"] == "COMPLETED" and batch["strict_status"] == "PARTIAL"
     assert batch["si_coverage_warning_count"] == 1
+
+    # An unconfirmed page cannot supply even one candidate. A later,
+    # confirmed article must independently enumerate the entire selection.
+    from aletheia_nexus.services.supplement_evidence import only_discovery_pending
+
+    inv = deepcopy(result["inventory"])
+    inv["discovery"] = {"status": "CHECKED", "issues": []}
+    rejected = {"status": "IDENTITY_NOT_CONFIRMED", "page": "https://doi.org/" + DOI}
+    article = {
+        "status": "DISCOVERED",
+        "page": PAGE,
+        "candidate_ids": [entry["id"] for entry in inv["entries"]],
+    }
+    inv["sources"] = [{"kind": "official_article", "attempts": [rejected, article]}]
+    attempt = {"status": "PARTIAL", "errors": [rejected]}
+    assert only_discovery_pending(inv, attempt)
+    rejected["candidate_ids"] = list(article["candidate_ids"])
+    assert not only_discovery_pending(inv, attempt)
+    rejected["candidate_ids"] = []
+    article["candidate_ids"] = []
+    assert not only_discovery_pending(inv, attempt)
     for change in (
         {"truncated": True},
         {"inventory_persisted": False},

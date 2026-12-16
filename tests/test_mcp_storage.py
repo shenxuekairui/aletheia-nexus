@@ -71,7 +71,7 @@ def test_real_stdio_reads_separate_saved_library_index(tmp_path):
     from pypdf import PdfWriter
 
     pytest.importorskip("mcp")
-    from mcp import Client, StdioServerParameters
+    from mcp import Client, StdioServerParameters, stdio_client
 
     from aletheia_nexus.workbench.library import LibraryService
 
@@ -99,14 +99,19 @@ def test_real_stdio_reads_separate_saved_library_index(tmp_path):
                 "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src"),
             },
         )
-        async with Client(params, read_timeout_seconds=30) as client:
-            response = await client.call_tool(
-                "get_library_catalog", {"tag": "保存标签"}
-            )
-            value = response.structured_content
-            assert value["ok"]
-            assert value["catalog"]["items"][0]["id"] == paper["id"]
-            assert value["collections"]["保存集合"] == [paper["id"]]
-            assert value["storage_paths"] == paths.strings()
+        # A previously imported SDK can hold the stderr of another capture
+        # context. Give the child a real, scoped handle across test orders.
+        with (tmp_path / "mcp-stderr.log").open("w", encoding="utf8") as errlog:
+            async with Client(
+                stdio_client(params, errlog=errlog), read_timeout_seconds=30
+            ) as client:
+                response = await client.call_tool(
+                    "get_library_catalog", {"tag": "保存标签"}
+                )
+                value = response.structured_content
+                assert value["ok"]
+                assert value["catalog"]["items"][0]["id"] == paper["id"]
+                assert value["collections"]["保存集合"] == [paper["id"]]
+                assert value["storage_paths"] == paths.strings()
 
     asyncio.run(run())

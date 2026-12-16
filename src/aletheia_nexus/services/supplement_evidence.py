@@ -2238,7 +2238,7 @@ def verify_bound_supplements(
         }
 
     if (
-        not inv_checked_ok
+        (not inv_checked_ok or raw_si_status == "PARTIAL")
         and not truncated
         and not inventory_issue
         and not library_binding_missing
@@ -2247,6 +2247,7 @@ def verify_bound_supplements(
         and inv_delivery.get("status") == "COMPLETED"
         and inv_delivery.get("all_selected_candidates_delivered") is True
         and not inv_disc.get("truncated")
+        and only_discovery_pending(inv_payload, supp)
     ):
         return {
             **_discovery_gap(inv_payload, valid_item_count),
@@ -2307,7 +2308,68 @@ _DISCOVERY_ERRORS = frozenset(
 )
 
 
-def only_discovery_pending(inventory: object) -> bool:
+def _unconfirmed_alternate(inventory: Mapping, result: Mapping | None) -> bool:
+    """An earlier rejected page supplied no file. A later official article must
+    independently list every delivered candidate, with no outstanding error.
+    """
+    if result is None or result.get("status") != "PARTIAL":
+        return False
+    errors = result.get("errors")
+    entries = inventory.get("entries")
+    sources = inventory.get("sources")
+    if not (
+        isinstance(errors, list)
+        and errors
+        and isinstance(entries, list)
+        and entries
+        and isinstance(sources, list)
+    ):
+        return False
+    for source in sources:
+        if not isinstance(source, Mapping) or source.get("kind") != "official_article":
+            continue
+        attempts = source.get("attempts")
+        if not isinstance(attempts, list) or len(attempts) < 2:
+            continue
+        last = attempts[-1]
+        if not (
+            isinstance(last, Mapping)
+            and last.get("status") == "DISCOVERED"
+            and not last.get("truncated")
+            and not last.get("errors")
+            and isinstance(last.get("page"), str)
+            and last["page"]
+            and isinstance(last.get("candidate_ids"), list)
+            and all(
+                isinstance(e, Mapping)
+                and isinstance(e.get("id"), str)
+                and e["id"] in last["candidate_ids"]
+                for e in entries
+            )
+        ):
+            continue
+        rejected = {
+            a["page"]
+            for a in attempts[:-1]
+            if isinstance(a, Mapping)
+            and a.get("status") == "IDENTITY_NOT_CONFIRMED"
+            and not a.get("candidate_ids")
+            and isinstance(a.get("page"), str)
+            and a["page"]
+            and a["page"] != last["page"]
+        }
+        if all(
+            isinstance(err, Mapping)
+            and err.get("status") == "IDENTITY_NOT_CONFIRMED"
+            and isinstance(err.get("page"), str)
+            and err["page"] in rejected
+            for err in errors
+        ):
+            return True
+    return False
+
+
+def only_discovery_pending(inventory: object, result: Mapping | None = None) -> bool:
     """Check coverage only. Callers must independently verify the files and receipts."""
     if not isinstance(inventory, Mapping):
         return False
@@ -2321,7 +2383,7 @@ def only_discovery_pending(inventory: object) -> bool:
         and delivery.get("stop_reason") is None
         and not delivery.get("file_limit")
         and isinstance(disc, Mapping)
-        and disc.get("status") == "INCOMPLETE"
+        and disc.get("status") in ("INCOMPLETE", "CHECKED")
         and not disc.get("truncated")
     ):
         return False
@@ -2337,7 +2399,12 @@ def only_discovery_pending(inventory: object) -> bool:
         return False
     issues = disc.get("issues")
     entries = inventory.get("entries")
-    if not isinstance(issues, list) or not issues or not isinstance(entries, list):
+    if not isinstance(issues, list) or not isinstance(entries, list):
+        return False
+    if disc.get("status") == "CHECKED":
+        if issues or not _unconfirmed_alternate(inventory, result):
+            return False
+    elif not issues:
         return False
     if not all(
         isinstance(issue, Mapping)
@@ -2346,6 +2413,19 @@ def only_discovery_pending(inventory: object) -> bool:
         for issue in issues
     ):
         return False
+    if any(issue["reason"] == "UNRESOLVED_LINKS" for issue in issues):
+        # A second link on the article page can be a real missing target.
+        # With no independent completed listing, keep it in recovery.
+        if not any(
+            m.get("status") == "MATCHED"
+            and m.get("listing_complete") is True
+            and type(m.get("delivered_count")) is int
+            and m["delivered_count"] > 0
+            and type(m.get("expected_count")) is int
+            and m["expected_count"] == m["delivered_count"]
+            for m in manifests
+        ):
+            return False
     delivered = False
     for entry in entries:
         item = entry.get("delivery") if isinstance(entry, Mapping) else None
@@ -2363,14 +2443,14 @@ def only_discovery_pending(inventory: object) -> bool:
 
 def _selection_valid(result: Mapping[str, Any]) -> bool:
     if (
-        result.get("status") != "PARTIAL"
+        result.get("status") not in ("PARTIAL", "COMPLETED")
         or result.get("needs_review")
         or result.get("conflict_count")
         or result.get("interaction_skipped")
         or result.get("truncated")
         or result.get("inventory_persisted") is not True
         or result.get("inventory_error")
-        or not only_discovery_pending(result.get("inventory"))
+        or not only_discovery_pending(result.get("inventory"), result)
     ):
         return False
     items = result.get("items")
@@ -2388,7 +2468,13 @@ def _selection_valid(result: Mapping[str, Any]) -> bool:
         or not all(
             isinstance(e, dict)
             and isinstance(e.get("status"), str)
-            and e["status"] in _DISCOVERY_ERRORS
+            and (
+                e["status"] in _DISCOVERY_ERRORS
+                or (
+                    e["status"] == "IDENTITY_NOT_CONFIRMED"
+                    and result["inventory"]["discovery"]["status"] == "CHECKED"
+                )
+            )
             for e in errors
         )
     ):
@@ -2400,6 +2486,7 @@ def has_verified_selection(result: object) -> bool:
     """Project a verified selection, retaining strict per-source status."""
     return (
         isinstance(result, dict)
+        and result.get("status") == "PARTIAL"
         and result.get("task_status") == "COMPLETED"
         and result.get("delivery_status") == "VERIFIED"
         and result.get("discovery_status") == "INCOMPLETE"
@@ -2425,8 +2512,20 @@ def verified_delivery_fields(evidence: dict | None, result: dict) -> dict[str, A
     if (
         not evidence
         or evidence.get("task_status") != "COMPLETED"
-        or not _selection_valid(result)
+        or evidence.get("delivery_status") != "VERIFIED"
+        or evidence.get("reason_code") != "si_discovery_incomplete"
     ):
+        return {}
+    # Legacy jobs did not record the write flag. Require the live verifier
+    # to have reopened their on-disk inventory, never infer a write from
+    # the cached task status or override an explicit failed write.
+    if (
+        "inventory_persisted" not in result
+        and result.get("status") == "COMPLETED"
+        and evidence.get("resolved_inventory_path")
+    ):
+        result = {**result, "inventory_persisted": True}
+    if not _selection_valid(result):
         return {}
     return {
         "task_status": "COMPLETED",
@@ -2484,6 +2583,11 @@ def _discovery_gap(inventory: Mapping[str, Any], count: int) -> dict[str, Any]:
         "BROWSER_PAGE_UNAVAILABLE": "部分论文页面未能读取",
         "PAGE_FAILED": "部分网页访问失败",
     }
+    if discovery["status"] == "CHECKED":
+        reasons = ["ALTERNATE_PAGE_UNCONFIRMED"]
+        descriptions[reasons[0]] = (
+            "附件已由正式论文页列出，另一个未确认身份的页面未用于交付"
+        )
     detail = (
         "、".join(descriptions[k] for k in reasons if k in descriptions)
         or "其他来源尚未查完"
@@ -2495,7 +2599,7 @@ def _discovery_gap(inventory: Mapping[str, Any], count: int) -> dict[str, Any]:
         "can_retry": True,
         "needs_network": True,
         "reason_code": "si_discovery_incomplete",
-        "task_status": "COMPLETED" if only_discovery_pending(inventory) else "PARTIAL",
+        "task_status": "COMPLETED",
         "evidence_issue": "DISCOVERY_INCOMPLETE",
         "evidence_status": "PARTIAL",
         "delivery_status": "VERIFIED",
@@ -3743,9 +3847,7 @@ def verify_standalone_supplements(
         and verified_count == len(resolved_items)
         and inv_delivery.get("status") == "COMPLETED"
         and inv_delivery.get("all_selected_candidates_delivered") is True
-        and not _discovery_ok_for_completed(
-            inv_disc, sources=inv_payload.get("sources")
-        )
+        and only_discovery_pending(inv_payload, supp)
     ):
         return {
             **_discovery_gap(inv_payload, verified_count),

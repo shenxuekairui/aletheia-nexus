@@ -394,6 +394,15 @@ def _safe_si_summary(si_result: dict) -> dict:
         "si_count": si_result.get("si_count"),
         "items": items,
     }
+    from aletheia_nexus.services.supplement_evidence import has_verified_selection
+
+    if has_verified_selection(si_result):
+        # Only fixed values cross the report boundary. The strict status stays intact.
+        summary.update(
+            task_status="COMPLETED",
+            delivery_status="VERIFIED",
+            discovery_status="INCOMPLETE",
+        )
     if si_result.get("error"):
         summary["error"] = si_result["error"]
     return summary
@@ -914,6 +923,15 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{status}: {count}")
     if si_results:
         si_counts = Counter(entry["status"] for entry in si_results.values())
+        coverage_count = sum(
+            entry.get("delivery_status") == "VERIFIED"
+            and entry.get("discovery_status") == "INCOMPLETE"
+            for entry in si_results.values()
+        )
+        if coverage_count:
+            print(
+                f"SI selected files verified, further sources unchecked: {coverage_count}"
+            )
         print(
             "SI summary: "
             + ", ".join(

@@ -451,12 +451,15 @@ def create_server(app: ResearchApplication):
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="aletheia-nexus mcp")
     commands = parser.add_subparsers(dest="command", required=True)
-    serve = commands.add_parser("serve", help="本地stdio MCP服务（不监听网络端口）")
+    serve = commands.add_parser(
+        "serve",
+        help="Run the local MCP server over stdio without listening on a network port.",
+    )
     serve.add_argument(
         "--allow-dir",
         type=Path,
         action="append",
-        help="允许读取的目录；省略时使用已配置文库",
+        help="Allow reads from this directory. Defaults to the configured library.",
     )
     serve.add_argument("--library", type=Path)
     serve.add_argument("--library-state-dir", type=Path)
@@ -464,12 +467,12 @@ def main(argv: list[str] | None = None) -> int:
     serve.add_argument(
         "--enable-remote",
         action="store_true",
-        help="仍需本机CLI生成的一次性规划/科研授权",
+        help="Enable remote planning and research. Each action requires a one-time grant issued by the local CLI.",
     )
     serve.add_argument(
         "--enable-acquisition",
         action="store_true",
-        help="启用公共书目候选查询及DOI获取；每类操作仍需本机CLI签发独立一次性授权",
+        help="Enable public metadata lookup and DOI acquisition. Each operation requires its own one-time grant from the local CLI.",
     )
     args = parser.parse_args(argv)
     logging.basicConfig(stream=sys.stderr, level=logging.WARNING)

@@ -2553,6 +2553,7 @@ class StandaloneSupplementService:
                 library=self.library,
                 supplements_data={
                     "status": prelim_status,
+                    "errors": errors,
                     "items": items,
                     "inventory": reconciled_inventory,
                     "inventory_path": str(inv_path)

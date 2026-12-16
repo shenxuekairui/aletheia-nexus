@@ -5577,7 +5577,7 @@ def _acquire_supplements(
         and post_ev["category"] == "COMPLETE"
         and inventory_persisted
         and not truncated
-        and only_discovery_pending(reconciled_inventory)
+        and only_discovery_pending(reconciled_inventory, result_payload)
     ):
         delivery = verify_bound_supplements(
             main, result_payload, library=library, root=ev_root
