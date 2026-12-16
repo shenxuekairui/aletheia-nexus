@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import sys
+from contextlib import asynccontextmanager
 from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
@@ -570,13 +571,26 @@ def test_migration_then_selective_rollback_preserves_other_paper_and_tables(
 # ---------------------------------------------------------------------------
 
 
+@asynccontextmanager
+async def _stdio_session(params, tmp_path: Path, *, read_timeout_seconds: int):
+    # The SDK default can point at a closed capture stream from an earlier test.
+    from mcp import Client, stdio_client
+
+    with (tmp_path / "mcp-stderr.log").open("a", encoding="utf-8") as errlog:
+        async with Client(
+            stdio_client(params, errlog=errlog),
+            read_timeout_seconds=read_timeout_seconds,
+        ) as client:
+            yield client
+
+
 @pytest.mark.mcp
 @pytest.mark.slow
 def test_mcp_readonly_server_omits_and_rejects_standalone_si_bind_without_side_effects(
     tmp_path: Path,
 ):
     pytest.importorskip("mcp")
-    from mcp import Client, StdioServerParameters
+    from mcp import StdioServerParameters
 
     lib_root = tmp_path / "lib"
     ws_root = tmp_path / "ws"
@@ -636,7 +650,7 @@ def test_mcp_readonly_server_omits_and_rejects_standalone_si_bind_without_side_e
                 "PYTHONDONTWRITEBYTECODE": "1",
             },
         )
-        async with Client(params, read_timeout_seconds=30) as client:
+        async with _stdio_session(params, tmp_path, read_timeout_seconds=30) as client:
             tool_names = {t.name for t in (await client.list_tools()).tools}
             assert "attach_standalone_supplement" not in tool_names
             assert "list_standalone_supplements" not in tool_names
@@ -667,7 +681,7 @@ def test_mcp_stdio_standalone_si_bind_e2e_security_idempotency_and_cross_entrypo
     tmp_path: Path,
 ):
     pytest.importorskip("mcp")
-    from mcp import Client, StdioServerParameters
+    from mcp import StdioServerParameters
 
     lib_root = tmp_path / "lib"
     ws_mcp = tmp_path / "ws-mcp"
@@ -799,7 +813,9 @@ def test_mcp_stdio_standalone_si_bind_e2e_security_idempotency_and_cross_entrypo
     bound_pdf_path_holder: dict[str, str] = {}
 
     async def session_one():
-        async with Client(server_params, read_timeout_seconds=45) as client:
+        async with _stdio_session(
+            server_params, tmp_path, read_timeout_seconds=45
+        ) as client:
             tools = (await client.list_tools()).tools
             tool_map = {t.name: t for t in tools}
             assert "attach_standalone_supplement" in tool_map
@@ -1009,7 +1025,9 @@ def test_mcp_stdio_standalone_si_bind_e2e_security_idempotency_and_cross_entrypo
 
     # Restart a BRAND NEW MCP server process and verify MCP sees bound SI cleanly
     async def session_two():
-        async with Client(server_params, read_timeout_seconds=45) as client:
+        async with _stdio_session(
+            server_params, tmp_path, read_timeout_seconds=45
+        ) as client:
             catalog = (
                 await client.call_tool("get_library_catalog", {})
             ).structured_content

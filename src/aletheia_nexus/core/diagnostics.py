@@ -216,10 +216,11 @@ def collect_doctor_snapshot(
     tesseract_ready = bool(which_fn("tesseract"))
 
     recommendations: list[str] = []
-    if not has_playwright or not has_chromium:
-        recommendations.append(
-            'Install optional browser support: python -m pip install "aletheia-nexus[browser]" && python -m playwright install chromium'
-        )
+    if not has_playwright:
+        setup = 'Install optional browser support: python -m pip install "aletheia-nexus[browser]"'
+        if not safe_runtime and not has_chromium:
+            setup += " && python -m playwright install chromium"
+        recommendations.append(setup)
     if not safe_runtime:
         recommendations.append(
             "Provision a private fixed runtime: aletheia-nexus browser-install"

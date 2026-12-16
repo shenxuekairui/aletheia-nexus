@@ -12,13 +12,13 @@ import sys
 import time
 from collections import Counter
 from dataclasses import asdict
-from importlib import metadata, util
+from importlib import util
 from pathlib import Path
 from urllib.error import URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, build_opener
 
-from aletheia_nexus import DISPLAY_NAME
+from aletheia_nexus import DISPLAY_NAME, __version__
 from aletheia_nexus.acquire.access import (
     BatchAcquisitionItem,
     BatchAcquisitionResult,
@@ -1190,11 +1190,7 @@ def entrypoint(argv: list[str] | None = None) -> int:
         )
         return 0
     if args[0] in {"-V", "--version"}:
-        try:
-            version = metadata.version("aletheia-nexus")
-        except metadata.PackageNotFoundError:
-            version = "source checkout (not installed)"
-        print(f"aletheia-nexus {version}")
+        print(f"aletheia-nexus {__version__}")
         return 0
     if args[0] == "doctor":
         from aletheia_nexus.core.diagnostics import (
@@ -1285,22 +1281,29 @@ def entrypoint(argv: list[str] | None = None) -> int:
             print(
                 f"Playwright Chromium binary: {'present' if has_chromium else 'missing'}"
             )
-        if not has_playwright or not has_chromium:
+        if not has_playwright:
             print(
                 "Public HTTP acquisition is available. For interactive browser "
                 "access, run:\n"
-                '  python -m pip install "aletheia-nexus[browser]"\n'
-                "  python -m playwright install chromium"
+                '  python -m pip install "aletheia-nexus[browser]"'
             )
+            if not snapshot["fixed_runtime_available"] and not has_chromium:
+                print("  python -m playwright install chromium")
         print(
             f"Fixed AN/installed runtime: {'available' if snapshot['fixed_runtime_available'] else 'not detected'}"
         )
-        print(
-            "Persistent download safety is checked at launch; Chromium 152-154 "
-            "is blocked. Provision a private fixed runtime on Windows/Linux x64:\n"
-            "  aletheia-nexus browser-install [options]\n"
-            "Or select an updated browser with acquire --executable-path PATH."
-        )
+        if snapshot["fixed_runtime_available"]:
+            print(
+                "A compatible browser runtime is available. "
+                "A separate Chromium download is optional."
+            )
+        else:
+            print(
+                "Persistent download safety is checked at launch. Chromium 152-154 "
+                "is blocked. Provision a private fixed runtime on Windows/Linux x64:\n"
+                "  aletheia-nexus browser-install [options]\n"
+                "Or select an updated browser with acquire --executable-path PATH."
+            )
         poppler = bool(snapshot["poppler_ready"])
         tesseract = bool(snapshot["tesseract_ready"])
         print(f"Poppler OCR renderer: {'ready' if poppler else 'missing'}")

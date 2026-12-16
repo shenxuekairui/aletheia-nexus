@@ -119,10 +119,19 @@ def test_entrypoint_help_and_doctor(capsys):
 
 def test_doctor_explains_optional_browser_setup(monkeypatch, capsys):
     monkeypatch.setattr(cli.util, "find_spec", lambda name: None)
+    monkeypatch.setattr(cli, "fixed_installed_browser", lambda: None)
+    monkeypatch.setattr(cli, "fixed_portable_browser", lambda: None)
     assert cli.entrypoint(["doctor"]) == 0
     output = capsys.readouterr().out
     assert "Browser extra: not installed" in output
     assert "python -m playwright install chromium" in output
+
+    monkeypatch.setattr(cli, "fixed_installed_browser", lambda: ("edge", "msedge.exe"))
+    assert cli.entrypoint(["doctor"]) == 0
+    output = capsys.readouterr().out
+    assert "python -m pip install" in output
+    assert "python -m playwright install chromium" not in output
+    assert "aletheia-nexus browser-install" not in output
 
 
 def test_entrypoint_dispatches_acquire(monkeypatch):
