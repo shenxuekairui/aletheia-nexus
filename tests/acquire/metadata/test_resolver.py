@@ -35,39 +35,15 @@ def _paper(
 
 
 @pytest.mark.parametrize(
-    ("agency_id", "expected"),
-    [
-        (
-            "crossref",
-            DoiAgency.CROSSREF,
-        ),
-        (
-            "datacite",
-            DoiAgency.DATACITE,
-        ),
-        (
-            "CROSSREF",
-            DoiAgency.CROSSREF,
-        ),
-    ],
+    "agency_id,expected",
+    [("datacite", DoiAgency.DATACITE), ("CROSSREF", DoiAgency.CROSSREF)],
 )
-def test_get_doi_agency_recognizes_supported_agencies(
-    monkeypatch,
-    agency_id,
-    expected,
-):
+def test_get_doi_agency_recognizes_supported_agencies(monkeypatch, agency_id, expected):
     monkeypatch.setattr(
         resolver_module,
         "get_json",
-        lambda *args, **kwargs: {
-            "message": {
-                "agency": {
-                    "id": agency_id,
-                }
-            }
-        },
+        lambda *a, **kw: {"message": {"agency": {"id": agency_id}}},
     )
-
     assert get_doi_agency("10.1038/nphys1170") == expected
 
 
@@ -189,36 +165,29 @@ def test_get_doi_agency_preserves_transport_errors(
         get_doi_agency("10.1038/nphys1170")
 
 
-def test_get_metadata_routes_to_crossref(
-    monkeypatch,
-):
-    monkeypatch.setattr(
-        resolver_module,
-        "get_doi_agency",
-        lambda doi, mailto=None: DoiAgency.CROSSREF,
-    )
+def test_get_metadata_routes_to_crossref(monkeypatch):
+    received = []
 
-    monkeypatch.setattr(
-        resolver_module,
-        "get_crossref_metadata",
-        lambda doi, mailto=None: _paper(doi),
-    )
+    def agency(doi, *, mailto=None):
+        received.append(("agency", doi, mailto))
+        return DoiAgency.CROSSREF
 
-    def should_not_be_called(
-        *args,
-        **kwargs,
-    ):
+    def crossref(doi, *, mailto=None):
+        received.append(("crossref", doi, mailto))
+        return _paper(doi)
+
+    def unexpected_provider(*args, **kwargs):
         raise AssertionError("DataCite should not be called")
 
-    monkeypatch.setattr(
-        resolver_module,
-        "get_datacite_metadata",
-        should_not_be_called,
-    )
-
-    paper = get_metadata("10.1038/nphys1170")
-
+    monkeypatch.setattr(resolver_module, "get_doi_agency", agency)
+    monkeypatch.setattr(resolver_module, "get_crossref_metadata", crossref)
+    monkeypatch.setattr(resolver_module, "get_datacite_metadata", unexpected_provider)
+    paper = get_metadata("https://doi.org/10.1038/NPHYS1170", mailto="test@example.com")
     assert paper.doi == "10.1038/nphys1170"
+    assert received == [
+        ("agency", "10.1038/nphys1170", "test@example.com"),
+        ("crossref", "10.1038/nphys1170", "test@example.com"),
+    ]
 
 
 def test_get_metadata_routes_to_datacite(
@@ -251,109 +220,6 @@ def test_get_metadata_routes_to_datacite(
     paper = get_metadata("10.5281/zenodo.31780")
 
     assert paper.doi == "10.5281/zenodo.31780"
-
-
-def test_get_metadata_normalizes_before_routing(
-    monkeypatch,
-):
-    received = []
-
-    def fake_get_doi_agency(
-        doi,
-        *,
-        mailto=None,
-    ):
-        received.append(("agency", doi))
-
-        return DoiAgency.CROSSREF
-
-    def fake_crossref(
-        doi,
-        *,
-        mailto=None,
-    ):
-        received.append(("crossref", doi))
-
-        return _paper(doi)
-
-    monkeypatch.setattr(
-        resolver_module,
-        "get_doi_agency",
-        fake_get_doi_agency,
-    )
-
-    monkeypatch.setattr(
-        resolver_module,
-        "get_crossref_metadata",
-        fake_crossref,
-    )
-
-    paper = get_metadata("https://doi.org/10.1038/NPHYS1170")
-
-    assert paper.doi == "10.1038/nphys1170"
-
-    assert received == [
-        (
-            "agency",
-            "10.1038/nphys1170",
-        ),
-        (
-            "crossref",
-            "10.1038/nphys1170",
-        ),
-    ]
-
-
-def test_get_metadata_forwards_mailto(
-    monkeypatch,
-):
-    received = []
-
-    def fake_get_doi_agency(
-        doi,
-        *,
-        mailto=None,
-    ):
-        received.append(("agency", mailto))
-
-        return DoiAgency.CROSSREF
-
-    def fake_crossref(
-        doi,
-        *,
-        mailto=None,
-    ):
-        received.append(("crossref", mailto))
-
-        return _paper(doi)
-
-    monkeypatch.setattr(
-        resolver_module,
-        "get_doi_agency",
-        fake_get_doi_agency,
-    )
-
-    monkeypatch.setattr(
-        resolver_module,
-        "get_crossref_metadata",
-        fake_crossref,
-    )
-
-    get_metadata(
-        "10.1038/nphys1170",
-        mailto="test@example.com",
-    )
-
-    assert received == [
-        (
-            "agency",
-            "test@example.com",
-        ),
-        (
-            "crossref",
-            "test@example.com",
-        ),
-    ]
 
 
 def test_get_metadata_rejects_invalid_doi_before_routing(

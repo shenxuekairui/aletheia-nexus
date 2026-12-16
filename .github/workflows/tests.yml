@@ -2,7 +2,7 @@ name: Tests
 
 on:
   push:
-    branches: [main, feat/v0.8-local-workbench]
+    branches: [main]
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review, converted_to_draft, labeled]
   merge_group:
@@ -48,15 +48,21 @@ jobs:
           cache-dependency-path: pyproject.toml
       - name: Install project and test tools
         run: python -m pip install -e ".[dev,ui]"
-      - name: Check dependencies, style and syntax
+      - name: Check dependencies, style, types and syntax
         run: |
           python -m pip check
-          python -m ruff format --check src tests scripts
-          python -m ruff check src tests scripts
-          python -m compileall -q src scripts
-          python scripts/verify_frozen_benchmark.py
+          python -m ruff format --check src tests benchmarks scripts
+          python -m ruff check src tests benchmarks scripts
+          python -m mypy
+          python -m compileall -q src benchmarks scripts
+          python benchmarks/verify_frozen_benchmark.py
+      - name: Run schema compatibility and suite hygiene gates
+        run: |
+          python -m pytest tests/test_schema_compatibility.py -v
+          python -m pytest -q tests/test_suite_hygiene.py
+          python scripts/run_tests.py fast --check-only
       - name: Run frozen parser qualification
-        run: python scripts/evaluate_v07_parser.py --output parser-evaluation.json
+        run: python benchmarks/evaluate_v07_parser.py --output parser-evaluation.json
       - name: Upload parser qualification evidence
         uses: actions/upload-artifact@v4
         with:
@@ -65,7 +71,7 @@ jobs:
           if-no-files-found: error
           retention-days: 30
       - name: Run deterministic suite
-        run: python -m pytest -q --durations=25
+        run: python -m pytest -q --durations=25 --ignore=tests/test_schema_compatibility.py --ignore=tests/test_suite_hygiene.py
 
   compatibility:
     name: test (${{ matrix.python-version }})
@@ -117,6 +123,15 @@ jobs:
           python -m pip install build twine
           python -m build
           python -m twine check dist/*
+          # Check the source archive itself. A checkout can hide missing build inputs.
+          mkdir sdist-check
+          tar -xzf dist/*.tar.gz --strip-components=1 -C sdist-check
+          for input in uv.lock packaging/windows/{lock_requirements.py,tesseract_manifest.json} \
+                       scripts/run_tests.py tests/test_tiers.toml \
+                       benchmarks/user_20260923_20_with_titles.json \
+                       benchmarks/si_modules_20261202/{manifest,freeze}.json; do
+            cmp "$input" "sdist-check/$input"
+          done
           python -m venv smoke-venv
           smoke-venv/bin/python -m pip install pytest dist/*.whl
           smoke-venv/bin/python -m pip check
@@ -184,9 +199,10 @@ jobs:
         run: python -m pip check
       - name: Install Chromium runtime
         run: python -m playwright install --with-deps chromium
-      - name: Provision fixed persistent-download browser
-        run: python scripts/install_an_browser.py
-      - name: Verify sandboxed Linux browser startup
+      # The rolling Linux manifest can lack SHA-256. Exercise the full
+      # Playwright browser already installed above, without relaxing AN's
+      # separate portable-runtime verification policy.
+      - name: Verify persistent downloads browser and sandboxed Linux startup
         env:
           CHROME_DEVEL_SANDBOX: /usr/local/libexec/an-chrome-sandbox
         run: |
@@ -197,17 +213,28 @@ jobs:
           import stat
           import subprocess
           import tempfile
-          from aletheia_nexus.acquire.access.browser_engine.runtime import fixed_portable_browser
+          import re
+          from playwright.sync_api import sync_playwright
 
           helper = Path(os.environ['CHROME_DEVEL_SANDBOX']).stat()
           assert helper.st_uid == 0 and helper.st_mode & stat.S_ISUID, 'A root-owned Chrome sandbox helper is required'
-          executable = fixed_portable_browser()
-          assert executable is not None, 'The fixed browser must be installed first'
+          with sync_playwright() as playwright:
+              executable = Path(playwright.chromium.executable_path).resolve(strict=True)
+          version = subprocess.check_output([str(executable), '--version'], text=True, timeout=15).strip()
+          print(version)
+          major = re.search(r'\b(\d+)\.\d+\.\d+\.\d+\b', version)
+          assert major and int(major.group(1)) >= 155, 'Persistent downloads require Chrome 155+'
+          with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as env:
+              print(f'AN_TEST_BROWSER_EXECUTABLE={executable}', file=env)
           with tempfile.TemporaryDirectory(prefix='an-sandbox-check-') as profile:
               subprocess.run([str(executable), '--headless=new', '--no-first-run',
                               f'--user-data-dir={profile}', '--dump-dom', 'about:blank'],
                              check=True, timeout=30)
           PY
+      - name: Install source-page renderer for visual export browser test
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y poppler-utils
       - name: Run local real-Chromium integration tests
         env:
           AN_RUN_BROWSER_SMOKE: "1"
@@ -246,10 +273,29 @@ jobs:
           python -m pip check
           pdftoppm -v
           tesseract --version
-          python -m pytest -q tests/content
+          python -m pytest -q \
+            tests/content/test_accuracy.py \
+            tests/content/test_font_encoding.py \
+            tests/content/test_general_pdf_evidence.py \
+            tests/content/test_image_axis_bounds.py \
+            tests/content/test_image_completion.py \
+            tests/content/test_image_tiles.py \
+            tests/content/test_numeric_bars.py \
+            tests/content/test_ocr.py \
+            tests/content/test_ocr_integration.py \
+            tests/content/test_panel_gutters.py \
+            tests/content/test_rapid_vectors.py \
+            tests/content/test_release_layouts.py \
+            tests/content/test_superscripts.py \
+            tests/content/test_vertical_crop_retention.py \
+            tests/processing/test_page_region.py \
+            tests/processing/test_engine_budget_and_repair.py::test_page_tiles_have_real_overlapping_crops_and_enforce_image_budget \
+            tests/processing/test_engine_local_and_direct.py::test_direct_page_images_need_no_parsed_artifact
 
-  windows:
-    name: windows (3.11 + Chromium)
+  # Give browser integration its own runner and profile. The two suites
+  # together can approach the Windows job's time limit on a busy host.
+  windows-core:
+    name: windows (3.11 core)
     needs: test
     if: >-
       (github.event_name != 'pull_request' ||
@@ -275,12 +321,79 @@ jobs:
           aletheia-nexus doctor
       - name: Run deterministic suite on Windows
         run: python -m pytest -q
+
+  windows:
+    name: windows (3.11 + Chromium)
+    needs: test
+    if: >-
+      (github.event_name != 'pull_request' ||
+       !github.event.pull_request.draft ||
+       (github.event.action == 'labeled' && github.event.label.name == 'ci:full')) &&
+      (github.event_name != 'workflow_dispatch' || inputs.tier == 'full')
+    runs-on: windows-latest
+    timeout-minutes: 25
+
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install project and browser extra
+        run: python -m pip install -e ".[dev,browser,ui]"
       - name: Install Chromium runtime
         run: python -m playwright install chromium
-      - name: Provision fixed persistent-download browser
-        run: python scripts/install_an_browser.py
+      # Chrome for Testing on Windows can be unsigned. Use a verified
+      # system installation for the persistent download scenarios.
+      - name: Verify the installed Windows browser for persistent downloads
+        shell: pwsh
+        run: |
+          $browser = python -c "from aletheia_nexus.acquire.access.browser_engine.runtime import fixed_installed_browser; b = fixed_installed_browser(); assert b, 'Installed Chrome or Edge 155+ required'; print(b[1].resolve(strict=True))"
+          if ($LASTEXITCODE -ne 0) { throw 'No supported installed browser' }
+          $signature = Get-AuthenticodeSignature -LiteralPath $browser
+          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '(?:^|,\s*)O=(?:Google LLC|Microsoft Corporation)(?:,|$)') {
+              throw 'Installed browser signature or publisher could not be verified'
+          }
+          Write-Host "Using $browser ($((Get-Item -LiteralPath $browser).VersionInfo.ProductVersion))"
+          "AN_TEST_BROWSER_EXECUTABLE=$browser" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Run real-Chromium integration tests on Windows
         env:
           AN_RUN_BROWSER_SMOKE: "1"
           AN_RUN_VISIBLE_BROWSER_SMOKE: "1"
-        run: python -m pytest -vv -o faulthandler_timeout=120 -m "browser_live or browser_visible"
+        # On hosted Chrome 159, the default nested pytest profile can
+        # leave the port file outside the expected test-owned directory.
+        # Give this run a short, fresh root and keep endpoint checks intact.
+        shell: pwsh
+        run: |
+          $base = Join-Path $env:RUNNER_TEMP "test-browser"
+          if (Test-Path -LiteralPath $base) { throw 'Expected a fresh browser test directory' }
+          python -m pytest -vv -o faulthandler_timeout=120 --basetemp="$base" -m "browser_live or browser_visible"
+
+  macos:
+    name: macos (3.11)
+    needs: test
+    if: >-
+      (github.event_name != 'pull_request' ||
+       !github.event.pull_request.draft ||
+       (github.event.action == 'labeled' && github.event.label.name == 'ci:full')) &&
+      (github.event_name != 'workflow_dispatch' || inputs.tier == 'full')
+    runs-on: macos-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install project and test tools
+        run: python -m pip install -e ".[dev,ui]"
+      - name: Check dependencies and installed CLI
+        run: |
+          python -m pip check
+          aletheia-nexus --version
+          aletheia-nexus doctor
+      - name: Run deterministic suite on macOS
+        run: python -m pytest -q -m "not browser_live and not browser_visible and not ocr and not image_ocr"

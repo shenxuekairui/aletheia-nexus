@@ -2,7 +2,7 @@
 
 [中文](README.md)
 
-Status: all twenty cold cases and twenty same-library repeats finished at 17:25 Asia/Singapore on 2026-12-03. Verdict: **ACCEPTANCE_NOT_MET**. [Final report](../../docs/PAPER_SI_ACCEPTANCE_20261203.en.md): cold main 20/20, listed-reference discovery 35/36, delivery 34/36, joint listed-reference pass 18/20, strict complete 16/20; unchanged payload/receipt reuse 7/20. Engine revision `b3f7c6d7461384cfe302697605546d6c2d10f8d91de7307f40f85489625bd9a6` stayed fixed throughout this run. The twenty DOI were absent from existing worktree benchmarks/docs/tests before candidate creation; this does not cover all external history.
+Status: all twenty cold cases and twenty same-library repeats finished at 17:25 Asia/Singapore on 2026-12-03. Verdict: **ACCEPTANCE_NOT_MET**. [Final report](../../docs/archive/PAPER_SI_ACCEPTANCE_20261203.en.md): cold main 20/20, listed-reference discovery 35/36, delivery 34/36, joint listed-reference pass 18/20, strict complete 16/20; unchanged payload/receipt reuse 7/20. Engine revision `b3f7c6d7461384cfe302697605546d6c2d10f8d91de7307f40f85489625bd9a6` stayed fixed throughout this run. The twenty DOI were absent from existing worktree benchmarks/docs/tests before candidate creation; this does not cover all external history.
 
 **34 SI + 2 source-data files**, plus **2 peer-review files excluded from scoring**; two papers per ten publishers. Count delivered files, not archive members, figures or sheets. All cases have independently checked official SI evidence; this all-positive set cannot measure SI absence accuracy.
 

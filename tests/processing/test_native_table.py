@@ -11,8 +11,11 @@ from aletheia_nexus.processing.native_table import (
     CELL_COLUMNS,
     NATIVE_TABLE_SCHEMA,
     NATIVE_TABLE_VERSION,
+    TABULAR_EVIDENCE_PREFIX,
     NativeTableLimitError,
+    format_native_table_evidence,
     native_table_notes,
+    read_native_delimited,
     read_native_xlsx,
 )
 
@@ -183,3 +186,113 @@ def test_notes_contain_full_provenance_or_fail_without_truncation(workbook):
     assert "µM" in notes and "10⁻³" in notes
     with pytest.raises(NativeTableLimitError, match="no truncated notes"):
         native_table_notes(view, max_chars=100)
+
+
+def test_read_native_delimited_csv_tsv_bom_a1_columns_and_notes(tmp_path):
+    headers = [f"col{i}" for i in range(1, 29)]
+    values = [f"v{i}" for i in range(1, 29)]
+    values[0] = "0.000"
+    values[26] = "α µM 10⁻³"
+    values[27] = "η10"
+    csv_path = tmp_path / "measurements.csv"
+    csv_bytes = ("\ufeff" + ",".join(headers) + "\n" + ",".join(values) + "\n").encode(
+        "utf-8"
+    )
+    csv_path.write_bytes(csv_bytes)
+
+    view = read_native_delimited(csv_path)
+    assert csv_path.read_bytes() == csv_bytes
+    assert view["schema"] == NATIVE_TABLE_SCHEMA
+    assert view["version"] == NATIVE_TABLE_VERSION
+    assert view["source_workbook_sha256"] == hashlib.sha256(csv_bytes).hexdigest()
+    assert view["source_filename"] == "measurements.csv"
+    assert view["source_format"] == "csv"
+    assert view["delimiter"] == ","
+    assert view["complete_selected_sheet_cell_view"] is True
+    assert view["populated_cells"] == 56
+    assert view["sheets"][0]["sheet"] == "measurements"
+    assert view["sheets"][0]["dimension"] == "A1:AB2"
+    row2 = {c[0] + "2": c[1] for c in view["sheets"][0]["rows"][1]["cells"]}
+    assert row2["A2"] == "0.000"
+    assert row2["Z2"] == "v26"
+    assert row2["AA2"] == "α µM 10⁻³"
+    assert row2["AB2"] == "η10"
+
+    notes_json = native_table_notes(view)
+    decoded = json.loads(notes_json.split("\n", 1)[1])
+    assert decoded["source_workbook_sha256"] == view["source_workbook_sha256"]
+
+    evidence = format_native_table_evidence(view)
+    assert evidence.startswith(TABULAR_EVIDENCE_PREFIX)
+    assert "measurements!A2=0.000" in evidence
+    assert "measurements!AA2=α µM 10⁻³" in evidence
+    assert "measurements!AB2=η10" in evidence
+
+    tsv_path = tmp_path / "spectra.tsv"
+    tsv_path.write_text("sample\tpotential\nIrO2\t1.48 V\n", encoding="utf-8")
+    tsv_view = read_native_delimited(tsv_path)
+    assert tsv_view["source_format"] == "tsv"
+    assert tsv_view["delimiter"] == "\t"
+    assert tsv_view["sheets"][0]["rows"][1]["cells"][1][:2] == ["B", "1.48 V"]
+
+    semi_path = tmp_path / "semi.txt"
+    semi_path.write_text("a;b\n1;2\n", encoding="utf-8")
+    semi_view = read_native_delimited(semi_path, delimiter=";")
+    assert semi_view["sheets"][0]["rows"][1]["cells"][1][:2] == ["B", "2"]
+
+
+def test_read_native_delimited_strict_utf8_limits_and_symlink_rejection(tmp_path):
+    bad_utf8 = tmp_path / "latin1.csv"
+    bad_utf8.write_bytes(b"a,b\n1,\xff\xfe\n")
+    with pytest.raises(UnicodeDecodeError):
+        read_native_delimited(bad_utf8)
+
+    nul_csv = tmp_path / "nul.csv"
+    nul_csv.write_bytes(b"a,b\n1,\x00\n")
+    with pytest.raises(ValueError, match="NUL"):
+        read_native_delimited(nul_csv)
+
+    big_bytes = tmp_path / "big_bytes.csv"
+    big_bytes.write_text("a,b\n1,234567890\n", encoding="utf-8")
+    with pytest.raises(NativeTableLimitError, match="max_bytes") as bytes_err:
+        read_native_delimited(big_bytes, max_bytes=10)
+    assert bytes_err.value.available_sheets == ["big_bytes"]
+    assert bytes_err.value.reason == "max_bytes_exceeded"
+
+    big_cells = tmp_path / "big_cells.tsv"
+    big_cells.write_text("a\tb\tc\n1\t2\t3\n", encoding="utf-8")
+    with pytest.raises(NativeTableLimitError, match="max_cells") as cells_err:
+        read_native_delimited(big_cells, max_cells=5)
+    assert cells_err.value.available_sheets == ["big_cells"]
+    assert cells_err.value.reason == "max_cells_exceeded"
+
+    with pytest.raises(ValueError):
+        read_native_delimited(tmp_path / "unknown.dat")
+    with pytest.raises(ValueError):
+        read_native_delimited(big_cells, delimiter=",,")
+    with pytest.raises(ValueError):
+        read_native_delimited(big_cells, max_cells=0)
+    with pytest.raises(ValueError):
+        read_native_delimited(big_cells, max_bytes=0)
+
+    link = tmp_path / "link.csv"
+    try:
+        link.symlink_to(big_bytes)
+    except OSError:
+        pytest.skip("OS does not allow this account to create symlinks")
+    with pytest.raises(ValueError, match="symbolic link"):
+        read_native_delimited(link)
+
+
+def test_format_native_table_evidence_respects_max_chars(workbook):
+    view = read_native_xlsx(workbook, sheets=["Small"])
+    evidence = format_native_table_evidence(view)
+    assert "Small!A1=Header µM" in evidence
+    assert "Small!B2=0.000" in evidence
+    assert "Small!C3=0 [formula=A3+B3]" in evidence
+    assert "Small!C5=[formula=shared; cache=missing]" in evidence
+    with pytest.raises(NativeTableLimitError, match="max_chars") as chars:
+        format_native_table_evidence(view, max_chars=20)
+    assert chars.value.reason == "max_chars_exceeded"
+    assert chars.value.observed == len(evidence)
+    assert chars.value.limit == 20

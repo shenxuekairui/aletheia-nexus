@@ -15,6 +15,7 @@ from aletheia_nexus.core.paper_request import PaperRequest
 from aletheia_nexus.workbench.acquisition import normalize_request
 from aletheia_nexus.workbench.web.presenters.acquire_presenter import (
     AcquirePresenter,
+    cleanup_staged_uploads,
     is_large_normalization_input,
 )
 
@@ -226,14 +227,10 @@ def test_default_and_separate_index_layouts_keep_checkpoints_in_acquisition_stat
 ):
     from aletheia_nexus.acquire.access import batch
     from aletheia_nexus.acquire.access.models import MaximizedAcquisitionStatus
-    from aletheia_nexus.ui_cli import create_context
 
-    lib_dir = tmp_path / "lib"
-    ws_dir = tmp_path / "ws"
     idx_dir = (tmp_path / "separate_index") if separate_index else None
-    lib_dir.mkdir(parents=True, exist_ok=True)
-    raw_ctx = create_context(lib_dir, ws_dir, library_state_dir=idx_dir)
-    try:
+    with workbench_app_context(tmp_path, library_state_dir=idx_dir) as app_ctx:
+        raw_ctx = app_ctx.raw_context
         assert raw_ctx.library.state_dir != raw_ctx.acquisition.state_dir
 
         def fake_acquire_item(value, *, output_dir, **kwargs):
@@ -272,7 +269,7 @@ def test_default_and_separate_index_layouts_keep_checkpoints_in_acquisition_stat
             )
 
         monkeypatch.setattr(batch, "_acquire_item", fake_acquire_item)
-        p = AcquirePresenter(raw_ctx.lease())
+        p = AcquirePresenter(app_ctx.lease)
         prev = p.build_preview("10.1000/layout-one")
         params = {**p.default_parameters(), "include_si": False}
         wf = {**p.default_workflow(), "auto_parse": False}
@@ -310,9 +307,6 @@ def test_default_and_separate_index_layouts_keep_checkpoints_in_acquisition_stat
             ).resolve()
         )
         assert r_ckpt != ckpt_path
-    finally:
-        raw_ctx.jobs.close(wait=True)
-        raw_ctx.research.close()
 
 
 def test_equal_size_and_concurrent_batches_get_distinct_checkpoints(
@@ -373,15 +367,10 @@ def test_cancelled_job_renamed_main_pdf_retry_preview_and_submit_retry_preserves
 ):
     from aletheia_nexus.acquire.access import batch
     from aletheia_nexus.acquire.access.models import MaximizedAcquisitionStatus
-    from aletheia_nexus.ui_cli import create_context
     from aletheia_nexus.workbench import supplements
 
-    lib_dir = tmp_path / "lib"
-    ws_dir = tmp_path / "ws"
-    idx_dir = tmp_path / "idx"
-    lib_dir.mkdir(parents=True, exist_ok=True)
-    raw_ctx = create_context(lib_dir, ws_dir, library_state_dir=idx_dir)
-    try:
+    with workbench_app_context(tmp_path, library_state_dir=tmp_path / "idx") as app_ctx:
+        raw_ctx = app_ctx.raw_context
         doi1 = "10.1000/renamed-main"
         doi2 = "10.1000/cancelled-second"
         fetched_calls = []
@@ -435,7 +424,7 @@ def test_cancelled_job_renamed_main_pdf_retry_preview_and_submit_retry_preserves
         monkeypatch.setattr(batch, "_acquire_item", fake_acquire_item)
         monkeypatch.setattr(supplements, "acquire_supplements", fake_acquire_si)
 
-        p = AcquirePresenter(raw_ctx.lease())
+        p = AcquirePresenter(app_ctx.lease)
         prev = p.build_preview(f"{doi1}\n{doi2}", default_folder="初始分类")
         params = {**p.default_parameters(), "include_si": True}
         wf = {**p.default_workflow(), "auto_parse": False}
@@ -539,9 +528,135 @@ def test_cancelled_job_renamed_main_pdf_retry_preview_and_submit_retry_preserves
         assert grandchild_stored["parameters"]["recovery_scope"] == "si_only"
         assert parent_ckpt.read_bytes() == parent_ckpt_bytes
         assert parent_receipt_path.read_bytes() == parent_receipt_bytes
-    finally:
-        raw_ctx.jobs.close(wait=True)
-        raw_ctx.research.close()
+
+
+def test_save_preset_from_ui_strips_refresh_and_consent_and_cleanup_staged_uploads(
+    tmp_path,
+):
+    with workbench_app_context(tmp_path) as app_ctx:
+        ctx = app_ctx.raw_context
+        p = AcquirePresenter(app_ctx.lease)
+        params = {
+            **p.default_parameters(),
+            "public_only": True,
+            "browser_enabled": False,
+            "max_si_files": 7,
+            "si_max_bytes": 50 * 1024 * 1024,
+            "interaction_timeout": 120,
+            "auto_resume_interaction": False,
+            "refresh": True,
+            "consent": True,
+        }
+        wf = {
+            **p.default_workflow(),
+            "template": "{year}-{title_zh}",
+            "auto_parse": False,
+            "title_translation": {
+                "enabled": True,
+                "consent": True,
+                "options": {"max_cost": 1.25},
+            },
+        }
+        saved = p.save_preset_from_ui("催化批量预设", parameters=params, workflow=wf)
+        assert "refresh" not in saved["parameters"]
+        assert "consent" not in saved["parameters"]
+        assert "consent" not in saved["workflow"]["title_translation"]
+
+        raw_saved = ctx.settings.load_preset("acquisition", "催化批量预设")
+        assert "refresh" not in raw_saved["parameters"]
+        assert "consent" not in raw_saved["workflow"]["title_translation"]
+
+        loaded = p.load_preset_for_ui("催化批量预设")
+        assert loaded["parameters"]["public_only"] is True
+        assert loaded["parameters"]["browser_enabled"] is False
+        assert loaded["parameters"]["max_si_files"] == 7
+        assert loaded["parameters"]["si_max_bytes"] == 50 * 1024 * 1024
+        assert loaded["parameters"]["interaction_timeout"] == 120
+        assert loaded["parameters"]["auto_resume_interaction"] is False
+        assert loaded["workflow"]["template"] == "{year}-{title_zh}"
+        assert loaded["workflow"]["title_translation"]["enabled"] is True
+        assert loaded["workflow"]["title_translation"]["consent"] is False
+        assert loaded["workflow"]["title_translation"]["options"]["max_cost"] == 1.25
+
+        # W-08: cleanup_staged_uploads removes staged PDFs under workspace/uploads/<uuid>/ safely
+        uploads_dir = ctx.workspace / "uploads" / "batch123"
+        uploads_dir.mkdir(parents=True, exist_ok=True)
+        staged_pdf = uploads_dir / "paper.pdf"
+        staged_pdf.write_bytes(pdf_bytes(title="Staged"))
+        outside_file = tmp_path / "keep_me.pdf"
+        outside_file.write_bytes(pdf_bytes(title="Outside"))
+
+        removed = cleanup_staged_uploads(ctx.workspace, [staged_pdf, outside_file])
+        assert removed == 1
+        assert not staged_pdf.exists()
+        assert not uploads_dir.exists()
+        assert outside_file.exists()
+
+
+def test_standalone_si_forwards_browser_session_and_validates_custom_browser_exe(
+    tmp_path, monkeypatch
+):
+    from aletheia_nexus.workbench.standalone_supplements import (
+        StandaloneSupplementService,
+    )
+
+    with workbench_app_context(tmp_path) as app_ctx:
+        ctx = app_ctx.raw_context
+        seen_opts = []
+
+        def fake_acquire_many(self, requests, *, context=None, **options):
+            seen_opts.append(options)
+            return {"status": "COMPLETED", "items": []}
+
+        monkeypatch.setattr(
+            StandaloneSupplementService, "acquire_many", fake_acquire_many
+        )
+        p = AcquirePresenter(app_ctx.lease)
+        job = p.submit_standalone_si(
+            "10.1038/s41467-019-08805-x",
+            browser_session="inst-edge",
+            include_peer_review=True,
+        )
+        stored = wait_job(ctx.jobs, job["id"])
+        assert stored["status"] == "COMPLETED"
+        assert stored["parameters"]["browser_session"] == "inst-edge"
+        assert seen_opts[0]["browser_config"].profile_name == "inst-edge"
+        assert seen_opts[0].get("browser_session") is None
+
+        # Custom browser.executable_path validation on submit & save_preset
+        from an_testkit.browser_fakes import browser_path_fixture
+
+        fake_browser = browser_path_fixture(tmp_path, monkeypatch)
+        prev = p.build_preview("10.1038/s41467-019-08805-x")
+        bad_params = p.default_parameters()
+        bad_params["browser"] = {
+            **(bad_params.get("browser") or {}),
+            "executable_path": str(tmp_path / "does-not-exist.exe"),
+        }
+        with pytest.raises(ValueError, match="不存在"):
+            p.submit_paper_acquisition(
+                prev["rows"],
+                prev["request_map"],
+                parameters=bad_params,
+                workflow=p.default_workflow(),
+            )
+        with pytest.raises(ValueError, match="不存在"):
+            p.save_preset_from_ui(
+                "bad-exe-preset",
+                parameters=bad_params,
+                workflow=p.default_workflow(),
+            )
+        good_params = p.default_parameters()
+        good_params["browser"] = {
+            **(good_params.get("browser") or {}),
+            "executable_path": str(fake_browser),
+        }
+        saved = p.save_preset_from_ui(
+            "good-exe-preset",
+            parameters=good_params,
+            workflow=p.default_workflow(),
+        )
+        assert saved["parameters"]["browser"]["executable_path"] == str(fake_browser)
 
 
 def test_recovery_dialog_needs_review_label_and_file_limit_preview_metrics(tmp_path):
@@ -1504,7 +1619,12 @@ def test_si_acquisition_paper_ids_recovery_preview_submit_retry_end_to_end(
         assert done["parameters"]["recovery_scope"] == "si_only"
         assert done["parameters"]["max_si_files"] == 15
         assert done["parameters"]["si_max_bytes"] == 50 * 1024 * 1024
-        assert done["parameters"]["browser"]["profile_name"] == "an-paper-ids"
+        # The failed job explicitly disabled browser use. A stale session
+        # name must not re-enable it when retrying without new settings.
+        assert done["parameters"]["browser_allowed"] is False
+        assert done["parameters"]["browser_enabled"] is False
+        assert done["parameters"]["browser_profile"] is None
+        assert "profile_name" not in done["parameters"].get("browser", {})
         assert {path.resolve() for path in si_calls} == {
             Path(paper_root["pdf_path"]).resolve(),
             Path(paper_sub["pdf_path"]).resolve(),

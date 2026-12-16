@@ -152,6 +152,29 @@ def resolve_standalone_browser_choices(
     return browser_profile_choices(cfg or None)
 
 
+def _coverage_only(row: dict) -> bool:
+    return (
+        row.get("category") == "SI_INCOMPLETE"
+        and row.get("si_task_status") == "COMPLETED"
+        and row.get("evidence_issue") == "DISCOVERY_INCOMPLETE"
+        and not row.get("file_limit_count")
+        and not row.get("conflict_count")
+        and not row.get("needs_manual_review")
+    )
+
+
+def _can_repair_inventory(row: dict) -> bool:
+    return bool(
+        row.get("can_retry")
+        and not _coverage_only(row)
+        and (
+            row.get("local_repair_only")
+            or row.get("inventory_rebuilt_needed")
+            or int(row.get("verified_local_count") or 0) > 0
+        )
+    )
+
+
 def open_recovery_dialog(
     presenter,
     job_id: str,
@@ -173,7 +196,9 @@ def open_recovery_dialog(
         ),
     }
     selected: set[str] = {
-        r["id"] for r in dlg_state["rows"] if r.get("selected") and r.get("can_retry")
+        r["id"]
+        for r in dlg_state["rows"]
+        if r.get("selected") and r.get("can_retry") and not _coverage_only(r)
     }
     source_job_id = str(preview.get("source_job_id") or job_id)
     lineage_root_id = str(preview.get("lineage_root_id") or source_job_id)
@@ -201,6 +226,12 @@ def open_recovery_dialog(
     init_profile = preview_opts.get("browser_profile") or preview_opts.get(
         "browser_session"
     )
+    public_only = bool(
+        parameters.get("public_only", preview_opts.get("public_only", False))
+    )
+    browser_allowed = not public_only and bool(
+        parameters.get("browser_enabled", preview_opts.get("browser_enabled", False))
+    )
     si_state: dict[str, Any] = {
         "max_files": init_max_files,
         "max_size_mib": init_max_mib,
@@ -209,7 +240,8 @@ def open_recovery_dialog(
         "auto_resume_interaction": bool(
             preview_opts.get("auto_resume_interaction", False)
         ),
-        "browser_enabled": bool(preview_opts.get("browser_enabled", False)),
+        "browser_enabled": browser_allowed
+        and bool(preview_opts.get("browser_enabled", False)),
         "browser_profile": str(init_profile).strip()
         if isinstance(init_profile, str) and init_profile.strip()
         else None,
@@ -221,15 +253,7 @@ def open_recovery_dialog(
     }
     local_repair_cb: Any = None
     force_recheck_cb: Any = None
-    can_offer_local_repair = any(
-        r.get("can_retry")
-        and (
-            r.get("local_repair_only")
-            or r.get("inventory_rebuilt_needed")
-            or int(r.get("verified_local_count") or 0) > 0
-        )
-        for r in dlg_state["rows"]
-    )
+    can_offer_local_repair = any(_can_repair_inventory(r) for r in dlg_state["rows"])
     can_offer_force_recheck = not dlg_state["has_needs_review"] and any(
         r.get("category") == "COMPLETE" for r in dlg_state["rows"]
     )
@@ -241,7 +265,7 @@ def open_recovery_dialog(
         if not chosen_rows:
             if dlg_state["has_needs_review"]:
                 return "needs_review"
-            if cur_rows and all(r.get("category") == "COMPLETE" for r in cur_rows):
+            if not retryable_rows:
                 return "none"
             return "selected_subset"
         if dlg_state["is_standalone_si"]:
@@ -322,7 +346,7 @@ def open_recovery_dialog(
             scope_label = ui.label("").classes("text-xs font-semibold")
 
         banner_box = ui.column().classes("w-full gap-1")
-        submit_btn = None
+        refresh_btn = None
 
         def update_scope_label() -> None:
             cur_rows = dlg_state["rows"]
@@ -337,6 +361,8 @@ def open_recovery_dialog(
             scope_label.set_text(
                 f"当前恢复范围：{scope_txt}（已选 {len(selected)} / {len(cur_rows)} {unit}）"
             )
+            if refresh_btn is not None:
+                refresh_btn.set_visibility(cur_has_needs_review)
             banner_box.clear()
             with banner_box:
                 if _needs_si_override():
@@ -350,20 +376,29 @@ def open_recovery_dialog(
                                 "存在需要人工核对的独立 SI 条目，已禁止覆盖既有文件；正文未请求。请先核对磁盘回执或提交记录后再重新打开预览。"
                             ).classes("an-warn-banner w-full text-xs")
                         else:
-                            ui.label(
-                                "存在需要重新核对的条目，已禁止自动重下正文。请先恢复原文件后重新打开预览；如确需放弃旧文件并从来源重新下载正文，请点击下方“强制重新获取（忽略缓存）”。"
-                            ).classes("an-warn-banner w-full text-xs")
+                            guidance = "已禁止自动重下正文。请先恢复原文件，再点击“重新核对磁盘证据”。"
+                            if refresh_btn is not None:
+                                guidance += "如需重新下载，请点击“强制重新获取正文（忽略缓存）”。"
+                            ui.label(guidance).classes("an-warn-banner w-full text-xs")
+                    elif mode == "none":
+                        if cur_rows and all(
+                            r.get("category") == "COMPLETE" for r in cur_rows
+                        ):
+                            ui.label("所有条目已核验，无需提交恢复任务。").classes(
+                                "an-muted w-full text-xs"
+                            )
+                    elif any(_coverage_only(r) for r in cur_rows) and all(
+                        _coverage_only(r) or r.get("category") == "COMPLETE"
+                        for r in cur_rows
+                    ):
+                        ui.label(
+                            "所选附件已核验，无需补取。如需继续检查来源，可手动勾选论文。"
+                        ).classes("an-muted w-full text-xs")
                     else:
                         ui.label(
                             "当前未选择任何可重试条目；请至少勾选一条后再提交恢复任务。"
                         ).classes("an-warn-banner w-full text-xs")
-            if submit_btn is not None:
-                if selected:
-                    submit_btn.enable()
-                else:
-                    submit_btn.disable()
-
-        update_scope_label()
+            submit_btn.set_enabled(bool(selected))
 
         warnings_col = ui.column().classes("w-full gap-1")
 
@@ -396,6 +431,11 @@ def open_recovery_dialog(
                     rid = r["id"]
                     cat = r["category"]
                     label_txt, tone = cat_map.get(cat, (cat, "neutral"))
+                    coverage_only = _coverage_only(r)
+                    if coverage_only:
+                        label_txt, tone = "已核验所选附件，可继续查找", "neutral"
+                    elif cat == "COMPLETE" and r.get("can_retry"):
+                        label_txt = "已完整核验（可重新核对 SI）"
                     item_diags = format_resolved_item_diagnostics(r)
                     with ui.row().classes(
                         "w-full items-center justify-between gap-2 py-1.5 px-2 border-b border-[var(--an-border-subtle)] text-xs"
@@ -443,7 +483,9 @@ def open_recovery_dialog(
                                 )
                                 rem_c = int(r.get("remaining_count") or 0)
                                 net_txt = (
-                                    "仅本地重建清单（无需联网）"
+                                    "仅继续查找时联网"
+                                    if coverage_only
+                                    else "仅本地重建清单（无需联网）"
                                     if si_state["local_repair_only"]
                                     and r.get("local_repair_only")
                                     else (
@@ -458,7 +500,9 @@ def open_recovery_dialog(
                                     else ""
                                 )
                                 row_scope_txt = (
-                                    "人工核对/已完成"
+                                    "已核验所选附件"
+                                    if coverage_only
+                                    else "人工核对/已完成"
                                     if not r.get("can_retry")
                                     else (
                                         "仅重建本地 SI 清单"
@@ -467,7 +511,7 @@ def open_recovery_dialog(
                                     )
                                 )
                                 ui.label(
-                                    f"磁盘已保存 {saved_c} · 可复用 {reused_c} · 清单重建：{rebuilt_txt} · "
+                                    f"上次保存 {saved_c} · 磁盘已保存且可复用 {reused_c} · 清单重建：{rebuilt_txt} · "
                                     f"仍需获取 {rem_c} · {net_txt}{review_txt} · 恢复范围：{row_scope_txt}"
                                 ).classes("an-muted text-[11px] pl-6")
                             if int(r.get("file_limit_count") or 0) > 0:
@@ -495,7 +539,12 @@ def open_recovery_dialog(
                                 r.get("si_status")
                                 and r.get("si_status") != "NOT_REQUESTED"
                             ):
-                                status_chip("supplement", r.get("si_status"))
+                                status_chip(
+                                    "supplement",
+                                    "COMPLETED"
+                                    if coverage_only
+                                    else r.get("si_status"),
+                                )
 
         def select_scope(mode: str):
             cur_rows = dlg_state["rows"]
@@ -511,6 +560,8 @@ def open_recovery_dialog(
             for r in cur_rows:
                 if not r.get("can_retry"):
                     continue
+                if _coverage_only(r) and mode in {"si_only", "inventory_repair"}:
+                    continue
                 if mode == "si_only" and (
                     r["category"] == "SI_INCOMPLETE"
                     or (
@@ -525,11 +576,7 @@ def open_recovery_dialog(
                     "NOT_STARTED",
                 }:
                     selected.add(r["id"])
-                elif mode == "inventory_repair" and (
-                    r.get("local_repair_only")
-                    or r.get("inventory_rebuilt_needed")
-                    or int(r.get("verified_local_count") or 0) > 0
-                ):
+                elif mode == "inventory_repair" and _can_repair_inventory(r):
                     selected.add(r["id"])
                 elif mode == "all":
                     selected.add(r["id"])
@@ -547,6 +594,9 @@ def open_recovery_dialog(
                 force_recheck_si=bool(si_state["force_recheck_si"]),
             )
             new_rows = list(new_prev.get("rows") or [])
+            previous_optional = {
+                r["id"] for r in dlg_state["rows"] if _coverage_only(r)
+            }
             dlg_state["preview"] = new_prev
             dlg_state["rows"] = new_rows
             dlg_state["is_standalone_si"] = (
@@ -555,24 +605,24 @@ def open_recovery_dialog(
             dlg_state["has_needs_review"] = any(
                 r.get("category") == "NEEDS_REVIEW" for r in new_rows
             )
-            retryable_ids = {r["id"] for r in new_rows if r.get("can_retry")}
-            preserved = selected & retryable_ids
-            if preserved:
-                selected.clear()
-                selected.update(preserved)
-            else:
-                selected.clear()
+            # Restoring a missing file can turn a repair into an optional
+            # network search. Preserve only an explicit opt-in for that search.
+            preserved = {
+                r["id"]
+                for r in new_rows
+                if r.get("can_retry")
+                and r["id"] in selected
+                and (not _coverage_only(r) or r["id"] in previous_optional)
+            }
+            # Refreshing evidence must preserve an empty selection as well.
+            # Only the explicit force toggle can opt completed tasks back in.
+            selected.clear()
+            selected.update(preserved)
+            if force_recheck is True and not selected:
                 selected.update(
                     r["id"]
                     for r in new_rows
-                    if r.get("can_retry")
-                    and (
-                        r.get("selected")
-                        or (
-                            bool(si_state["force_recheck_si"])
-                            and r.get("category") == "COMPLETE"
-                        )
-                    )
+                    if r.get("can_retry") and r.get("category") == "COMPLETE"
                 )
             new_can_offer_force_recheck = not dlg_state["has_needs_review"] and any(
                 r.get("category") == "COMPLETE" for r in new_rows
@@ -591,13 +641,7 @@ def open_recovery_dialog(
                     si_state["_syncing_cb"] = False
             if local_repair_cb is not None:
                 new_can_offer_local_repair = any(
-                    r.get("can_retry")
-                    and (
-                        r.get("local_repair_only")
-                        or r.get("inventory_rebuilt_needed")
-                        or int(r.get("verified_local_count") or 0) > 0
-                    )
-                    for r in new_rows
+                    _can_repair_inventory(r) for r in new_rows
                 )
                 si_state["_syncing_cb"] = True
                 try:
@@ -747,13 +791,15 @@ def open_recovery_dialog(
                                 "include_peer_review", bool(e.value)
                             ),
                         ).props("dense")
-                        ui.checkbox(
+                        browser_toggle = ui.checkbox(
                             "遇到登录或人机验证时使用 AN 受控浏览器",
                             value=si_state["browser_enabled"],
                             on_change=lambda e: si_state.__setitem__(
                                 "browser_enabled", bool(e.value)
                             ),
                         ).props("dense")
+                        if not browser_allowed:
+                            browser_toggle.disable()
                         ui.checkbox(
                             "自动检测人工验证完成",
                             value=si_state["auto_resume_interaction"],
@@ -772,7 +818,7 @@ def open_recovery_dialog(
                         for name in (prof_choices.get("options") or [])
                         if isinstance(name, str) and name
                     }
-                    if prof_opts:
+                    if browser_allowed and prof_opts:
                         sel_prof = (
                             si_state["browser_profile"]
                             if si_state["browser_profile"] in prof_opts
@@ -807,7 +853,9 @@ def open_recovery_dialog(
                     "auto_resume_interaction": bool(
                         si_state["auto_resume_interaction"]
                     ),
-                    "browser_enabled": bool(si_state["browser_enabled"]),
+                    "public_only": public_only,
+                    "browser_enabled": browser_allowed
+                    and bool(si_state["browser_enabled"]),
                     "browser_profile": si_state["browser_profile"],
                     "timeout": si_state["timeout"],
                     "allow_fake_ip": bool(si_state["allow_fake_ip"]),
@@ -838,13 +886,11 @@ def open_recovery_dialog(
             presenter._lookup_job(job_id) if hasattr(presenter, "_lookup_job") else None
         )
         with ui.row().classes("w-full justify-end gap-2 mt-2"):
-            if (
-                dlg_state["has_needs_review"]
-                and not is_standalone_si
-                and isinstance(source_job_obj, dict)
-            ):
+            if not is_standalone_si and isinstance(source_job_obj, dict):
 
                 def _open_refresh() -> None:
+                    if not dlg_state["has_needs_review"]:
+                        return
                     dialog.close()
                     open_refresh_dialog(
                         presenter,
@@ -852,7 +898,7 @@ def open_recovery_dialog(
                         on_submitted=on_submitted,
                     )
 
-                ui.button(
+                refresh_btn = ui.button(
                     "强制重新获取正文（忽略缓存）",
                     icon="refresh",
                     on_click=action_guard(_open_refresh),
@@ -863,8 +909,7 @@ def open_recovery_dialog(
                 icon="replay",
                 on_click=action_guard(submit),
             ).props("color=primary")
-            if not selected:
-                submit_btn.disable()
+            update_scope_label()
 
     dialog.open()
 

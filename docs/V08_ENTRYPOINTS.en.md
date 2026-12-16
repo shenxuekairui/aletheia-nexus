@@ -2,11 +2,13 @@
 
 [中文主文档](V08_ENTRYPOINTS.md) · English translation
 
+> **Historical Note**: This page is a frozen v0.8.2 (snapshot `8e3e82b`) historical entry-point guide and execution record (preserving its historical `scripts/` example paths and `2763` snapshot figures verbatim); it has not been rewritten to reflect v0.9.0 release state. For current v0.9.0 entry points, workbench docs, and benchmark runners, see [README](../README.en.md), [User Manual](USER_MANUAL.en.md), [Workbench Guide](WORKBENCH_USER_GUIDE.en.md), and `benchmarks/`.
+
 This guide covers the v0.8.2 source. GitHub Releases and the PyPI project page establish release identity; use the actual checked-out commit or installed package version. Both entry points share
 `ResearchApplication → research-task/v1 → run_task → export_results`.
 Planning determines what to organize; scientific extraction reads the papers. A plan is not a verified scientific conclusion.
 This page retains actual CLI, official-SDK protocol, and engineering records from development snapshot `8e3e82b`; they are not test results for the final integrated source.
-For current engineering acceptance, see [integrated acceptance](V08_RELEASE_ACCEPTANCE.en.md). For scientific history and boundaries, see the [delivery report](V08_DELIVERY_REPORT.en.md) and
+For current engineering acceptance, see [integrated acceptance](archive/V08_RELEASE_ACCEPTANCE.en.md). For scientific history and boundaries, see the [delivery report](archive/V08_DELIVERY_REPORT.en.md) and
 [latest ten-paper workflow comparison](V08_TEN_PAPER_COMPARISON.en.md). For the graphical interface, see the [workbench guide](WORKBENCH_USER_GUIDE.en.md).
 
 ## Installation and keys
@@ -411,4 +413,4 @@ not a claim of a manual desktop AI-host conversation or Python function calls mi
 The `8e3e82b` development snapshot's full engineering suite had 2763 passes, zero failures, and 119 skips. Of these, 111 headless cases had actual prior passing records,
 with matching source/test Git subtrees reused by hash rather than run again. The other eight—two visible-browser, two real-OCR,
 and four Windows symlink-permission cases—were not run. That snapshot's wheel build, installation, and local SDK smoke checks passed; its new private environment explicitly
-reused existing dependencies rather than resolving dependencies through a clean online installation. See the [final delivery report](V08_DELIVERY_REPORT.en.md) for the full delivery and scientific results.
+reused existing dependencies rather than resolving dependencies through a clean online installation. See the [final delivery report](archive/V08_DELIVERY_REPORT.en.md) for the full delivery and scientific results.

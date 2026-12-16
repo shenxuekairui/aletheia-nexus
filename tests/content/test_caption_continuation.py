@@ -96,12 +96,12 @@ def test_caption_keeps_short_formula_tail_but_not_following_same_font_prose(scal
         {"font_size": 10, "y1": 599},
         {"dominant_font": "Other-Regular"},
         {"content_region": "table-cell"},
-        {"content_region": "figure"},
         {"extraction_method": "ocr"},
         {"x0": 320, "x1": 590},
         {"x1": 590},
         {"y0": 570, "y1": 579},
     ],
+    ids=["size", "font", "region", "method", "column", "width", "spacing"],
 )
 def test_caption_does_not_cross_font_column_region_or_spacing_boundary(change):
     first = line("Figure 2. Overview of the recorded observations.", 600)

@@ -6,6 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from an_testkit.media import bmff_box, mp4_bytes
 from pypdf import PdfWriter
 
 from aletheia_nexus.workbench.acquisition_workflow import (
@@ -292,7 +293,8 @@ def test_reacquire_supplements_for_papers_runs_real_task_manager_and_preserves_m
         assert (sha256_file(p1_pdf), p1_sidecar.read_bytes()) == before_p1
         validate_parser_input(p1_pdf)
         stages = {s["name"]: s for s in compute_task_stages(done)}
-        assert stages["正文"]["pct"] == 0 and stages["正文"]["state"] == "未请求"
+        assert stages["正文"]["pct"] == 0 and stages["正文"]["state"] == "不重下正文"
+        assert stages["解析"]["state"] == "未请求"
         assert stages["SI"]["tone"] == "warn"
         assert stages["翻译命名"]["pct"] == 0 and stages["解析"]["pct"] == 0
 
@@ -330,15 +332,8 @@ def test_chain_b_si_reacquisition_browser_transport_formats_inventory_and_recove
         compute_task_stages,
     )
 
-    def _bmff_box(box_type: bytes, payload: bytes) -> bytes:
-        return struct.pack(">I", 8 + len(payload)) + box_type + payload
-
-    valid_mp4 = (
-        _bmff_box(b"ftyp", b"isom\x00\x00\x02\x00isomiso2mp41")
-        + _bmff_box(b"moov", b"\x00" * 16)
-        + _bmff_box(b"mdat", b"\x00" * 16)
-    )
-    forged_ftyp_only_mp4 = _bmff_box(b"ftyp", b"isom\x00\x00\x02\x00isom")
+    valid_mp4 = mp4_bytes()
+    forged_ftyp_only_mp4 = bmff_box(b"ftyp", b"isom\x00\x00\x02\x00isom")
 
     def _rar5_vint(value: int) -> bytes:
         out = bytearray()
@@ -783,7 +778,7 @@ def test_chain_b_si_reacquisition_browser_transport_formats_inventory_and_recove
 
         job = ctx.jobs.submit(
             "si_acquisition",
-            "Chain B 独立 SI 获取",
+            "Chain B 库内关联 SI 核对 / 补取",
             [p1["id"], p2["id"]],
             lambda job_ctx: reacquire_supplements_for_papers(
                 ctx,
@@ -801,9 +796,11 @@ def test_chain_b_si_reacquisition_browser_transport_formats_inventory_and_recove
         assert mid_snapshot["status"] == "RUNNING"
         mid_stages = {s["name"]: s for s in compute_task_stages(mid_snapshot)}
         assert (
-            mid_stages["正文"]["pct"] == 0 and mid_stages["正文"]["state"] == "未请求"
+            mid_stages["正文"]["pct"] == 0
+            and mid_stages["正文"]["state"] == "不重下正文"
         )
         assert mid_stages["SI"]["pct"] >= 35 and mid_stages["SI"]["tone"] == "primary"
+        assert mid_stages["SI"]["state"] == "库内关联 SI 核对 / 补取"
         assert mid_stages["翻译命名"]["pct"] == 0
         assert mid_stages["解析"]["pct"] == 0
         mid_run_continue.set()
@@ -812,7 +809,8 @@ def test_chain_b_si_reacquisition_browser_transport_formats_inventory_and_recove
         assert done["status"] == "PARTIAL"
         post_stages = {s["name"]: s for s in compute_task_stages(done)}
         assert (
-            post_stages["正文"]["pct"] == 0 and post_stages["正文"]["state"] == "未请求"
+            post_stages["正文"]["pct"] == 0
+            and post_stages["正文"]["state"] == "不重下正文"
         )
         assert post_stages["SI"]["tone"] == "warn"
         assert (
@@ -820,7 +818,7 @@ def test_chain_b_si_reacquisition_browser_transport_formats_inventory_and_recove
             and post_stages["翻译命名"]["state"] == "保留原名"
         )
         assert (
-            post_stages["解析"]["pct"] == 0 and post_stages["解析"]["state"] == "独立池"
+            post_stages["解析"]["pct"] == 0 and post_stages["解析"]["state"] == "未请求"
         )
 
         result = done["result"]
@@ -1029,7 +1027,6 @@ def test_reacquire_supplements_task_manager_rejects_legacy_corrupt_si_and_preser
 ):
     import hashlib
     import json
-    import struct
 
     from an_testkit.library import make_verified_paper
     from an_testkit.pdf import pdf_bytes
@@ -1041,14 +1038,7 @@ def test_reacquire_supplements_task_manager_rejects_legacy_corrupt_si_and_preser
         reacquire_supplements_for_papers,
     )
 
-    def _bmff_box(box_type: bytes, payload: bytes) -> bytes:
-        return struct.pack(">I", 8 + len(payload)) + box_type + payload
-
-    valid_mp4 = (
-        _bmff_box(b"ftyp", b"isom\x00\x00\x02\x00isomiso2mp41")
-        + _bmff_box(b"moov", b"\x00" * 16)
-        + _bmff_box(b"mdat", b"\x00" * 16)
-    )
+    valid_mp4 = mp4_bytes()
     valid_pdf = pdf_bytes(title="Valid Legacy PDF SI")
     legacy_bad_mp4 = b"AUDIT_SYNTHETIC_NOT_A_MOVIE"
     legacy_bad_rar = b"Rar!\x1a\x07\x01\x00"
@@ -1270,7 +1260,7 @@ def test_acquisition_worker_on_item_uses_pump_bound_context_and_reacquire_pumps_
     processor = AcquisitionPostprocessor(ctx)
     report = processor.worker(
         [{"doi": "10.1000/pump-wf", "folder": "催化"}],
-        {"include_si": False},
+        {"public_only": False, "browser_enabled": True, "include_si": False},
         {"template": ""},
     )(FakeContext())
     assert report["status"] == "COMPLETED"
@@ -1313,7 +1303,6 @@ def test_acquisition_worker_on_item_uses_pump_bound_context_and_reacquire_pumps_
     )
     assert len(reacq_pumps) == 2
     assert all(p is not None and p.__name__ == "pump_events" for p in reacq_pumps)
-    assert si_kwargs and si_kwargs[0]["allow_fake_ip"] is True
 
     assert si_kwargs and si_kwargs[0]["allow_fake_ip"] is True
 
@@ -1762,3 +1751,180 @@ def test_r4_challenger1_reacquire_batch_end_catches_partial_main_and_si_degradat
     assert by_id_b[p1_b["id"]]["status"] == "NEEDS_REVIEW"
     assert by_id_b[p1_b["id"]]["needs_review"] is True
     assert by_id_b[p1_b["id"]]["items"][0]["status"] == "NEEDS_REVIEW"
+
+
+def test_process_item_uses_targeted_lookup_without_full_library_scan(
+    tmp_path, monkeypatch
+):
+    from an_testkit.library import make_verified_paper
+
+    library = LibraryService(tmp_path / "library")
+    papers = [
+        make_verified_paper(
+            library.root,
+            doi=f"10.1000/batch-{idx}",
+            title=f"Batch Paper {idx}",
+            folder="催化",
+        )
+        for idx in range(3)
+    ]
+
+    monkeypatch.setattr(
+        library,
+        "scan",
+        lambda *a, **kw: (_ for _ in ()).throw(
+            AssertionError("process_item must not call library.scan()")
+        ),
+    )
+
+    from aletheia_nexus.workbench.acquisition_workflow import acquisition_worker
+
+    def fake_acq_run(requests, options, *, context=None, on_item=None, **kwargs):
+        out = []
+        for p in papers:
+            row = {
+                "id": p["id"],
+                "status": "VERIFIED",
+                "main_status": "VERIFIED",
+                "pdf_path": p["pdf_path"],
+                "request": {"title": p["title"]},
+            }
+            out.append(on_item(row, context=context) if on_item else row)
+        return {"status": "COMPLETED", "items": out}
+
+    class StubCtx:
+        def checkpoint(self):
+            pass
+
+        def progress(self, *args, **kwargs):
+            pass
+
+        def record(self, *args, **kwargs):
+            pass
+
+        def should_skip(self, *_args):
+            return False
+
+    ctx = SimpleNamespace(
+        library=library,
+        acquisition=SimpleNamespace(run=fake_acq_run),
+        translation=SimpleNamespace(),
+        research=SimpleNamespace(),
+    )
+    report = acquisition_worker(
+        ctx,
+        [{"title": p["title"]} for p in papers],
+        {"include_si": False},
+        {"auto_parse": False, "title_translation": {"enabled": False}},
+    )(StubCtx())
+    assert report["status"] == "COMPLETED"
+    assert [r["paper_id"] for r in report["items"]] == [p["id"] for p in papers]
+
+
+def test_import_without_a_registered_paper_reports_failure_and_safe_recovery(tmp_path):
+    from an_testkit.workbench import wait_job, workbench_app_context
+
+    from aletheia_nexus.core.diagnostics import project_task_for_diagnostics
+    from aletheia_nexus.workbench.task_view import task_rows
+
+    empty = tmp_path / "empty.pdf"
+    PdfWriter().write(str(empty))
+    protected = tmp_path / "protected.pdf"
+    writer = PdfWriter()
+    writer.add_blank_page(width=180, height=240)
+    writer.encrypt("fixture")
+    writer.write(str(protected))
+    paths = [tmp_path / "moved.pdf", protected, empty]
+    with workbench_app_context(tmp_path / "app") as app:
+        ctx = app.lease
+        job = ctx.jobs.submit(
+            "import",
+            "导入本地 PDF",
+            [{"path": str(p)} for p in paths],
+            import_papers_worker(ctx, paths),
+        )
+        done = wait_job(ctx.jobs, job["id"])
+        assert done["status"] == done["result"]["status"] == "FAILED"
+        missing, encrypted, blank = task_rows(done)
+        assert "重新选择文件" in missing["reason"]
+        assert "密码" in encrypted["reason"]
+        assert "没有可读取的页面" in blank["reason"]
+        assert project_task_for_diagnostics(done)["import_error_counts"] == {
+            "IMPORT_FILE_MISSING": 1,
+            "IMPORT_PDF_ENCRYPTED": 1,
+            "IMPORT_PDF_EMPTY": 1,
+        }
+        assert not ctx.library.scan()["items"]
+
+
+def test_import_papers_worker_cleans_staged_uploads_and_respects_symlink_safety(
+    tmp_path, monkeypatch
+):
+    workspace = tmp_path / "workspace"
+    uploads_root = workspace / "uploads"
+    stage_ok = uploads_root / "batch-1"
+    stage_fail = uploads_root / "batch-2"
+    stage_ok.mkdir(parents=True)
+    stage_fail.mkdir(parents=True)
+
+    staged_pdf = _write_blank_pdf(stage_ok / "uploaded.pdf")
+    staged_bad = stage_fail / "corrupt.pdf"
+    staged_bad.write_bytes(b"not a pdf")
+    external_pdf = _write_blank_pdf(tmp_path / "external_user_file.pdf")
+
+    library = LibraryService(tmp_path / "library")
+    ctx = SimpleNamespace(
+        library=library,
+        workspace=workspace,
+        translation=SimpleNamespace(),
+    )
+
+    class Ctx:
+        def checkpoint(self):
+            pass
+
+        def progress(self, *args, **kwargs):
+            pass
+
+        def should_skip(self, *_args):
+            return False
+
+        def record(self, *args, **kwargs):
+            pass
+
+    # Mixed success + failure cleans up both staged files & empty UUID dirs, preserves external & uploads root
+    report = import_papers_worker(
+        ctx, [staged_pdf, staged_bad, external_pdf], folder="导入"
+    )(Ctx())
+    assert report["status"] == "PARTIAL"
+    from aletheia_nexus.workbench.task_view import task_rows
+
+    saved, failed, _ = task_rows({"kind": "import", "result": report})
+    assert saved["paper_id"] == report["items"][0]["paper"]["id"]
+    assert saved["folder"] == "导入"
+    assert failed["errors"][0]["code"] == "IMPORT_PDF_UNREADABLE"
+    assert "重新下载" in failed["reason"]
+    assert failed["raw_item"] == report["items"][1]
+    assert not staged_pdf.exists()
+    assert not staged_bad.exists()
+    assert not stage_ok.exists()
+    assert not stage_fail.exists()
+    assert uploads_root.is_dir()
+    assert external_pdf.is_file()
+
+    # Symlink / reparse safety: never follow symlinked dir/file to unlink outside uploads_root
+    stage_link_dir = uploads_root / "linked-dir"
+    stage_link_dir.mkdir()
+    secret_outside = tmp_path / "outside-secret.pdf"
+    _write_blank_pdf(secret_outside)
+    linked_staged = stage_link_dir / "trap.pdf"
+    linked_staged.write_bytes(b"placeholder")
+    orig_is_symlink = Path.is_symlink
+    monkeypatch.setattr(
+        Path,
+        "is_symlink",
+        lambda self: True if self == stage_link_dir else orig_is_symlink(self),
+    )
+    import_papers_worker(ctx, [linked_staged], folder="导入")(Ctx())
+    assert linked_staged.exists()
+    assert secret_outside.is_file()

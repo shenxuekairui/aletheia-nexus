@@ -5,7 +5,12 @@ from copy import deepcopy
 from pathlib import Path
 
 from aletheia_nexus.content import parse_document
-from aletheia_nexus.content.corpus import Corpus, CorpusDocument, search_corpus
+from aletheia_nexus.content.corpus import (
+    Corpus,
+    CorpusDocument,
+    load_corpus,
+    search_corpus,
+)
 from aletheia_nexus.content.local import register_local_pdf
 
 
@@ -73,3 +78,39 @@ def test_context_ranking_never_compares_unrelated_parsed_sources(tmp_path):
         contexts = [h for h in hits if h["kind"] == "context"]
         assert direct and contexts
         assert hits.index(direct[0]) < hits.index(contexts[-1])
+
+
+def test_load_corpus_skips_independent_si_and_workbench_state_dirs(tmp_path):
+    import shutil
+
+    fixture = (
+        Path(__file__).resolve().parents[2]
+        / "benchmarks/v07_fixtures/native_article.pdf"
+    )
+    lib_root = tmp_path / "library"
+    article_dir = lib_root / "articles"
+    article_dir.mkdir(parents=True)
+    main_pdf = article_dir / "main.pdf"
+    shutil.copyfile(fixture, main_pdf)
+    registered_main = register_local_pdf(
+        main_pdf, output_dir=article_dir, title="Valid Article"
+    )
+    parse_document(registered_main)
+
+    # Unbound standalone SI directories (mixed case) and internal state dirs must be skipped
+    for ignored_rel in (
+        "SI/independent",
+        "si/Independent/nested",
+        ".an-workbench/imports",
+        ".aletheia-nexus/cache",
+    ):
+        ignored_dir = lib_root / ignored_rel
+        ignored_dir.mkdir(parents=True)
+        shutil.copyfile(fixture, ignored_dir / "ignored.pdf")
+        (ignored_dir / "ignored.parsed.json").write_text("{}", encoding="utf-8")
+
+    corpus = load_corpus(lib_root)
+    assert len(corpus.documents) == 1
+    assert corpus.documents[0].pdf == main_pdf.resolve()
+    assert corpus.unsearched == []
+    assert corpus.coverage["complete"] is True

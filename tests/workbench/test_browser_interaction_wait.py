@@ -1,14 +1,18 @@
 """Human control waits service an owned event loop without locking UI controls."""
 
 import json
+import os
 import time
 from threading import Event, Thread, get_ident
 from types import SimpleNamespace
 
 import pytest
 
-from aletheia_nexus.acquire.access.browser import BrowserSession
-from aletheia_nexus.workbench.jobs import TaskManager
+from aletheia_nexus.acquire.access import BrowserAccessConfig, BrowserSession
+from aletheia_nexus.acquire.access.browser_engine.runtime import fixed_portable_browser
+from aletheia_nexus.acquire.access.models import ChallengeKind, ChallengeReport
+from aletheia_nexus.workbench.jobs import TaskCancelled, TaskManager
+from aletheia_nexus.workbench.supplement_interaction import SIInteraction, SIWaitStopped
 
 
 def terminal(manager, job_id):
@@ -216,3 +220,146 @@ def test_dormant_event_pump_never_starts_a_browser(monkeypatch):
     assert sleeps == [0.01] and not session.active
     with pytest.raises(ValueError, match="finite"):
         session.pump_events(float("inf"))
+
+
+@pytest.mark.browser_live
+@pytest.mark.parametrize("pumped", [False, True], ids=["legacy-blocking", "event-pump"])
+def test_ordinary_submit_completes_before_ui_continue_only_with_event_pump(
+    tmp_path, pumped
+):
+    pytest.importorskip("playwright.sync_api")
+    manager = TaskManager(tmp_path / "tasks")
+    waiting, submitted = Event(), Event()
+    observations = []
+    fixture_origin = "https://an-interaction.example.test"
+
+    def work(context):
+        config = BrowserAccessConfig(
+            profile_root=tmp_path / "fresh-profile",
+            executable_path=os.environ.get("AN_TEST_BROWSER_EXECUTABLE")
+            or fixed_portable_browser(),
+            launch_mode="managed",
+            headless=True,
+            interactive=False,
+            navigation_timeout=10,
+        )
+        with BrowserSession(config) as session:
+            browser_context = session._ensure_started()
+
+            def fixture(route):
+                path = route.request.url.removeprefix(fixture_origin)
+                if path == "/completed":
+                    route.fulfill(body="complete", content_type="text/plain")
+                    submitted.set()
+                elif path == "/submit":
+                    assert route.request.method == "POST"
+                    route.fulfill(body="accepted", content_type="text/plain")
+                else:
+                    route.fulfill(
+                        content_type="text/html",
+                        body="""<!doctype html><title>Local ordinary form fixture</title>
+                        <button id="submit">Submit a normal request</button>
+                        <script>document.querySelector('#submit').onclick = async () => {
+                          await fetch('/submit', {method: 'POST', body: 'fixture'});
+                          await fetch('/completed');
+                        };</script>""",
+                    )
+
+            # This fixture never continues a request to a network. Production URL
+            # guards remain installed; only this exact test origin is fulfilled.
+            browser_context.route(fixture_origin + "/**", fixture)
+            page = browser_context.new_page()
+            page.goto(fixture_origin + "/form", wait_until="domcontentloaded")
+            page.evaluate(
+                "setTimeout(() => document.querySelector('#submit').click(), 200)"
+            )
+            waiting.set()
+            action = context.wait_interaction(
+                {"stage": "ordinary_local_form"},
+                timeout=6,
+                pump=session.pump_events if pumped else None,
+            )
+            observed = submitted.is_set()
+            observations.append(
+                {
+                    "mode": "event-pump" if pumped else "legacy-blocking",
+                    "submitted_before_continue": observed,
+                    "browser_version": browser_context.browser.version,
+                }
+            )
+            return {"decision": action, "submitted_before_continue": observed}
+
+    try:
+        job = manager.submit("fixture", "local form submission", [], work)
+        startup_deadline = time.monotonic() + 20
+        while not waiting.wait(0.05):
+            receipt = manager.get(job["id"])
+            assert receipt["status"] not in {"FAILED", "CANCELLED"}, receipt
+            assert time.monotonic() < startup_deadline, receipt
+        if pumped:
+            assert submitted.wait(4), "the dispatcher stalled during the human wait"
+        else:
+            assert not submitted.wait(0.75), (
+                "legacy blocking unexpectedly serviced events"
+            )
+        manager.control(job["id"], "continue")
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            receipt = manager.get(job["id"])
+            if receipt["status"] in {"COMPLETED", "FAILED", "CANCELLED"}:
+                break
+            time.sleep(0.01)
+        assert receipt["status"] == "COMPLETED", receipt
+        assert receipt["result"]["submitted_before_continue"] is pumped
+        assert receipt["result"]["decision"] == "continue"
+        print(json.dumps(observations[0], ensure_ascii=False))
+    finally:
+        manager.close(wait=True)
+
+
+@pytest.mark.parametrize("action", [None, "continue", "skip", "cancel"])
+def test_si_wait_shares_mature_poll_controls_and_does_not_treat_continue_as_clear(
+    action,
+):
+    events = []
+
+    def poll(**_):
+        if action == "cancel":
+            raise TaskCancelled("cancelled_during_interaction")
+        return action
+
+    context = SimpleNamespace(
+        checkpoint=lambda **_: None,
+        begin_interaction=lambda details: events.append(details),
+        poll_interaction=poll,
+        finish_interaction=lambda status: events.append(status),
+    )
+    observer = SIInteraction(context, "10.1000/si", 0)
+    config = observer.config(
+        BrowserAccessConfig(),
+        SimpleNamespace(pump_events=lambda *_: None),
+        "si_article_page",
+    )
+    gate = ChallengeReport(ChallengeKind.CAPTCHA)
+    config.interaction_callback(gate, "https://www.nature.com/article")
+    assert config.wait_for_interaction and events[0]["auto_monitoring"] is True
+    if action in {"skip", "cancel"}:
+        with pytest.raises(SIWaitStopped) as error:
+            config.interaction_poll_callback(
+                "poll", gate, "https://www.nature.com/article"
+            )
+        assert isinstance(error.value.error, TaskCancelled) == (action == "cancel")
+    else:
+        config.interaction_poll_callback("poll", gate, "https://www.nature.com/article")
+        assert observer.active and len(events) == 1
+        config.interaction_poll_callback(
+            "resolved",
+            ChallengeReport(ChallengeKind.NONE),
+            "https://www.nature.com/article",
+        )
+        assert events[-1] == "auto_detected" and not observer.active
+
+
+def test_headless_si_does_not_enter_an_invisible_human_wait():
+    config = BrowserAccessConfig(headless=True, interactive=False)
+    assert SIInteraction(None, "10.1000/si", 0).config(config, object(), "si") is config

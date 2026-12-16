@@ -2,7 +2,7 @@
 
 [中文](README.md)
 
-Status: **staged live discovery, download and reuse benchmarking completed on 2026-12-03**. Delivered 33 SI and 2 source-data files; see the [report](../../docs/SI_MODULES_BENCHMARK_20261203.en.md) for failures and limits. Original inputs/results are retained. Current inputs are [manifest.r2.json](manifest.r2.json) and [inventory.r2.csv](inventory.r2.csv). An obsolete RSC URL returns 404; its current official endpoint is separately documented in [reference_review_20261203.json](reference_review_20261203.json).
+Status: **staged live discovery, download and reuse benchmarking completed on 2026-12-03**. Delivered 33 SI and 2 source-data files; see the [report](../../docs/archive/SI_MODULES_BENCHMARK_20261203.en.md) for failures and limits. Original inputs/results are retained. Current inputs are [manifest.r2.json](manifest.r2.json) and [inventory.r2.csv](inventory.r2.csv). An obsolete RSC URL returns 404; its current official endpoint is separately documented in [reference_review_20261203.json](reference_review_20261203.json).
 
 All 20 papers have independently confirmed SI, with two papers per publisher across ten publishers. The corrected inventory contains **33 SI files and 2 source-data files**, plus **2 peer-review files excluded from default scoring**. A delivered archive counts as one file; figures, sheets and archive members do not count separately.
 

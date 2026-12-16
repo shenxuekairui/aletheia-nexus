@@ -24,7 +24,8 @@ class _SIConsoleContext:
 
     def begin_interaction(self, details):
         print(
-            f"SI 等待人工验证：{details['paper']['doi']} · {details['source']}；通过后自动继续，Ctrl+C 可取消。",
+            f"SI waiting for manual verification: {details['paper']['doi']} · {details['source']}; "
+            "acquisition will resume automatically once cleared (press Ctrl+C to cancel).",
             file=sys.stderr,
             flush=True,
         )
@@ -33,85 +34,112 @@ class _SIConsoleContext:
         return None
 
     def finish_interaction(self, resolution):
-        print(f"SI 验证等待结果：{resolution}", file=sys.stderr, flush=True)
+        print(
+            f"SI verification wait finished: {resolution}", file=sys.stderr, flush=True
+        )
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
-        prog="aletheia-nexus si", description="按 DOI 单独获取 SI，无需先取得正文。"
+        prog="aletheia-nexus si",
+        description="Acquire supplementary information (SI) independently by DOI without fetching the main article first.",
     )
     commands = parser.add_subparsers(dest="command", required=True)
     acquire = commands.add_parser(
-        "acquire", help="获取公开 SI，先按 DOI 保存，之后可关联正文"
+        "acquire",
+        help="Acquire public SI by DOI and store it independently for later article binding.",
     )
     acquire.add_argument("dois", nargs="+")
-    acquire.add_argument("--title", help="单篇论文的预期原题")
+    acquire.add_argument("--title", help="Expected article title for a single DOI.")
     acquire.add_argument("--max-files", type=int, default=20)
     acquire.add_argument(
         "--max-bytes",
         type=int,
         default=100 * 1024**2,
-        help="单文件字节上限；默认 100 MiB，超限记录 SKIPPED_TOO_LARGE；显式调高可下载大文件",
+        help="Per-file byte limit (default: 100 MiB); oversized files record SKIPPED_TOO_LARGE unless raised explicitly.",
     )
     acquire.add_argument("--timeout", type=float, default=30)
     acquire.add_argument("--include-peer-review", action="store_true")
     acquire.add_argument(
-        "--browser", action="store_true", help="公开 HTTP 失败时使用所选 AN 浏览器会话"
+        "--browser",
+        action="store_true",
+        help="Use the selected AN browser session if public HTTP retrieval fails.",
     )
     acquire.add_argument(
-        "--browser-profile", default="default", help="AN 浏览器会话名称"
+        "--browser-profile", default="default", help="AN browser profile name."
     )
     acquire.add_argument(
         "--browser-channel", choices=["chrome", "msedge"], default="msedge"
     )
     acquire.add_argument(
+        "--cdp-url",
+        "--cdp-endpoint",
+        dest="cdp_url",
+        default=None,
+        help="Loopback Chromium CDP endpoint URL to attach to (for example http://127.0.0.1:9222).",
+    )
+    acquire.add_argument(
         "--direct-connection",
         action="store_true",
-        help="仅本次 AN 浏览器直连，不修改系统代理",
+        help="Bypass browser proxies for this session without modifying OS proxy settings.",
     )
     acquire.add_argument(
         "--interaction-policy",
         choices=["wait", "skip"],
         default="wait",
-        help="浏览器人工验证策略；默认等待并自动续取",
+        help="Browser manual-verification policy (default: wait and resume automatically).",
     )
     acquire.add_argument(
         "--interaction-timeout",
         type=float,
         default=0,
-        help="人工等待秒数；默认 0 持续等待，网络超时不计入此等待",
+        help="Seconds to wait for manual verification (default: 0 waits indefinitely; network timeouts are separate).",
     )
-    listing = commands.add_parser("list", help="查看独立获取的附件")
+    listing = commands.add_parser(
+        "list", help="List independently acquired standalone SI attachments."
+    )
     listing.add_argument("--pending-only", action="store_true")
     attach = commands.add_parser(
-        "attach", help="按 DOI/题名和哈希核对后关联已入库正文，保留原件"
+        "attach",
+        help="Bind standalone attachments to an ingested main PDF after DOI/title and hash checks, preserving originals.",
     )
     attach.add_argument("--main-pdf", type=Path, required=True)
     attach.add_argument(
-        "--attachment-id", action="append", help="省略时关联该 DOI 的全部独立附件"
+        "--attachment-id",
+        action="append",
+        help="Bind only the specified attachment ID; omit to bind all standalone attachments for the main PDF DOI.",
     )
     for command in [acquire, listing, attach]:
         command.add_argument("--library", type=Path)
         command.add_argument("--library-state-dir", type=Path)
     args = parser.parse_args(argv)
     try:
-        paths = PathPreferences().resolve(
+        preferences = PathPreferences()
+        paths = preferences.resolve(
             library=args.library, library_state_dir=args.library_state_dir
         )
         service = StandaloneSupplementService(
-            LibraryService(paths.library, paths.library_state_dir)
+            LibraryService(
+                paths.library,
+                paths.library_state_dir,
+                relocations=preferences.relocations_for(paths),
+            )
         )
         if args.command == "acquire":
             if args.title and len(args.dois) != 1:
-                raise ValueError("--title 仅适用于单篇 DOI")
+                raise ValueError("--title applies only to a single DOI")
+            if args.cdp_url is not None and not args.cdp_url.strip():
+                raise ValueError("--cdp-url must not be blank")
+            use_browser = bool(args.browser or args.cdp_url)
             browser_config = None
-            if args.browser:
+            if use_browser:
                 from .acquire.access.models import BrowserAccessConfig
 
                 browser_config = BrowserAccessConfig(
                     profile_name=args.browser_profile,
                     channel=args.browser_channel,
                     direct_connection=args.direct_connection,
+                    cdp_endpoint=args.cdp_url.strip() if args.cdp_url else None,
                 )
             result = service.acquire_many(
                 [
@@ -124,9 +152,9 @@ def main(argv=None):
                 include_peer_review=args.include_peer_review,
                 browser_config=browser_config,
                 context=_SIConsoleContext()
-                if args.browser and args.interaction_policy == "wait"
+                if use_browser and args.interaction_policy == "wait"
                 else None,
-                auto_resume_interaction=args.browser
+                auto_resume_interaction=use_browser
                 and args.interaction_policy == "wait",
                 interaction_timeout=args.interaction_timeout,
             )
@@ -137,7 +165,7 @@ def main(argv=None):
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0 if result.get("status", "COMPLETED") == "COMPLETED" else 1
     except (OSError, ValueError, RuntimeError) as exc:
-        print(f"SI 操作失败：{exc}", file=sys.stderr)
+        print(f"SI operation failed: {exc}", file=sys.stderr)
         return 2
 
 

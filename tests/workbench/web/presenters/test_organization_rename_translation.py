@@ -52,13 +52,54 @@ def test_organization_translation_and_rename_presenters(tmp_path):
         with pytest.raises(ValueError):
             org.delete_named("collections", "核心组")
 
-        # 2. Protected translation scope & offline manual edit
+        # 2. Protected translation scope, offline manual edit/clear (W-09), & single-scan batch estimate (W-10)
         tp = TranslationPresenter(app_ctx.lease)
         tp.save_single_manual(it1["id"], "人工确认译名一", confirmed=True)
         rows = ctx.library.scan()["items"]
         scope = title_translation_scope(rows, mode="missing")
         assert it1["id"] in scope["protected_ids"]
         assert it2["id"] in scope["eligible_ids"]
+
+        # Toggle confirmed False -> True persists to disk
+        tp.save_single_manual(it1["id"], "人工确认译名一", confirmed=False)
+        reloaded1 = ctx.library.get(it1["id"])
+        assert reloaded1["title_zh"] == "人工确认译名一"
+        assert reloaded1["translation"]["confirmed"] is False
+
+        tp.save_single_manual(it1["id"], "人工确认译名一", confirmed=True)
+        assert ctx.library.get(it1["id"])["translation"]["confirmed"] is True
+
+        # Clearing Chinese title (even when confirmed=True passed by UI) persists via translation.clear
+        tp.save_single_manual(it1["id"], "", confirmed=True)
+        cleared = ctx.library.get(it1["id"])
+        assert cleared["title_zh"] == ""
+        assert cleared["translation"]["confirmed"] is False
+
+        # Re-protect it1 and verify W-10 single-scan estimate_batch & SelectionBasket.summary()
+        tp.save_single_manual(it1["id"], "人工确认译名一", confirmed=True)
+        get_calls: list[str] = []
+        orig_get = app_ctx.lease.library.get
+
+        def spy_get(pid):
+            get_calls.append(pid)
+            return orig_get(pid)
+
+        app_ctx.lease.library.get = spy_get
+        try:
+            # When all items are protected, TranslationPresenter.estimate_batch resolves
+            # via single scan() with zero library.get() calls.
+            est_protected = tp.estimate_batch([it1["id"]])
+            assert est_protected["protected_ids"] == [it1["id"]]
+            assert est_protected["eligible_ids"] == []
+            assert get_calls == []
+
+            app_ctx.basket.set_ids([it1["id"], it2["id"]], mode="replace")
+            summary = app_ctx.basket.summary()
+            assert summary["paper_count"] == 2
+            assert summary["source_count"] == 2
+            assert get_calls == []
+        finally:
+            app_ctx.lease.library.get = orig_get
 
         with pytest.raises(ValueError, match="明确勾选授权"):
             tp.submit_batch([it1["id"], it2["id"]], mode="missing", consent=False)

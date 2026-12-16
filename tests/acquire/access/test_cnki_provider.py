@@ -1644,7 +1644,6 @@ def test_cnki_direct_api_passes_title_and_authors_to_reusable_session(tmp_path):
         acquire_cnki_pdf(title=" ", output_dir=tmp_path)
 
 
-@pytest.mark.slow
 def test_cnki_closed_target_restarts_once_with_same_session_config(
     monkeypatch, tmp_path
 ):
@@ -1653,6 +1652,7 @@ def test_cnki_closed_target_restarts_once_with_same_session_config(
     session = BrowserSession(BrowserAccessConfig(profile_root=tmp_path))
     contexts = []
     restarts = []
+    waits = []
 
     def context():
         contexts.append(True)
@@ -1660,6 +1660,9 @@ def test_cnki_closed_target_restarts_once_with_same_session_config(
 
     monkeypatch.setattr(session, "_ensure_started", context)
     monkeypatch.setattr(session, "close", lambda: restarts.append(True))
+    monkeypatch.setattr(
+        session, "pump_events", lambda seconds=0.25: waits.append(seconds)
+    )
     provider = CNKIProvider()
     calls = []
 
@@ -1679,6 +1682,7 @@ def test_cnki_closed_target_restarts_once_with_same_session_config(
     assert result.status == BrowserAttemptStatus.NO_FILE_CANDIDATES
     assert len(calls) == 2 and len(restarts) == 1
     assert calls[0]["config"] is calls[1]["config"]
+    assert len(waits) == 1 and waits[0] == pytest.approx(5.0, abs=0.5)
 
 
 def test_cnki_formula_query_has_one_bounded_chinese_phrase_fallback():

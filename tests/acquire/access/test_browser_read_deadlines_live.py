@@ -1,4 +1,4 @@
-"""Real renderer stalls cannot bypass outer content/fetch/control deadlines."""
+"""A stalled renderer must not block tab selection, content reads or controls."""
 
 import io
 import json
@@ -13,6 +13,7 @@ from aletheia_nexus.acquire.access import (
     BrowserSession,
     cnki_runtime,
 )
+from aletheia_nexus.acquire.access import browser as browser_module
 from aletheia_nexus.acquire.access.browser_engine import viewer
 from aletheia_nexus.acquire.access.browser_engine.observation import bounded_read
 from aletheia_nexus.acquire.access.browser_engine.runtime import fixed_portable_browser
@@ -20,20 +21,14 @@ from aletheia_nexus.acquire.access.browser_engine.runtime import fixed_portable_
 pytestmark = pytest.mark.browser_live
 
 
-@pytest.mark.parametrize("channel", [None, "msedge"])
-def test_stalled_pdf_content_fetch_and_controls_end_with_unknown_not_success(
-    tmp_path, channel
-):
-    pytest.importorskip("playwright.sync_api")
-    if channel == "msedge" and os.name != "nt":
-        pytest.skip("real Edge renderer-stall check requires Windows Edge")
+def _pdf_and_config(profile_root, profile_name, channel):
     buffer = io.BytesIO()
     writer = PdfWriter()
     writer.add_blank_page(width=100, height=100)
     writer.write(buffer)
     config = BrowserAccessConfig(
-        profile_root=tmp_path / "isolated",
-        profile_name="read-deadlines",
+        profile_root=profile_root,
+        profile_name=profile_name,
         launch_mode="managed",
         channel=channel,
         executable_path=(
@@ -44,6 +39,17 @@ def test_stalled_pdf_content_fetch_and_controls_end_with_unknown_not_success(
         headless=False,
         interactive=False,
     )
+    return buffer.getvalue(), config
+
+
+@pytest.mark.parametrize("channel", [None, "msedge"])
+def test_stalled_pdf_content_fetch_and_controls_end_with_unknown_not_success(
+    tmp_path, channel
+):
+    pytest.importorskip("playwright.sync_api")
+    if channel == "msedge" and os.name != "nt":
+        pytest.skip("real Edge renderer-stall check requires Windows Edge")
+    body, config = _pdf_and_config(tmp_path / "isolated", "read-deadlines", channel)
     with BrowserSession(config) as session:
         context = session._ensure_started()
         context.set_offline(True)
@@ -51,7 +57,7 @@ def test_stalled_pdf_content_fetch_and_controls_end_with_unknown_not_success(
         context.route(
             "**/*",
             lambda r: (
-                r.fulfill(content_type="application/pdf", body=buffer.getvalue())
+                r.fulfill(content_type="application/pdf", body=body)
                 if r.request.url == url
                 else r.abort()
             ),
@@ -93,5 +99,77 @@ def test_stalled_pdf_content_fetch_and_controls_end_with_unknown_not_success(
                 )
             )
         finally:
+            control.send("Runtime.terminateExecution")
+            control.detach()
+
+
+@pytest.mark.parametrize("channel", [None, "msedge"])
+def test_stalled_old_pdf_title_is_bounded_and_later_matching_article_survives(
+    tmp_path, channel
+):
+    pytest.importorskip("playwright.sync_api")
+    if channel == "msedge" and os.name != "nt":
+        pytest.skip("real Edge deadline check requires Windows Edge")
+    body, config = _pdf_and_config(
+        tmp_path / "isolated-profile", "old-pdf-deadline", channel
+    )
+    with BrowserSession(config) as session:
+        context = session._ensure_started()
+        context.set_offline(True)
+
+        def fulfill(route):
+            if route.request.url == "https://old.example/stale.pdf":
+                route.fulfill(content_type="application/pdf", body=body)
+            elif route.request.url == "https://publisher.example/article":
+                route.fulfill(
+                    content_type="text/html",
+                    body="<title>Exact target title</title><h1>Target article</h1>",
+                )
+            else:
+                route.abort()
+
+        context.route("**/*", fulfill)
+        stale = context.new_page()
+        stale.goto("https://old.example/stale.pdf", wait_until="domcontentloaded")
+        target = context.new_page()
+        target.goto("https://publisher.example/article")
+        baseline = list(context.pages)
+        control = context.new_cdp_session(stale)
+        try:
+            # Reproduce a renderer that cannot answer title(): no SDK monkey
+            # patch, no unrelated browser and no network/authentication page.
+            stale.evaluate(
+                "() => {setTimeout(() => {while (true) {}}, 0); return true}"
+            )
+            target.wait_for_timeout(50)
+            with pytest.raises(TimeoutError):
+                bounded_read(stale, "title", timeout=0.05)
+            started = time.monotonic()
+            selected = browser_module._select_attached_page(
+                context,
+                preferred_url="https://publisher.example/doi/10.1000/target",
+                expected_title="Exact target title",
+                minimum_score=300,
+            )
+            elapsed = time.monotonic() - started
+            assert selected is target and elapsed < 3.5
+            assert list(context.pages) == baseline and not stale.is_closed()
+            assert target.title() == "Exact target title"
+            print(
+                json.dumps(
+                    {
+                        "fixture": "same_profile_stalled_old_pdf_title",
+                        "channel": channel or "chromium",
+                        "network": "offline local fulfillment only",
+                        "real_title_timeout_confirmed": True,
+                        "selection_seconds": elapsed,
+                        "same_original_title_match": True,
+                        "pages_unchanged": True,
+                    }
+                )
+            )
+        finally:
+            # Interrupt only the loop this test installed, then release only
+            # its own temporary managed browser. A user's process is untouched.
             control.send("Runtime.terminateExecution")
             control.detach()

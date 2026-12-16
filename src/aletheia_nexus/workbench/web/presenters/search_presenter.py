@@ -75,19 +75,84 @@ class SearchPresenter:
         folder: str | None = None,
         tags: tuple[str, ...] | list[str] = (),
     ) -> list[str] | None:
-        if scope == "handoff" and handoff_ids:
-            return list(dict.fromkeys(handoff_ids))
-        if scope == "basket":
-            return list(dict.fromkeys(basket_ids or self.ctx.library.selection()))
-        if scope == "collection" and collection_name:
-            rows = self.ctx.library.scan(collection=collection_name)["items"]
-            return [r["id"] for r in rows]
+        if scope == "handoff":
+            if not handoff_ids:
+                raise ValueError("文献库交接已失效，请重新选择论文。")
+            ids = list(dict.fromkeys(handoff_ids))
+        elif scope == "basket":
+            ids = list(
+                dict.fromkeys(
+                    self.ctx.library.selection() if basket_ids is None else basket_ids
+                )
+            )
+        elif scope == "collection":
+            if not collection_name:
+                raise ValueError("请先选择固定集合，或明确切换到全库范围。")
+            collections = self.ctx.library.collections()
+            if collection_name not in collections:
+                raise ValueError("固定集合已删除或更名，请刷新后重新选择。")
+            ids = list(dict.fromkeys(collections[collection_name]))
+        elif scope != "all":
+            raise ValueError("检索范围已失效，请重新选择。")
+        else:
+            ids = None
+        if ids is not None:
+            if ids and {r["id"] for r in self.ctx.library.get_many(ids)} != set(ids):
+                raise ValueError("所选范围包含失效文献，请重新选择。")
+            return ids
         if folder or tags:
             rows = self.ctx.library.scan(folder=folder or None, tags=tuple(tags))[
                 "items"
             ]
             return [r["id"] for r in rows]
         return None
+
+    def scoped_search(
+        self,
+        params: dict[str, Any],
+        *,
+        offset: int = 0,
+        snapshot: str | None = None,
+        export_mode: str = "page",
+        selected: tuple[str, ...] = (),
+    ) -> dict[str, Any]:
+        """Resolve the live library scope again before paging or using a result."""
+        scope = params["scope"]
+        collection = params["collection"] if scope == "collection" else None
+        ids = self.resolve_scope_ids(
+            scope, handoff_ids=params["handoff_ids"], collection_name=collection
+        )
+        if params["role"] == "SUPPLEMENT" and not params["include_si"]:
+            raise ValueError("仅检索 SI 时请勾选“含 SI”，或更改来源。")
+        if export_mode not in {"page", "selected", "all"}:
+            raise ValueError("请选择有效的操作范围。")
+        selection = None
+        if export_mode == "all":
+            selection = "all"
+        elif export_mode == "selected":
+            if not selected:
+                raise ValueError("请先勾选需要的证据。")
+            selection = selected
+        report = self.run_search(
+            params["query"],
+            ids=ids,
+            include_si=params["include_si"],
+            mode=params["mode"],
+            exact=params["exact"],
+            role=params["role"],
+            section_type=params["section_type"],
+            offset=offset if selection is None else 0,
+            expected_snapshot=snapshot,
+            selection=selection,
+        )
+        report["scope"] = {
+            "kind": scope,
+            "collection": collection,
+            "paper_ids": ids,
+            "include_si": params["include_si"],
+        }
+        report["export_mode"] = export_mode
+        return report
 
     def run_search(
         self,
@@ -101,6 +166,8 @@ class SearchPresenter:
         section_type: str | None = None,
         limit: int = 50,
         offset: int = 0,
+        expected_snapshot: str | None = None,
+        selection: str | tuple[str, ...] | None = None,
     ) -> dict[str, Any]:
         clean = (query or "").strip()
         if not clean:
@@ -115,6 +182,8 @@ class SearchPresenter:
             section_type=section_type or None,
             limit=int(limit),
             offset=int(offset),
+            expected_snapshot=expected_snapshot,
+            selection=selection,
         )
         hits = list(report.get("hits") or [])
         self._enrich_hits_from_library(hits)
@@ -191,10 +260,20 @@ class SearchPresenter:
         )
 
     def export_hits_pack(
-        self, hits: list[dict[str, Any]], *, context_pages: int = 1
+        self,
+        hits: list[dict[str, Any]],
+        *,
+        context_pages: int = 1,
+        search_report: dict | None = None,
     ) -> dict[str, Any]:
         if not hits:
             raise ValueError("当前没有可导出的检索命中证据。")
+        if not isinstance(hits, list) or any(not isinstance(h, dict) for h in hits):
+            raise ValueError("检索命中列表格式无效，请刷新检索结果后重试。")
+        if search_report is not None:
+            return self.ctx.research.export_evidence(
+                hits, context_pages=int(context_pages), search_report=search_report
+            )
         return self.ctx.research.export_evidence(hits, context_pages=int(context_pages))
 
     def collection_names(self) -> list[str]:

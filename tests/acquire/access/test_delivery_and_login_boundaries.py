@@ -264,9 +264,14 @@ def test_purchase_login_is_followed_before_waiting(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize(
-    "matching_article,pdf_visible", [(True, True), (False, True), (True, False)]
+    "matching_article,pdf_visible,same_query",
+    [
+        (True, True, True),
+        (True, True, False),
+        (False, True, True),
+        (True, False, True),
+    ],
 )
-@pytest.mark.parametrize("same_query", [True, False])
 def test_existing_article_tab_can_complete_login_but_unrelated_tab_cannot(
     monkeypatch, tmp_path, matching_article, pdf_visible, same_query
 ):

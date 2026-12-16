@@ -52,14 +52,20 @@ from .settings import atomic_json
 from .supplement_evidence import (
     discovery_allows_completion,
     finalize_si_outcome,
+    only_discovery_pending,
     validate_inventory_payload,
+    verified_delivery_fields,
     verify_attachment_receipt_file,
     verify_bound_supplements,
 )
 from .supplement_interaction import SIInteraction, SIWaitStopped
 from .supplement_inventory import (
+    SCHEMA as INVENTORY_SCHEMA,
+)
+from .supplement_inventory import (
     candidate_id,
     incomplete_discovery_errors,
+    inventory_result_fields,
     reconcile_delivery,
     reconcile_inventory,
     record_delivery,
@@ -967,8 +973,17 @@ def _journal_lock(
 
 
 def _read_journal_json(path: Path) -> Any:
+    """Read strict JSON, retrying only transient file access failures.
+
+    On Windows a newly replaced inventory can briefly be held by another
+    process. A retry must not rewrite the file or accept an unsafe new path.
+    """
+    from aletheia_nexus.core.logging_utils import is_reparse_point
+
     for attempt in range(12):
         try:
+            if attempt and (is_reparse_point(path) or is_reparse_point(path.parent)):
+                raise ValueError("journal path changed to a link during retry")
             return json.loads(
                 path.read_text(encoding="utf-8"),
                 parse_constant=_reject_json_constant,
@@ -1130,10 +1145,7 @@ def _write_verified_atomic_json(
             handle.write("\n")
             handle.flush()
             _fsync_handle(handle, diagnostics=diagnostics)
-        parsed = json.loads(
-            temporary.read_text(encoding="utf-8"),
-            parse_constant=_reject_json_constant,
-        )
+        parsed = _read_journal_json(temporary)
         if not isinstance(parsed, dict):
             raise ValueError("atomic_json_payload_must_be_object")
         if validator is not None:
@@ -1154,10 +1166,7 @@ def _write_verified_atomic_json(
                 time.sleep(min(0.05, 0.005 * (attempt + 1)))
         if _is_symlink_or_junction(path) or not path.is_file():
             raise OSError(f"verified_json_missing_after_replace:{path}")
-        reloaded = json.loads(
-            path.read_text(encoding="utf-8"),
-            parse_constant=_reject_json_constant,
-        )
+        reloaded = _read_journal_json(path)
         if not isinstance(reloaded, dict):
             raise ValueError("verified_json_reloaded_not_object")
         if validator is not None:
@@ -3062,7 +3071,7 @@ def _raise_if_cancelled(
     cancel_event=None,
     pump=None,
 ):
-    from aletheia_nexus.workbench.jobs import TaskCancelled
+    from aletheia_nexus.core.task_control import TaskCancelled
 
     if context is not None and callable(getattr(context, "checkpoint", None)):
         _call_checkpoint(context, pump=pump)
@@ -3104,13 +3113,13 @@ def discover_supplement_candidates(
     diagnostics: list[dict[str, Any]] = []
     inventory_sources: list[dict[str, Any]] = []
     parent_title = title
+    # Keep the native transport identifiable. Supplement directory responses
+    # can be binary and must use the redirect-gated streaming client.
     if page_fetch is None:
-        if allow_fake_ip:
-
-            def page_fetch(target_url, **fetch_kwargs):
-                return retrieve_page(target_url, allow_fake_ip=True, **fetch_kwargs)
-        else:
-            page_fetch = retrieve_page
+        page_fetch = retrieve_page
+    page_options = (
+        {"allow_fake_ip": True} if allow_fake_ip and page_fetch is retrieve_page else {}
+    )
     from .supplement_pages import expand_supplement_pages
 
     discovery_truncated = False
@@ -3242,6 +3251,7 @@ def discover_supplement_candidates(
             title=title,
             timeout=timeout,
             max_bytes=max_bytes,
+            **({"allow_fake_ip": True} if allow_fake_ip else {}),
             **({"allow_publisher_title": True} if allow_publisher_title else {}),
         )
         if (
@@ -3320,7 +3330,9 @@ def discover_supplement_candidates(
     for url in article_urls[:3]:
         _raise_if_cancelled(cancel_check=cancel_check, cancel_event=cancel_event)
         try:
-            page = page_fetch(url, timeout=timeout, max_bytes=5 * 1024 * 1024)
+            page = page_fetch(
+                url, timeout=timeout, max_bytes=5 * 1024 * 1024, **page_options
+            )
             if not page.text or page.body_truncated:
                 record_source(
                     inventory_sources,
@@ -3376,6 +3388,7 @@ def discover_supplement_candidates(
             expanded = expand_supplement_pages(
                 discovery,
                 fetch=page_fetch,
+                **page_options,
                 doi=doi,
                 title=title,
                 timeout=timeout,
@@ -3434,7 +3447,7 @@ def discover_supplement_candidates(
                 break
             errors.extend(expanded["errors"])
         except Exception as exc:
-            from aletheia_nexus.workbench.jobs import TaskCancelled
+            from aletheia_nexus.core.task_control import TaskCancelled
 
             if isinstance(exc, (TaskCancelled, AcquisitionCancelledError)):
                 raise
@@ -3588,7 +3601,7 @@ def discover_supplement_candidates(
                     {"status": discovery["status"], "transport": "browser_existing_DOM"}
                 )
         except Exception as exc:
-            from aletheia_nexus.workbench.jobs import TaskCancelled
+            from aletheia_nexus.core.task_control import TaskCancelled
 
             if isinstance(exc, (TaskCancelled, AcquisitionCancelledError)):
                 raise
@@ -3619,6 +3632,12 @@ def discover_supplement_candidates(
         )
     from .supplement_aliases import enrich_official_aliases
 
+    # A content duplicate reuses the first saved receipt. Prefer a verified
+    # publisher entry when available, while retaining every PMC observation
+    # and its real origin for fallback. Never rewrite a previously saved receipt.
+    from .supplement_repositories import _BASIS as pmc_basis
+
+    discoveries.sort(key=lambda item: item.get("association_basis") == pmc_basis)
     discoveries = enrich_official_aliases(discoveries)
     inventory = reconcile_inventory(doi, inventory_sources, discoveries)
     # Preserve all observations in the inventory, but fetch a same-role URL once.
@@ -3724,7 +3743,7 @@ def acquire_supplements(
     except SIWaitStopped as exc:
         if exc.error is not None:
             if isinstance(exc.error, AcquisitionCancelledError):
-                from aletheia_nexus.workbench.jobs import TaskCancelled
+                from aletheia_nexus.core.task_control import TaskCancelled
 
                 tc = TaskCancelled(str(exc.error))
                 for attr in (
@@ -3746,7 +3765,7 @@ def acquire_supplements(
             "main_status_unchanged": True,
         }
     except AcquisitionCancelledError as exc:
-        from aletheia_nexus.workbench.jobs import TaskCancelled
+        from aletheia_nexus.core.task_control import TaskCancelled
 
         tc = TaskCancelled(str(exc))
         for attr in ("inventory_persisted", "si_persistence_error", "inventory"):
@@ -3764,6 +3783,355 @@ def acquire_supplements(
                     browser.diagnostics[previous:]
                 )
     return result
+
+
+def _is_reparse(path: Path) -> bool:
+    return bool(
+        path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction())
+    )
+
+
+def _load_existing_inventory(path: Path, *, expected_doi: str) -> dict[str, Any] | None:
+    if not path.is_file() or _is_reparse(path):
+        return None
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    if payload.get("schema") != INVENTORY_SCHEMA:
+        return None
+    raw_doi = payload.get("doi")
+    if not isinstance(raw_doi, str):
+        return None
+    try:
+        if normalize_doi(raw_doi) != normalize_doi(expected_doi):
+            return None
+    except ValueError:
+        return None
+    if not isinstance(payload.get("entries"), list):
+        return None
+    return payload
+
+
+def _live_library_attachments_for_main(main, library=None) -> list[dict[str, Any]]:
+    if library is None or not hasattr(library, "scan"):
+        return []
+    found: list[dict[str, Any]] = []
+    try:
+        papers = (library.scan() or {}).get("items") or []
+    except Exception:
+        return []
+    for paper in papers:
+        if not isinstance(paper, dict) or paper.get("pdf_sha256") != main.pdf_sha256:
+            continue
+        for att in paper.get("attachments") or []:
+            if isinstance(att, dict):
+                found.append(att)
+    return found
+
+
+def _verify_bound_inventory_entry_on_disk(
+    main,
+    directory: Path,
+    entry: dict[str, Any],
+    *,
+    library=None,
+    live_attachments: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Re-verify one previously delivered bound-SI entry against current disk bytes."""
+    delivery = dict(entry.get("delivery") or {})
+    prev_status = str(delivery.get("status") or "SAVED")
+    expected_sha = delivery.get("sha256")
+    role = str(entry.get("role") or "")
+    if not isinstance(expected_sha, str) or not expected_sha:
+        return {
+            "status": "TAMPERED_ON_DISK",
+            "reason": "DELIVERED_FILE_HASH_MISSING",
+            "previous_status": prev_status,
+        }
+
+    allowed_roots = [directory.resolve()]
+    if library is not None and hasattr(library, "root"):
+        try:
+            allowed_roots.append(Path(library.root).resolve())
+        except OSError:
+            pass
+
+    candidates: list[Path] = []
+    for key in ("current_path", "path"):
+        raw = delivery.get(key)
+        if isinstance(raw, str) and raw.strip():
+            candidates.append(Path(raw))
+
+    if live_attachments is None:
+        live_attachments = _live_library_attachments_for_main(main, library)
+    for att in live_attachments:
+        if att.get("sha256") == expected_sha and (not role or att.get("role") == role):
+            raw_att = att.get("path")
+            if isinstance(raw_att, str) and raw_att.strip():
+                p = Path(raw_att)
+                if p not in candidates:
+                    candidates.append(p)
+
+    # Fallback: scan verified .attachment.json receipts in SI/json by sha256
+    records_dir = directory / "json"
+    if records_dir.is_dir() and not _is_reparse(records_dir):
+        for receipt_path in records_dir.glob("*.attachment.json"):
+            if _is_reparse(receipt_path):
+                continue
+            try:
+                receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+            except (OSError, UnicodeError, json.JSONDecodeError):
+                continue
+            if (
+                isinstance(receipt, dict)
+                and receipt.get("schema") == _SCHEMA
+                and receipt.get("sha256") == expected_sha
+                and (not role or receipt.get("role") == role)
+                and (receipt.get("parent") or {}).get("pdf_sha256") == main.pdf_sha256
+            ):
+                p = directory / receipt_path.name.removesuffix(".attachment.json")
+                if p not in candidates:
+                    candidates.append(p)
+
+    saw_existing = False
+    for cand in candidates:
+        if _is_reparse(cand):
+            continue
+        try:
+            resolved = cand.resolve()
+            if not any(resolved.is_relative_to(root) for root in allowed_roots):
+                continue
+            if not cand.is_file():
+                continue
+            saw_existing = True
+            actual_sha = sha256_file(cand)
+            if actual_sha != expected_sha:
+                continue
+            suffix = cand.suffix.lower()
+            if suffix not in _SUFFIXES:
+                continue
+            validation_meta = _validate_attachment(cand, suffix)
+        except (OSError, ValueError, KeyError, zipfile.BadZipFile):
+            continue
+        updated = dict(delivery)
+        updated["status"] = (
+            prev_status if prev_status in {"SAVED", "REUSED"} else "REUSED"
+        )
+        if str(cand) != str(delivery.get("path") or ""):
+            updated["current_path"] = str(cand)
+        updated["parseable"] = bool(validation_meta.get("parseable"))
+        if "unparseable_reason" in validation_meta:
+            updated["unparseable_reason"] = validation_meta["unparseable_reason"]
+        if "integrity_depth" in validation_meta:
+            updated["integrity_depth"] = validation_meta["integrity_depth"]
+        return updated
+
+    if saw_existing:
+        return {
+            "status": "TAMPERED_ON_DISK",
+            "reason": "DELIVERED_FILE_HASH_MISMATCH",
+            "previous_status": prev_status,
+            "expected_sha256": expected_sha,
+        }
+    return {
+        "status": "MISSING_ON_DISK",
+        "reason": "DELIVERED_FILE_MISSING",
+        "previous_status": prev_status,
+        "sha256": expected_sha,
+    }
+
+
+def rebuild_supplement_inventory(
+    main_pdf: str | Path,
+    *,
+    library=None,
+    include_peer_review: bool = False,
+    persist: bool = True,
+) -> dict[str, Any]:
+    """Reconstruct a paper's .si-inventory.json from verified on-disk files and receipts without network."""
+    if type(include_peer_review) is not bool:
+        raise ValueError("include_peer_review must be boolean")
+    if type(persist) is not bool:
+        raise ValueError("persist must be boolean")
+    main: Any = (
+        main_pdf
+        if hasattr(main_pdf, "pdf_path") and hasattr(main_pdf, "pdf_sha256")
+        else validate_parser_input(Path(main_pdf))
+    )
+    if main.document_role != "ARTICLE":
+        raise ValueError("attachments require a main article")
+    if not main.doi:
+        raise ValueError("rebuilding SI inventory requires a DOI-bound main article")
+
+    directory = main.pdf_path.parent / "SI"
+    if _is_reparse(directory) or not directory.resolve().is_relative_to(
+        main.pdf_path.parent.resolve()
+    ):
+        raise ValueError("unsafe_SI_directory")
+    records = directory / "json"
+    if _is_reparse(records) or not records.resolve().is_relative_to(
+        directory.resolve()
+    ):
+        raise ValueError("unsafe_SI_record_directory")
+
+    receipt_pairs: list[tuple[Path, Path]] = []
+    if records.is_dir():
+        for receipt_path in sorted(records.glob("*.attachment.json")):
+            receipt_pairs.append(
+                (
+                    receipt_path,
+                    directory / receipt_path.name.removesuffix(".attachment.json"),
+                )
+            )
+    if library is not None and hasattr(library, "scan"):
+        for att in _live_library_attachments_for_main(main, library):
+            source = att.get("source")
+            raw_path = att.get("path")
+            if isinstance(source, str) and isinstance(raw_path, str):
+                try:
+                    receipt_pairs.append(
+                        (
+                            library.path(source, existing=True),
+                            library.path(raw_path, existing=True),
+                        )
+                    )
+                except (OSError, ValueError):
+                    continue
+
+    seen_keys: set[tuple[str, str]] = set()
+    candidates: list[dict[str, Any]] = []
+    deliveries: list[dict[str, Any]] = []
+    diagnostics: list[dict[str, Any]] = []
+    skipped_invalid = 0
+
+    for receipt_path, candidate in receipt_pairs:
+        try:
+            if _is_reparse(receipt_path) or _is_reparse(candidate):
+                skipped_invalid += 1
+                continue
+            if not receipt_path.is_file():
+                continue
+            receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+            if not isinstance(receipt, dict) or receipt.get("schema") != _SCHEMA:
+                continue
+            parent = receipt.get("parent")
+            if not isinstance(parent, dict):
+                continue
+            if (
+                parent.get("pdf_sha256") != main.pdf_sha256
+                or parent.get("article_id") != main.article_id
+                or parent.get("sidecar_sha256") != main.sidecar_sha256
+            ):
+                continue
+            role = str(receipt.get("role") or "")
+            if not role:
+                skipped_invalid += 1
+                continue
+            if not candidate.is_file():
+                skipped_invalid += 1
+                diagnostics.append(
+                    {
+                        "status": "REBUILD_ATTACHMENT_MISSING",
+                        "source_record": str(receipt_path),
+                    }
+                )
+                continue
+            actual_sha = sha256_file(candidate)
+            if actual_sha != receipt.get("sha256"):
+                skipped_invalid += 1
+                diagnostics.append(
+                    {
+                        "status": "REBUILD_ATTACHMENT_HASH_MISMATCH",
+                        "source_record": str(receipt_path),
+                    }
+                )
+                continue
+            suffix = candidate.suffix.lower()
+            if suffix not in _SUFFIXES:
+                skipped_invalid += 1
+                continue
+            validation_meta = _validate_attachment(candidate, suffix)
+            url = str(
+                receipt.get("source_url")
+                or receipt.get("final_url")
+                or f"urn:an-attachment:{receipt.get('source_url_sha256') or actual_sha}"
+            )
+            dedup_key = (role, actual_sha)
+            if dedup_key in seen_keys:
+                continue
+            seen_keys.add(dedup_key)
+            cand_entry = {
+                "role": role,
+                "url": url,
+                "label": receipt.get("link_label") or candidate.name,
+            }
+            candidates.append(cand_entry)
+            delivery_item: dict[str, Any] = {
+                "status": "REUSED",
+                "path": str(candidate),
+                "role": role,
+                "sha256": actual_sha,
+                "source_record": str(receipt_path),
+                "parseable": bool(validation_meta.get("parseable")),
+            }
+            if "unparseable_reason" in validation_meta:
+                delivery_item["unparseable_reason"] = validation_meta[
+                    "unparseable_reason"
+                ]
+            if "integrity_depth" in validation_meta:
+                delivery_item["integrity_depth"] = validation_meta["integrity_depth"]
+            record_delivery(deliveries, cand_entry, delivery_item)
+        except (OSError, ValueError, KeyError, zipfile.BadZipFile) as exc:
+            skipped_invalid += 1
+            diagnostics.append(
+                {
+                    "status": "REBUILD_RECEIPT_INVALID",
+                    "source_record": str(receipt_path),
+                    "error": type(exc).__name__,
+                }
+            )
+
+    sources: list[dict[str, Any]] = []
+    record_source(
+        sources,
+        "local_receipts",
+        "local_receipt_rebuild",
+        {
+            "status": "DISCOVERED" if candidates else "NOT_FOUND",
+            "items": candidates,
+        },
+        transport="local",
+    )
+    base_inv = reconcile_inventory(main.doi, sources, candidates)
+    rebuilt = reconcile_delivery(
+        base_inv,
+        deliveries,
+        excluded_roles=() if include_peer_review else ("PEER_REVIEW",),
+    )
+    rebuilt["delivery"]["rebuilt_from_receipts"] = True
+    rebuilt["delivery"]["inventory_reconciled"] = True
+
+    inv_path: Path | None = None
+    if persist:
+        candidate_inv = records / f"{main.pdf_path.stem}.si-inventory.json"
+        if not candidate_inv.resolve().is_relative_to(records.resolve()):
+            raise ValueError("unsafe_SI_inventory_path")
+        atomic_json(candidate_inv, rebuilt)
+        inv_path = candidate_inv
+
+    return {
+        "status": "COMPLETED" if candidates else "SI_NOT_FOUND",
+        "rebuilt": True,
+        "verified_count": len(candidates),
+        "skipped_invalid": skipped_invalid,
+        "inventory": rebuilt,
+        "inventory_path": str(inv_path) if inv_path is not None else None,
+        "inventory_reconciled": True,
+        "diagnostics": diagnostics,
+    }
 
 
 def _acquire_supplements(
@@ -3962,7 +4330,7 @@ def _acquire_supplements(
             target_exc.inventory = reconciled_inventory
         return target_exc
 
-    def _build_cancelled_inventory() -> dict[str, Any]:
+    def _build_stopped_inventory(reason="CANCELLED") -> dict[str, Any]:
         existing = discovery_state.get("discovery")
         if isinstance(existing, dict) and isinstance(existing.get("inventory"), dict):
             return existing["inventory"]
@@ -3971,7 +4339,7 @@ def _acquire_supplements(
             fallback_sources,
             "article",
             "official_article",
-            {"status": "CANCELLED", "reason": "CANCELLED"},
+            {"status": reason, "reason": reason},
         )
         return reconcile_inventory(main.doi, fallback_sources, [])
 
@@ -4002,6 +4370,9 @@ def _acquire_supplements(
             stop_reason=effective_stop_reason,
             historical_inventory=historical_inventory,
             verified_historical_deliveries=verified_historical_deliveries,
+            diagnose_unverified=lambda entry: _verify_bound_inventory_entry_on_disk(
+                main, directory, entry, library=library
+            ),
         )
         discovery_executed = any(
             source.get("status") != "NOT_CHECKED"
@@ -4043,10 +4414,7 @@ def _acquire_supplements(
                     atomic_json(candidate_inv, reconciled)
                 if not candidate_inv.is_file() or candidate_inv.stat().st_size <= 0:
                     raise OSError("inventory_file_missing_after_write")
-                reloaded_inv = json.loads(
-                    candidate_inv.read_text(encoding="utf-8"),
-                    parse_constant=_reject_json_constant,
-                )
+                reloaded_inv = _read_journal_json(candidate_inv)
                 validated_inv, inv_errs = validate_inventory_payload(
                     reloaded_inv, expected_doi=main.doi
                 )
@@ -4097,13 +4465,31 @@ def _acquire_supplements(
         )
         discovery_state["discovery"] = discovery
     except BaseException as exc:
-        from aletheia_nexus.workbench.jobs import TaskCancelled
+        from aletheia_nexus.core.task_control import TaskCancelled
 
         inner_err = exc.error if isinstance(exc, SIWaitStopped) else exc
+        if isinstance(exc, SIWaitStopped) and inner_err is None:
+            stopped, path = _persist_inventory(
+                stop_reason="INTERACTION_SKIPPED",
+                inventory_override=_build_stopped_inventory("INTERACTION_SKIPPED"),
+            )
+            return {
+                "status": "SKIPPED",
+                "items": [],
+                "errors": [],
+                "diagnostics": diagnostics,
+                "interaction_skipped": True,
+                "inventory": stopped,
+                "inventory_path": str(path) if path is not None else None,
+                "inventory_persisted": inventory_persisted,
+                "inventory_error": inventory_persistence_error,
+                **inventory_result_fields(stopped, inventory_persisted, diagnostics),
+                "main_status_unchanged": True,
+            }
         if isinstance(inner_err, (TaskCancelled, AcquisitionCancelledError)):
             reconciled_inventory, inv_path = _persist_inventory(
                 stop_reason="CANCELLED",
-                inventory_override=_build_cancelled_inventory(),
+                inventory_override=_build_stopped_inventory(),
             )
             if isinstance(inner_err, TaskCancelled) and isinstance(exc, SIWaitStopped):
                 _attach_cancel_persistence(inner_err)
@@ -4254,7 +4640,7 @@ def _acquire_supplements(
                         # session does not require every file to use browser delivery.
                         resource, validation = retrieve_file(False)
                     except Exception as exc:
-                        from aletheia_nexus.workbench.jobs import TaskCancelled
+                        from aletheia_nexus.core.task_control import TaskCancelled
 
                         if isinstance(exc, (TaskCancelled, AcquisitionCancelledError)):
                             raise
@@ -4618,7 +5004,7 @@ def _acquire_supplements(
                     iteration_completed = True
                     break
                 except Exception as exc:
-                    from aletheia_nexus.workbench.jobs import TaskCancelled
+                    from aletheia_nexus.core.task_control import TaskCancelled
 
                     if isinstance(exc, (TaskCancelled, AcquisitionCancelledError)):
                         raise
@@ -4677,7 +5063,7 @@ def _acquire_supplements(
             current_attachment = None
         current_attachment = None
     except BaseException as exc:
-        from aletheia_nexus.workbench.jobs import TaskCancelled
+        from aletheia_nexus.core.task_control import TaskCancelled
 
         inner_err = exc.error if isinstance(exc, SIWaitStopped) else exc
         is_cancel = isinstance(inner_err, (TaskCancelled, AcquisitionCancelledError))
@@ -5152,6 +5538,9 @@ def _acquire_supplements(
     )
     result_payload: dict[str, Any] = {
         "status": final_status,
+        **inventory_result_fields(
+            reconciled_inventory, inventory_persisted, diagnostics
+        ),
         "items": items,
         "discovered": len(candidates),
         "inventory": reconciled_inventory,
@@ -5182,6 +5571,18 @@ def _acquire_supplements(
             result_payload["reason"] = post_ev["reason"]
         if post_ev.get("resolved_items"):
             result_payload["resolved_items"] = post_ev["resolved_items"]
+    if (
+        final_status == "PARTIAL"
+        and not needs_review_flag
+        and post_ev["category"] == "COMPLETE"
+        and inventory_persisted
+        and not truncated
+        and only_discovery_pending(reconciled_inventory, result_payload)
+    ):
+        delivery = verify_bound_supplements(
+            main, result_payload, library=library, root=ev_root
+        )
+        result_payload.update(verified_delivery_fields(delivery, result_payload))
     return result_payload
 
 
@@ -5192,6 +5593,7 @@ __all__ = [
     "validate_downloaded_attachment",
     "discover_supplement_candidates",
     "acquire_supplements",
+    "rebuild_supplement_inventory",
     "verify_bound_supplements",
     "register_temp_artifact",
     "unregister_temp_artifact",

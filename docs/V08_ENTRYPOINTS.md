@@ -2,11 +2,13 @@
 
 [English](V08_ENTRYPOINTS.en.md) · 中文主文档
 
+> **历史文档说明**：本页为 v0.8.2（代码快照 `8e3e82b`）冻结的历史入口说明与工程记录（含文中保留的 `scripts/` 示例路径与 `2763` 等历史快照数据），未改写为 v0.9.0 现状。当前 v0.9.0 入口、工作台手册与基准测试请见[README](../README.md)、[用户手册](USER_MANUAL.md)、[工作台手册](WORKBENCH_USER_GUIDE.md)及 `benchmarks/`。
+
 本指南对应 v0.8.2 源码；发行身份以 GitHub Releases 与 PyPI 项目页为准，源码或发布包以实际检出的提交、安装版本为准。两个入口共用
 `ResearchApplication → research-task/v1 → run_task → export_results`。
 规划只决定要整理什么，科研提取才读取论文；计划不是已核实的科学结论。
 本页保留代码 `8e3e82b` 开发快照的实际 CLI、官方 SDK 协议与工程记录，不能作为最终整合源码的测试结果。
-当前工程验收见[整合验收](V08_RELEASE_ACCEPTANCE.md)，科研历史与边界见[交付报告](V08_DELIVERY_REPORT.md)及
+当前工程验收见[整合验收](archive/V08_RELEASE_ACCEPTANCE.md)，科研历史与边界见[交付报告](archive/V08_DELIVERY_REPORT.md)及
 [最新 10 篇工作流对照](V08_TEN_PAPER_COMPARISON.md)。图形界面操作见[工作台手册](WORKBENCH_USER_GUIDE.md)。
 
 ## 安装和密钥
@@ -412,4 +414,4 @@ Markdown/CSV/JSONL，同样0模型HTTP。原PDF和规范工件哈希不变。这
 该 `8e3e82b` 开发快照全量工程测试2763通过、0失败、119跳过；其中111个headless用例已有真实通过记录，
 对应源码和测试Git子树与该快照相同，按哈希复用未重复运行。另8个为可见浏览器2、真实OCR2、
 Windows符号链接权限4，未执行。该快照wheel构建、安装和SDK本地烟测通过；新私有环境显式
-复用已有依赖，不属于全新联网依赖安装。完整交付与科学结果见[最终交付报告](V08_DELIVERY_REPORT.md)。
+复用已有依赖，不属于全新联网依赖安装。完整交付与科学结果见[最终交付报告](archive/V08_DELIVERY_REPORT.md)。

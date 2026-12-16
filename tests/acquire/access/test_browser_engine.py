@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -36,16 +37,37 @@ def test_default_channel_skips_unfixed_stable_browser(monkeypatch):
 @pytest.mark.skipif(browser_engine.os.name != "nt", reason="Windows PE discovery")
 def test_portable_runtime_ignores_affected_and_unknown_versions(monkeypatch, tmp_path):
     root = tmp_path / ".aletheia-nexus/browser-runtimes"
-    paths = [root / f"chrome-{v}/chrome-win64/chrome.exe" for v in (153, 155, 156)]
+    versions = ("153.0.0.0", "155.0.0.0", "156.0.0.0")
+    paths = [root / f"chrome-{v}/chrome-win64/chrome.exe" for v in versions]
     for path in paths:
         path.parent.mkdir(parents=True)
-        path.touch()
+        path.write_bytes(b"fixture-browser")
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setattr(
         browser_engine,
         "windows_browser_major",
         lambda p: {paths[0]: 153, paths[1]: 155, paths[2]: None}[p],
     )
+    # Without an-runtime-provenance.json, managed portable runtimes are rejected.
+    assert browser_engine.fixed_portable_browser() is None
+
+    for version, path in zip(versions, paths, strict=True):
+        provenance = browser_engine.build_runtime_provenance(
+            version=version,
+            platform_name="win64",
+            executable_relpath="chrome-win64/chrome.exe",
+            executable_sha256=browser_engine.sha256_file(path),
+            archive_sha256="a" * 64,
+            verification_mode="manifest_sha256",
+            source_type="official",
+            manifest_url="https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json",
+            archive_url=f"https://storage.googleapis.com/chrome-for-testing-public/{version}/win64/chrome-win64.zip",
+            proxy_used=False,
+            allow_fake_ip=False,
+        )
+        (path.parents[1] / browser_engine.PROVENANCE_FILENAME).write_text(
+            json.dumps(provenance), encoding="utf-8"
+        )
     assert browser_engine.fixed_portable_browser() == paths[1]
 
 
@@ -61,6 +83,12 @@ def test_external_cdp_context_installs_ssrf_and_file_guard(monkeypatch, tmp_path
     from an_testkit.browser_fakes import _AttachedBrowser
 
     from aletheia_nexus.acquire.access import browser_route
+    from aletheia_nexus.acquire.access.browser_engine import cdp_relay
+
+    monkeypatch.setattr(cdp_relay, "existing_browser_relay", lambda *a, **kw: None)
+    monkeypatch.setattr(
+        browser.BrowserSession, "_start_popup_guard", lambda self, *a, **kw: None
+    )
 
     routed_callbacks = []
 
@@ -248,7 +276,13 @@ def test_cdp_session_never_hijacks_unrelated_tabs_and_uses_background_page(
         _Page,
     )
 
+    from aletheia_nexus.acquire.access.browser_engine import cdp_relay
     from aletheia_nexus.acquire.access.browser_engine import pages as engine_pages
+
+    monkeypatch.setattr(cdp_relay, "existing_browser_relay", lambda *a, **kw: None)
+    monkeypatch.setattr(
+        browser.BrowserSession, "_start_popup_guard", lambda self, *a, **kw: None
+    )
     from aletheia_nexus.acquire.access.models import (
         BrowserAccessAttempt,
         BrowserAttemptStatus,

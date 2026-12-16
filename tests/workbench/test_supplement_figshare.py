@@ -459,10 +459,18 @@ def test_metadata_reader_streams_bounded_public_requests_and_rejects_redirects(
 
     def respond(request):
         requests.append(request)
+        if len(requests) == 3:
+            raise httpx.ReadTimeout("no headers", request=request)
         return httpx.Response(200, json=[{"id": 123}])
 
     real_client = httpx.Client
-    monkeypatch.setattr(module, "validate_safe_url", lambda u: u)
+    checks = []
+
+    def check_url(url, *, allow_fake_ip=False):
+        checks.append(allow_fake_ip)
+        return url
+
+    monkeypatch.setattr(module, "validate_safe_url", check_url)
     monkeypatch.setattr(
         module.httpx,
         "Client",
@@ -480,6 +488,13 @@ def test_metadata_reader_streams_bounded_public_requests_and_rejects_redirects(
         "authorization" not in requests[0].headers
         and "cookie" not in requests[0].headers
     )
+    module._read_json(module.API + "/123", timeout=2, allow_fake_ip=True)
+    assert checks == [False, True] and requests[1].method == "GET"
+    value, _ = module._read_json(module.API + "/123", timeout=2, allow_fake_ip=True)
+    assert value == [{"id": 123}] and checks == [False, True, True, True]
+    assert len(requests) == 4 and requests[2].url == requests[3].url
+    with pytest.raises(ValueError, match="boolean"):
+        module._read_json(module.API, timeout=2, allow_fake_ip="false")
     monkeypatch.setattr(module, "MAX_JSON_BYTES", 1)
     with pytest.raises(ValueError, match="exceeds_limit"):
         module._read_json(module.API, timeout=2)
@@ -592,4 +607,60 @@ def test_article_page_failure_with_figshare_items_marks_discovery_incomplete_and
     result = supplements.acquire_supplements(main, file_fetch=download)
     assert result["status"] == "PARTIAL"
     assert result["inventory"]["discovery"]["status"] == "INCOMPLETE"
+    from aletheia_nexus.services.supplement_evidence import (
+        has_verified_selection,
+        with_delivery_summary,
+    )
+
+    assert has_verified_selection(result), (
+        result.get("task_status"),
+        result["inventory"]["discovery"],
+        result["errors"],
+    )
+    from aletheia_nexus.cli import _safe_si_summary
+
+    summary = _safe_si_summary(result)
+    assert summary["status"] == "PARTIAL" and summary["task_status"] == "COMPLETED"
+    assert summary["discovery_status"] == "INCOMPLETE"
+    assert "errors" not in summary and "coverage_notice" not in summary
+    batch = with_delivery_summary(
+        {
+            "status": "PARTIAL",
+            "needs_review": False,
+            "persistence_incomplete": False,
+            "items": [result],
+        }
+    )
+    assert batch["status"] == "COMPLETED" and batch["strict_status"] == "PARTIAL"
+    assert batch["si_coverage_warning_count"] == 1
+
+    # An unconfirmed page cannot supply even one candidate. A later,
+    # confirmed article must independently enumerate the entire selection.
+    from aletheia_nexus.services.supplement_evidence import only_discovery_pending
+
+    inv = deepcopy(result["inventory"])
+    inv["discovery"] = {"status": "CHECKED", "issues": []}
+    rejected = {"status": "IDENTITY_NOT_CONFIRMED", "page": "https://doi.org/" + DOI}
+    article = {
+        "status": "DISCOVERED",
+        "page": PAGE,
+        "candidate_ids": [entry["id"] for entry in inv["entries"]],
+    }
+    inv["sources"] = [{"kind": "official_article", "attempts": [rejected, article]}]
+    attempt = {"status": "PARTIAL", "errors": [rejected]}
+    assert only_discovery_pending(inv, attempt)
+    rejected["candidate_ids"] = list(article["candidate_ids"])
+    assert not only_discovery_pending(inv, attempt)
+    rejected["candidate_ids"] = []
+    article["candidate_ids"] = []
+    assert not only_discovery_pending(inv, attempt)
+    for change in (
+        {"truncated": True},
+        {"inventory_persisted": False},
+        {"needs_review": True},
+        {"errors": [{"status": "FILE_CONFLICT"}]},
+        {"inventory": {**result["inventory"], "manifests": [{"status": "MISMATCH"}]}},
+        {"items": [*result["items"], {"status": "FAILED"}]},
+    ):
+        assert not has_verified_selection({**result, **change})
     assert any(err.get("status") == "PAGE_FAILED" for err in result["errors"])

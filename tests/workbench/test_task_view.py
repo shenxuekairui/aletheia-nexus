@@ -3,6 +3,7 @@ from pathlib import Path
 
 from aletheia_nexus.workbench.task_view import (
     attachment_rows,
+    task_cost_text,
     task_costs,
     task_counts,
     task_lineage,
@@ -31,6 +32,68 @@ def test_independent_si_rows_show_si_outcome_and_doi_without_fabricating_article
         assert row["folder"] == paper["si_directory"]
         assert "1 份附件" in row["reason"] and "正文未请求" in row["reason"]
         assert job == before
+
+    # A failed extra source is not a failed file. All three entry points must
+    # tell the same story and preserve the strict receipt for inspection.
+    notice = "所选附件已核验，部分来源未核完。"
+    selected = {
+        **paper,
+        "items": [{"status": "SAVED", "role": "SUPPLEMENT", "path": "a.csv"}],
+        "errors": [{"status": "PAGE_FAILED"}],
+        "inventory_persisted": True,
+        "inventory": {
+            "delivery": {
+                "status": "COMPLETED",
+                "all_selected_candidates_delivered": True,
+            },
+            "discovery": {
+                "status": "INCOMPLETE",
+                "issues": [{"reason": "SOURCE_ERRORS"}],
+            },
+            "entries": [{"role": "SUPPLEMENT", "delivery": {"status": "SAVED"}}],
+        },
+        "delivery_status": "VERIFIED",
+        "discovery_status": "INCOMPLETE",
+        "task_status": "COMPLETED",
+        "coverage_notice": notice,
+        "needs_network": True,
+    }
+    for kind, data, main in [
+        ("si_acquisition", selected, "COMPLETED"),
+        ("si_acquisition", {**selected, "paper_id": "paper_1"}, "COMPLETED"),
+        (
+            "acquisition",
+            {
+                "status": "VERIFIED",
+                "si_status": "PARTIAL",
+                "si_task_status": "COMPLETED",
+                "supplements": selected,
+            },
+            "VERIFIED",
+        ),
+    ]:
+        job = {"kind": kind, "result": {"items": [data]}}
+        before = deepcopy(job)
+        row = task_rows(job)[0]
+        assert row["status"] == main and row["si_status"] == "COMPLETED"
+        assert (
+            notice in row["reason"]
+            and not row["errors"]
+            and not row.get("needs_network")
+        )
+        if data.get("paper_id"):
+            assert "未重下正文" in row["reason"] and "正文未请求" not in row["reason"]
+        assert attachment_rows(job)[-1]["status"] == "DISCOVERY_INCOMPLETE"
+        assert job == before
+    for adverse in [
+        {"items": paper["items"]},
+        {"inventory_persisted": False},
+        {"needs_review": True},
+        {"truncated": True},
+        {"conflict_count": 1},
+    ]:
+        job = {"kind": "si_acquisition", "result": {"items": [{**selected, **adverse}]}}
+        assert task_rows(job)[0]["si_status"] != "COMPLETED"
 
 
 def test_oversized_si_has_dedicated_visible_file_status_and_size_reason():
@@ -235,6 +298,7 @@ def test_cancelled_research_keeps_delivered_results_pending_items_and_usage():
     assert task_counts(task_rows(job))["pending"] == 1
     assert task_costs(job)[0]["calls"] == 1
     assert task_costs(job)[0]["known_cost"] == 0.01
+    assert "预计费用 0.01 CNY" in task_cost_text(task_costs(job)[0])
 
 
 def test_unknown_billing_retains_reservation_and_does_not_report_zero_as_known():
@@ -252,6 +316,9 @@ def test_unknown_billing_retains_reservation_and_does_not_report_zero_as_known()
     cost = task_costs(job)[0]
     assert cost["unknown_calls"] == 1 and cost["reserved_cost"] == 0.2
     assert cost["known_cost"] is None
+    display = task_cost_text(cost)
+    assert "费用待核对" in display and "预留 0.2 CNY" in display
+    assert "预计费用 0" not in display
 
 
 def test_planning_ledger_survives_failure_and_observed_zero_is_explicit():

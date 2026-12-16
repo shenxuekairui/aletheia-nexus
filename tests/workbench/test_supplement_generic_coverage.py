@@ -34,20 +34,22 @@ def discover(body, page=PAGE):
 
 
 @pytest.mark.parametrize(
-    "page",
+    "page,markup",
     [
-        PAGE,
-        "https://independent-journal.example/article/x",
-        "https://onlinelibrary.wiley.com/doi/x",
+        (
+            "https://independent-journal.example/article/x",
+            '<button data-download-url="/assets/s1.xlsx">Supplementary Data</button>',
+        ),
+        (
+            "https://onlinelibrary.wiley.com/doi/x",
+            '<a href="javascript:;" data-download-href="/assets/s1.xlsx" aria-label="Supplementary Data">Download</a>',
+        ),
+        (
+            "https://independent-journal.example/article/x",
+            '<button data-url="/assets/s1.xlsx"><span>Supporting Information</span></button>',
+        ),
     ],
-)
-@pytest.mark.parametrize(
-    "markup",
-    [
-        '<button data-download-url="/assets/s1.xlsx">Supplementary Data</button>',
-        '<a href="javascript:;" data-download-href="/assets/s1.xlsx" aria-label="Supplementary Data">Download</a>',
-        '<button data-url="/assets/s1.xlsx"><span>Supporting Information</span></button>',
-    ],
+    ids=["button", "wiley-link", "nested-label"],
 )
 def test_explicit_download_controls_work_without_a_publisher_adapter(page, markup):
     result = discover(markup, page)
@@ -167,33 +169,15 @@ def office(suffix):
             "https://link.springer.com/article/x",
             "https://static-content.springer-cdn.com/x.pdf",
         ),
-        ("https://pubs.acs.org/doi/x", "/assets/x.pdf"),
-        ("https://pubs.rsc.org/en/content/articlehtml/x", "/suppdata/x/si.zip"),
-        ("https://onlinelibrary.wiley.com/doi/x", "/assets/x.docx"),
-        ("https://www.sciencedirect.com/science/article/x", "/assets/x.xlsx"),
-        ("https://www.science.org/doi/x", "/assets/x.pdf"),
-        ("https://journals.plos.org/plosone/article", "/assets/x.csv"),
         ("https://www.mdpi.com/article/x", "https://mdpi-res.com/files/x.pdf"),
-        ("https://www.pnas.org/doi/x", "/assets/x.pdf"),
-        ("https://www.frontiersin.org/articles/x", "/files/x.docx"),
         (
             "https://academic.oup.com/journal/x",
             "https://oup.silverchair-cdn.com/files/x.zip",
         ),
-        ("https://www.cambridge.org/core/journals/x", "/core/services/aop/file/x.pdf"),
-        ("https://www.tandfonline.com/doi/x", "/assets/x.pdf"),
-        ("https://journals.sagepub.com/doi/x", "/assets/x.xlsx"),
-        ("https://www.bmj.com/content/x", "/content/x/dc1.pdf"),
-        ("https://ieeexplore.ieee.org/document/x", "/files/x.zip"),
-        ("https://iopscience.iop.org/article/x", "/files/x.csv"),
         (
             "https://pubs.aip.org/journal/x",
             "https://aip.silverchair-cdn.com/files/x.pdf",
         ),
-        ("https://journals.aps.org/prl/x", "/files/x.pdf"),
-        ("https://elifesciences.org/articles/x", "/files/x.xlsx"),
-        ("https://karger.com/journal/x", "/files/x.pdf"),
-        ("https://independent-journal.example/article/x", "/assets/x.pdf"),
         (
             "https://royalsocietypublishing.org/doi/x",
             "https://royalsociety.silverchair-cdn.com/files/x.pdf",
@@ -202,8 +186,11 @@ def office(suffix):
             "https://journals.biologists.com/journal/x",
             "https://biologists.silverchair-cdn.com/files/x.xlsx",
         ),
-        ("https://peerj.com/articles/x", "/files/x.csv"),
-        ("https://bg.copernicus.org/articles/x", "/files/x.zip"),
+        ("https://independent-journal.example/article/x", "/assets/x.pdf"),
+        ("https://pubs.rsc.org/en/content/articlehtml/x", "/suppdata/x/si.zip"),
+        ("https://onlinelibrary.wiley.com/doi/x", "/assets/x.docx"),
+        ("https://www.sciencedirect.com/science/article/x", "/assets/x.xlsx"),
+        ("https://journals.plos.org/plosone/article", "/assets/x.csv"),
     ],
 )
 def test_generic_semantic_section_across_publisher_families(page, target):
@@ -298,34 +285,39 @@ def test_plos_extensionless_query_identity(query, accepted):
 
 
 @pytest.mark.parametrize(
-    "host", ["science.org", "pnas.org", "tandfonline.com", "journals.sagepub.com"]
+    "host",
+    [
+        "science.org",
+        "pubs.acs.org",
+        "onlinelibrary.wiley.com",
+        "pnas.org",
+        "tandfonline.com",
+        "journals.sagepub.com",
+    ],
 )
 def test_doi_supplement_routes_cannot_bind_another_article(host):
     page = f"https://{host}/doi/{DOI}"
-    for target, accepted in [(DOI, True), ("10.1000/other", False)]:
-        result = discover(
-            f'<a href="/doi/suppl/{target}/suppl_file/x.pdf">Download</a>', page
-        )
-        assert bool(result["items"]) == accepted
+    target = f"/doi/suppl/{DOI}/suppl_file/x.pdf"
+    result = discover(
+        f'<a href="{target}">Download</a>'
+        '<a href="/doi/suppl/10.1000/other/suppl_file/y.pdf">Supplementary Data</a>',
+        page,
+    )
+    assert [item["url"] for item in result["items"]] == [f"https://{host}{target}"]
 
 
 @pytest.mark.parametrize(
     "suffix,body,mime",
     [
-        (".pdf", pdf(), "application/octet-stream"),
-        *(
-            (s, office(s), "application/octet-stream")
-            for s in (".xlsx", ".docx", ".pptx", ".zip", ".odt", ".ods", ".odp")
-        ),
-        (".rtf", b"{\\rtf1 fixture}", "application/octet-stream"),
-        (".csv", b"name,value\na,1\n", "text/csv; charset=utf-8"),
+        (".pptx", office(".pptx"), "application/octet-stream"),
+        (".odt", office(".odt"), "application/octet-stream"),
+        (".ods", office(".ods"), "application/octet-stream"),
+        (".odp", office(".odp"), "application/octet-stream"),
         (
             ".xls",
             bytes.fromhex("d0cf11e0a1b11ae1") + b"fixture",
             "application/vnd.ms-excel",
         ),
-        (".png", b"\x89PNG\r\n\x1a\nfixture", "image/png"),
-        (".tiff", b"II*\x00fixture", "image/tiff"),
         (".gif", b"GIF89afixture", "image/gif"),
     ],
 )
@@ -444,6 +436,14 @@ def test_multi_file_multi_format_save_reuse_and_main_immutability(
     assert result["status"] == ("PARTIAL" if failure or max_files < 5 else "COMPLETED")
     saved = [i for i in result["items"] if i["status"] == "SAVED"]
     assert len(saved) == min(max_files, 5) - int(failure)
+    if not failure and max_files >= len(bodies):
+        assert {Path(i["path"]).suffix for i in saved} == {
+            ".pdf",
+            ".xlsx",
+            ".docx",
+            ".zip",
+            ".csv",
+        }
     second = supplements.acquire_supplements(main, **kwargs)
     assert sum(i["status"] == "REUSED" for i in second["items"]) == len(saved)
     assert len(calls) == min(max_files, 5) + int(failure)

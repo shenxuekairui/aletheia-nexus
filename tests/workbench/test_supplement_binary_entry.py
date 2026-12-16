@@ -57,10 +57,16 @@ def test_http_directory_classification_closes_before_reading_any_binary_body(
         )
         init(self, *args, **kwargs)
 
+    checks = []
+
+    def check_url(url, *, allow_fake_ip=False):
+        checks.append(allow_fake_ip)
+        return url
+
     monkeypatch.setattr(httpx.Client, "__init__", client_init)
     monkeypatch.setattr(
         "aletheia_nexus.acquire.fulltext.resolution.transport.validate_safe_url",
-        lambda url: url,
+        check_url,
     )
     result = supplement_pages.expand_supplement_pages(
         DISCOVERY, fetch=supplement_pages.retrieve_page, doi=DOI, title=None, timeout=1
@@ -70,6 +76,30 @@ def test_http_directory_classification_closes_before_reading_any_binary_body(
     assert result["items"][0]["expected_size"] == 120 * 1024**2
     assert result["items"][0]["page"] == PAGE
     assert closed
+    assert checks and not any(checks)
+    checks.clear()
+    statuses = [503, 200]
+
+    def respond(request):
+        return httpx.Response(
+            statuses.pop(0), headers={"content-type": "application/zip"}, stream=Body()
+        )
+
+    def with_transient(self, *args, **kwargs):
+        kwargs["transport"] = httpx.MockTransport(respond)
+        init(self, *args, **kwargs)
+
+    monkeypatch.setattr(httpx.Client, "__init__", with_transient)
+    result = supplement_pages.expand_supplement_pages(
+        DISCOVERY,
+        fetch=supplement_pages.retrieve_page,
+        doi=DOI,
+        title=None,
+        timeout=1,
+        allow_fake_ip=True,
+    )
+    assert not result["errors"] and checks and all(checks)
+    assert not statuses and result["items"][0]["extension"] == ".zip"
 
 
 @pytest.mark.parametrize("final", [ENTRY, "https://untrusted.example/private.zip"])
@@ -143,6 +173,7 @@ def test_browser_download_probe_is_distinct_from_parent_and_is_cancelled(monkeyp
 
 
 def test_public_si_resolution_does_not_assert_main_authentication(monkeypatch):
+    from aletheia_nexus.acquire.access.challenge import classify_access_challenge
     from aletheia_nexus.workbench.supplements_browser import SupplementBrowserTransport
 
     html = f'<meta name="citation_doi" content="{DOI}"><a href="/files/si.pdf">Supplementary information</a>'
@@ -173,6 +204,33 @@ def test_public_si_resolution_does_not_assert_main_authentication(monkeypatch):
     )
     assert report.kind == ChallengeKind.NONE and not waited and returned is None
     assert adapter.diagnostics[-1]["main_authentication_confirmed"] is False
+
+    # An abstract may offer both institutional access to the paper and a
+    # separately downloadable supplement. A real SSO chooser must still wait.
+    page.url = "https://www.nature.com/article-abstract/example"
+    text = (
+        "Abstract. "
+        + "Text " * 40
+        + "Purchase this article. Access through your institution"
+    )
+
+    def classify():
+        return classify_access_challenge(
+            title="Article", url=page.url, visible_text=text, html=html
+        )
+
+    monkeypatch.setattr(supplements_browser, "_report_for_page", lambda _: classify())
+    assert classify().kind == ChallengeKind.SSO
+    report, _, waited, _ = adapter._resolve_article_challenge(
+        page,
+        deadline=time.monotonic() + 10,
+        return_host="www.nature.com",
+        max_bytes=10000,
+    )
+    assert report.kind == ChallengeKind.NONE and not waited
+    assert adapter.diagnostics[-1]["main_authentication_confirmed"] is False
+    text += " Choose your institution"
+    assert supplements_browser._si_article_kind(page) == ChallengeKind.SSO
 
 
 def test_manifest_coverage_probe_defers_only_additional_article_wait(monkeypatch):

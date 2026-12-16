@@ -2,7 +2,7 @@
 
 [English](README.en.md)
 
-状态：**2026-12-03 已完成发现、真实下载及复用的分阶段基准**。实际取得 33 SI + 2 源数据；完整结果、失败及限制见 [报告](../../docs/SI_MODULES_BENCHMARK_20261203.md)。初始清单和原始失败记录保留；当前使用 [manifest.r2.json](manifest.r2.json) 与 [inventory.r2.csv](inventory.r2.csv)。RSC 一条旧地址 404 的现行官方入口复核另见 [reference_review_20261203.json](reference_review_20261203.json)。
+状态：**2026-12-03 已完成发现、真实下载及复用的分阶段基准**。实际取得 33 SI + 2 源数据；完整结果、失败及限制见 [报告](../../docs/archive/SI_MODULES_BENCHMARK_20261203.md)。初始清单和原始失败记录保留；当前使用 [manifest.r2.json](manifest.r2.json) 与 [inventory.r2.csv](inventory.r2.csv)。RSC 一条旧地址 404 的现行官方入口复核另见 [reference_review_20261203.json](reference_review_20261203.json)。
 
 20 篇均有独立核实的 SI，覆盖 10 家出版社，每家 2 篇。修订清单共 **33 份 SI、2 份源数据**；另列 **2 份审稿文件**，默认不纳入发现或下载评分。按交付文件计数；ZIP 算一个文件，内部图表、工作表及包内文件不拆计。
 

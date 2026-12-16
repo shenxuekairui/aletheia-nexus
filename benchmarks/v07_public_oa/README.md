@@ -15,5 +15,5 @@ self-authored executable smoke fixture in `benchmarks/v07_fixtures`.
 Run:
 
 ```text
-python scripts/qualify_v07_public_oa.py --output qualification.json
+python benchmarks/qualify_v07_public_oa.py --output qualification.json
 ```

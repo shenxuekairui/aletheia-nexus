@@ -5,8 +5,10 @@ from __future__ import annotations
 import os
 import secrets
 import stat
-from collections import deque
+from collections import OrderedDict, deque
 from pathlib import Path
+from threading import RLock
+from typing import Any
 
 from aletheia_nexus.core.organization import normalize_folder
 
@@ -26,16 +28,25 @@ _INTERNAL = {
 class FileRegistry:
     """Serve only individually selected, root-checked files; never mount a tree."""
 
-    def __init__(self, roots):
+    def __init__(self, roots, *, max_tokens: int = 512):
+        if type(max_tokens) is not int or max_tokens < 1:
+            raise ValueError("max_tokens must be a positive integer")
         self.roots = tuple(Path(p).resolve() for p in roots)
-        self.tokens = {}
+        self.max_tokens = max_tokens
+        self.tokens: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        self._lock = RLock()
 
     def register(self, path):
         from aletheia_nexus.content.gate import sha256_file
 
         supplied = Path(path)
-        if any(p.is_symlink() for p in (supplied, *supplied.parents)):
-            raise ValueError("Symbolic links cannot be served")
+        for part in (supplied, *supplied.parents):
+            try:
+                if _is_reparse_point(part):
+                    raise ValueError("Symbolic links cannot be served")
+            except FileNotFoundError:
+                if part.is_symlink():
+                    raise ValueError("Symbolic links cannot be served") from None
         target = supplied.resolve(strict=True)
         if not target.is_file() or not any(
             target.is_relative_to(p) for p in self.roots
@@ -45,25 +56,83 @@ class FileRegistry:
         # workspace itself was selected as a read root.
         if any(part in {".authorizations", ".env"} for part in target.parts):
             raise ValueError("Private credentials cannot be served")
+        st = target.stat()
         token = secrets.token_urlsafe(32)
-        self.tokens[token] = (target, sha256_file(target))
+        entry = {
+            "path": target,
+            "sha256": sha256_file(target),
+            "st_mtime_ns": st.st_mtime_ns,
+            "st_size": st.st_size,
+            "page_count": None,
+        }
+        with self._lock:
+            self.tokens[token] = entry
+            self.tokens.move_to_end(token)
+            while len(self.tokens) > self.max_tokens:
+                self.tokens.popitem(last=False)
         return "/an-file/" + token
 
-    def resolve(self, token):
+    def resolve_with_meta(self, token) -> dict[str, Any]:
         from aletheia_nexus.content.gate import sha256_file
 
-        stored = self.tokens.get(token)
-        if stored is None:
-            raise KeyError("Unknown file")
-        path, expected = stored
-        if any(p.is_symlink() for p in (path, *path.parents)):
-            raise ValueError("Selected path became a symbolic link")
+        with self._lock:
+            stored = self.tokens.get(token)
+            if stored is None:
+                raise KeyError("Unknown file")
+            self.tokens.move_to_end(token)
+            path = stored["path"]
+            expected = stored["sha256"]
+            cached_mtime = stored["st_mtime_ns"]
+            cached_size = stored["st_size"]
+            cached_pages = stored["page_count"]
+
+        for part in (path, *path.parents):
+            try:
+                if _is_reparse_point(part):
+                    raise ValueError("Selected path became a symbolic link")
+            except FileNotFoundError:
+                if part != path:
+                    raise
         target = path.resolve(strict=True)
         if target != path or not any(target.is_relative_to(p) for p in self.roots):
             raise ValueError("Selected file changed location")
-        if sha256_file(target) != expected:
-            raise ValueError("Selected file bytes changed")
-        return target
+        st = target.stat()
+        if (st.st_mtime_ns, st.st_size) != (cached_mtime, cached_size):
+            if sha256_file(target) != expected:
+                raise ValueError("Selected file bytes changed")
+            with self._lock:
+                if self.tokens.get(token) is stored:
+                    stored["st_mtime_ns"] = st.st_mtime_ns
+                    stored["st_size"] = st.st_size
+                    stored["page_count"] = None
+                cached_pages = None
+        return {
+            "path": target,
+            "sha256": expected,
+            "st_mtime_ns": st.st_mtime_ns,
+            "st_size": st.st_size,
+            "page_count": cached_pages,
+        }
+
+    def resolve(self, token):
+        return self.resolve_with_meta(token)["path"]
+
+    def pdf_page_count(self, token) -> int:
+        meta = self.resolve_with_meta(token)
+        if meta["page_count"] is not None:
+            return int(meta["page_count"])
+        from pypdf import PdfReader
+
+        count = len(PdfReader(meta["path"]).pages)
+        with self._lock:
+            stored = self.tokens.get(token)
+            if (
+                stored is not None
+                and stored["st_mtime_ns"] == meta["st_mtime_ns"]
+                and stored["st_size"] == meta["st_size"]
+            ):
+                stored["page_count"] = count
+        return count
 
 
 def split_tags(value):

@@ -237,6 +237,15 @@ def test_si_acquisition_4_stage_progress_contract_across_lifecycle():
         "tone": "neutral",
     }
 
+    legacy = {**running, "parameters": {"paper_ids": ["paper_A"]}}
+    bound = {s["name"]: s for s in compute_task_stages(legacy)}
+    assert bound["SI"] == {**run_stages["SI"], "state": "库内关联 SI 核对 / 补取"}
+    assert bound["正文"]["state"] == "不重下正文"
+    assert bound["解析"]["state"] == "未请求"
+    assert legacy["stage"] == "独立 SI 获取"
+    by_doi = {**running, "parameters": {"requests": [{"doi": "10.1000/standalone"}]}}
+    assert compute_task_stages(by_doi) == compute_task_stages(running)
+
     waiting = {**running, "status": "INTERACTION_REQUIRED", "current_index": 0}
     wait_stages = {s["name"]: s for s in compute_task_stages(waiting)}
     assert wait_stages["SI"]["pct"] >= 25 and wait_stages["SI"]["tone"] == "warn"

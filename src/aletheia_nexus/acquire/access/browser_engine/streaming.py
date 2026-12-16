@@ -94,7 +94,7 @@ def stream_browser_file(
 
     def _check_cancelled() -> None:
         if callable(cancel_check) and cancel_check():
-            from aletheia_nexus.workbench.jobs import TaskCancelled
+            from aletheia_nexus.core.task_control import TaskCancelled
 
             raise TaskCancelled("cancelled_during_browser_stream")
 

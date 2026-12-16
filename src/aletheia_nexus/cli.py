@@ -12,25 +12,28 @@ import sys
 import time
 from collections import Counter
 from dataclasses import asdict
-from importlib import metadata, util
+from importlib import util
 from pathlib import Path
 from urllib.error import URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, build_opener
 
-from aletheia_nexus import DISPLAY_NAME
+from aletheia_nexus import DISPLAY_NAME, __version__
 from aletheia_nexus.acquire.access import (
     BatchAcquisitionItem,
     BatchAcquisitionResult,
     BatchItemStatus,
     BrowserAccessConfig,
+    BrowserSession,
     PaperRequest,
     acquire_full_text_batch_maximized,
     browser_profile_dir,
 )
+from aletheia_nexus.acquire.access.browser_engine.launcher import ProfileLease
 from aletheia_nexus.acquire.access.browser_engine.runtime import (
     fixed_installed_browser,
     fixed_portable_browser,
+    safe_installed_browser,
 )
 from aletheia_nexus.acquire.fulltext import (
     FullTextAcquisitionStatus,
@@ -54,6 +57,7 @@ from aletheia_nexus.parsing_cli import (
     parsing_backend,
 )
 from aletheia_nexus.services.settings import atomic_json
+from aletheia_nexus.services.supplements import acquire_supplements
 
 
 def _load_inputs(path: Path) -> tuple[list[object], dict[str, str]]:
@@ -106,7 +110,11 @@ def _load_inputs(path: Path) -> tuple[list[object], dict[str, str]]:
             if authors is None or authors == "":
                 authors = ()
             if isinstance(authors, str):
-                authors = tuple(a.strip() for a in authors.split(";") if a.strip())
+                authors = tuple(
+                    a.strip()
+                    for a in authors.replace("；", ";").split(";")
+                    if a.strip()
+                )
             elif not isinstance(authors, (list, tuple)):
                 raise ValueError("authors must be a list or semicolon-separated string")
             year = row.get("year")
@@ -176,19 +184,19 @@ def _cdp_ready(endpoint: str) -> bool:
 
 
 def _find_browser() -> Path:
-    installed = fixed_installed_browser()
+    installed = fixed_installed_browser() or safe_installed_browser()
     portable = fixed_portable_browser()
     if installed:
         return installed[1]
     if portable:
         return portable
     candidates = [
-        Path.home() / "AppData/Local/Microsoft/Edge/Application/msedge.exe",
-        Path("C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe"),
-        Path("C:/Program Files/Microsoft/Edge/Application/msedge.exe"),
         Path.home() / "AppData/Local/Google/Chrome/Application/chrome.exe",
         Path("C:/Program Files/Google/Chrome/Application/chrome.exe"),
         Path("C:/Program Files (x86)/Google/Chrome/Application/chrome.exe"),
+        Path.home() / "AppData/Local/Microsoft/Edge/Application/msedge.exe",
+        Path("C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe"),
+        Path("C:/Program Files/Microsoft/Edge/Application/msedge.exe"),
     ]
     for candidate in candidates:
         if candidate.exists():
@@ -204,29 +212,32 @@ def _start_cdp_browser(
         raise ValueError(
             "Automatic browser start requires a loopback CDP endpoint port"
         )
-    profile_dir.mkdir(parents=True, exist_ok=True)
-    browser_args = [
-        str(_find_browser()),
-        f"--remote-debugging-address={'::1' if parsed.hostname == '::1' else '127.0.0.1'}",
-        f"--remote-debugging-port={parsed.port}",
-        f"--user-data-dir={profile_dir}",
-        "--no-first-run",
-        "--no-default-browser-check",
-        "about:blank",
-    ]
-    if not use_system_proxy:
-        browser_args.insert(4, "--no-proxy-server")
-    subprocess.Popen(
-        browser_args,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    deadline = time.monotonic() + 20.0
-    while time.monotonic() < deadline:
-        if _cdp_ready(endpoint):
-            return
-        time.sleep(0.25)
-    raise RuntimeError("Browser started but the CDP endpoint did not become ready")
+    lease = ProfileLease(profile_dir)
+    try:
+        browser_args = [
+            str(_find_browser()),
+            f"--remote-debugging-address={'::1' if parsed.hostname == '::1' else '127.0.0.1'}",
+            f"--remote-debugging-port={parsed.port}",
+            f"--user-data-dir={profile_dir}",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "about:blank",
+        ]
+        if not use_system_proxy:
+            browser_args.insert(4, "--no-proxy-server")
+        subprocess.Popen(
+            browser_args,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        deadline = time.monotonic() + 20.0
+        while time.monotonic() < deadline:
+            if _cdp_ready(endpoint):
+                return
+            time.sleep(0.25)
+        raise RuntimeError("Browser started but the CDP endpoint did not become ready")
+    finally:
+        lease.close()
 
 
 def _add_browser_network_arguments(parser) -> None:
@@ -250,9 +261,9 @@ def _add_browser_network_arguments(parser) -> None:
         action="store_true",
         default=False,
         help=(
-            "Explicitly allow HTTPS targets resolved into the 198.18.0.0/15 "
-            "TUN/fake-IP range while keeping all private, loopback, and "
-            "metadata blocks enforced."
+            "Explicitly allow HTTPS targets resolved into the RFC 2544/5180 "
+            "TUN/fake-IP ranges (198.18.0.0/15, 2001:2::/48) while keeping "
+            "all private, loopback, and metadata blocks enforced."
         ),
     )
 
@@ -366,7 +377,43 @@ def _safe_diagnostics(item: BatchAcquisitionItem) -> dict | None:
     }
 
 
-def _write_report(path: Path, result) -> None:
+def _safe_si_summary(si_result: dict) -> dict:
+    """Summarize SI acquisition without exposing unredacted URLs or credentials."""
+    items = []
+    for entry in si_result.get("items", ()):
+        if not isinstance(entry, dict):
+            continue
+        item_summary = {
+            k: entry.get(k)
+            for k in ("status", "role", "path", "filename", "sha256", "error")
+            if entry.get(k) is not None
+        }
+        items.append(item_summary)
+    summary = {
+        "status": si_result.get("status"),
+        "si_count": si_result.get("si_count"),
+        "items": items,
+    }
+    from aletheia_nexus.services.supplement_evidence import has_verified_selection
+
+    if has_verified_selection(si_result):
+        # Only fixed values cross the report boundary. The strict status stays intact.
+        summary.update(
+            task_status="COMPLETED",
+            delivery_status="VERIFIED",
+            discovery_status="INCOMPLETE",
+        )
+    if si_result.get("error"):
+        summary["error"] = si_result["error"]
+    return summary
+
+
+def _write_report(
+    path: Path,
+    result,
+    *,
+    si_results: dict[str, dict] | None = None,
+) -> None:
     payload = {
         "schema": "aletheia-nexus/access-batch-report/v1",
         "elapsed_seconds": result.elapsed_seconds,
@@ -388,6 +435,11 @@ def _write_report(path: Path, result) -> None:
                 "error": item.error,
                 "elapsed_seconds": item.elapsed_seconds,
                 "diagnostics": _safe_diagnostics(item),
+                **(
+                    {"supplements": si_results[item.request_key or item.doi]}
+                    if si_results and (item.request_key or item.doi) in si_results
+                    else {}
+                ),
             }
             for item in result.items
         ],
@@ -480,7 +532,29 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--public-only",
         action="store_true",
-        help="Try public sources for one DOI; no browser installation is needed.",
+        help="Try public sources only without launching a browser; supports single DOIs and batch lists.",
+    )
+    parser.add_argument(
+        "--include-si",
+        action="store_true",
+        help="Also fetch official supplementary information (SI) and linked attachments for verified main articles.",
+    )
+    parser.add_argument(
+        "--include-peer-review",
+        action="store_true",
+        help="Include peer-review attachments when --include-si is enabled.",
+    )
+    parser.add_argument(
+        "--si-max-files",
+        type=int,
+        default=20,
+        help="Maximum SI attachments to download per verified article (1..100, default: 20).",
+    )
+    parser.add_argument(
+        "--si-max-bytes",
+        type=int,
+        default=100 * 1024**2,
+        help="Per-file byte limit for SI downloads (default: 100 MiB).",
     )
     parser.add_argument("--checkpoint", type=Path, default=None)
     parser.add_argument("--report", type=Path, default=None)
@@ -586,6 +660,10 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.headless and not args.non_interactive:
         parser.error("--headless requires --non-interactive")
+    if not 1 <= args.si_max_files <= 100:
+        parser.error("--si-max-files must be between 1 and 100")
+    if args.si_max_bytes < 1:
+        parser.error("--si-max-bytes must be positive")
     citation_fields = dict(
         title=args.title,
         authors=tuple(args.author),
@@ -625,19 +703,27 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("Provide a DOI, an existing input file, or --title")
     if args.no_cnki and args.source == "cnki":
         parser.error("--no-cnki conflicts with --source cnki")
+    is_batch_file = input_path is not None and input_path.is_file()
     if args.public_only:
-        if len(values) != 1:
-            parser.error("--public-only currently accepts one DOI at a time")
         if args.local_pdf:
             parser.error("--public-only cannot be combined with --local-pdf")
-        args.output_dir.mkdir(parents=True, exist_ok=True)
-        citation = values[0] if isinstance(values[0], PaperRequest) else None
-        if citation is not None and not citation.doi:
-            parser.error(
-                "--public-only requires a DOI; title-only CNKI uses browser access"
-            )
         if args.source == "cnki":
             parser.error("--public-only cannot use --source cnki")
+        for value in values:
+            if isinstance(value, PaperRequest) and not value.doi:
+                parser.error(
+                    "--public-only requires a DOI; title-only CNKI uses browser access"
+                )
+    if (
+        args.public_only
+        and len(values) == 1
+        and not is_batch_file
+        and args.report is None
+        and args.checkpoint is None
+        and not args.include_si
+    ):
+        args.output_dir.mkdir(parents=True, exist_ok=True)
+        citation = values[0] if isinstance(values[0], PaperRequest) else None
         doi = citation.doi if citation else normalize_doi(values[0])
         result = _acquire_public_organized(
             doi,
@@ -716,7 +802,8 @@ def main(argv: list[str] | None = None) -> int:
         cnki_paper_interval=args.cnki_paper_interval,
     )
     if (
-        args.start_browser_if_needed
+        not args.public_only
+        and args.start_browser_if_needed
         and args.cdp_endpoint
         and not _cdp_ready(args.cdp_endpoint)
     ):
@@ -750,14 +837,14 @@ def main(argv: list[str] | None = None) -> int:
             ),
         )
 
-    result = acquire_full_text_batch_maximized(
-        values,
+    batch_kwargs = dict(
         output_dir=args.output_dir,
         expected_titles=titles,
         local_pdfs=local_pdfs,
         manual_file_callback=(
             _manual_pdf_prompt
-            if args.manual_ieee_fallback
+            if not args.public_only
+            and args.manual_ieee_fallback
             and not args.non_interactive
             and sys.stdin.isatty()
             else None
@@ -774,7 +861,7 @@ def main(argv: list[str] | None = None) -> int:
         unpaywall_email=args.unpaywall_email,
         openalex_api_key=args.openalex_api_key,
         metadata_mailto=args.metadata_mailto,
-        auto_official_api=not args.no_elsevier_api,
+        auto_official_api=False if args.public_only else not args.no_elsevier_api,
         timeout=args.base_timeout,
         max_route_attempts=args.max_route_attempts,
         max_file_attempts=args.max_file_attempts,
@@ -785,7 +872,48 @@ def main(argv: list[str] | None = None) -> int:
         keep_unverified=args.keep_unverified,
         allow_fake_ip=args.allow_fake_ip,
     )
-    _write_report(report, result)
+    if args.public_only:
+        batch_kwargs["public_only"] = True
+
+    result = acquire_full_text_batch_maximized(values, **batch_kwargs)
+    si_results: dict[str, dict] = {}
+    if args.include_si:
+        verified_items = [
+            item
+            for item in result.items
+            if item.status == BatchItemStatus.VERIFIED
+            and item.verified_path is not None
+        ]
+        if verified_items:
+            session_ctx = BrowserSession(config) if not args.public_only else None
+            try:
+                active_session = (
+                    session_ctx.__enter__() if session_ctx is not None else None
+                )
+                for item in verified_items:
+                    item_key = item.request_key or item.doi or str(item.verified_path)
+                    try:
+                        si_outcome = acquire_supplements(
+                            item.verified_path,
+                            max_files=args.si_max_files,
+                            max_bytes=args.si_max_bytes,
+                            timeout=args.base_timeout,
+                            include_peer_review=args.include_peer_review,
+                            browser_session=active_session,
+                            allow_fake_ip=args.allow_fake_ip,
+                        )
+                        si_results[item_key] = _safe_si_summary(si_outcome)
+                    except (OSError, ValueError, RuntimeError) as exc:
+                        si_results[item_key] = {
+                            "status": "FAILED",
+                            "error": type(exc).__name__,
+                            "items": [],
+                        }
+                    _write_report(report, result, si_results=si_results)
+            finally:
+                if session_ctx is not None:
+                    session_ctx.__exit__(None, None, None)
+    _write_report(report, result, si_results=si_results or None)
 
     counts = Counter(item.status.value for item in result.items)
     print("\nBatch summary")
@@ -793,6 +921,23 @@ def main(argv: list[str] | None = None) -> int:
     for status, count in sorted(counts.items()):
         if status != BatchItemStatus.VERIFIED.value:
             print(f"{status}: {count}")
+    if si_results:
+        si_counts = Counter(entry["status"] for entry in si_results.values())
+        coverage_count = sum(
+            entry.get("delivery_status") == "VERIFIED"
+            and entry.get("discovery_status") == "INCOMPLETE"
+            for entry in si_results.values()
+        )
+        if coverage_count:
+            print(
+                f"SI selected files verified, further sources unchecked: {coverage_count}"
+            )
+        print(
+            "SI summary: "
+            + ", ".join(
+                f"{status}={count}" for status, count in sorted(si_counts.items())
+            )
+        )
     print(f"Checkpoint: {checkpoint}")
     print(f"Report: {report}")
 
@@ -1036,7 +1181,7 @@ def entrypoint(argv: list[str] | None = None) -> int:
             "  aletheia-nexus open-source CORPUS RESULTS.json NUMBER [--launch]\n"
             "  aletheia-nexus research run TASK.json --output-dir RESULTS [--allow-remote]\n"
             "  aletheia-nexus doctor\n"
-            "  aletheia-nexus browser-install\n"
+            "  aletheia-nexus browser-install [options]\n"
             "  aletheia-nexus browser-awake --profile NAME [--stop-file PATH]\n"
             "  aletheia-nexus library [DIRECTORY] [--folder NAME] [--tag TAG]\n"
             "  aletheia-nexus ui [--library DIRECTORY] [--workspace DIRECTORY]\n"
@@ -1045,11 +1190,7 @@ def entrypoint(argv: list[str] | None = None) -> int:
         )
         return 0
     if args[0] in {"-V", "--version"}:
-        try:
-            version = metadata.version("aletheia-nexus")
-        except metadata.PackageNotFoundError:
-            version = "source checkout (not installed)"
-        print(f"aletheia-nexus {version}")
+        print(f"aletheia-nexus {__version__}")
         return 0
     if args[0] == "doctor":
         from aletheia_nexus.core.diagnostics import (
@@ -1074,6 +1215,13 @@ def entrypoint(argv: list[str] | None = None) -> int:
             metavar="OUTPUT.zip",
             help="Write a redacted diagnostic bundle ZIP to OUTPUT.zip.",
         )
+        parser.add_argument(
+            "--workspace",
+            type=Path,
+            default=None,
+            metavar="DIR",
+            help="Optional workspace directory to inspect when exporting diagnostics.",
+        )
         if any(flag in {"-h", "--help"} for flag in args[1:]):
             parser.print_help()
             return 0
@@ -1087,11 +1235,18 @@ def entrypoint(argv: list[str] | None = None) -> int:
         bundle_path: Path | None = None
         if parsed.export_diagnostics is not None:
             resolved_paths = None
-            bundle_workspace: Path | None = None
+            bundle_workspace: Path | None = parsed.workspace
+            bundle_library: Path | None = None
             bundle_library_state_dir: Path | None = None
             try:
-                resolved_paths = PathPreferences().resolve()
-                bundle_workspace = resolved_paths.workspace
+                resolved_paths = (
+                    PathPreferences().resolve(workspace=parsed.workspace)
+                    if parsed.workspace is not None
+                    else PathPreferences().resolve()
+                )
+                if bundle_workspace is None:
+                    bundle_workspace = resolved_paths.workspace
+                bundle_library = resolved_paths.library
                 bundle_library_state_dir = resolved_paths.library_state_dir
             except (OSError, ValueError):
                 resolved_paths = None
@@ -1099,6 +1254,7 @@ def entrypoint(argv: list[str] | None = None) -> int:
                 bundle_path = export_diagnostic_bundle(
                     parsed.export_diagnostics,
                     workspace=bundle_workspace,
+                    library=bundle_library,
                     library_state_dir=bundle_library_state_dir,
                     paths=resolved_paths,
                     find_spec=util.find_spec,
@@ -1125,22 +1281,29 @@ def entrypoint(argv: list[str] | None = None) -> int:
             print(
                 f"Playwright Chromium binary: {'present' if has_chromium else 'missing'}"
             )
-        if not has_playwright or not has_chromium:
+        if not has_playwright:
             print(
                 "Public HTTP acquisition is available. For interactive browser "
                 "access, run:\n"
-                '  python -m pip install "aletheia-nexus[browser]"\n'
-                "  python -m playwright install chromium"
+                '  python -m pip install "aletheia-nexus[browser]"'
             )
+            if not snapshot["fixed_runtime_available"] and not has_chromium:
+                print("  python -m playwright install chromium")
         print(
             f"Fixed AN/installed runtime: {'available' if snapshot['fixed_runtime_available'] else 'not detected'}"
         )
-        print(
-            "Persistent download safety is checked at launch; Chromium 152-154 "
-            "is blocked. Provision a private fixed runtime on Windows/Linux x64:\n"
-            "  aletheia-nexus browser-install\n"
-            "Or select an updated browser with acquire --executable-path PATH."
-        )
+        if snapshot["fixed_runtime_available"]:
+            print(
+                "A compatible browser runtime is available. "
+                "A separate Chromium download is optional."
+            )
+        else:
+            print(
+                "Persistent download safety is checked at launch. Chromium 152-154 "
+                "is blocked. Provision a private fixed runtime on Windows/Linux x64:\n"
+                "  aletheia-nexus browser-install [options]\n"
+                "Or select an updated browser with acquire --executable-path PATH."
+            )
         poppler = bool(snapshot["poppler_ready"])
         tesseract = bool(snapshot["tesseract_ready"])
         print(f"Poppler OCR renderer: {'ready' if poppler else 'missing'}")
@@ -1154,17 +1317,72 @@ def entrypoint(argv: list[str] | None = None) -> int:
             print(f"Diagnostic bundle written to: {bundle_path}")
         return 0
     if args[0] == "browser-install":
+        import httpx
+
         parser = argparse.ArgumentParser(
             prog="aletheia-nexus browser-install",
-            description="Provision official stable Chrome for Testing in AN's private directory; no profiles or system browsers are modified.",
+            description=(
+                "Provision official stable Chrome for Testing in AN's private directory "
+                "with strict SHA-256 (or Windows Google Authenticode + 4-part PE version) "
+                "verification and an-runtime-provenance.json receipts; no profiles or "
+                "system browsers are modified."
+            ),
+            epilog=(
+                "Proxy DNS trust boundary: when --proxy (or HTTPS_PROXY/HTTP_PROXY) is "
+                "active, hostname DNS resolution is delegated to the proxy "
+                "(should_resolve_dns=False), while HTTPS-only, origin, literal IP, "
+                "local-hostname, and per-redirect-hop SSRF validation remain enforced locally."
+            ),
         )
-        parser.parse_args(args[1:])
+        parser.add_argument(
+            "--proxy",
+            default=None,
+            metavar="URL",
+            help=(
+                "Proxy URL for browser provisioning (http://, https://, or socks5://; "
+                "defaults to HTTPS_PROXY/HTTP_PROXY). Delegates hostname DNS resolution "
+                "to the proxy while keeping literal IP, origin, and redirect-hop checks "
+                "enforced locally."
+            ),
+        )
+        parser.add_argument(
+            "--mirror-base-url",
+            default=None,
+            metavar="URL",
+            help="HTTPS mirror base URL hosting Chrome for Testing manifest and archive (requires SHA-256 verification).",
+        )
+        parser.add_argument(
+            "--sha256",
+            default=None,
+            metavar="HEX",
+            help="Expected 64-character hex SHA-256 checksum for the downloaded browser archive (required on Linux if manifest omits sha256; mismatch always fails).",
+        )
+        parser.add_argument(
+            "--allow-fake-ip",
+            action="store_true",
+            help="Permit RFC 2544/5180 TUN proxy fake-IP ranges (198.18.0.0/15, 2001:2::/48) during browser provisioning.",
+        )
+        parsed = parser.parse_args(args[1:])
         from aletheia_nexus.acquire.access.browser_engine.installer import (
             main as install,
         )
 
         try:
-            return install()
+            if (
+                parsed.proxy is None
+                and parsed.mirror_base_url is None
+                and parsed.sha256 is None
+                and not parsed.allow_fake_ip
+            ):
+                return install()
+            kwargs = {
+                "proxy": parsed.proxy,
+                "mirror_base_url": parsed.mirror_base_url,
+                "expected_sha256": parsed.sha256,
+            }
+            if parsed.allow_fake_ip:
+                kwargs["allow_fake_ip"] = True
+            return install(**kwargs)
         except (
             OSError,
             ValueError,
@@ -1172,8 +1390,25 @@ def entrypoint(argv: list[str] | None = None) -> int:
             KeyError,
             StopIteration,
             subprocess.SubprocessError,
+            httpx.HTTPError,
         ) as exc:
             print(f"Browser provisioning failed: {type(exc).__name__}", file=sys.stderr)
+            # Only emit fixed guidance. Network exceptions can contain proxy
+            # credentials, signed URLs or paths to private user profiles.
+            if isinstance(exc, ValueError):
+                if str(exc).startswith("Browser binary Authenticode"):
+                    print(
+                        "Windows could not verify the expected browser publisher. "
+                        "Use an installed Edge or Chrome, or obtain a verified build "
+                        "from a trusted source.",
+                        file=sys.stderr,
+                    )
+                elif str(exc).startswith("Refusing non-public network address:"):
+                    print(
+                        "The download host resolved to a non-public address. "
+                        "Check your DNS and proxy settings or use an installed browser.",
+                        file=sys.stderr,
+                    )
             return 2
     if args[0] == "ui":
         from aletheia_nexus.ui_cli import main as ui_main

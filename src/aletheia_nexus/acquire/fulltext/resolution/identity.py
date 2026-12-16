@@ -169,6 +169,14 @@ def classify_page_type(parsed: ParsedHtml, identity: PageIdentityReport) -> Page
     # and takes precedence over stale or copied scholarly metadata on that page.
     if any(term in text for term in _CHALLENGE_TERMS):
         return PageType.CHALLENGE
+    # An OA licence may restrict redistribution of adaptations. Ignore only
+    # that clause on an identified article, never an access denial elsewhere.
+    if identity.status == IdentityStatus.MATCH:
+        text = re.sub(
+            r"you do not have permission under this licen[cs]e to share adapted material\b",
+            "",
+            text,
+        )
     if any(term in text for term in _ACCESS_DENIED_TERMS):
         return PageType.ACCESS_DENIED
 

@@ -8,12 +8,18 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
 
+from aletheia_nexus.acquire.access.browser import browser_profile_dir
+from aletheia_nexus.acquire.access.models import BrowserAccessConfig
 from aletheia_nexus.core.artifact_paths import find_json_path
-from aletheia_nexus.services.supplement_evidence import validate_inventory_payload
+from aletheia_nexus.services.supplement_evidence import (
+    only_discovery_pending,
+    validate_inventory_payload,
+)
 from aletheia_nexus.workbench.acquisition_workflow import (
     reacquire_supplements_for_papers,
 )
 from aletheia_nexus.workbench.catalog_groups import catalog_groups
+from aletheia_nexus.workbench.defaults import validate_browser_profile_policy
 from aletheia_nexus.workbench.jobs import TERMINAL
 from aletheia_nexus.workbench.labels import value_label
 from aletheia_nexus.workbench.scientific_text import (
@@ -530,6 +536,33 @@ def _match_job_for_paper(
     return None
 
 
+def _all_deliveries_verified(inventory: dict, attachments: list[dict]) -> bool:
+    """A verified subset must not hide an unregistered or missing file."""
+    identities = {
+        (a["role"], a["sha256"])
+        for a in attachments
+        if a.get("integrity_status") == "VERIFIED"
+        and a.get("source_status") == "PRESENT"
+        and a.get("valid") is True
+        and a.get("exists") is True
+        and isinstance(a.get("role"), str)
+        and isinstance(a.get("sha256"), str)
+        and a.get("sha256")
+    }
+    for entry in inventory["entries"]:
+        delivery = entry["delivery"]
+        if delivery["status"] in {"SAVED", "REUSED"}:
+            role = entry.get("role")
+            digest = delivery.get("sha256")
+            if (
+                not isinstance(role, str)
+                or not isinstance(digest, str)
+                or (role, digest) not in identities
+            ):
+                return False
+    return bool(identities)
+
+
 def reconcile_paper_si_status(
     row: dict[str, Any],
     *,
@@ -699,6 +732,7 @@ def reconcile_paper_si_status(
             )
         else:
             has_unresolved = False
+            has_entry_issue = False
             if inv_summary is not None:
                 entries = _safe_entries(raw_inventory)
                 has_entry_issue = any(
@@ -734,7 +768,23 @@ def reconcile_paper_si_status(
             }:
                 has_unresolved = True
 
-            if has_unresolved:
+            if (
+                inv_valid
+                and inv_summary is not None
+                and disk_inventory
+                and only_discovery_pending(disk_inventory)
+                and not has_entry_issue
+                and not inv_summary["skipped_too_large_count"]
+                and not any(
+                    m["status_spec"].code == "MISMATCH"
+                    for m in inv_summary["manifest_rows"]
+                )
+                and _all_deliveries_verified(disk_inventory, variant_attachments)
+            ):
+                code = "MAIN_LINKED"
+                custom_label = f"已交付 {si_total} 份，来源未核完"
+                completeness_notice = "已核验所选附件。部分来源未核完，可按需继续查找。"
+            elif has_unresolved:
                 code = "PARTIAL"
                 custom_label = f"部分交付 ({si_total} 份)"
             else:
@@ -862,6 +912,7 @@ def library_table_row(
         "si_status_code": reconciled["code"],
         "si_completeness_notice": reconciled["completeness_notice"],
         "parse_badge": _pill_payload("parse", parse_display_code),
+        "year": str(row.get("year") or "").strip() or "—",
         "title_original": display_scientific_text(
             row.get("title_original") or row.get("title") or ""
         ),
@@ -947,9 +998,9 @@ def build_library_columns(
             if key == "source_badge"
             else 124
             if key == "si_badge"
-            else 90
+            else 124
             if key == "parse_badge"
-            else 64
+            else 86
             if key == "year"
             else 128
             if key == "journal"
@@ -964,9 +1015,9 @@ def build_library_columns(
             if key == "source_badge"
             else 96
             if key == "si_badge"
-            else 78
+            else 112
             if key == "parse_badge"
-            else 58
+            else 76
             if key == "year"
             else 104
             if key == "journal"
@@ -987,6 +1038,8 @@ def build_library_columns(
         if key == "title":
             col[":cellRenderer"] = title_renderer
             col["flex"] = 2
+        if key == "year":
+            col["cellDataType"] = "text"
         if key == "journal":
             col["flex"] = 1
         if key == "tags":
@@ -1380,6 +1433,125 @@ class LibraryPresenter:
             "si_inventory_summary": si_reconciled["inventory_summary"],
             "si_completeness_notice": si_reconciled["completeness_notice"],
         }
+
+    def submit_reacquire_si(
+        self,
+        paper_ids: list[str],
+        *,
+        include_peer_review: bool = False,
+        browser_profile: str | None = None,
+        public_only: bool | None = None,
+        browser_enabled: bool | None = None,
+    ) -> dict[str, Any]:
+        """Submit a background job to re-acquire SI for existing library papers."""
+        if isinstance(paper_ids, (str, bytes)) or not isinstance(
+            paper_ids, (list, tuple, set)
+        ):
+            raise ValueError("论文编号列表必须为非空字符串序列。")
+        if public_only is not None and type(public_only) is not bool:
+            raise ValueError("public_only 必须为布尔值或 None。")
+        if browser_enabled is not None and type(browser_enabled) is not bool:
+            raise ValueError("browser_enabled 必须为布尔值或 None。")
+        clean_ids = list(
+            dict.fromkeys(
+                str(pid).strip() for pid in paper_ids if str(pid or "").strip()
+            )
+        )
+        if not clean_ids:
+            raise ValueError("请先选择至少一篇需要补抓 SI 的论文。")
+
+        clean_profile: str | None = None
+        if browser_profile is not None:
+            if not isinstance(browser_profile, str) or not browser_profile.strip():
+                raise ValueError("浏览器会话名称必须为非空字符串或 None。")
+            stripped = browser_profile.strip()
+            browser_profile_dir(BrowserAccessConfig(profile_name=stripped))
+            clean_profile = stripped
+
+        acq_settings = self.ctx.settings.get("acquisition") or {}
+        if not isinstance(acq_settings, dict):
+            acq_settings = {}
+        eff_public_only = (
+            public_only
+            if public_only is not None
+            else bool(acq_settings.get("public_only", False))
+        )
+        eff_browser_enabled = (
+            browser_enabled
+            if browser_enabled is not None
+            else bool(acq_settings.get("browser_enabled", False))
+        )
+        browser_allowed = bool(eff_browser_enabled and not eff_public_only)
+        if browser_allowed:
+            raw_browser = (
+                acq_settings.get("browser")
+                if isinstance(acq_settings.get("browser"), dict)
+                else {}
+            )
+            profile_root = raw_browser.get("profile_root")
+            target_profile = (
+                clean_profile
+                if clean_profile is not None
+                else raw_browser.get("profile_name")
+            )
+            if target_profile is not None or "profile_name" in raw_browser:
+                validate_browser_profile_policy(
+                    target_profile, profile_root=profile_root
+                )
+            effective_profile = clean_profile
+        else:
+            effective_profile = None
+
+        allow_fake_ip = bool(acq_settings.get("allow_fake_ip", False))
+        raw_max_files = int(acq_settings.get("max_si_files", 20) or 20)
+        max_files = min(100, max(1, raw_max_files))
+        raw_max_bytes = int(
+            acq_settings.get("si_max_bytes", 100 * 1024 * 1024) or (100 * 1024 * 1024)
+        )
+        max_bytes = max(1, raw_max_bytes)
+        interaction_timeout = max(
+            0.0, float(acq_settings.get("interaction_timeout", 0.0) or 0.0)
+        )
+        auto_resume_interaction = bool(
+            acq_settings.get("auto_resume_interaction", True)
+        )
+
+        policy_kwargs = (
+            {
+                "public_only": eff_public_only,
+                "browser_enabled": eff_browser_enabled,
+            }
+            if public_only is not None or browser_enabled is not None
+            else {}
+        )
+
+        return self.ctx.jobs.submit(
+            "si_acquisition",
+            f"文献库补抓 SI（{len(clean_ids)} 篇）",
+            [{"paper_id": pid} for pid in clean_ids],
+            lambda _job_ctx: reacquire_supplements_for_papers(
+                self.ctx,
+                clean_ids,
+                include_peer_review=bool(include_peer_review),
+                browser_profile=effective_profile,
+                max_files=max_files,
+                max_bytes=max_bytes,
+                interaction_timeout=interaction_timeout,
+                auto_resume_interaction=auto_resume_interaction,
+                allow_fake_ip=allow_fake_ip,
+                context=_job_ctx,
+                **policy_kwargs,
+            ),
+            parameters={
+                "paper_ids": clean_ids,
+                "include_peer_review": bool(include_peer_review),
+                "browser_profile": effective_profile,
+                "browser_allowed": browser_allowed,
+                "public_only": eff_public_only,
+                "browser_enabled": eff_browser_enabled,
+                "allow_fake_ip": allow_fake_ip,
+            },
+        )
 
     def submit_bound_si_reacquire(
         self,

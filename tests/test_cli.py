@@ -65,8 +65,19 @@ def test_cli_acquire_resume_parse_search_and_export(acquired_article, capsys):
     before = {
         path: hashlib.sha256(path.read_bytes()).hexdigest() for path in acquired_article
     }
-    assert cli.entrypoint(["search", str(parsed), "Methods", "--verify-sources"]) == 0
-    assert "page 1" in capsys.readouterr().out
+    query = [
+        "search",
+        str(parsed),
+        "Methods Results",
+        "--mode",
+        "or",
+        "--verify-sources",
+    ]
+    assert cli.entrypoint(query) == 0
+    result = capsys.readouterr().out
+    assert "page 1 [2 Methods]" in result and "\n  2 Methods\n" in result
+    assert "page 2 [3 Results]" in result and "\n  3 Results\n" in result
+    assert result.count("bbox=") == 2
     for format_name, suffix in (
         ("markdown", ".ai.md"),
         ("jsonl", ".ai.jsonl"),
@@ -119,17 +130,19 @@ def test_entrypoint_help_and_doctor(capsys):
 
 def test_doctor_explains_optional_browser_setup(monkeypatch, capsys):
     monkeypatch.setattr(cli.util, "find_spec", lambda name: None)
+    monkeypatch.setattr(cli, "fixed_installed_browser", lambda: None)
+    monkeypatch.setattr(cli, "fixed_portable_browser", lambda: None)
     assert cli.entrypoint(["doctor"]) == 0
     output = capsys.readouterr().out
     assert "Browser extra: not installed" in output
     assert "python -m playwright install chromium" in output
 
-
-def test_entrypoint_dispatches_acquire(monkeypatch):
-    seen = []
-    monkeypatch.setattr(cli, "main", lambda argv: seen.append(argv) or 7)
-    assert cli.entrypoint(["acquire", "10.1000/example"]) == 7
-    assert seen == [["10.1000/example"]]
+    monkeypatch.setattr(cli, "fixed_installed_browser", lambda: ("edge", "msedge.exe"))
+    assert cli.entrypoint(["doctor"]) == 0
+    output = capsys.readouterr().out
+    assert "python -m pip install" in output
+    assert "python -m playwright install chromium" not in output
+    assert "aletheia-nexus browser-install" not in output
 
 
 def test_installed_browser_provisioner_dispatch_without_source_checkout(monkeypatch):
@@ -141,26 +154,136 @@ def test_installed_browser_provisioner_dispatch_without_source_checkout(monkeypa
     assert calls == [True]
 
 
+def test_browser_install_cli_passes_proxy_mirror_and_sha256(monkeypatch, capsys):
+    from aletheia_nexus.acquire.access.browser_engine import installer
+
+    captured = []
+    digest_hex = "a" * 64
+    monkeypatch.setattr(
+        installer,
+        "main",
+        lambda **kw: captured.append(kw) or 0,
+    )
+    rc = cli.entrypoint(
+        [
+            "browser-install",
+            "--proxy",
+            "http://127.0.0.1:7890",
+            "--mirror-base-url",
+            "https://mirror.example.edu/cft",
+            "--sha256",
+            digest_hex,
+        ]
+    )
+    assert rc == 0
+    assert captured == [
+        {
+            "proxy": "http://127.0.0.1:7890",
+            "mirror_base_url": "https://mirror.example.edu/cft",
+            "expected_sha256": digest_hex,
+        }
+    ]
+    # Failure from installer returns exit code 2 with English stderr message
+    monkeypatch.setattr(
+        installer,
+        "main",
+        lambda **kw: (_ for _ in ()).throw(ValueError("bad mirror")),
+    )
+    assert (
+        cli.entrypoint(["browser-install", "--mirror-base-url", "http://bad.example"])
+        == 2
+    )
+    err = capsys.readouterr().err
+    assert "Browser provisioning failed: ValueError" in err
+    assert "bad mirror" not in err
+    for reason, hint in (
+        ("Browser binary Authenticode signature is missing", "publisher"),
+        ("Refusing non-public network address:", "DNS and proxy"),
+    ):
+
+        def fail_install(message=reason):
+            raise ValueError(message + " https://private.example/?token=SECRET")
+
+        monkeypatch.setattr(installer, "main", fail_install)
+        assert cli.entrypoint(["browser-install"]) == 2
+        message = capsys.readouterr().err
+        assert hint in message and "installed" in message
+        assert "private.example" not in message and "SECRET" not in message
+
+    captured.clear()
+    monkeypatch.setattr(
+        installer,
+        "main",
+        lambda **kw: captured.append(kw) or 0,
+    )
+    assert (
+        cli.entrypoint(
+            [
+                "browser-install",
+                "--proxy",
+                "http://127.0.0.1:7890",
+                "--allow-fake-ip",
+            ]
+        )
+        == 0
+    )
+    assert captured == [
+        {
+            "proxy": "http://127.0.0.1:7890",
+            "mirror_base_url": None,
+            "expected_sha256": None,
+            "allow_fake_ip": True,
+        }
+    ]
+    with pytest.raises(SystemExit) as exc_info:
+        cli.entrypoint(["browser-install", "--help"])
+    assert exc_info.value.code == 0
+    help_out = capsys.readouterr().out
+    assert "--allow-fake-ip" in help_out
+    assert not any("\u4e00" <= ch <= "\u9fff" for ch in help_out)
+
+
+def _title_case(
+    name,
+    *flags,
+    cdp=False,
+    cnki=True,
+    context=False,
+    interval=5.0,
+    mode="auto",
+    proxy=True,
+):
+    return pytest.param(cdp, flags, cnki, context, interval, mode, proxy, id=name)
+
+
 @pytest.mark.parametrize(
-    "flags",
+    "cdp, flags, cnki, context, interval, mode, proxy",
     [
-        [],
-        ["--cnki"],
-        ["--no-cnki"],
-        ["--no-cnki-context-request"],
-        ["--cnki-context-request"],
-        ["--browser-launch-mode", "normal"],
-        ["--browser-launch-mode", "managed"],
-        ["--cnki-paper-interval", "8.5"],
-        ["--cnki-paper-interval", "0"],
-        ["--browser-use-system-proxy"],
-        ["--direct-connection"],
-        ["--browser-direct-connection"],
+        _title_case("defaults"),
+        _title_case("no-cnki", "--no-cnki", cnki=False),
+        _title_case("context", "--cnki-context-request", context=True),
+        _title_case("custom-interval", "--cnki-paper-interval", "8.5", interval=8.5),
+        _title_case("zero-interval", "--cnki-paper-interval", "0", interval=0.0),
+        _title_case(
+            "normal", "--browser-launch-mode", "normal", "--cnki", mode="normal"
+        ),
+        _title_case(
+            "managed",
+            "--browser-launch-mode",
+            "managed",
+            "--no-cnki-context-request",
+            "--browser-use-system-proxy",
+            mode="managed",
+        ),
+        _title_case("direct", "--direct-connection", proxy=False),
+        _title_case("browser-direct", "--browser-direct-connection", proxy=False),
+        _title_case("cdp-defaults", cdp=True),
+        _title_case("cdp-proxy", "--browser-use-system-proxy", cdp=True),
+        _title_case("cdp-direct", "--direct-connection", cdp=True, proxy=False),
     ],
 )
-@pytest.mark.parametrize("cdp", [False, True])
 def test_installed_cli_title_only_request_honors_noninteractive_and_exit_status(
-    monkeypatch, tmp_path, flags, cdp
+    monkeypatch, tmp_path, cdp, flags, cnki, context, interval, mode, proxy
 ):
     from aletheia_nexus.acquire.access import (
         BatchAcquisitionItem,
@@ -172,24 +295,13 @@ def test_installed_cli_title_only_request_honors_noninteractive_and_exit_status(
     def acquire(values, **kwargs):
         assert values == [PaperRequest(title="明确的中文题名", authors=("张三",))]
         config = kwargs["browser_config"]
-        assert config.resolved_use_system_proxy is not any(
-            flag in flags
-            for flag in ("--direct-connection", "--browser-direct-connection")
-        )
-        assert config.launch_mode == (
-            flags[flags.index("--browser-launch-mode") + 1]
-            if "--browser-launch-mode" in flags
-            else "auto"
-        )
+        assert config.resolved_use_system_proxy is proxy
+        assert config.launch_mode == mode
         assert config.interactive is False and config.wait_for_interaction is False
         assert config.interaction_callback is None
-        assert config.cnki_enabled == ("--no-cnki" not in flags)
-        assert config.cnki_context_request == ("--cnki-context-request" in flags)
-        assert config.cnki_paper_interval == (
-            float(flags[flags.index("--cnki-paper-interval") + 1])
-            if "--cnki-paper-interval" in flags
-            else 5.0
-        )
+        assert config.cnki_enabled is cnki
+        assert config.cnki_context_request is context
+        assert config.cnki_paper_interval == interval
         assert kwargs["stop_on_interaction"] is False
         return BatchAcquisitionResult(
             items=(
@@ -229,56 +341,12 @@ def test_installed_cli_title_only_request_honors_noninteractive_and_exit_status(
     )
     assert len(launches) == int(cdp)
     if cdp:
-        assert launches[0]["use_system_proxy"] is not any(
-            flag in flags
-            for flag in ("--direct-connection", "--browser-direct-connection")
-        )
+        assert launches[0]["use_system_proxy"] is proxy
     report = json.loads(
         (tmp_path / "json" / "batch-report.json").read_text(encoding="utf-8")
     )
     assert report["items"][0]["doi"] is None
     assert report["items"][0]["input"]["authors"] == ["张三"]
-
-
-def test_entrypoint_dispatches_parse(monkeypatch):
-    seen = []
-    monkeypatch.setattr(cli, "parse_main", lambda argv: seen.append(argv) or 8)
-    assert cli.entrypoint(["parse", "paper.pdf", "--doi", "10.1000/example"]) == 8
-    assert seen == [["paper.pdf", "--doi", "10.1000/example"]]
-
-
-def test_entrypoint_dispatches_search(monkeypatch):
-    seen = []
-    monkeypatch.setattr(cli, "search_main", lambda argv: seen.append(argv) or 9)
-    assert cli.entrypoint(["search", "paper.parsed.json", "method"]) == 9
-    assert seen == [["paper.parsed.json", "method"]]
-
-
-def test_entrypoint_dispatches_export(monkeypatch):
-    seen = []
-    monkeypatch.setattr(cli, "export_main", lambda argv: seen.append(argv) or 10)
-    assert (
-        cli.entrypoint(
-            [
-                "export",
-                "paper.parsed.json",
-                "--format",
-                "chunks",
-                "--output",
-                "paper.chunks.json",
-            ]
-        )
-        == 10
-    )
-    assert seen == [
-        [
-            "paper.parsed.json",
-            "--format",
-            "chunks",
-            "--output",
-            "paper.chunks.json",
-        ]
-    ]
 
 
 def test_parse_cli_reports_typed_gate_error(monkeypatch, capsys):
@@ -288,27 +356,14 @@ def test_parse_cli_reports_typed_gate_error(monkeypatch, capsys):
         raise ParserInputError(ParserInputErrorCode.PDF_HASH_MISMATCH, "changed")
 
     monkeypatch.setattr(cli, "parse_document", fail)
-    assert cli.parse_main(["paper.pdf", "--doi", "10.1000/example"]) == 5
+    assert cli.entrypoint(["parse", "paper.pdf", "--doi", "10.1000/example"]) == 5
     assert "PDF_HASH_MISMATCH" in capsys.readouterr().err
 
 
-def test_search_cli_prints_page_anchor(monkeypatch, capsys):
-    hit = SimpleNamespace(
-        page=2,
-        section_heading="Methods",
-        score=2.5,
-        bbox=(0.1, 0.2, 0.3, 0.4),
-        text="Measured at 25 C.",
-    )
-    artifact = SimpleNamespace(
-        search=lambda *args, **kwargs: [hit],
-        verify_local_sources=lambda: {"pdf": True, "acquisition_sidecar": True},
-    )
-    monkeypatch.setattr(cli, "load_parsed_document", lambda path: artifact)
-    assert cli.search_main(["paper.parsed.json", "measured"]) == 0
-    output = capsys.readouterr().out
-    assert "page 2 [Methods]" in output
-    assert "Measured at 25 C." in output
+def test_search_cli_reports_missing_artifact(tmp_path, capsys):
+    missing = tmp_path / "missing.parsed.json"
+    assert cli.entrypoint(["search", str(missing), "Methods"]) == 2
+    assert "Could not search parsed artifact" in capsys.readouterr().err
 
 
 def test_public_only_accepts_direct_doi_without_browser(monkeypatch, tmp_path, capsys):
@@ -341,12 +396,141 @@ def test_public_only_accepts_direct_doi_without_browser(monkeypatch, tmp_path, c
     )
 
 
-def test_public_only_rejects_multiple_dois(tmp_path):
+def test_public_only_batch_with_incremental_report_and_exit_codes(
+    monkeypatch, tmp_path
+):
+    from aletheia_nexus.acquire.access import (
+        BatchAcquisitionItem,
+        BatchItemStatus,
+        MaximizedAcquisitionResult,
+        MaximizedAcquisitionStatus,
+    )
+    from aletheia_nexus.acquire.access import batch as batch_module
+    from aletheia_nexus.acquire.discovery.models import DiscoveryResult
+    from aletheia_nexus.acquire.fulltext.orchestration.models import (
+        MultiRouteAcquisitionResult,
+    )
+
     path = tmp_path / "dois.txt"
     path.write_text("10.1000/one\n10.1000/two\n", encoding="utf-8")
+    out = tmp_path / "pub_batch"
+    report_path = tmp_path / "public-report.json"
+
+    # Validation guards for --public-only in batch/single modes.
     with pytest.raises(SystemExit) as exc:
-        cli.main([str(path), "--public-only"])
+        cli.main(
+            [str(path), "--public-only", "--source", "cnki", "--output-dir", str(out)]
+        )
     assert exc.value.code == 2
+    with pytest.raises(SystemExit) as exc:
+        cli.main(
+            [
+                str(path),
+                "--public-only",
+                "--local-pdf",
+                "10.1000/one=a.pdf",
+                "--output-dir",
+                str(out),
+            ]
+        )
+    assert exc.value.code == 2
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["--title", "Only title", "--public-only", "--output-dir", str(out)])
+    assert exc.value.code == 2
+
+    monkeypatch.setattr(
+        cli,
+        "_start_cdp_browser",
+        lambda *a, **k: pytest.fail("--public-only must never start a CDP browser"),
+    )
+
+    seen_options = []
+
+    def fake_maximized(doi, **kw):
+        seen_options.append((doi, kw.get("public_only"), kw.get("auto_official_api")))
+        return MaximizedAcquisitionResult(
+            doi=doi,
+            status=MaximizedAcquisitionStatus.EXHAUSTED,
+            base_result=MultiRouteAcquisitionResult(
+                doi=doi,
+                status=FullTextAcquisitionStatus.EXHAUSTED,
+                discovery=DiscoveryResult(doi=doi, candidates=(), providers=()),
+            ),
+            message="Public routes exhausted.",
+        )
+
+    monkeypatch.setattr(batch_module, "acquire_full_text_maximized", fake_maximized)
+    assert (
+        cli.main(
+            [
+                str(path),
+                "--public-only",
+                "--output-dir",
+                str(out),
+                "--report",
+                str(report_path),
+                "--non-interactive",
+            ]
+        )
+        == 0
+    )
+    assert seen_options == [
+        ("10.1000/one", True, False),
+        ("10.1000/two", True, False),
+    ]
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert [row["doi"] for row in report["items"]] == ["10.1000/one", "10.1000/two"]
+    assert all(row["status"] == "EXHAUSTED" for row in report["items"])
+
+    assert (
+        cli.main(
+            [
+                str(path),
+                "--public-only",
+                "--output-dir",
+                str(out),
+                "--report",
+                str(report_path),
+                "--fail-on-unverified",
+                "--non-interactive",
+            ]
+        )
+        == 4
+    )
+
+    # Incremental report flush survives mid-batch abort with zero leftover .part files.
+    crash_report = tmp_path / "public-crash-report.json"
+
+    def fake_batch(values, *, progress_callback, **kwargs):
+        assert kwargs.get("public_only") is True
+        assert kwargs.get("auto_official_api") is False
+        progress_callback(
+            BatchAcquisitionItem(
+                input_value="10.1000/one",
+                doi="10.1000/one",
+                status=BatchItemStatus.VERIFIED,
+            ),
+            1,
+            2,
+        )
+        raise KeyboardInterrupt("simulated mid-batch abort")
+
+    monkeypatch.setattr(cli, "acquire_full_text_batch_maximized", fake_batch)
+    with pytest.raises(KeyboardInterrupt):
+        cli.main(
+            [
+                str(path),
+                "--public-only",
+                "--output-dir",
+                str(out),
+                "--report",
+                str(crash_report),
+                "--non-interactive",
+            ]
+        )
+    partial = json.loads(crash_report.read_text(encoding="utf-8"))
+    assert [row["doi"] for row in partial["items"]] == ["10.1000/one"]
+    assert not list(tmp_path.glob("public-crash-report.json.*.part"))
 
 
 @pytest.mark.parametrize("use_system_proxy", [None, False, True])
@@ -552,7 +736,18 @@ def test_export_diagnostic_bundle_missing_workspace_and_link_guards(
 ):
     import zipfile
 
+    from aletheia_nexus.core import diagnostics
     from aletheia_nexus.core.diagnostics import export_diagnostic_bundle
+
+    orig_find_spec = diagnostics.importlib.util.find_spec
+    monkeypatch.setattr(
+        diagnostics.importlib.util,
+        "find_spec",
+        lambda name: None if name == "playwright" else orig_find_spec(name),
+    )
+    monkeypatch.setattr(diagnostics, "fixed_installed_browser", lambda: None)
+    monkeypatch.setattr(diagnostics, "fixed_portable_browser", lambda: None)
+    monkeypatch.setattr(diagnostics.shutil, "which", lambda _name: None)
 
     # Tolerates missing optional workspace/files cleanly.
     empty_out = tmp_path / "empty.zip"
@@ -592,19 +787,6 @@ def test_export_diagnostic_bundle_missing_workspace_and_link_guards(
     )
     with pytest.raises(ValueError, match="symbolic links or junctions"):
         export_diagnostic_bundle(bad_out, workspace=ws)
-
-
-def test_workspace_event_logger_10mib_default_rotation(tmp_path):
-    from aletheia_nexus.core.logging_utils import WorkspaceEventLogger
-
-    logger = WorkspaceEventLogger(tmp_path)
-    assert logger.max_bytes == 10 * 1024 * 1024
-    chunks = ["x" * 3500 for _ in range(130)]
-    for idx in range(26):
-        logger.log_event("bulk", details={"i": idx, "chunks": chunks})
-    assert logger.log_path.is_file()
-    assert (tmp_path / "logs" / "an-events.jsonl.1").is_file()
-    assert logger.log_path.stat().st_size <= 10 * 1024 * 1024
 
 
 # ---------------------------------------------------------------------------
@@ -843,3 +1025,337 @@ def test_cli_no_resume_preserves_existing_checkpoint_and_incremental_report_surv
     assert [row["doi"] for row in partial["items"]] == ["10.1000/first"]
     assert partial["items"][0]["status"] == "VERIFIED"
     assert not list(tmp_path.glob("crash-report.json.*.part"))
+
+
+@pytest.mark.parametrize("public_only", [False, True])
+def test_acquire_include_si_wires_supplements_and_isolates_si_failure(
+    monkeypatch, tmp_path, public_only
+):
+    from aletheia_nexus.acquire.access import (
+        BatchAcquisitionItem,
+        BatchAcquisitionResult,
+        BatchItemStatus,
+    )
+
+    pdf_ok = tmp_path / "ok.pdf"
+    pdf_fail = tmp_path / "fail.pdf"
+    pdf_ok.write_bytes(b"%PDF-1.4\nok\n")
+    pdf_fail.write_bytes(b"%PDF-1.4\nfail\n")
+
+    def fake_batch(values, **kwargs):
+        assert kwargs.get("public_only", False) is public_only
+        return BatchAcquisitionResult(
+            items=(
+                BatchAcquisitionItem(
+                    input_value="10.1000/ok",
+                    doi="10.1000/ok",
+                    status=BatchItemStatus.VERIFIED,
+                    verified_path=pdf_ok,
+                    request_key="10.1000/ok",
+                ),
+                BatchAcquisitionItem(
+                    input_value="10.1000/fail-si",
+                    doi="10.1000/fail-si",
+                    status=BatchItemStatus.VERIFIED,
+                    verified_path=pdf_fail,
+                    request_key="10.1000/fail-si",
+                ),
+            ),
+            checkpoint_path=None,
+            halted_for_interaction=False,
+            elapsed_seconds=0.1,
+        )
+
+    si_calls = []
+
+    def fake_si(main_pdf, **kwargs):
+        si_calls.append((main_pdf, kwargs))
+        if main_pdf == pdf_fail:
+            raise OSError("simulated SI download error")
+        return {
+            "status": "COMPLETED",
+            "si_count": 1,
+            "items": [
+                {
+                    "status": "SAVED",
+                    "role": "SUPPLEMENT",
+                    "path": str(tmp_path / "SI" / "si.pdf"),
+                    "sha256": "abc",
+                }
+            ],
+        }
+
+    monkeypatch.setattr(cli, "acquire_full_text_batch_maximized", fake_batch)
+    monkeypatch.setattr(cli, "acquire_supplements", fake_si)
+    dois = tmp_path / "dois.txt"
+    dois.write_text("10.1000/ok\n10.1000/fail-si\n", encoding="utf-8")
+    report_path = tmp_path / "si-report.json"
+
+    exit_code = cli.entrypoint(
+        [
+            "acquire",
+            str(dois),
+            "--output-dir",
+            str(tmp_path / "out"),
+            "--report",
+            str(report_path),
+            "--include-si",
+            "--fail-on-unverified",
+            "--non-interactive",
+            *(["--public-only"] if public_only else []),
+        ]
+    )
+    assert exit_code == 0
+    assert [c[0] for c in si_calls] == [pdf_ok, pdf_fail]
+    if public_only:
+        assert all(c[1]["browser_session"] is None for c in si_calls)
+    else:
+        assert all(c[1]["browser_session"] is not None for c in si_calls)
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert report["items"][0]["supplements"]["status"] == "COMPLETED"
+    assert report["items"][0]["supplements"]["si_count"] == 1
+    assert report["items"][1]["status"] == "VERIFIED"
+    assert report["items"][1]["supplements"]["status"] == "FAILED"
+
+
+@pytest.mark.parametrize("with_browser_flag", [False, True])
+def test_si_cli_acquire_forwards_cdp_url_and_rejects_blank(
+    tmp_path, monkeypatch, capsys, with_browser_flag
+):
+    from aletheia_nexus.services.standalone_supplements import (
+        StandaloneSupplementService,
+    )
+
+    calls = []
+
+    def fake_acquire_many(self, requests, **options):
+        calls.append((requests, options))
+        return {"status": "COMPLETED", "items": []}
+
+    monkeypatch.setattr(StandaloneSupplementService, "acquire_many", fake_acquire_many)
+    argv = [
+        "si",
+        "acquire",
+        "10.1000/cdp-si",
+        "--library",
+        str(tmp_path / "lib"),
+        "--cdp-url",
+        "http://127.0.0.1:9222",
+        *(["--browser"] if with_browser_flag else []),
+    ]
+    assert cli.entrypoint(argv) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "COMPLETED"
+    config = calls[0][1]["browser_config"]
+    assert config is not None
+    assert config.cdp_endpoint == "http://127.0.0.1:9222"
+
+    assert (
+        cli.entrypoint(
+            [
+                "si",
+                "acquire",
+                "10.1000/cdp-si",
+                "--library",
+                str(tmp_path / "lib"),
+                "--cdp-url",
+                "   ",
+            ]
+        )
+        == 2
+    )
+    assert "--cdp-url" in capsys.readouterr().err
+
+
+def test_all_cli_entrypoints_have_zero_cjk_in_help_and_errors(capsys, tmp_path):
+    import re
+
+    from aletheia_nexus import (
+        DISPLAY_NAME,
+        browser_awake_cli,
+        processing_cli,
+        research_ask,
+        si_cli,
+        ui_cli,
+    )
+
+    cjk_re = re.compile(r"[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]")
+
+    def assert_no_cjk(text: str, label: str) -> None:
+        cleaned = text.replace(DISPLAY_NAME, "Aletheia Nexus")
+        assert not cjk_re.search(cleaned), f"Unexpected CJK in {label}: {cleaned!r}"
+
+    help_cases = [
+        ("cli", cli.entrypoint, ["--help"]),
+        ("cli acquire", cli.entrypoint, ["acquire", "--help"]),
+        ("cli doctor", cli.entrypoint, ["doctor", "--help"]),
+        ("si", si_cli.main, ["--help"]),
+        ("si acquire", si_cli.main, ["acquire", "--help"]),
+        ("si list", si_cli.main, ["list", "--help"]),
+        ("si attach", si_cli.main, ["attach", "--help"]),
+        ("research", processing_cli.main, ["--help"]),
+        ("research run", processing_cli.main, ["run", "--help"]),
+        ("research export", processing_cli.main, ["export", "--help"]),
+        ("research revise", processing_cli.main, ["revise", "--help"]),
+        ("research ask", research_ask.main, ["ask", "--help"]),
+        ("research authorize", research_ask.main, ["authorize", "--help"]),
+        ("browser-awake", browser_awake_cli.main, ["--help"]),
+        ("ui", ui_cli.main, ["--help"]),
+    ]
+    for label, fn, argv in help_cases:
+        capsys.readouterr()
+        try:
+            fn(argv)
+        except SystemExit as exc:
+            assert exc.code == 0, (label, exc.code)
+        captured = capsys.readouterr()
+        assert_no_cjk(captured.out + "\n" + captured.err, f"{label} --help")
+
+    # Also verify representative error outputs across CLI modules contain zero CJK.
+    assert (
+        si_cli.main(
+            [
+                "acquire",
+                "10.1000/a",
+                "10.1000/b",
+                "--title",
+                "T",
+                "--library",
+                str(tmp_path),
+            ]
+        )
+        == 2
+    )
+    assert_no_cjk(capsys.readouterr().err, "si_cli error")
+
+    with pytest.raises(SystemExit):
+        research_ask.main(["ask", "--non-interactive"])
+    assert_no_cjk(capsys.readouterr().err, "research_ask error")
+
+    assert (
+        browser_awake_cli.main(
+            ["--profile", "missing-awake-profile", "--profile-root", str(tmp_path)]
+        )
+        == 1
+    )
+    captured = capsys.readouterr()
+    assert_no_cjk(captured.out + "\n" + captured.err, "browser_awake_cli error")
+
+
+def test_cli_version_matches_pyproject_090(capsys):
+    import tomllib
+
+    pyproject = tomllib.loads(
+        (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text(
+            encoding="utf-8"
+        )
+    )
+    expected = pyproject["project"]["version"]
+    assert expected == "0.9.0"
+    assert cli.entrypoint(["--version"]) == 0
+    out = capsys.readouterr().out.strip()
+    assert out == f"aletheia-nexus {expected}"
+
+
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        "",
+        "http://api.github.com/repos/shenxuekairui/aletheia-nexus/releases/latest",
+        "https://localhost/releases/latest",
+        "https://127.0.0.1/releases/latest",
+        "https://169.254.169.254/latest/meta-data",
+        "https://100.64.0.1/releases/latest",
+        "https://evil.example/repos/x/releases/latest",
+        "https://user:pass@api.github.com/repos/x/releases/latest",
+        "https://api.github.com/repos/x#frag",
+    ],
+)
+def test_release_check_rejects_unsafe_urls(bad_url):
+    from aletheia_nexus.core.release_check import validate_release_url
+
+    with pytest.raises(ValueError):
+        validate_release_url(bad_url, resolve_dns=False)
+
+
+def test_release_check_offline_mock_and_non_blocking_thread():
+    import threading
+
+    import httpx
+
+    from aletheia_nexus.core.release_check import (
+        check_latest_release,
+        is_newer_version,
+        start_non_blocking_release_check,
+    )
+
+    assert is_newer_version("0.9.0", "v0.9.1") is True
+    assert is_newer_version("0.9.0", "v0.9.0") is False
+    assert is_newer_version("0.9.0", "v1.0.0-rc1") is False
+
+    seen_headers: list[dict[str, str]] = []
+
+    def update_handler(request: httpx.Request) -> httpx.Response:
+        seen_headers.append(dict(request.headers))
+        return httpx.Response(
+            200,
+            json={
+                "tag_name": "v0.9.1",
+                "html_url": "https://github.com/shenxuekairui/aletheia-nexus/releases/tag/v0.9.1",
+                "draft": False,
+                "prerelease": False,
+            },
+        )
+
+    res = check_latest_release(
+        current_version="0.9.0",
+        transport=httpx.MockTransport(update_handler),
+        resolve_dns=False,
+    )
+    assert res["status"] == "update_available"
+    assert res["update_available"] is True
+    assert res["latest_version"] == "0.9.1"
+    assert res["release_url"].startswith("https://github.com/")
+    assert "authorization" not in {k.lower() for k in seen_headers[0]}
+
+    # Redirect to private/untrusted host must fail safe without raising
+    redirect_res = check_latest_release(
+        current_version="0.9.0",
+        transport=httpx.MockTransport(
+            lambda req: httpx.Response(
+                302, headers={"location": "http://127.0.0.1/internal"}
+            )
+        ),
+        resolve_dns=False,
+    )
+    assert redirect_res["status"] == "error"
+    assert redirect_res["update_available"] is False
+
+    # Oversized payload & network errors must fail safe
+    oversized_res = check_latest_release(
+        current_version="0.9.0",
+        transport=httpx.MockTransport(
+            lambda req: httpx.Response(200, content=b"{" + b" " * (600 * 1024) + b"}")
+        ),
+        resolve_dns=False,
+    )
+    assert oversized_res["status"] == "error"
+    assert oversized_res["update_available"] is False
+
+    done = threading.Event()
+    captured: list[dict] = []
+
+    def on_done(payload: dict) -> None:
+        captured.append(payload)
+        done.set()
+
+    thread = start_non_blocking_release_check(
+        on_done,
+        current_version="0.9.0",
+        transport=httpx.MockTransport(
+            lambda req: httpx.Response(200, json={"tag_name": "v0.9.0"})
+        ),
+    )
+    assert done.wait(timeout=5.0)
+    thread.join(timeout=5.0)
+    assert captured[0]["status"] == "up_to_date"
+    assert captured[0]["update_available"] is False

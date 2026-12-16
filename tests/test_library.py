@@ -30,6 +30,7 @@ from aletheia_nexus.library import scan_library
         "_unverified",
         "_UNVERIFIED",
         "a\x00b",
+        "a" * 81,
     ],
 )
 def test_unsafe_folders_are_rejected(folder):
@@ -493,6 +494,9 @@ def test_r4_scan_and_get_verify_attachment_sha_receipt_and_inventory(tmp_path):
     # 1. CORRUPT_FILE
     orig_bytes = s1.read_bytes()
     s1.write_bytes(b"tampered,999\n")
+    targeted = lib.get(row_clean["id"])
+    assert targeted["attachments"][0]["integrity_status"] == "CORRUPT_FILE"
+    assert targeted["attachments"][0]["valid"] is False
     corrupt_scan = lib.scan()
     assert (
         corrupt_scan["items"][0]["attachments"][0]["integrity_status"] == "CORRUPT_FILE"

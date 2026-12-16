@@ -11,6 +11,7 @@ from typing import Callable
 from uuid import uuid4
 
 from aletheia_nexus.content.export import write_ai_export
+from aletheia_nexus.core.atomic import atomic_write_bytes
 
 from .contracts import FIELD_ONLY_INSTRUCTION, digest, response_schema, validate_task
 from .materials import Source, build_package, load_source, model_material
@@ -1241,8 +1242,7 @@ def run_task(
 def _save_image(directory: Path, image: dict) -> None:
     target = directory / (image["sha256"] + ".png")
     if not target.exists():
-        with target.open("xb") as handle:
-            handle.write(image["bytes"])
+        atomic_write_bytes(target, image["bytes"], overwrite=True)
 
 
 def _compare(

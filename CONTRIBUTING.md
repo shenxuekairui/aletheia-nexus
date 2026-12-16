@@ -21,10 +21,27 @@
 
 ```bash
 python -m pip install -e ".[dev,ui,mcp]"
-python -m pytest -q
-python -m ruff format --check src tests scripts
-python -m ruff check src tests scripts
+python -m ruff format --check src tests benchmarks scripts
+python -m ruff check src tests benchmarks scripts
 ```
+
+本地回归验证采用三层测试执行体系（配置见 `tests/test_tiers.toml`，入口为 `scripts/run_tests.py`；裸运行 `pytest` 始终保持全量收集语义）：
+
+```bash
+# 1. 快速检查（日常开发迭代的精选子集，软目标约 2 分钟，覆盖核心层与静态卫生守卫并 fail-closed 校验必跑分组）
+python scripts/run_tests.py fast
+
+# 2. 变更驱动检查（按改动文件映射领域及回归测试；关键授权、存储、证据、检索、研究、诊断、浏览器、SI 与 MCP 路径会自动并入 fast；也可显式传入 --with-fast）
+python scripts/run_tests.py changed
+python scripts/run_tests.py changed --with-fast
+# 或显式指定基线分支 / 文件路径：
+python scripts/run_tests.py changed --base main --with-fast
+
+# 3. 全量确定性套件（合并 / 发布前；耗时对比应仅采用同口径 full 对 full 或 fast 对 fast）
+python scripts/run_tests.py full
+```
+
+常用辅助选项：使用 `--check-only` 仅校验清单路径与 pytest 收集结果，使用 `--list-targets` 查看去重后的目标列表；在 `full` 模式下可按需附加 `--include-browser`、`--include-visible-browser`、`--include-ocr`、`--include-image-ocr` 开启可选集成烟雾测试，或通过 `-- <pytest参数>` 透传额外选项。
 
 UI 和 MCP 是可选入口，不应成为基础命令行和本地解析功能的强制依赖。浏览器二进制与 OCR 可执行程序按 `aletheia-nexus doctor` 和使用手册配置。
 
@@ -35,7 +52,7 @@ python -m playwright install chromium
 AN_RUN_BROWSER_SMOKE=1 python -m pytest -q tests/acquire/access/test_browser_integration.py
 ```
 
-在 PowerShell 中，先运行 `$env:AN_RUN_BROWSER_SMOKE = "1"`，再执行不带前缀的测试命令。没有执行的可选测试应明确标为跳过。普通自动化测试应使用 Mock 或本地材料，不依赖付费模型 API、出版社登录或验证码。
+在 PowerShell 中，先运行 `$env:AN_RUN_BROWSER_SMOKE = "1"`，再执行不带前缀的测试命令（或直接运行 `python scripts/run_tests.py full --include-browser -- tests/acquire/access/test_browser_integration.py`）。没有执行的可选测试应明确标为跳过。普通自动化测试应使用 Mock 或本地材料，不依赖付费模型 API、出版社登录或验证码。
 
 ## 实现与验证
 

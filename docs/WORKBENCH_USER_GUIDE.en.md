@@ -2,31 +2,52 @@
 
 [中文主文档](WORKBENCH_USER_GUIDE.md) · English translation
 
-This guide covers the v0.8.2 source (updated 2026-11-02). Python 3.11 or later is supported; Windows is the primary acceptance platform.
-GitHub Releases and the PyPI project page establish release identity; use the actual checked-out commit or installed package version. Engineering acceptance is documented in the [release acceptance record](V08_RELEASE_ACCEPTANCE.en.md).
+## Working with 0.9.0
+
+- **Switching folders**　Wait for active writes to finish. Use Settings to move the library, library state or workspace. Check the paths on the restart screen, stop the workbench service and start it again. Reloading the tab cannot activate the new paths. Check originals, attachments and history before deciding whether to keep the old folders. The migration records the path mapping.
+- **Resuming attachments**　Verification covers the selected files. If other sources require login or still have unresolved links, select the item to continue discovery. Saving and parsing are separate operations. The video check inspects container and payload structure. Verify playback and scientific content separately.
+- **Unsearched tables**　Check which budget was exceeded. Byte, cell and evidence character limits are separate. For a character limit, split the table or reduce the number of sheets before attaching it again. Check unsearched data in the original before drawing conclusions.
+- **Custom browser**　The path check does not start a browser. On Windows choose the main executable of a trusted Edge or Chrome installation. Startup and session checks happen at runtime. Verify access with the site yourself. Keep blocked verification windows open and keep credentials out of feedback.
+
+## Before you start
+
+This guide covers Aletheia Nexus (溯光) 0.9.0. The workbench uses Chinese labels. Windows users can use the installer. Python package users need Python 3.11 or later. Check the available version on the [releases page](https://github.com/shenxuekairui/aletheia-nexus/releases) or [PyPI](https://pypi.org/project/aletheia-nexus/).
 Scientific extraction still has limitations in chart relationships, omissions, and condition assignment. Passing UI engineering checks does not establish scientific accuracy.
 The latest ten-paper workflow comparison, historical reuse, source review, and statistical boundaries are documented in the [scientific comparison report](V08_TEN_PAPER_COMPARISON.en.md).
 
-For a first run, follow the three steps under “十分钟开始” (Get started in ten minutes) on the home page. [Usability improvements and observations](WORKBENCH_USABILITY.md)
-documents grouped pasted lists, mixed directories/tags, and an actual first import → parse → search → original-page workflow.
+For your first session, import one local PDF, open the original, parse it and try a search. See the [earlier workflow observations](archive/WORKBENCH_USABILITY.md) for background.
 
 ## Installation and first launch
 
-Run once from the project source directory:
+### Windows installer
+
+1. On x64-compatible Windows, download `AletheiaNexus-Setup-0.9.0-win64.exe` and its matching `.exe.sha256` file. Open PowerShell in the download folder and run `Get-FileHash -Algorithm SHA256 .\AletheiaNexus-Setup-0.9.0-win64.exe`. Compare the hash with the digest in the checksum file. If they differ, stop and check the source of the download.
+2. Choose the current-user installation. Use a dedicated empty folder for a fresh install. Keep the library, index and workspace outside the program folder. The installer includes Python 3.12, Poppler and Tesseract with English and Simplified Chinese data.
+3. Open 溯光（Aletheia Nexus） from the Start menu. Leave the service window open. The workbench opens in your browser at `http://127.0.0.1:8080` by default. Use the same shortcut to restart the service.
+4. Open 设置 → 默认参数与环境诊断 to check local dependencies. Browser-assisted acquisition requires a compatible Edge or Chrome version 155 or later. The installer omits Chromium. To download a separate runtime, open PowerShell in the installation folder and run `.\aletheia-nexus.cmd browser-install` with internet access. In that folder, use `.\aletheia-nexus.cmd` for the `aletheia-nexus` commands in this guide.
+
+**Upgrades and removal**　Wait for tasks to finish, record and back up the library, index and workspace, then stop the service. Upgrade in place if Setup recognizes the existing installation. If prompted for an empty folder, keep the old folder intact and choose a new one. Verify the three data locations and open an existing paper and attachment after upgrading. Uninstalling removes recorded program files. You can reuse separately stored data after reinstalling.
+
+### Python package or source checkout
+
+Use a virtual environment. Once PyPI lists the target version, run the following commands. For a source installation, replace the first line with `python -m pip install -e ".[ui]"` in the project root.
 
 ```powershell
-python -m pip install -e ".[ui]"
-aletheia-nexus ui --library "$env:USERPROFILE\AN-Library" --workspace "$env:USERPROFILE\AN-Workspace"
+python -m pip install "aletheia-nexus[ui]==0.9.0"
+aletheia-nexus ui
 ```
 
-The local browser opens automatically at `http://127.0.0.1:8080` by default. Later, reuse the command or a launch shortcut you create yourself.
-`.[ui]` includes the Playwright Python dependency but does not automatically download browser binaries.
-AN first tries local Chrome/Edge or an existing AN runtime. Follow the UI instructions if the runtime is missing, its security version is incompatible, or configuration is invalid.
+For MCP, use the `[ui,mcp]` extras. The Windows installer does not include MCP. The Python `[ui]` extra installs Playwright without downloading a browser. AN checks for an existing Edge, Chrome or AN browser runtime.
+
+### Before downloading
+
 Institutional access still requires a valid, lawful session. Users perform login and verification; AN does not automatically bypass them.
 Attachment download URLs may require separate login or verification: being able to open the main article does not mean SI access is cleared.
-This source branch strengthens native HTTP SI retrieval. Public ACS supplements can use official Figshare manifests after parent DOI/title and file-checksum checks, without opening a browser. The existing native PMC route retains priority. Explicit supplementary metadata and links on official pages are also recognized. Missing manifests, identity conflicts or institutional-access requirements retain diagnostics and the existing page/authorized-browser fallback; automatic delivery is not guaranteed. See [native SI capability and observations](SI_NATIVE_ACQUISITION.en.md).
-Keep the article and attachment verification pages open in AN's visible browser, then follow “Retrieve SI only” below.
-Local OCR requires `.[ui,ocr]`, Poppler, Tesseract, and the relevant language data. Configure RapidOCR separately using the existing image-ocr instructions.
+Public ACS supplements can use official Figshare manifests after parent DOI/title and file-checksum checks, without opening a browser. The existing native PMC route retains priority. Explicit supplementary metadata and links on official pages are also recognized. Missing manifests, identity conflicts or institutional-access requirements retain diagnostics and the existing page/authorized-browser fallback; automatic delivery is not guaranteed. See [native SI capability and observations](archive/SI_NATIVE_ACQUISITION.en.md).
+
+**Reading attachment results**　When all selected files and their receipts pass verification but some other sources could not be checked, the task shows completion with a coverage notice. Open the files directly or select that paper in recovery to continue searching. Default recovery skips verified deliveries. The per-paper record retains the strict `PARTIAL` status and reports delivery separately in `task_status`. Missing files, failed inventory writes, damaged files and ownership conflicts still require attention.
+If a task still requests login or verification, keep the relevant AN browser page open and complete the requested action.
+For Python installations, local OCR requires `[ui,ocr]`, Poppler, Tesseract and the relevant language data. RapidOCR requires a separate `image-ocr` installation.
 Original-page images also use the existing Poppler installation. Opening a complete browser PDF and downloading the original file are separate actions.
 
 Use `--port 8098` to avoid an existing service, and `--no-open` to prevent automatic browser opening.
@@ -38,7 +59,7 @@ An existing AN library can be used directly as the root, without downloading aga
 
 ## Data storage management
 
-Open Settings → 数据存储管理 (Data storage management). Each entry shows its purpose, complete path, Change location, and Open folder.
+Open 设置 → 三类目录与迁移 to check the current library, index and workspace paths.
 
 | Data | Default without saved preferences | Purpose |
 | --- | --- | --- |
@@ -47,26 +68,34 @@ Open Settings → 数据存储管理 (Data storage management). Each entry shows
 | Workspace | `~/.aletheia-nexus/workbench` | Settings, tasks, parse snapshots, research results and runtime data |
 | Path preferences | `~/.aletheia-nexus/storage-paths.json` | Independent location pointers and relocation mappings |
 
-Home (`~`) examples: Windows `C:\Users\carey`, Linux `/home/carey`, macOS `/Users/carey`. Paths do not depend on the launch directory. Priority: explicit CLI argument, saved location, default. `--library-state-dir` selects a separate index directory.
+`~` represents your home directory. Use `$env:USERPROFILE` in Windows PowerShell or `$HOME` on Linux and macOS. Explicit arguments take precedence over saved locations, then defaults. Use `--library-state-dir` to select a separate index directory.
 
-Choose a folder or enter an absolute path, including a new folder, then select:
+Enter the new absolute path in 新目录完整绝对路径 under the location you want to change. A new folder can be created there.
 
-- **迁移现有数据并切换** (Copy existing data and switch): copy and verify every file, then save the new location; keep originals. An index nested in the library travels with it; an independent index stays independent.
-- **使用新的空目录** (Use a new empty directory): switch without copying or merging. Old data stays in place; an empty index or workspace does not display old records.
+- Leave 迁移并逐文件核验已有数据（推荐） checked to copy and verify every file while keeping the original folder. An index inside the library moves with it. A separate index remains independent.
+- Clear that checkbox to start with an empty folder. Existing data stays in the old location. An empty index or workspace will have no previous records.
+
+Review your choice, then click 切换并应用 for that location.
 
 Targets must be empty and must not overlap current data folders. Files are never overwritten. Wait for queued, running, paused or interaction-waiting tasks to finish. Failure keeps the previous location active; partial copies may remain in the target, so retry with another empty folder. Other processes must not modify the data during copying.
 
-After switching, this session stops writing. Stop the service and run `aletheia-nexus ui` again. Remove old explicit path arguments or update them: they still override saved choices. For example, move the library to `D:\AN-Library`, the index to `D:\AN-Index`, and the workspace to `D:\AN-Workspace`, restarting after each change. Historical scientific files retain their original bytes; saved relocation mappings resolve their locators to the new copies.
+After a switch the current session stops writing. Stop the service and restart from the Start menu or run `aletheia-nexus ui`. Remove or update old `--library`, `--workspace` and `--library-state-dir` arguments because they override saved paths. Restart after each move. Historical research files retain their original bytes. Recorded mappings locate the new copies.
 
-For v0.8.1 upgrades, the first launch from the old directory recognizes `.aletheia-nexus/workbench/settings.json` and its saved library location. Alternatively specify the original `--workspace`. Existing `.an-workbench` indexes remain usable. A successful launch saves independent pointers, allowing later launches from any directory. Other old locations cannot be guessed: select them explicitly before migrating.
+**If your library looks empty after upgrading**, check all three paths. On first launch without a saved workspace, AN looks for a legacy `.aletheia-nexus/workbench/settings.json` in the current directory. For custom locations, stop the service and open PowerShell in the installation folder. The example assumes the original index is inside the library. Substitute your existing paths and add `--library-state-dir` with the old index path if it was separate.
+
+```powershell
+.\launch_workbench.cmd --library "$env:USERPROFILE\AN-Library" --workspace "$env:USERPROFILE\AN-Workspace"
+```
+
+Python package users can replace `.\launch_workbench.cmd` with `aletheia-nexus ui`. A successful launch saves the locations. Verify the original library before deciding whether to migrate it.
 
 On Linux/macOS use `aletheia-nexus ui --library "$HOME/AN-Library" --workspace "$HOME/AN-Workspace"`.
 
-When a model is first needed, open “DeepSeek API 配置” (DeepSeek API configuration) at the top of Settings, enter a new key and the official base URL,
+When a model is first needed, open 设置 → API 密钥管理 and enter a new key and the official base URL,
 and click “保存 API 配置” (Save API configuration). By default the key is used only in the current process. Leaving it blank retains the current key, whose value is never displayed.
 Windows optionally supports storing it in the user credential manager for this workspace. Other platforms use the session or environment variables;
 `DEEPSEEK_API_KEY` and `DEEPSEEK_BASE_URL` are also supported. Presets, tasks, logs, and exports do not contain keys or cookies.
-“检查连接（不发论文）” (Check connection without sending papers) only queries the model list. It neither saves newly entered settings nor generates scientific content.
+“检查连接（仅列模型，不发论文）” (Check connection without sending papers) only queries the model list. It neither saves newly entered settings nor generates scientific content.
 Wait for running tasks before changing configuration. Configuration alone does not verify authentication, balance, or model permissions.
 Each remote workflow still needs its own authorization. Launching the application, browsing a library, parsing, and keyword search do not call a model by default.
 
@@ -77,10 +106,10 @@ New ordinary UI research tasks default to reading followed by assembly. Loaded t
 | --- | --- |
 | Acquisition sources | Public sources first, then institutional-browser fallback if unsuccessful; an environment API key does not automatically enable official API acquisition |
 | Browser | Visible and interactive, using an independent AN session, selecting an available runtime automatically and following the system proxy |
-| Human login and verification | Unlimited waiting; automatic recheck during main-text waiting is on and can be disabled in common settings. Explicit pauses still require resume. CAPTCHA and access permissions are not automatically bypassed |
+| Login and verification | A wait of zero seconds is indefinite. You can disable automatic checking in advanced options. Resume explicitly paused tasks manually. |
 | Batch scheduling | One second between ordinary papers; CNKI intervals and failure backoff follow the existing supported parameters |
 | SI and parsing | Attempt SI; automatically parse successful main PDFs and linked PDF SI using native text first, without forcing replacement of old versions |
-| File naming | Year-journal-Chinese title, falling back to the original title when no Chinese translation exists; original-title and custom templates are available |
+| File naming | Year, journal and Chinese title, falling back to the original title when a translation is unavailable. You can choose to retain the original title. |
 | OCR and model fees | OCR off; title translation on import/acquisition off. AI input organization, title translation, and scientific analysis each require separate authorization |
 
 Detecting Playwright only establishes that the Python dependency exists. It does not establish successful browser startup or institutional/publisher permissions.
@@ -92,27 +121,22 @@ The application opens on Home. Based on the current library and real task record
 the current selection, recent tasks, and saved results. An empty library presents starting actions rather than invented demonstration papers.
 Home links directly to acquisition, library, search, and research. The selection list, task center, and settings are available at the upper right.
 
-Click “阅读操作指南” (Read instructions) or “操作指南” (Instructions) in the top bar for offline help covering first use, acquisition, organization,
-parsing/search, AI research, result checking, task recovery, and settings. Search the instructions for terms such as “中文命名” (Chinese naming), “SI,” “费用” (cost),
-and “恢复” (recovery). Ordinary operations, parameter names, units, states, and common errors are shown in Chinese.
-“原始诊断（专家）” (Raw diagnostics, expert) retains necessary original codes and redacted details for troubleshooting.
+Choose 操作指南 in the navigation panel for offline guidance on acquisition, library management, parsing, search, AI research, results, recovery and settings. Filter chapters with keywords such as SI, 授权 (authorization), 回滚 (rollback) and 原页 (original page).
 
 For first use, import one paper, open its original, add a tag, parse, and search before creating a research plan.
 Local plan creation does not call a model. Title translation, model planning, and research execution separately confirm actual outgoing content and cost.
 
 ## Independent SI without the main text
 
-This section describes v0.8.2 source functionality; older released packages may not expose these commands or controls.
-
-Under “获取论文” click “单独获取 SI（无需正文）”; the library also has “独立 SI 获取与正文关联”. Enter one DOI per line, adjust the file count and per-file MiB cap, and start acquisition. It runs in the task center. Click “刷新已保存附件” after completion, then select and open a saved file.
+Open 获取论文 → 独立 SI 获取池 and enter one DOI per line. Check the file count, per-file MiB limit and session under 更多 SI 获取选项. Click 启动独立 SI 获取. Follow progress in 任务中心 and return to the SI pool to review saved attachments.
 
 This entry defaults to public native routes: applicable PMC metadata/XML, official ACS/AIP/Royal Society/Taylor & Francis Figshare manifests, and explicit links on official article pages. It does not download the main text or call AI. Access failures and identity conflicts remain explicit; they do not prove absence of SI. Peer-review files are excluded by default and retain their own role when explicitly included. Source data and reporting summaries also remain distinct.
 
-Independent SI enables browser fallback and automatic continuation by default. Select a session; DOI, official source, format and size checks still apply. Login/verification pages are retained in the same task. After the user completes the required action, the same stable-clearance loop used by main acquisition rechecks and continues automatically. Zero seconds (the default) waits until resolution or a user decision. A finite wait or manual-Continue mode is optional. Task controls support recheck, pause, skip and cancellation; Continue is never proof of clearance. Saved files retain their DOI-only association.
+Independent SI follows the browser policy on the acquisition page. With browser access enabled, select 浏览器会话 and optionally enable 自动检测人工验证完成. A wait of zero seconds is indefinite. A positive value limits the wait. Leave the page open after login. AN checks the page and file source, DOI, format and size. Public-only mode disables the browser session and interaction controls.
 
 Files live under `<library>/SI/independent/`, with DOI-linked provenance, known title, declared/detected format and hashes. They initially show “尚未关联正文” (not linked to a main paper). A standalone SI PDF is not registered as an ARTICLE or sent to article parsing. Records survive restarts and library-folder migration.
 
-After importing a real main paper, select an attachment and “关联已有正文” to link it to the same-DOI paper. Successful normal main-text acquisition also attempts to link cached independent attachments. DOI, available title constraints and hashes are checked again; independent originals/receipts remain intact and a normal linked copy is created. Only linked PDF SI enters existing SI parsing; archives are not extracted or executed. Association evidence is not human verification of scientific content.
+After importing a real main paper, select an attachment and “关联到同 DOI 正文” to link it to the same-DOI paper. Successful normal main-text acquisition also attempts to link cached independent attachments. DOI, available title constraints and hashes are checked again; independent originals/receipts remain intact and a normal linked copy is created. Linked PDF SI can be parsed with the paper; archives are not extracted or executed. Association evidence is not human verification of scientific content.
 
 The CLI shares this service and saved path preferences:
 
@@ -120,7 +144,7 @@ The CLI shares this service and saved path preferences:
 aletheia-nexus si acquire 10.1063/5.0334034 --library "$env:USERPROFILE\AN-Library"
 aletheia-nexus si acquire 10.1039/d4cc01176g --browser --browser-profile human-handoff --library "$env:USERPROFILE\AN-Library"
 aletheia-nexus si list --pending-only --library "$env:USERPROFILE\AN-Library"
-aletheia-nexus si attach --main-pdf "C:\Users\your-name\AN-Library\real-main-paper.pdf" --library "$env:USERPROFILE\AN-Library"
+aletheia-nexus si attach --main-pdf "$env:USERPROFILE\AN-Library\real-main-paper.pdf" --library "$env:USERPROFILE\AN-Library"
 ```
 
 `acquire` accepts multiple DOIs. `--title` constrains a single DOI only. Defaults are 20 files per paper and 100 MiB per file; use `--max-files`, `--max-bytes`, `--timeout` and optionally `--include-peer-review`. Repeat `--attachment-id` on `attach` to select files, or omit it to link all matching DOI entries. All three commands accept `--library-state-dir` and do not rewrite saved path preferences. Repeat acquisition checks current manifests and local hashes before reuse. Partial failures or caps preserve successfully saved files.
@@ -132,47 +156,36 @@ CLI `--browser` explicitly enables an AN session, selected with `--browser-profi
 The SI CLI defaults to Edge (`msedge`). If the local system proxy is unavailable, `--direct-connection` selects a direct connection for this browser invocation without changing Windows proxy settings. An already open session with different network settings is not silently changed; select another named session. For example:
 
 ```powershell
-aletheia-nexus si acquire 10.1021/acsomega.4c08274 10.1063/5.0334034 --browser --browser-channel msedge --browser-profile si-edge-direct --direct-connection --library "F:\AN-SI"
+aletheia-nexus si acquire 10.1021/acsomega.4c08274 10.1063/5.0334034 --browser --browser-channel msedge --browser-profile si-edge-direct --direct-connection --library "$env:USERPROFILE\AN-SI"
 ```
 
-The browser reads official public Figshare and PMC identity evidence. PMC/JATS and publisher manifests are reconciled so a video-only route does not hide an appendix PDF; identical same-role bytes become one library entry. Parent DOI/title/version, official origin, file ID/name/bucket, size and MD5 gates remain intact. No main PDF is required, and CAPTCHA answers are never supplied automatically. COMPLETED means the files found within this acquisition scope were processed, not that every possible attachment was exhaustively proven. See the [latest completeness correction](SI_COMPLETENESS_20261130.en.md).
+The browser reads official public Figshare and PMC identity evidence. PMC/JATS and publisher manifests are reconciled so a video-only route does not hide an appendix PDF; identical same-role bytes become one library entry. Parent DOI/title/version, official origin, file ID/name/bucket, size and MD5 gates remain intact. No main PDF is required, and CAPTCHA answers are never supplied automatically. COMPLETED means the files found within this acquisition scope were processed, not that every possible attachment was exhaustively proven. See the [latest completeness correction](archive/SI_COMPLETENESS_20261130.en.md).
 
-Existing main-text/SI acquisition still requires a real verified main text. A failed normal main-text job does not automatically become an independent SI job. See [independent SI observations](SI_INDEPENDENT_20261104.en.md).
+Existing main-text/SI acquisition still requires a real verified main text. A failed normal main-text job does not automatically become an independent SI job. See [independent SI observations](archive/SI_INDEPENDENT_20261104.en.md).
 
-Main-text coupling and independent SI share discovery, delivery, validation and outcome rules. Recognition includes explicit official article links, download buttons, associated structured attachments, bounded directory expansion and official repositories. Files undergo size, format, checksum and provenance checks. Bound attachments retain parent PDF and source-record hashes. Successful, untruncated empty discovery displays `SI_NOT_FOUND`; a valid main text can complete normally. Failed checks, truncation, manual gates and oversized files remain distinct. See [general SI pipeline and real coupling](SI_GENERAL_PIPELINE_20261130.en.md).
+Main-text coupling and independent SI share discovery, delivery, validation and outcome rules. Recognition includes explicit official article links, download buttons, associated structured attachments, bounded directory expansion and official repositories. Files undergo size, format, checksum and provenance checks. Bound attachments retain parent PDF and source-record hashes. Successful, untruncated empty discovery displays `SI_NOT_FOUND`; a valid main text can complete normally. Failed checks, truncation, manual gates and oversized files remain distinct. See [general SI pipeline and real coupling](archive/SI_GENERAL_PIPELINE_20261130.en.md).
 
-To keep an existing dedicated AN window active, run `aletheia-nexus browser-awake --profile human-handoff --stop-file "F:\AN-awake.stop"`. That file must not already exist; create it to stop the helper while leaving the browser open. The helper maintains AN page debugging lifecycle, without navigation, Edge sleep-preference changes or launching a missing browser. It works while both helper and browser remain running.
+To keep an existing dedicated AN window active, run `aletheia-nexus browser-awake --profile human-handoff --stop-file "$env:USERPROFILE\AN-awake.stop"`. That file must not already exist; create it to stop the helper while leaving the browser open. The helper maintains AN page debugging lifecycle, without navigation, Edge sleep-preference changes or launching a missing browser. It works while both helper and browser remain running.
 
 ## Acquiring papers
 
-1. Paste DOIs or Chinese/English titles on “获取论文” (Acquire papers), or select a TXT/CSV/JSON list. A whole classified/grouped list can be pasted at once, then processed using “手动整理并预览” (Organize manually and preview).
-2. Check input errors, per-paper categories, and tags. Double-click a final directory or tag cell to open that paper's settings, or select rows and click “设置所选” (Set selected) for batch editing; both use the same dialog. Advanced columns optionally override individual base filenames. Check the final number enabled for acquisition.
-3. Resolve/confirm English titles without DOIs first. Only a unique, exact candidate satisfying identity constraints passes automatically;
-   other cases require a human choice. Chinese titles retain the CNKI bibliographic route and require applicable permissions and institutional-browser policy.
-4. Set categories (new names are created safely), tags, collections, and naming templates; choose SI and automatic parsing as needed.
-   Automatic title translation after acquisition is off by default. Enabling it still requires separate authorization for titles only and the batch cost cap.
-5. New workspaces try public sources first and allow institutional-browser fallback; public-only acquisition is optional. Browser session, human-handling policy, automatic recheck, waiting time, ordinary intervals, attempts, and backoff appear in common settings.
-   Request/navigation timeouts, CNKI intervals, route/candidate budgets, proxies, and similar options are advanced. Presets save actual values for reuse and editing.
-6. After starting, view progress, current stage, and independent per-paper main-text/SI states on this page. Open “全部任务与历史” (All tasks and history) for full channels, failure reasons, directories, checkpoints, and recovery records.
+1. Open 获取论文 → 论文获取. Paste DOIs or Chinese or English titles, or upload a TXT, CSV or JSON list. Set batch categories and tags if needed, then click 解析预览.
+2. Check identity, category and tags for each row. Use the edit icon for one paper or select multiple rows and click 批量设置选中行分类/标签. Preview again after changing the input.
+3. For a title without a DOI, choose 检索消歧 when prompted. If several candidates appear, compare titles, authors and sources before choosing 确认是此论文. Chinese titles may use the CNKI bibliographic route subject to your permissions.
+4. Choose 同步获取补充材料 (SI) for supplements and 入库后自动本地解析（零费用） for local parsing. Translating titles through an external model requires separate review of the data sent and the cost limit.
+5. Expand 更多高级选项（浏览器接管、SI 上限与命名模板）. For public sources only, choose 仅使用公开免费渠道（不启动浏览器）. For institutional access, allow the AN browser and check 浏览器会话.
+6. Click 启动获取任务. Follow progress below the form or inspect individual results in 任务中心.
 
 ### Progress on this page and login handling
 
-Real task progress appears below Start. “查看获取任务” (View acquisition task) switches between recorded tasks for the current library.
-Closing, refreshing, or leaving the page does not cancel background acquisition. Returning shows saved task and per-paper results.
-If the process exits, unfinished tasks become interrupted. Review existing results and checkpoints before explicitly creating a recovery task; downloads do not restart automatically.
+Progress appears below the acquisition form. Closing or reloading a tab leaves background work running. Reopen 任务中心 to check progress. If the service stops, unfinished tasks may be marked interrupted. Inspect saved results and checkpoints before choosing a recovery scope.
 
-New workspaces allow institutional-browser fallback through an independent, visible AN session; opening a browser or filling advanced parameters first is unnecessary.
-“检查本次浏览器配置” (Check this browser configuration) checks Python dependencies, a specified executable, and interactive settings. It does not initiate login or establish institutional access.
-Check again after changing advanced browser settings. Actual launch still follows existing runtime, security-version, and access checks.
-The new-workspace browser session defaults to `human-handoff`. Saved sessions in older workspaces, such as `default`, remain unchanged
-across upgrades. Use the session shown in the current form. Changing sessions does not copy login data and may require a new lawful login.
+New workspaces allow a dedicated visible AN browser by default. Check local dependencies in 设置 → 默认参数与环境诊断 and confirm 浏览器会话 in the form. New workspaces use `human-handoff`. Existing workspaces may have another session. Changing sessions does not transfer login data and may require another login.
 
-Complete login or CAPTCHA in the visible institutional browser. “人工验证完成后自动检测并继续” (Automatically detect and continue after human verification) is on by default.
-It applies only to main-text acquisition in the “等待人工登录 / 验证” (Wait for human login/verification) mode. When off, use “验证后继续” (Continue after verification) to request rechecking.
-“立即重新检查” (Recheck now) also only triggers a check; it does not assert verification succeeded. A pause policy or explicit pause still requires manual resume,
-even if the page becomes accessible. Skip or cancel if needed. Zero seconds means unlimited waiting; a positive value limits this wait.
-While the browser is still waiting, continuation resumes the current attempt. If the paper has already returned a permissions-needed result, continuing at the paper boundary schedules subsequent papers only;
-use “Retry selected failed papers / Retrieve SI only” later for that paper. Waiting is not acquisition success and does not bypass CAPTCHA, MFA, or subscription restrictions.
+- **Waiting for you.** Complete institutional login, CAPTCHA or multi-factor verification in the appropriate AN window. Keep the paper or attachment page open. With 自动检测人工验证完成 enabled, AN rechecks the page. If automatic detection is off, use 立即重新检查 to request a check. The check still has to succeed.
+- **Paused.** Resume manually. You can select 跳过当前论文 to skip a paper or cancel the task. Zero seconds waits indefinitely and a positive value sets a time limit.
+- **Attempt finished.** 继续后续论文 proceeds to the next paper. To retry the current one, wait for the batch to end and open 部分失败重试 / 补 SI.
+
 Pause and cancellation take effect at safe boundaries; transfers and authorized model requests already started may still finish.
 
 Main-text progress counts paper requests; attachments and parsing count actual files, so a paper may have several SI files.
@@ -190,12 +203,7 @@ Unknown cost retains a reservation and blocks further new translation requests. 
 
 If the UI says “Main text succeeded; attachments need separate human login or verification,” complete it on the retained attachment page and keep that paper's article page open.
 Attachment URLs may differ; neither an open main text nor an earlier login proves attachment verification. The software does not solve CAPTCHA automatically.
-After the batch ends, choose “选择失败论文重试 / 仅补 SI” → “仅补 SI” (Retry selected failed papers / Retrieve SI only → Retrieve SI only), select the same browser session, review the actual scope, and confirm.
-This revalidates and reuses verified main texts, retains their filenames, and attempts only incomplete attachments. Permission denial or continuing blocks remain explicit.
-The SI stage currently does not automatically resume immediately after human intervention; use this reviewed retrieval entry point.
-Automatic SI coverage is determined by independent results. Saving the main text does not guarantee SI acquisition.
-Real retesting still encountered Wiley, RSC, and Elsevier official pages requiring human action with attachments not yet obtained.
-“Not found” means this attempt found no supported entry point, not that the paper has no SI. Local attachments can be linked from paper details when necessary.
+While the task is waiting, complete the action on the relevant page and wait for automatic detection or click 立即重新检查. If the task has ended, select the paper in the recovery preview. AN rechecks and reuses verified articles. The site may still restrict access. A “not found” result only describes the supported sources checked in this attempt. You can link a local attachment from paper details.
 
 ### The article opens, but the PDF has not been saved
 
@@ -213,19 +221,16 @@ Manually saving a reader PDF does not automatically create a verified acquisitio
 
 ### Retrying unsuccessful papers and retrieving missing SI
 
-After a task ends, click “选择失败论文重试 / 仅补 SI” (Retry selected failed papers / Retrieve SI only) in page progress or the task center. The dialog checks current files, sources, and checkpoints,
-then distinguishes unsuccessful main texts, not-started papers, valid main texts with missing SI, fully completed papers, and sources requiring review.
-Only eligible unsuccessful items are checked by default. “只选这篇” (Select only this paper) clears other checks without executing immediately.
-You may select several papers or use “仅补 SI” to select missing attachments. Review counts, save directories, original tags, and session, then click “开始重试所选论文 / 补 SI” (Retry selected papers / Retrieve SI).
-For one paper, select its “只选这篇” action and confirm that the displayed retry count is one. Retain the original article/PDF pages and use the original browser session.
-Changing the selected scope does not execute it or silently include unchecked failures.
+1. In acquisition progress click 部分失败重试 / 补 SI, or choose 前往获取页恢复重试 / 补 SI in 任务中心. For completed tasks choose 核对证据 / 检查 SI.
+2. The preview checks local files, source records and the inventory. If you restored files, click 重新核对磁盘证据. Compare previous saves, files currently reusable and files still needed. Resolve conflicts by checking the originals and source records.
+3. Select the papers to retry. For article tasks use 仅选缺失 SI for missing attachments or 仅选正文失败 for failed article downloads. In standalone SI recovery, papers with all selected attachments verified and only additional sources left to check start unchecked. Select them to continue searching online. An empty selection keeps submission disabled after a refresh.
+4. Confirm the scope and count, then click 提交所选恢复任务. If submission reports that the attachments have been restored, refresh the disk evidence before deciding whether to search further.
 
 With a verified main text and valid checkpoint, SI retrieval reuses the real engine's identity verification and main-text reuse rather than downloading the main text again.
 After renaming or moving the main text, unique location still requires both PDF and source-record hashes; file existence alone is insufficient.
 The original SI service checks and reuses existing attachments. Not-found, partial-failure, and incomplete-coverage outcomes remain explicit.
 
-You may switch this retry to public sources plus institutional browser. Other timeouts, intervals, route budgets, per-paper directories, tags, and filename overrides retain their previous values.
-A retry uses an independent checkpoint, preserving original checkpoint bytes and task records, and appears as a new task on the current acquisition page.
+The original task remains in history. Check the browser session when the form offers a choice. Article retries use a separate checkpoint.
 Paid title translation is not enabled again by default. Re-enabling it requires renewed titles-only transmission and cost authorization.
 
 The same batch cannot be retried concurrently while its original task runs. With a missing checkpoint or nonunique source verification, older successes are marked for review;
@@ -236,27 +241,24 @@ they are not silently redownloaded from their old status. Restore the original m
 Paste a list containing numbering, explanatory paragraphs, category headings, or citations, then organize it into per-paper acquisition previews.
 **Organizing input, accepting it, and starting acquisition are three separate steps.** Organization does not download papers or automatically create category directories.
 
-Without a model, click “手动整理并预览” (Organize manually and preview). Edit the source text as needed, using one DOI or full title per line,
+Without a model, click “解析预览” (Preview). Edit the source text as needed, using one DOI or full title per line,
 and use the grouped headings, `分类=...`, and `标签=...` syntax below to specify organization. Manual preview makes no remote model call and incurs no model fee.
 Local rules recognize explicit input rather than inferring scientific categories. Check that irregular citations or commentary were recognized as papers correctly.
 
-For messy input requiring model-assisted splitting, use “AI 整理输入” (Organize input with AI):
+For messy input requiring model-assisted splitting, use “AI 智能整理清单” (Organize input with AI):
 
 1. Review the pasted text to send, model, and cost cap, then explicitly authorize the request. Only this pasted text is sent;
    selecting a library does not upload PDFs or the entire library. Normalization consent does not authorize later title translation or AI research.
-   For long lists, “使用大批量整理建议” (Use large-batch suggestions) shows suggested output capacity and cost cap together for review, without requiring every advanced parameter first.
+   For a long list, review the suggested batch settings and cost limit. Check the authorization again after editing the input or settings.
 2. View progress and returned cost records in the task center. Closing the page does not revoke an issued request. Check unknown costs first;
    do not treat them as zero or repeatedly click Retry.
 3. Check each DOI, complete original title, matching source-text location, category, and tags. Model suggestions do not verify paper identity,
    and an absent DOI suggested by a model is not established. Existing title resolution and main-text source verification still apply.
-4. “确认采用并预览” (Accept and preview) transfers results into the existing acquisition preview. If the source text or current draft changed while waiting, resolve the version conflict first;
+4. “采用并预览” (Accept and preview) transfers results into the existing acquisition preview. If the source text or current draft changed while waiting, resolve the version conflict first;
    do not overwrite new input with an old result. The original text remains the checking reference.
 5. Continue editing categories, tags, and acquisition inclusion in the per-paper preview; check enabled counts and duplicate conflicts, then start acquisition separately.
 
-“本批多个目录” (Multiple directories in this batch) on the right selects existing categories or new subdirectories per group. “单篇目录与标签” (Per-paper directory and tags) selects a paper for adjustment.
-Directory/tag cells show final arrangements; double-clicking opens the same settings dialog, so no duplicate editing workflow is required.
-The batch default directory applies only to papers without their own setting. Main/SI naming lists include “自定义模板” (Custom template). Edit the actual template, name and save it,
-then reuse it from the list. Large-batch duplicate notifications consolidate counts; full source matches and the call ledger load in the expert area when expanded.
+Use the edit icon at the end of a row to adjust its category and tags. The batch default applies only to rows that inherit it. Choose 保存当前为预设 to save options for reuse. Paid authorization is excluded from presets.
 
 Review explicit source groupings and model-suggested categories separately; a suggestion is not a user-confirmed directory.
 After accepting a preview, choose existing categories, new subdirectories, or restored inheritance. **Root directory** explicitly means no category subdirectory;
@@ -266,7 +268,7 @@ Different papers in a batch may use different categories. A paper still has one 
 to include it in several research scopes. Duplicate identities proposed in different directories become conflicts rather than duplicate downloads or main-text copies.
 
 A failed model request does not start acquisition. If a result arrived but could not be accepted, first correct or reselect the existing preview locally,
-avoiding a repeated paid request for a local organization issue. Programmatic integration is described in the [normalization API notes](WORKBENCH_NORMALIZATION_API.md).
+avoiding a repeated paid request for a local organization issue. Programmatic integration is described in the [normalization API notes](archive/WORKBENCH_NORMALIZATION_API.md).
 
 ### Saving papers in a batch to different categories
 
@@ -308,10 +310,7 @@ absolute paths or `../` cannot escape it. Syntax/directory errors report line nu
 
 ### Selecting and batch-editing after preview
 
-Select rows in preview before applying category or tag operations. Editing scope and acquisition scope are displayed separately:
-
-- **Selected rows** determine which papers this batch edit changes, without automatically changing acquisition inclusion.
-- **Acquisition status** determines which papers are submitted on Start. Change it using enable/disable selected papers. Unselected but enabled papers are also acquired.
+The checkboxes on the left control both batch editing and which papers to acquire. Select the rows to edit, choose 批量设置选中行分类/标签, then click 应用安排. If you cleared other rows to edit one group, reselect any papers you still want to download before starting.
 
 Categories can retain per-paper settings, restore default inheritance, use one explicit relative category, or explicitly select the root. Tags can retain settings, restore inheritance,
 replace, append, remove, or clear. Append/remove uses each paper's actual current tags, preserving per-paper differences. Applying it creates an independent override;
@@ -326,8 +325,7 @@ later default-tag changes no longer alter that row. Choose inheritance if it sho
 | Leave this field unchanged in this operation | Retain per-paper settings | Retains its inheritance or override mode |
 
 Blank input must not simultaneously mean both inherit and clear. Use explicit root/no-tag actions and verify actual preview categories and tags.
-DOIs, titles, and individual filenames in advanced columns are directly editable; directories and tags use the same per-paper/selected-paper settings dialog.
-After editing a cell, you can click a batch operation or Start directly. The UI commits the current cell edit before reading batch parameters.
+To change a DOI or title, edit the input and click 解析预览 again. Check the selection, categories and tags again.
 
 Identical identities with identical settings are reported and deduplicated. The same DOI in different categories or with different tags is explicitly a conflict,
 not silently resolved by taking the first, merging tags, or downloading two copies. Retain the correct settings, disable duplicates, then check enabled counts.
@@ -335,12 +333,9 @@ Editing a DOI or accepting a title candidate after preview can introduce duplica
 
 ### Browsing categories and creating subdirectories
 
-The default, batch, and per-paper category settings on acquisition open “选已有目录 / 新建子目录” (Choose existing directory / Create subdirectory). Local PDF import uses the same selector.
-The tree includes existing empty categories, supports name search, entering children, and moving up, and shows relative and complete save paths.
+Click 选目录 beside the batch or import category, or 浏览/新建目录 in the category and tag dialog. In 选择或新建分类目录, search for a category, select it and click 使用此分类.
 
-To use an existing category, select it and click “使用选中目录” (Use selected directory). To create one, choose an existing parent, enter one child-directory name, review the proposed path,
-then click “新建子目录并使用” (Create subdirectory and use). Opening the selector or entering text does not create a directory. Files are not overwritten; simply select an existing same-name directory.
-Library root is an explicit option returning an empty relative path, rather than an extra directory level.
+To create a category, select a parent, enter one child name and click 新建子目录. This creates the directory. Click 使用此分类 to apply it to the form. Create nested categories one level at a time. Choose 文库根目录 to use the library root.
 
 The tree enumerates directories within the current authorized library only and does not read PDF content. `SI/`, `json/`, internal-data directories, symlinks, and Windows junctions are not categories.
 The default limits are 1,000 displayed directories including root, 24 levels, and 20,000 examined entries. Reaching a limit explicitly reports an incomplete listing.
@@ -349,7 +344,7 @@ For many directories, enter and validate an existing relative path directly. Sea
 Successful title resolution is not successful PDF acquisition. Only main texts verified by the existing trusted engine show “来源已验证” (Source verified).
 Automatic SI supports explicit official attachment links on DOI-matching pages. PDF SI is stored with an explicit parent as a locally declared identity,
 not presented as main-text verification. SI failure does not invalidate a verified main text. See
-[acquisition and SI support](WORKBENCH_ACQUISITION.md) for coverage.
+[acquisition and SI support](archive/WORKBENCH_ACQUISITION.md) for coverage.
 
 Main texts are flat within each category; attachments share its SI directory:
 
@@ -413,36 +408,24 @@ This does not change original titles, human translations, or translation cache; 
 
 ### Importing existing materials and explicitly linking SI
 
-Use the plus button or drag PDFs into the upload area. For a whole folder, click “从电脑选择文件夹” (Choose folder from computer),
-navigate disks/common locations in the graphical selector, and choose the current folder after entering the target. No manually transcribed path is required.
-The selection fills the source and expands “已选文件夹与路径” (Selected folder and path). Check subdirectory inclusion, then click “开始导入” (Start import).
-Alternatively paste an absolute PDF/folder path in that area. Start import performs the import rather than opening a selector.
-With an empty path, the button is disabled. Paired quotes copied with Windows paths are accepted. Check “包含子目录中的 PDF” (Include PDFs in subdirectories) for nested files.
-Nonexistent paths, non-PDFs, no top-level PDFs, and no PDFs even after recursion receive distinct messages. An empty path does not become the program directory.
+Open 获取论文 → 本地 PDF 导入 and enter the destination category and initial tags. Use 选择或拖拽本地 PDF（支持多选） to select or drop one or more PDFs. The limit is 200 MiB per file. Review the staged list and use 清空列表 to start over if needed. Click 开始导入文库 and check the result in the task center.
 
-An existing AN library may be selected directly as root. Importing from a local path containing source JSON preserves the original file;
-valid source records are copied byte-for-byte, retaining verified or human-declared identity rather than redeclaring it.
-Uploading only a PDF through the browser cannot read its neighboring source JSON, so it imports as human-declared identity.
-To preserve AN verification, open the original library directly or import from a local path carrying its source record.
-The source record determines the original title. Supplying a different title warns rather than overwriting the bibliography. Duplicate identities reuse the existing paper.
-Only PDFs lacking a source record are registered as human-declared local papers using the supplied title and DOI.
+Browser uploads include only the selected PDF files and cannot read neighboring source JSON files. AN checks the PDF structure and records a locally declared identity. To retain existing AN verification and history, open the original library, index and workspace.
 
 Link existing SI as follows:
 
-1. Double-click its parent main paper and expand “添加本地 SI / 其它关联附件” (Add local SI / Other linked attachments).
-2. Enter the attachment's absolute path or upload a local file. Confirm that the displayed main paper is its actual parent.
-3. Select the true role: SI, source data, research-report abstract, peer-review material, or other attachment. An attachment title is optional.
-4. Click “登记到当前论文” (Register to this paper), view the task result, and refresh paper details to inspect the link.
+1. In 文献库 open the parent paper, check its title and DOI, then expand 导入关联 SI / 附件（存入同分类共享 SI/）.
+2. Set 附件角色 first and optionally enter 附件备注名称. Roles include supplements, data, code, corrections and other attachments.
+3. Click 选择附件. Selecting a file starts upload and verification automatically. After the success message, reopen the paper to confirm the association.
 
 Copies are stored in the unique `SI/` directory for the main paper's category, using its actual base name and sequential attachment numbers; extensions are retained.
 Repeated import of the same attachment reuses a verified record. PDF SI can then be parsed, searched, and selected for research with the main paper.
-Other roles and non-PDF attachments are safely stored and registered only; parsing or automatic opening is not promised.
+Verified XLSX, CSV and TSV tables support cell-level source checks. Review coverage notices and inspect any skipped content in the original files.
 The local attachment limit is currently 200 MiB, accepting supported document, data, image, and media types. Attachments are not executed and archives are not unpacked.
 
 Ordinary PDF/folder import cannot turn known SI into an independent main paper. If provenance already names another parent,
 the workbench rejects reassignment and explains why. Choose the correct parent; renaming files or overwriting provenance is not a linkage repair.
-Thus recursive import of an old folder mixing main papers and SI may import main papers successfully while reporting known SI separately,
-which must then be linked from the correct paper details. Partial completion does not mean every file entered the library.
+Separate main articles from attachments before uploading. When a task shows partial completion, check each item.
 
 ### Tags, groups, and library-wide changes
 
@@ -499,13 +482,17 @@ Batch parse a filtered scope, fixed collection, or current selection list. Reuse
 old versions are not overwritten. Configure native text/OCR, languages, DPI, page/block/resource limits, paragraph merging, and related settings.
 Complete, partial, and failed parsing, page coverage, warnings, errors, parser versions, and source checks are shown separately.
 
-Research search chooses scope, category/tags, main text/SI, sections, AND/OR, or exact phrases. Evidence view displays paragraphs, tables, and captions;
-paper view groups the current page's evidence by paper. Coverage and total hits remain visible. A displayed page is not the full set of relevant papers.
-A paper grouped from several sources retains all actual matched sources/evidence on that page. Evidence view and export retain original individual hits; presentation grouping does not replace material identities.
-Material-check counts include main texts and SI in the selected scope and need not equal the number contributing hits after source-role filtering.
-Switching paper/evidence views clears old page selections; select again. Leaving and returning retains this client's criteria, and clicking Search reruns them.
-No hit does not establish that a paper did not report something. A translated-title hit is not semantic search of Chinese body text.
-Selected hits can enter the selection list or research, be exported as original evidence, or open the corresponding physical PDF page.
+Choose the entire library, the current basket, a named collection, or a selection handed over from the library.
+Use AND, OR, or an exact phrase to search articles and associated SI. Clearing a collection never expands the search to the entire library.
+Run the search again after changing a filter. If a handoff link has missing or invalid paper IDs, select the papers again in the library and open a new search from there.
+
+The results show the total hits, page range, papers matched, and any unsearched or partially parsed sources.
+When a table exceeds a limit, check the listed file and sheets. Zero hits applies only to material actually searched.
+Open a hit to inspect the original page or cell. Checked hits survive paging and grouping by paper. A new search clears them.
+
+Actions default to the current page. Checking a hit switches to the checked items across pages. You can also explicitly choose all hits.
+Markdown and JSON exports include the query, original search coverage, omissions, and exported subset.
+The basket and research actions transfer the papers behind those hits. Review the full texts, attachments, and permission to send them on the research page.
 
 ## AI research, results, and revisions
 
@@ -550,8 +537,7 @@ Missing records, inconsistent sources, and insufficient budgets are not displaye
 
 Common settings appear on task forms; timeouts/OCR/budgets appear in advanced panels; low-level parameters and full contracts are in expert areas.
 Global defaults, named presets, and temporary overrides are saved separately. Presets contain parameter combinations, not keys or cookies.
-Settings diagnose Python, browsers, Poppler/OCR, and API configuration. Missing dependencies produce actual errors rather than false success.
-The ordinary diagnostic table lists components, real status, purpose, and next steps, with raw details expandable in the expert area.
+Open 设置 → 默认参数与环境诊断 to check Python, browser, Poppler and OCR status. For troubleshooting choose 导出脱敏诊断包 (.zip), then 下载脱敏诊断包 (.zip). Inspect the archive before sharing and keep keys, credentials and browser profile folders private.
 API configuration shows only whether a key exists and its source, not the key. Detecting Playwright or a key does not mean browser, institutional access, or model requests were successfully tested.
 
 ## Support matrix and follow-up
@@ -575,8 +561,8 @@ API configuration shows only whether a key exists and its source, not the key. D
 | Split evidence view, region images, revisions, export | Implemented | Images require Poppler; no precise text-coordinate highlighting or full annotation system |
 | Semantic/vector libraries, ELN, general-purpose Agent, multi-user cloud | Outside this scope | No complex system added for hypothetical future needs |
 
-Acceptance details, platforms, and known limitations are in the [original acceptance record](WORKBENCH_ACCEPTANCE.md) and
-[latest normalization, SI, and scale increment](WORKBENCH_NORMALIZATION_ACCEPTANCE.md). The latter distinguishes actual attachment downloads,
+Acceptance details, platforms, and known limitations are in the [original acceptance record](archive/WORKBENCH_ACCEPTANCE.md) and
+[latest normalization, SI, and scale increment](archive/WORKBENCH_NORMALIZATION_ACCEPTANCE.md). The latter distinguishes actual attachment downloads,
 normal article-page observations, blocked access, and pending human actions; it does not combine them into universal publisher support. Back up both the library
 (including `json`, `SI`, and `.an-workbench`) and workspace (snapshots, parses, tasks, results, and translation cache),
 not merely a PDF filename list. Restore the same directory layout first; explicit historical paths moved elsewhere require relocation checks.

@@ -414,19 +414,11 @@ def _extract_si_limit_metrics(
 
 
 def _normalize_standalone_title(doi: str, title: Any) -> str | None:
-    if not isinstance(title, str):
-        return None
-    cleaned = title.strip()
-    if not cleaned:
-        return None
-    if cleaned.casefold() == doi.casefold():
-        return None
-    try:
-        if normalize_doi(cleaned) == doi:
-            return None
-    except (TypeError, ValueError):
-        pass
-    return cleaned
+    from aletheia_nexus.services.standalone_supplements import (
+        normalize_requested_si_title,
+    )
+
+    return normalize_requested_si_title(title, doi) if isinstance(title, str) else None
 
 
 def _standalone_si_recovery_preview(
@@ -535,7 +527,11 @@ def _standalone_si_recovery_preview(
     else:
         browser_profile = browser_profile.strip()
     raw_be = raw_opts.get("browser_enabled")
-    browser_enabled = raw_be if type(raw_be) is bool else bool(browser_profile)
+    browser_enabled = raw_be if type(raw_be) is bool else False
+    raw_po = raw_opts.get("public_only")
+    public_only = raw_po if type(raw_po) is bool else False
+    if public_only or not browser_enabled:
+        browser_profile = None
 
     options: dict[str, Any] = {
         "max_files": max_files,
@@ -546,6 +542,7 @@ def _standalone_si_recovery_preview(
         "include_peer_review": include_peer_review,
         "interaction_timeout": interaction_timeout,
         "auto_resume_interaction": auto_resume_interaction,
+        "public_only": public_only,
         "browser_enabled": browser_enabled,
         "browser_profile": browser_profile,
         "browser_session": browser_profile,
@@ -703,6 +700,7 @@ def _standalone_si_recovery_preview(
                             "si_evidence_snapshot": si_snapshot,
                         },
                         "si_status": str(si_check["si_status"]),
+                        "si_task_status": si_check.get("task_status"),
                         "folder": norm_folder,
                         "tags": [],
                         "pdf": str(source.pdf_path),
@@ -906,9 +904,33 @@ def _standalone_si_recovery_preview(
             continue
         seen_dois.add(norm_doi)
         clean_title = _normalize_standalone_title(norm_doi, raw_title)
+        if isinstance(raw_title, str) and raw_title.strip() and not clean_title:
+            warnings.append(
+                f"已清空历史独立 SI 请求 {norm_doi} 中由 DOI 生成的伪标题。"
+            )
         req_model = normalize_request({"doi": norm_doi, "title": clean_title})
         doi_supp_data = by_doi_data.get(norm_doi)
         prior_inv = prior_inventories.get(norm_doi)
+        # A legacy empty failure can predate a successful acquisition in the
+        # same library. Let live DOI, receipts and inventory decide this case.
+        if (
+            isinstance(doi_supp_data, dict)
+            and doi_supp_data.get("status") == "FAILED"
+            and not any(
+                doi_supp_data.get(key)
+                for key in (
+                    "items",
+                    "inventory",
+                    "inventory_path",
+                    "truncated",
+                    "errors",
+                    "evidence_issue",
+                )
+            )
+            and doi_supp_data.get("inventory_persisted") is not False
+            and not prior_inv
+        ):
+            doi_supp_data = {**doi_supp_data, "status": None}
 
         try:
             ev = verify_standalone_supplements(
@@ -938,9 +960,17 @@ def _standalone_si_recovery_preview(
                 except (OSError, UnicodeError, json.JSONDecodeError):
                     pass
 
-            remaining_count = 0
+            # SAVED/REUSED records can outlive the files. The live check already
+            # deduplicates receipts and excludes conflicts requiring review.
+            remaining_count = sum(
+                1
+                for item in ev.get("resolved_items") or ()
+                if isinstance(item, dict)
+                and item.get("can_retry")
+                and item.get("file_issue") in {"MISSING_FILE", "CORRUPT_FILE"}
+            )
             if isinstance(inv_obj, dict) and isinstance(inv_obj.get("entries"), list):
-                remaining_count = sum(
+                remaining_count += sum(
                     1
                     for e in inv_obj["entries"]
                     if isinstance(e, dict)
@@ -949,7 +979,8 @@ def _standalone_si_recovery_preview(
                     not in {"SAVED", "REUSED", "REFERENCE_ONLY", "EXCLUDED"}
                 )
             elif (
-                ev["category"] == "SI_INCOMPLETE"
+                not remaining_count
+                and ev["category"] == "SI_INCOMPLETE"
                 and ev.get("verified_local_count", 0) == 0
             ):
                 remaining_count = 1
@@ -1017,6 +1048,7 @@ def _standalone_si_recovery_preview(
                     "main_binding": None,
                     "association_status": "DOI_ONLY",
                     "si_status": str(ev["si_status"]),
+                    "si_task_status": ev.get("task_status"),
                     "folder": "",
                     "tags": [],
                     "pdf": None,
@@ -1026,6 +1058,12 @@ def _standalone_si_recovery_preview(
                     "reason_code": str(ev.get("reason_code") or ""),
                     "evidence_issue": ev.get("evidence_issue"),
                     "evidence_status": ev.get("evidence_status"),
+                    **{
+                        key: value
+                        for key, value in ev.items()
+                        if key
+                        in {"delivery_status", "discovery_status", "discovery_reasons"}
+                    },
                     "resolved_inventory_path": ev.get("resolved_inventory_path"),
                     "resolved_items": ev.get("resolved_items") or [],
                     "conflict_count": conflict_count,
@@ -1082,6 +1120,8 @@ def _standalone_si_recovery_preview(
             )
 
     return {
+        "kind": "si_acquisition",
+        "recovery_scope": "standalone_si",
         "recovery_mode": "standalone_si",
         "association_status": "DOI_ONLY",
         "main_status": "NOT_REQUESTED",
@@ -1424,6 +1464,12 @@ def recovery_preview(
                     "si_status": si_status,
                     "category": category,
                     "evidence_issue": evidence_issue,
+                    **{
+                        key: value
+                        for key, value in (si_check or {}).items()
+                        if key
+                        in {"delivery_status", "discovery_status", "discovery_reasons"}
+                    },
                     "resolved_inventory_path": resolved_inventory_path,
                     "supplements_status": supplements_data.get("status"),
                     "items": [
@@ -1478,6 +1524,9 @@ def recovery_preview(
                     "si_status": si_status
                     if options["include_si"]
                     else "NOT_REQUESTED",
+                    "si_task_status": (si_check or {}).get("task_status")
+                    if options["include_si"]
+                    else None,
                     "folder": "" if folder == "." else folder,
                     "tags": list(request.tags),
                     "pdf": str(source.pdf_path) if source else None,

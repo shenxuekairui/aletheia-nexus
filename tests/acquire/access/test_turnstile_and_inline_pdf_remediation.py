@@ -57,8 +57,8 @@ def test_launcher_prefers_safe_installed_edge_or_chrome_over_portable_and_bundle
     for exe in (edge_exe, chrome_exe, portable_exe, bundled_exe):
         exe.write_bytes(b"MZ")
 
-    monkeypatch.setattr(launcher.os, "name", "nt")
-    monkeypatch.setattr(runtime.os, "name", "nt")
+    monkeypatch.setattr(launcher, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(runtime, "os", SimpleNamespace(name="nt"))
     monkeypatch.setattr(
         launcher,
         "installed_browser_candidates",
@@ -154,7 +154,7 @@ def test_default_browser_channel_respects_safe_installed_browser_below_155(
     chrome_exe = tmp_path / "chrome.exe"
     edge_exe.write_bytes(b"MZ")
 
-    monkeypatch.setattr(runtime.os, "name", "nt")
+    monkeypatch.setattr(runtime, "os", SimpleNamespace(name="nt"))
     monkeypatch.setattr(
         runtime,
         "installed_browser_candidates",

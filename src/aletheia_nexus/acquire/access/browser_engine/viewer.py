@@ -9,6 +9,7 @@ import time
 from difflib import SequenceMatcher
 from html.parser import HTMLParser
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlsplit
 
 from .downloads import CdpDownloadCapture, create_download_capture
@@ -23,6 +24,38 @@ class NativeViewerDownloadError(RuntimeError):
     def __init__(self, reason: str, url: str | None = None):
         super().__init__(reason)
         self.url = url
+
+
+def detect_native_pdf_viewer_capability(cdp_session) -> dict[str, object]:
+    """Inspect Browser.getVersion to distinguish full Chromium from headless shell.
+
+    ``chromium_headless_shell`` reports product ``HeadlessChrome/...`` and omits
+    Chromium's built-in PDF viewer extension (``mhjfbmdgcfjbbpaeojofohoefgiehjai``).
+    Full Chromium (``--headless=new`` / ``channel='chromium'``), Chrome, and Edge
+    report ``Chrome/...`` or ``Edg/...`` and support the built-in PDF viewer.
+    """
+    if cdp_session is None or not callable(getattr(cdp_session, "send", None)):
+        return {"supported": True, "product": "", "reason": None}
+    try:
+        info = cdp_session.send("Browser.getVersion") or {}
+    except Exception:
+        return {"supported": True, "product": "", "reason": None}
+    if not isinstance(info, dict):
+        return {"supported": True, "product": "", "reason": None}
+    product = str(info.get("product") or "")
+    if product.startswith("HeadlessChrome/"):
+        return {
+            "supported": False,
+            "product": product,
+            "reason": "NativePdfViewerUnsupportedInHeadlessShell",
+            "hint": (
+                "Current headless browser is chromium_headless_shell (HeadlessChrome), "
+                "which does not include Chromium's built-in PDF viewer extension. "
+                "Use full Chromium (channel='chromium' / --headless=new), Edge/Chrome, "
+                "or a verified AN runtime."
+            ),
+        }
+    return {"supported": True, "product": product, "reason": None}
 
 
 def is_native_pdf_placeholder(body: bytes) -> bool:
@@ -117,12 +150,22 @@ _PDF_VIEWER_SAVE_READY_EXPRESSION = (
     "(() => {"
     + _PDF_VIEWER_SAVE_CONTROL
     + r"""
-  if (!button) return {ready: false};
+  if (!button) return {ready: false, hiddenToolbarReady: false};
   const rect = button.getBoundingClientRect();
-  return {ready: !button.disabled && !button.hasAttribute('disabled')
-    && button.getAttribute('aria-disabled') !== 'true'
-    && getComputedStyle(button).visibility !== 'hidden'
-    && rect.width > 0 && rect.height > 0};
+  const style = getComputedStyle(button);
+  const enabled = !button.disabled && !button.hasAttribute('disabled')
+    && button.getAttribute('aria-disabled') !== 'true';
+  const laidOut = style.display !== 'none' && rect.width > 0 && rect.height > 0;
+  const visible = style.visibility !== 'hidden';
+  const hasPdfEmbed = Boolean(
+    document.querySelector('embed[type*="pdf"], embed[original-url]')
+  );
+  return {
+    ready: enabled && laidOut && visible,
+    hiddenToolbarReady: Boolean(
+      edgeViewer && enabled && laidOut && !visible && hasPdfEmbed
+    ),
+  };
 })()
 """
 )
@@ -683,7 +726,7 @@ def trigger_pdf_viewer_save(
     target_session: str | None = None
     receive_target = None
     keep_staging = False
-    operation_deadline = time.monotonic() + timeout if scoped else None
+    operation_deadline: float = time.monotonic() + timeout
     try:
         if scoped:
             owner = context.new_cdp_session(page)
@@ -708,11 +751,43 @@ def trigger_pdf_viewer_save(
                     break
                 page.wait_for_timeout(100)
             if not info.get("targetId") or len(candidates) != 1:
-                return unavailable(
-                    "NativePdfViewerTargetAmbiguous"
-                    if len(candidates) > 1
-                    else "NativePdfViewerOwnedTargetNotFound"
-                )
+                if len(candidates) > 1:
+                    return unavailable("NativePdfViewerTargetAmbiguous")
+                capability = detect_native_pdf_viewer_capability(session)
+                if not capability.get("supported", True):
+                    # In chromium_headless_shell, navigating to an inline PDF triggers
+                    # a browser download instead of loading the PDF viewer extension.
+                    # If capture already observed a valid owned download or inline PDF,
+                    # deliver it before reporting the capability mismatch.
+                    fallback_wait = getattr(capture, "wait", None)
+                    if (
+                        not owned_page_only
+                        and callable(fallback_wait)
+                        and getattr(capture, "started", False)
+                    ):
+                        fallback_saved = fallback_wait(
+                            page,
+                            min(
+                                1.0,
+                                max(0.0, operation_deadline - time.monotonic()),
+                            ),
+                            wait_for_start=False,
+                            expected_frame_ids=owned_frame_ids or None,
+                        )
+                        if fallback_saved is not None:
+                            saved_fb, _ = fallback_saved
+                            if saved_fb.stat().st_size > max_bytes:
+                                return unavailable("NativePdfViewerDownloadSizeLimit")
+                            with saved_fb.open("rb") as fb_handle:
+                                if fb_handle.read(5) == b"%PDF-":
+                                    keep_staging = True
+                                    if diagnostics is not None:
+                                        diagnostics.append(
+                                            "NativePdfViewerHeadlessShellDownloadFallback"
+                                        )
+                                    return saved_fb, staging_dir
+                    return unavailable("NativePdfViewerUnsupportedInHeadlessShell")
+                return unavailable("NativePdfViewerOwnedTargetNotFound")
             target = candidates[0]
         else:
             try:
@@ -754,7 +829,15 @@ def trigger_pdf_viewer_save(
             )
             owned_frame_ids.update(_frame_tree_ids(tree))
 
-            def wait_ready(until):
+            target_url = urlsplit(str(target.get("url") or ""))
+            is_edge_viewer = (
+                target_url.scheme == "chrome-extension"
+                and target_url.hostname == _PDF_VIEWER_EXTENSION_ID
+                and target_url.path == "/edge_pdf/index.html"
+            )
+
+            def wait_ready(until, *, accept_edge_hidden_toolbar=False):
+                last_hidden_ready = False
                 while True:
                     observed = _target_command(
                         session,
@@ -767,21 +850,30 @@ def trigger_pdf_viewer_save(
                         },
                         min(1.0, max(0.0, until - time.monotonic())),
                     )
-                    ready = (
-                        observed.get("result", {}).get("value", {}).get("ready", False)
+                    value = observed.get("result", {}).get("value", {})
+                    if not isinstance(value, dict):
+                        value = {}
+                    ready_now = bool(value.get("ready", False))
+                    hidden_now = bool(
+                        is_edge_viewer and value.get("hiddenToolbarReady", False)
                     )
-                    if ready or time.monotonic() >= until:
-                        return bool(ready)
+                    last_hidden_ready = hidden_now
+                    if ready_now or (accept_edge_hidden_toolbar and hidden_now):
+                        return ready_now, hidden_now
+                    if time.monotonic() >= until:
+                        return False, last_hidden_ready
                     page.wait_for_timeout(100)
 
-            ready = wait_ready(min(operation_deadline, time.monotonic() + 3.0))
-            target_url = urlsplit(str(target.get("url") or ""))
+            ready, hidden_toolbar_ready = wait_ready(
+                min(operation_deadline, time.monotonic() + 3.0),
+                accept_edge_hidden_toolbar=(
+                    is_edge_viewer and not allow_page_activation
+                ),
+            )
             if (
                 not ready
                 and allow_page_activation
-                and target_url.scheme == "chrome-extension"
-                and target_url.hostname == _PDF_VIEWER_EXTENSION_ID
-                and target_url.path == "/edge_pdf/index.html"
+                and is_edge_viewer
                 and time.monotonic() < operation_deadline
                 and callable(getattr(page, "bring_to_front", None))
             ):
@@ -798,7 +890,18 @@ def trigger_pdf_viewer_save(
                 )
                 if diagnostics is not None:
                     diagnostics.append("NativePdfViewerOwnedPageActivated")
-                ready = wait_ready(min(operation_deadline, time.monotonic() + 3.0))
+                ready, hidden_toolbar_ready = wait_ready(
+                    min(operation_deadline, time.monotonic() + 3.0)
+                )
+            if not ready and hidden_toolbar_ready and is_edge_viewer:
+                # Edge's React PDF toolbar auto-hides off-top with
+                # visibility:hidden in background tabs even after the PDF
+                # plugin finishes loading and enables #save (rect > 0).
+                # Clicking that exact owned local #save control downloads the
+                # PDF without calling bring_to_front() or stealing user focus.
+                ready = True
+                if diagnostics is not None:
+                    diagnostics.append("NativePdfViewerEdgeHiddenToolbarSave")
             if not ready:
                 return unavailable("NativePdfViewerLocalSaveControlUnavailable")
 
@@ -806,7 +909,7 @@ def trigger_pdf_viewer_save(
             return unavailable("NativePdfViewerSaveDeadlineExceeded")
 
         runtime_done = threading.Event()
-        runtime_result: dict[str, object] = {}
+        runtime_result: dict[str, Any] = {}
 
         def receive_target(event) -> None:
             if event.get("sessionId") != target_session:

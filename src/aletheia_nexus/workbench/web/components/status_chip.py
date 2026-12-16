@@ -11,6 +11,16 @@ from aletheia_nexus.workbench.web.status_registry import (
 _ALERT_TONES = frozenset({"human", "warn", "danger"})
 
 
+def job_status_chip(job, dimension: Dimension, code: str | None) -> None:
+    """Shared status codes do not make a study or a local import a download."""
+    status_chip(
+        dimension,
+        code,
+        show_dimension=dimension != "acquisition"
+        or job.get("kind") in {"acquisition", "acquire"},
+    )
+
+
 def status_chip(
     dimension: Dimension,
     code: str | None,

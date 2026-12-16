@@ -20,7 +20,7 @@ def metadata_column_state(state: list[dict], valid_fields: set[str]) -> list[dic
 
 def status_pill_cell_renderer() -> str:
     """XSS-safe AG Grid cellRenderer JS using Tufte dot-and-ink structure."""
-    return """(params) => {
+    return r"""(params) => {
         if (!params.value || typeof params.value !== 'object') return params.value ?? '';
         const span = document.createElement('span');
         const tone = String(params.value.tone || 'neutral').replace(/[^a-z-]/g, '');
@@ -33,7 +33,11 @@ def status_pill_cell_renderer() -> str:
         const rawText = String(params.value.text || '');
         label.textContent = rawText.replace(/^(正文|SI|解析)\s*·\s*/, '');
         span.appendChild(label);
-        if (params.value.tooltip) span.title = String(params.value.tooltip);
+        const full = [rawText, params.value.tooltip].filter(Boolean).join(' · ');
+        span.title = full;
+        span.setAttribute('aria-label', full);
+        if (params.eGridCell) params.eGridCell.setAttribute('aria-label', full);
+        if (params.setTooltip) params.setTooltip(full);
         return span;
     }"""
 
@@ -46,6 +50,14 @@ def title_cell_renderer() -> str:
         const lines = raw.split('\\n').map(s => s.trim()).filter(Boolean);
         const wrap = document.createElement('div');
         wrap.className = 'an-title-cell';
+        const row = params.data || {};
+        const year = String(row.year || '—');
+        const details = ['source_badge', 'si_badge', 'parse_badge']
+            .map(key => row[key]?.text).filter(Boolean);
+        const summary = [year === '—' ? '年份未记录' : year, raw, ...details].join(' · ');
+        wrap.title = summary;
+        if (params.eGridCell) params.eGridCell.setAttribute('aria-label', summary);
+        if (params.setTooltip) params.setTooltip(summary);
         const metaLines = [];
         const textLines = [];
         for (const line of lines) {
@@ -58,7 +70,10 @@ def title_cell_renderer() -> str:
         if (textLines.length > 0) {
             const primary = document.createElement('div');
             primary.className = 'an-title-cell-zh';
-            primary.textContent = textLines[0];
+            const stamp = document.createElement('span');
+            stamp.className = 'an-title-year';
+            stamp.textContent = year;
+            primary.append(stamp, document.createTextNode(textLines[0]));
             wrap.appendChild(primary);
         }
         for (const sub of textLines.slice(1)) {

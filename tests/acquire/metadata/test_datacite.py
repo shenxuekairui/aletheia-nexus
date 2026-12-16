@@ -76,7 +76,10 @@ SAMPLE_ATTRIBUTES = {
 def test_parse_datacite_complete_record():
     """A complete DataCite record should map into PaperMetadata."""
 
-    paper = parse_datacite_attributes(SAMPLE_ATTRIBUTES)
+    # Make the fallback year disagree with the issued date.
+    paper = parse_datacite_attributes(
+        {**SAMPLE_ATTRIBUTES, "doi": "10.5281/ZENODO.31780", "publicationYear": 2014}
+    )
 
     assert paper.doi == "10.5281/zenodo.31780"
     assert paper.title == "Doi Myths... Busted"
@@ -93,6 +96,7 @@ def test_parse_datacite_complete_record():
     assert paper.work_type == "Presentation"
 
     assert paper.journal == "Physics Letters B"
+    assert paper.journal != SAMPLE_ATTRIBUTES["container"]["title"]
     assert paper.issn == ("0370-2693",)
 
     assert paper.volume == "776"
@@ -100,36 +104,6 @@ def test_parse_datacite_complete_record():
     assert paper.pages == "249-264"
 
     assert paper.url == "https://zenodo.org/record/31780"
-
-
-def test_parse_datacite_normalizes_doi():
-    """DataCite DOI values should be normalized."""
-
-    attributes = {
-        **SAMPLE_ATTRIBUTES,
-        "doi": "10.5281/ZENODO.31780",
-    }
-
-    paper = parse_datacite_attributes(attributes)
-
-    assert paper.doi == "10.5281/zenodo.31780"
-
-
-def test_datacite_prefers_related_items_over_container():
-    """
-    Modern IsPublishedIn metadata should take priority
-    over legacy container metadata.
-    """
-
-    paper = parse_datacite_attributes(SAMPLE_ATTRIBUTES)
-
-    assert paper.journal == "Physics Letters B"
-    assert paper.issn == ("0370-2693",)
-    assert paper.volume == "776"
-    assert paper.issue == "4"
-    assert paper.pages == "249-264"
-
-    assert paper.journal != "Legacy Example Journal"
 
 
 def test_datacite_falls_back_to_container():
@@ -234,20 +208,22 @@ def test_datacite_ignores_unrelated_related_items():
 
 
 def test_datacite_allows_missing_publication_info():
-    """
-    DataCite objects such as datasets or presentations
-    may legitimately have no journal information.
-    """
-
+    """A dataset can have a publisher and year without a journal or creators."""
     attributes = {
         **SAMPLE_ATTRIBUTES,
         "relatedItems": [],
+        "creators": [],
+        "dates": [],
+        "types": {"resourceTypeGeneral": "Dataset"},
+        "publisher": {"name": "DataCite"},
     }
-
     attributes.pop("container")
-
     paper = parse_datacite_attributes(attributes)
-
+    assert paper.authors == ()
+    assert paper.work_type == "Dataset"
+    assert paper.publisher == "DataCite"
+    assert paper.published_date == "2015"
+    assert paper.year == 2015
     assert paper.journal is None
     assert paper.issn == ()
     assert paper.volume is None
@@ -256,41 +232,10 @@ def test_datacite_allows_missing_publication_info():
 
 
 @pytest.mark.parametrize(
-    (
-        "first_page",
-        "last_page",
-        "expected",
-    ),
-    [
-        (
-            "11",
-            None,
-            "11",
-        ),
-        (
-            None,
-            "18",
-            "18",
-        ),
-        (
-            "11",
-            "11",
-            "11",
-        ),
-        (
-            "11",
-            "18",
-            "11-18",
-        ),
-    ],
+    "first_page,last_page,expected",
+    [("11", None, "11"), (None, "18", "18"), ("11", "11", "11")],
 )
-def test_datacite_page_range_variants(
-    first_page,
-    last_page,
-    expected,
-):
-    """Different legitimate page combinations should be supported."""
-
+def test_datacite_page_range_variants(first_page, last_page, expected):
     attributes = {
         **SAMPLE_ATTRIBUTES,
         "relatedItems": [],
@@ -300,10 +245,7 @@ def test_datacite_page_range_variants(
             "lastPage": last_page,
         },
     }
-
-    paper = parse_datacite_attributes(attributes)
-
-    assert paper.pages == expected
+    assert parse_datacite_attributes(attributes).pages == expected
 
 
 def test_datacite_creator_falls_back_to_literal_name():
@@ -321,106 +263,6 @@ def test_datacite_creator_falls_back_to_literal_name():
     paper = parse_datacite_attributes(attributes)
 
     assert paper.authors == ("DataCite Metadata Working Group",)
-
-
-def test_datacite_allows_missing_creators():
-    """No usable creators should produce an empty tuple."""
-
-    attributes = {
-        **SAMPLE_ATTRIBUTES,
-        "creators": [],
-    }
-
-    paper = parse_datacite_attributes(attributes)
-
-    assert paper.authors == ()
-
-
-def test_datacite_supports_publisher_object():
-    """Structured publisher objects should yield their name."""
-
-    attributes = {
-        **SAMPLE_ATTRIBUTES,
-        "publisher": {
-            "name": "DataCite",
-        },
-    }
-
-    paper = parse_datacite_attributes(attributes)
-
-    assert paper.publisher == "DataCite"
-
-
-def test_datacite_prefers_issued_date():
-    """Issued date should take priority over publicationYear."""
-
-    attributes = {
-        **SAMPLE_ATTRIBUTES,
-        "publicationYear": 2014,
-        "dates": [
-            {
-                "date": "2015-10-04",
-                "dateType": "Issued",
-            }
-        ],
-    }
-
-    paper = parse_datacite_attributes(attributes)
-
-    assert paper.published_date == "2015-10-04"
-    assert paper.year == 2015
-
-
-def test_datacite_falls_back_to_publication_year():
-    """publicationYear should be used when Issued date is absent."""
-
-    attributes = {
-        **SAMPLE_ATTRIBUTES,
-        "dates": [],
-        "publicationYear": 2015,
-    }
-
-    paper = parse_datacite_attributes(attributes)
-
-    assert paper.published_date == "2015"
-    assert paper.year == 2015
-
-
-def test_datacite_prefers_specific_resource_type():
-    """
-    resourceType should take priority over
-    resourceTypeGeneral when both are present.
-    """
-
-    attributes = {
-        **SAMPLE_ATTRIBUTES,
-        "types": {
-            "resourceType": "Presentation",
-            "resourceTypeGeneral": "Audiovisual",
-        },
-    }
-
-    paper = parse_datacite_attributes(attributes)
-
-    assert paper.work_type == "Presentation"
-
-
-def test_datacite_falls_back_to_general_resource_type():
-    """
-    resourceTypeGeneral should be used when
-    no specific resourceType is available.
-    """
-
-    attributes = {
-        **SAMPLE_ATTRIBUTES,
-        "types": {
-            "resourceTypeGeneral": "Dataset",
-        },
-    }
-
-    paper = parse_datacite_attributes(attributes)
-
-    assert paper.work_type == "Dataset"
 
 
 @pytest.mark.parametrize(
@@ -605,21 +447,9 @@ def test_datacite_rejects_invalid_doi():
         parse_datacite_attributes(attributes)
 
 
-@pytest.mark.parametrize(
-    "invalid_attributes",
-    [
-        None,
-        [],
-        "not-an-object",
-    ],
-)
-def test_datacite_rejects_non_object_attributes(
-    invalid_attributes,
-):
-    """Top-level DataCite attributes must be an object."""
-
+def test_datacite_rejects_non_object_attributes():
     with pytest.raises(MetadataParseError):
-        parse_datacite_attributes(invalid_attributes)
+        parse_datacite_attributes("not-an-object")
 
 
 def test_get_datacite_metadata_uses_transport(

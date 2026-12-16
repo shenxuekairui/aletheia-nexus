@@ -85,19 +85,12 @@ def test_query_semantics_chinese_and_or_phrase_and_numeric_typography():
         query_terms('"unfinished')
 
 
-@pytest.mark.parametrize(
-    "text, expected",
-    [
-        ("Yield 12.", True),
-        ("Yield 12.7", False),
-        ("Yield 0.12", False),
-        ("Yield 112", False),
-        ("Rate 12e-3", False),
-        ("Rate 2e12", False),
-    ],
-)
-def test_numeric_query_sentence_punctuation_is_not_a_decimal(text, expected):
-    assert (match_score(text, query_terms("12")) is not None) == expected
+def test_numeric_query_sentence_punctuation_is_not_a_decimal():
+    terms = query_terms("12")
+    assert match_score("Yield 12.", terms) is not None
+    assert match_score("Yield 12.7", terms) is None
+    assert match_score("Yield 0.12", terms) is None
+    assert match_score("Rate 2e12", terms) is None
 
 
 def test_corpus_deduplicates_bytes_and_reports_missing_or_changed_sources(tmp_path):

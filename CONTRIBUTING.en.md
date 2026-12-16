@@ -21,10 +21,28 @@ Use Python 3.11 or newer and install the optional dependencies you need in a vir
 
 ```bash
 python -m pip install -e ".[dev,ui,mcp]"
-python -m pytest -q
-python -m ruff format --check src tests scripts
-python -m ruff check src tests scripts
+python -m ruff format --check src tests benchmarks scripts
+python -m ruff check src tests benchmarks scripts
 ```
+
+Local validation uses a 3-tier test execution workflow defined in `tests/test_tiers.toml` and driven by `scripts/run_tests.py` (bare `pytest` always keeps full collection semantics):
+
+```bash
+# 1. Fast check (curated daily inner-loop subset, ~2 min soft budget, with fail-closed required-group checks)
+python scripts/run_tests.py fast
+
+# 2. Changed-path check (maps modified paths to domain + regression suites; critical auth, storage, evidence,
+#    search, research, diagnostics, browser, SI, and MCP paths auto-escalate to fast; --with-fast forces fast union)
+python scripts/run_tests.py changed
+python scripts/run_tests.py changed --with-fast
+# Or explicitly compare against a base ref or path list:
+python scripts/run_tests.py changed --base main --with-fast
+
+# 3. Full deterministic suite (pre-merge / release verification; compare timings only on the same workload basis)
+python scripts/run_tests.py full
+```
+
+Use `--check-only` to validate manifest paths and pytest collection without running tests, or `--list-targets` to inspect the deduplicated target list. In `full` mode, pass `--include-browser`, `--include-visible-browser`, `--include-ocr`, or `--include-image-ocr` to opt into local smoke suites, and pass extra pytest flags after `--`.
 
 UI and MCP are optional entrypoints, not mandatory dependencies for base CLI or local parsing. Configure browser binaries and OCR executables using `aletheia-nexus doctor` and the user manual.
 
@@ -35,7 +53,7 @@ python -m playwright install chromium
 AN_RUN_BROWSER_SMOKE=1 python -m pytest -q tests/acquire/access/test_browser_integration.py
 ```
 
-On PowerShell, first run `$env:AN_RUN_BROWSER_SMOKE = "1"`, then the test command without its environment-variable prefix. Unexecuted optional tests must be reported as skipped. Ordinary automation should use mocks or local materials, without paid model APIs, publisher logins or CAPTCHAs.
+On PowerShell, first run `$env:AN_RUN_BROWSER_SMOKE = "1"`, then the test command without its environment-variable prefix (or run `python scripts/run_tests.py full --include-browser -- tests/acquire/access/test_browser_integration.py`). Unexecuted optional tests must be reported as skipped. Ordinary automation should use mocks or local materials, without paid model APIs, publisher logins or CAPTCHAs.
 
 ## Implementation and validation
 

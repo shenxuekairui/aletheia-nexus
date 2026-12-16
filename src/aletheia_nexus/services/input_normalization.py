@@ -10,6 +10,12 @@ from dataclasses import asdict
 from pathlib import Path
 from uuid import uuid4
 
+from aletheia_nexus.core.consent import (
+    ConsentError,
+    consume_consent_grant,
+    issue_consent_grant,
+    normalization_fingerprint,
+)
 from aletheia_nexus.core.identifiers.doi import (
     CJK_BOUNDARIES,
     EXTRACT_PATTERN,
@@ -17,6 +23,7 @@ from aletheia_nexus.core.identifiers.doi import (
     normalize_doi,
 )
 from aletheia_nexus.core.organization import normalize_folder
+from aletheia_nexus.core.task_control import TaskCancelled, now, safe_data
 from aletheia_nexus.processing.contracts import (
     INTEGER,
     MODEL,
@@ -34,8 +41,7 @@ from aletheia_nexus.processing.provider import (
     ProcessingError,
     accounted_cost,
 )
-from aletheia_nexus.workbench.jobs import TaskCancelled, now, safe_data
-from aletheia_nexus.workbench.messages import user_message
+from aletheia_nexus.services.messages import user_message
 
 from .acquisition_input import build_input_preview, normalize_request, parse_text_input
 from .settings import atomic_json, state_directory
@@ -631,15 +637,46 @@ class InputNormalizationService:
 
     options = staticmethod(input_normalization_options)
 
-    def normalize(self, text, options=None, consent=False, context=None) -> dict:
+    def issue_consent_grant(self, text: str, options=None) -> str:
+        """Mint a single-use consent grant bound to exact text, cost, and model options."""
+        clean_text = validate_input_text(text)
+        checked = input_normalization_options(options)
+        return issue_consent_grant(
+            "input_normalization",
+            normalization_fingerprint(clean_text, checked),
+        )
+
+    def consume_consent_grant(
+        self, consent_grant: str | None, text: str, options=None
+    ) -> dict:
+        """Atomically consume a single-use normalization grant; fails closed on replay/drift."""
+        clean_text = validate_input_text(text)
+        checked = input_normalization_options(options)
+        return consume_consent_grant(
+            consent_grant,
+            action_kind="input_normalization",
+            fingerprint=normalization_fingerprint(clean_text, checked),
+        )
+
+    def normalize(
+        self,
+        text,
+        options=None,
+        consent=False,
+        context=None,
+        *,
+        consent_grant: str | None = None,
+    ) -> dict:
         """Return a durable draft or FAILED receipt; never apply, download or retry.
 
         All failures retain a receipt. Cancellation is re-raised after recording;
         retrying this method is a new, separately authorized operation.
         """
-        return self._normalize(text, options, consent, context)
+        return self._normalize(
+            text, options, consent, context, consent_grant=consent_grant
+        )
 
-    def _normalize(self, text, options, consent, context):
+    def _normalize(self, text, options, consent, context, *, consent_grant=None):
         receipt = {
             "schema": "aletheia-nexus/input-normalization-run/v1",
             "id": uuid4().hex,
@@ -710,6 +747,12 @@ class InputNormalizationService:
                 raise ValueError(
                     "请先明确授权将本次清单文本发送给模型，并确认本次费用上限。"
                 )
+            if consent_grant is not None:
+                consume_consent_grant(
+                    consent_grant,
+                    action_kind="input_normalization",
+                    fingerprint=normalization_fingerprint(text, checked),
+                )
             if context:
                 context.checkpoint()
             provider = DeepSeekProvider(
@@ -776,13 +819,17 @@ class InputNormalizationService:
             raise
         except (ProcessingError, ValueError, TypeError) as exc:
             receipt["status"] = "FAILED"
-            code = (
-                exc.code
-                if isinstance(exc, ProcessingError)
-                else "input_normalization_validation_failed"
-            )
+            if isinstance(exc, ProcessingError):
+                code = exc.code
+                msg = user_message(exc)
+            elif isinstance(exc, ConsentError):
+                code = exc.code
+                msg = user_message(ProcessingError(exc.code))
+            else:
+                code = "input_normalization_validation_failed"
+                msg = user_message(exc)
             receipt["error"] = code
-            receipt["diagnostics"].append({"code": code, "message": user_message(exc)})
+            receipt["diagnostics"].append({"code": code, "message": msg})
             if isinstance(exc, ProcessingError) and exc.diagnostics:
                 candidate = exc.diagnostics.get("candidate_text")
                 if isinstance(candidate, str):

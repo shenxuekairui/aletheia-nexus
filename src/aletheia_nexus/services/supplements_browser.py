@@ -42,11 +42,14 @@ from aletheia_nexus.acquire.access.browser_engine.viewer import (
     trigger_pdf_viewer_save,
 )
 from aletheia_nexus.acquire.access.browser_route import (
+    _BROWSER_ERROR_DOCUMENT,
+    _OBSERVATION_UNAVAILABLE,
     _SAFE_INTERNAL_SCHEMES,
     _report_for_page,
     _resolve_page_challenge,
     _resource_from_bytes,
 )
+from aletheia_nexus.acquire.access.challenge import INSTITUTIONAL_ACCESS_OFFER
 from aletheia_nexus.acquire.access.models import ChallengeKind, ChallengeReport
 from aletheia_nexus.acquire.access.security import validate_browser_network_url
 from aletheia_nexus.acquire.discovery.models import FullTextCandidate
@@ -67,6 +70,11 @@ from aletheia_nexus.acquire.fulltext.resolution.models import (
 )
 from aletheia_nexus.acquire.fulltext.resolution.parser import parse_html
 from aletheia_nexus.core.urls import redact_url_for_record
+
+# Cap single-shot whole-body CDP Base64 fallbacks (Fetch.getResponseBody /
+# pre-viewer Network.getResponseBody) at 5 MiB so larger attachments always
+# use chunked streaming (IO.read / stream_browser_file) or native disk capture.
+_MAX_INLINE_BASE64_BYTES = 5 * 1024 * 1024
 
 
 class SupplementBrowserError(ValueError):
@@ -120,6 +128,29 @@ def _looks_like_pdf_url(url):
     return path.endswith(".pdf") or bool(re.search(r"/(?:e?pdf)(?:/|$)", path))
 
 
+def _record_article_read_error(report, gate):
+    """A technical failure cannot establish an interactive access gate."""
+    if _OBSERVATION_UNAVAILABLE not in report.evidence:
+        return False
+    gate.update(challenge=report.kind.value, reason="OBSERVATION_UNAVAILABLE")
+    if _BROWSER_ERROR_DOCUMENT in report.evidence:
+        gate.update(reason="BROWSER_NETWORK_ERROR", error_code=report.evidence[-1])
+    return True
+
+
+def _si_article_kind(page):
+    """An optional institutional button is a subscription offer for SI discovery only."""
+    report = _report_for_page(page)
+    if (
+        report.kind == ChallengeKind.SSO
+        and INSTITUTIONAL_ACCESS_OFFER in report.evidence
+        and re.search(r"/article(?:-abstract)?/", urlsplit(str(page.url)).path, re.I)
+        and not _is_sso_or_auth_url(page.url)
+    ):
+        return ChallengeKind.ENTITLEMENT
+    return report.kind
+
+
 def _public_si_discovery(html, page_url, *, doi, title, visible_text, challenge):
     """A main-text subscription banner need not gate explicitly public SI.
 
@@ -161,6 +192,20 @@ def _public_si_discovery(html, page_url, *, doi, title, visible_text, challenge)
     ):
         return result
     return None
+
+
+def _transient_document_read(exc: Exception) -> bool:
+    # Restrict retries to known page transitions. Never persist exception
+    # text, which can contain signed URLs and page data.
+    return type(exc).__name__ == "Error" and any(
+        marker in str(exc).lower()
+        for marker in (
+            "execution context was destroyed",
+            "page is navigating",
+            "cannot find context with specified id",
+            "frame was detached",
+        )
+    )
 
 
 def _is_page_closed(page, session=None) -> bool:
@@ -222,7 +267,7 @@ class SupplementBrowserTransport:
             else getattr(self, "cancel_check", None)
         )
         if callable(check) and check():
-            from aletheia_nexus.workbench.jobs import TaskCancelled
+            from aletheia_nexus.core.task_control import TaskCancelled
 
             raise TaskCancelled("cancelled_during_si_browser")
 
@@ -315,7 +360,7 @@ class SupplementBrowserTransport:
             try:
                 self._close_owned_page(page)
             except Exception as exc:
-                from aletheia_nexus.workbench.jobs import TaskCancelled
+                from aletheia_nexus.core.task_control import TaskCancelled
 
                 if isinstance(exc, (TaskCancelled, AcquisitionCancelledError)):
                     raise
@@ -362,7 +407,7 @@ class SupplementBrowserTransport:
                         doi=self.doi,
                         title=self.title,
                         visible_text=visible_text,
-                        challenge=_report_for_page(page).kind,
+                        challenge=_si_article_kind(page),
                     )
                     is not None
                 )
@@ -407,7 +452,7 @@ class SupplementBrowserTransport:
             visible_text = bounded_read(
                 page, "evaluate", "document.body.innerText", timeout=3
             )
-            challenge = _report_for_page(page).kind
+            challenge = _si_article_kind(page)
             access_clear = challenge == ChallengeKind.NONE
             public = _public_si_discovery(
                 html,
@@ -436,8 +481,8 @@ class SupplementBrowserTransport:
         observed, consecutive, returned = None, 0, None
 
         def current_public_si():
-            report = _report_for_page(page)
-            if report.kind not in {
+            kind = _si_article_kind(page)
+            if kind not in {
                 ChallengeKind.AUTHENTICATION,
                 ChallengeKind.ENTITLEMENT,
             }:
@@ -457,7 +502,7 @@ class SupplementBrowserTransport:
                     doi=self.doi,
                     title=self.title,
                     visible_text=text,
-                    challenge=report.kind,
+                    challenge=kind,
                 )
                 is None
             ):
@@ -476,6 +521,8 @@ class SupplementBrowserTransport:
             nonlocal observed, consecutive, returned
             if callable(getattr(self, "cancel_check", None)) and self.cancel_check():
                 return True
+            if _is_page_closed(page, self.session):
+                return returned is not None
             if current_public_si():
                 return True
             scan_deadline = time.monotonic() + 2
@@ -533,8 +580,23 @@ class SupplementBrowserTransport:
             completion_check=returned_article,
         )
         self._check_cancelled()
+        closed = _is_page_closed(page, self.session)
+        if closed:
+            self._retained_pages = [p for p in self._retained_pages if p is not page]
+            if human_wait and returned is None:
+                self.diagnostics.append(
+                    {
+                        "status": "BROWSER_ARTICLE_PAGE",
+                        "stage": "si_article_page",
+                        "reason": "INTERACTION_TAB_CLOSED",
+                        "page_retained": False,
+                        "needs_manual_check": False,
+                    }
+                )
+                raise SupplementBrowserError("browser_parent_page_not_available")
         if returned is not None:
-            self._retained_pages.append(page)
+            if not closed and not any(p is page for p in self._retained_pages):
+                self._retained_pages.append(page)
             self.diagnostics.append(
                 {
                     "status": "BROWSER_AUTH_RETURNED_IN_OTHER_TAB",
@@ -556,7 +618,30 @@ class SupplementBrowserTransport:
         if getattr(page, "_impl_obj", None) is None:
             return html
         end = min(deadline, time.monotonic() + 5.0)
+        # The verification widget may disappear before the new document has
+        # its DOI. Observe only this loading tab, without replaying the handoff.
+        while html is None:
+            self._check_cancelled()
+            remaining = end - time.monotonic()
+            if remaining <= 0:
+                return None
+            ready = bounded_read(
+                page, "evaluate", "document.readyState", timeout=min(remaining, 2.0)
+            )
+            remaining = end - time.monotonic()
+            if remaining <= 0:
+                return None
+            if ready != "loading":
+                # The DOM can finish parsing between the two reads.
+                html = self._confirmed_html(page, deadline=end, max_bytes=max_bytes)
+                break
+            page.wait_for_timeout(min(250, remaining * 1000))
+            self._check_cancelled()
+            if time.monotonic() >= end:
+                return None
+            html = self._confirmed_html(page, deadline=end, max_bytes=max_bytes)
         while html is not None:
+            self._check_cancelled()
             discovery = self._rendered_discovery(page, html)
             if discovery["status"] == "DISCOVERED":
                 return html
@@ -693,6 +778,9 @@ class SupplementBrowserTransport:
                             "challenge": report.kind.value,
                         }
                     )
+                    gate = self.diagnostics[-1]
+                    if _record_article_read_error(report, gate):
+                        continue
                     if report.kind != ChallengeKind.NONE:
                         raise SupplementBrowserError(
                             "attachment_access_denied"
@@ -706,11 +794,17 @@ class SupplementBrowserTransport:
                     html = self._confirmed_html(
                         page, deadline=deadline, max_bytes=max_bytes
                     )
-                    if html is None:
+                    if html is None and not human_wait:
                         continue
                     html = self._settled_article_html(
                         page, html, deadline=deadline, max_bytes=max_bytes
                     )
+                    if (
+                        human_wait
+                        and html is None
+                        and _record_article_read_error(_report_for_page(page), gate)
+                    ):
+                        continue
                     if any(
                         r.kind
                         in {
@@ -749,7 +843,7 @@ class SupplementBrowserTransport:
             except SupplementBrowserError:
                 raise
             except Exception as exc:
-                from aletheia_nexus.workbench.jobs import TaskCancelled
+                from aletheia_nexus.core.task_control import TaskCancelled
 
                 if isinstance(exc, (TaskCancelled, AcquisitionCancelledError)):
                     raise
@@ -974,18 +1068,22 @@ class SupplementBrowserTransport:
                 response, error_type, error_code = None, None, None
                 try:
                     try:
+                        remaining = max(0.01, deadline - time.monotonic())
+                        # Slow resources can delay DOMContentLoaded after a useful
+                        # document has arrived. Keep time for the identity check.
+                        reserve = 0.0 if allow_download else min(5.0, remaining / 4)
                         response = page.goto(
                             candidate,
                             wait_until="domcontentloaded",
                             timeout=min(
                                 self.session.config.navigation_timeout,
-                                max(0.01, deadline - time.monotonic()),
+                                remaining - reserve,
                             )
                             * 1000,
                         )
                         self._check_cancelled(cancel_check)
                     except Exception as exc:
-                        from aletheia_nexus.workbench.jobs import TaskCancelled
+                        from aletheia_nexus.core.task_control import TaskCancelled
 
                         if isinstance(exc, (TaskCancelled, AcquisitionCancelledError)):
                             raise
@@ -1132,134 +1230,248 @@ class SupplementBrowserTransport:
                         )
                 if str(page.url).startswith("about:") or page.is_closed():
                     continue
-                self._validate_url(str(page.url))
-                wait_started = time.monotonic()
-                report, history, human_wait, returned = self._resolve_article_challenge(
-                    page,
-                    deadline=deadline,
-                    max_bytes=max_bytes,
-                    return_host=(
-                        urlsplit(str(page.url)).hostname
-                        if urlsplit(candidate).hostname == "doi.org"
-                        else urlsplit(candidate).hostname
-                    ),
-                )
-                if human_wait:
-                    deadline += time.monotonic() - wait_started
-                if returned is not None:
-                    html = self._confirmed_html(
-                        returned, deadline=deadline, max_bytes=max_bytes
+
+                # A DOI redirect may replace the DOM between a clear challenge
+                # observation and page.content(). Observe the same owned tab again
+                # within the original budget. Never replay navigation or a handoff.
+                def wait_for_document(attempt, reason):
+                    if (
+                        attempt >= 2
+                        or blocked
+                        or pdf_targets
+                        or _is_page_closed(page, self.session)
+                        or any(p is page for p in self._retained_pages)
+                        or time.monotonic() >= deadline
+                    ):
+                        return False
+                    self._check_cancelled(cancel_check)
+                    self.diagnostics.append(
+                        {
+                            "status": "BROWSER_ARTICLE_OBSERVATION_RETRY",
+                            "reason": reason,
+                            "attempt": attempt + 2,
+                        }
                     )
-                    if html is None:
-                        raise SupplementBrowserError("attachment_interaction_required")
-                    return self._remember_page(
-                        returned,
-                        requested_url,
-                        html,
-                        transport="browser_authenticated_return_DOM",
-                        access_clear=True,
+                    delay = min(
+                        0.2 * (attempt + 1), max(0.0, deadline - time.monotonic())
                     )
-                authentication_seen = any(
-                    item.kind
-                    in {
-                        ChallengeKind.AUTHENTICATION,
-                        ChallengeKind.SSO,
-                        ChallengeKind.MFA,
-                    }
-                    for item in history
-                )
-                if authentication_seen:
-                    # An auth redirect returning an article-shaped shell does
-                    # not justify closing the page before the user can finish.
-                    self._retained_pages.append(page)
-                gate = {
-                    "status": "BROWSER_ARTICLE_PAGE",
-                    "stage": "si_article_page",
-                    "page": redact_url_for_record(str(page.url)),
-                    "challenge": report.kind.value,
-                    "page_retained": False,
-                }
-                self.diagnostics.append(gate)
-                if report.kind in {
-                    ChallengeKind.BOT_CHALLENGE,
-                    ChallengeKind.CAPTCHA,
-                    ChallengeKind.AUTHENTICATION,
-                    ChallengeKind.SSO,
-                    ChallengeKind.MFA,
-                }:
-                    self._retained_pages.append(page)
-                    gate.update(
-                        page_retained=True,
-                        needs_manual_check=True,
-                        message="查找补充材料的官方文章页已保留，需要人工登录或验证。完成后可继续或仅补取 SI。",
+                    if callable(getattr(page, "wait_for_timeout", None)):
+                        page.wait_for_timeout(delay * 1000)
+                    else:
+                        time.sleep(delay)
+                    self._check_cancelled(cancel_check)
+                    return not (
+                        blocked
+                        or pdf_targets
+                        or _is_page_closed(page, self.session)
+                        or time.monotonic() >= deadline
                     )
-                    raise SupplementBrowserError("attachment_interaction_required")
-                if report.kind == ChallengeKind.ACCESS_DENIED:
-                    raise SupplementBrowserError("attachment_access_denied")
-                if report.kind == ChallengeKind.ENTITLEMENT:
-                    if self.interaction is not None:
-                        self._retained_pages.append(page)
-                        gate.update(
-                            page_retained=True,
-                            needs_manual_check=True,
-                            message="页面提示访问权限不足，已保留供核对或使用合法机构登录；未取得附件。",
+
+                following = []
+                for attempt in range(3):
+                    human_wait = False
+                    try:
+                        self._validate_url(str(page.url))
+                        wait_started = time.monotonic()
+                        report, history, human_wait, returned = (
+                            self._resolve_article_challenge(
+                                page,
+                                deadline=deadline,
+                                max_bytes=max_bytes,
+                                return_host=(
+                                    urlsplit(str(page.url)).hostname
+                                    if urlsplit(candidate).hostname == "doi.org"
+                                    else urlsplit(candidate).hostname
+                                ),
+                            )
                         )
-                    raise SupplementBrowserError("attachment_entitlement_required")
-                if report.kind != ChallengeKind.NONE:
-                    continue
-                if response is not None and (
-                    response.headers.get("content-type", "").split(";", 1)[0].strip()
-                    == "application/pdf"
-                ):
-                    diagnostic["pdf_document_observed"] = True
-                    continue
-                html = self._confirmed_html(
-                    page, deadline=deadline, max_bytes=max_bytes
-                )
-                if html is not None:
-                    html = self._settled_article_html(
-                        page, html, deadline=deadline, max_bytes=max_bytes
-                    )
-                if authentication_seen:
-                    checked = (
-                        self._rendered_discovery(page, html) if html is not None else {}
-                    )
-                    if checked.get("status") != "DISCOVERED":
-                        gate.update(
-                            page_retained=True,
-                            needs_manual_check=True,
-                            identity="UNIQUE_DOI_CONFIRMED"
-                            if html is not None
-                            else "IDENTITY_NOT_CONFIRMED",
-                            reason="POST_AUTH_INVENTORY_UNCONFIRMED",
-                            message="登录跳转后尚未确认附件清单，页面已保留。请完成登录并返回文章后继续检查；未将此状态判为未发现 SI。",
+                        if human_wait:
+                            deadline += time.monotonic() - wait_started
+                        if returned is not None:
+                            html = self._confirmed_html(
+                                returned, deadline=deadline, max_bytes=max_bytes
+                            )
+                            if html is None:
+                                raise SupplementBrowserError(
+                                    "attachment_interaction_required"
+                                )
+                            return self._remember_page(
+                                returned,
+                                requested_url,
+                                html,
+                                transport="browser_authenticated_return_DOM",
+                                access_clear=True,
+                            )
+                        authentication_seen = any(
+                            item.kind
+                            in {
+                                ChallengeKind.AUTHENTICATION,
+                                ChallengeKind.SSO,
+                                ChallengeKind.MFA,
+                            }
+                            for item in history
                         )
-                        raise SupplementBrowserError("attachment_interaction_required")
-                if html is not None:
-                    if self._rendered_discovery(page, html)["status"] == "DISCOVERED":
-                        self._retained_pages = [
-                            p for p in self._retained_pages if p is not page
-                        ]
-                    gate["identity"] = "UNIQUE_DOI_CONFIRMED"
-                    return self._remember_page(
-                        page,
-                        requested_url,
-                        html,
-                        transport="browser_owned_article_DOM",
-                        http_status=getattr(response, "status", None),
-                        access_clear=True,
-                    )
-                gate["identity"] = "IDENTITY_NOT_CONFIRMED"
-                # An official DOI resolver can expose a genuine article route
-                # without scholarly metadata of its own. Follow only the core's
-                # explicit canonical/refresh/article signals, never arbitrary
-                # links, and still require unique DOI metadata at the final page.
-                following = self._article_expansions(
-                    page,
-                    deadline=deadline,
-                    max_bytes=max_bytes,
-                    http_status=getattr(response, "status", None),
-                )
+                        gate = {
+                            "status": "BROWSER_ARTICLE_PAGE",
+                            "stage": "si_article_page",
+                            "page": redact_url_for_record(str(page.url)),
+                            "challenge": report.kind.value,
+                            "page_retained": False,
+                        }
+                        self.diagnostics.append(gate)
+                        if _BROWSER_ERROR_DOCUMENT in report.evidence:
+                            _record_article_read_error(report, gate)
+                            break
+                        if report.kind in {
+                            ChallengeKind.BOT_CHALLENGE,
+                            ChallengeKind.CAPTCHA,
+                            ChallengeKind.AUTHENTICATION,
+                            ChallengeKind.SSO,
+                            ChallengeKind.MFA,
+                        }:
+                            self._retained_pages.append(page)
+                            gate.update(
+                                page_retained=True,
+                                needs_manual_check=True,
+                                message="查找补充材料的官方文章页已保留，需要人工登录或验证。完成后可继续或仅补取 SI。",
+                            )
+                            raise SupplementBrowserError(
+                                "attachment_interaction_required"
+                            )
+                        if report.kind == ChallengeKind.ACCESS_DENIED:
+                            raise SupplementBrowserError("attachment_access_denied")
+                        if report.kind == ChallengeKind.ENTITLEMENT:
+                            if self.interaction is not None:
+                                self._retained_pages.append(page)
+                                gate.update(
+                                    page_retained=True,
+                                    needs_manual_check=True,
+                                    message="页面提示访问权限不足，已保留供核对或使用合法机构登录；未取得附件。",
+                                )
+                            raise SupplementBrowserError(
+                                "attachment_entitlement_required"
+                            )
+                        if (
+                            report.kind == ChallengeKind.UNKNOWN
+                            and not human_wait
+                            and _OBSERVATION_UNAVAILABLE in report.evidence
+                        ):
+                            if wait_for_document(attempt, "OBSERVATION_UNAVAILABLE"):
+                                continue
+                        if report.kind != ChallengeKind.NONE:
+                            break
+                        if response is not None and (
+                            response.headers.get("content-type", "")
+                            .split(";", 1)[0]
+                            .strip()
+                            == "application/pdf"
+                        ):
+                            diagnostic["pdf_document_observed"] = True
+                            break
+                        html = self._confirmed_html(
+                            page, deadline=deadline, max_bytes=max_bytes
+                        )
+                        if (
+                            html is not None
+                            or human_wait
+                            or attempt > 0
+                            or error_type == "TimeoutError"
+                        ):
+                            html = self._settled_article_html(
+                                page, html, deadline=deadline, max_bytes=max_bytes
+                            )
+                        if (
+                            blocked
+                            or pdf_targets
+                            or _is_page_closed(page, self.session)
+                        ):
+                            break
+                        # The cleared tab can navigate to a network error while
+                        # we wait for a DOI. Recheck before requesting login.
+                        if (
+                            human_wait
+                            and html is None
+                            and _record_article_read_error(_report_for_page(page), gate)
+                        ):
+                            break
+                        if authentication_seen:
+                            checked = (
+                                self._rendered_discovery(page, html)
+                                if html is not None
+                                else {}
+                            )
+                            if checked.get("status") != "DISCOVERED":
+                                self._retained_pages.append(page)
+                                gate.update(
+                                    page_retained=True,
+                                    needs_manual_check=True,
+                                    identity="UNIQUE_DOI_CONFIRMED"
+                                    if html is not None
+                                    else "IDENTITY_NOT_CONFIRMED",
+                                    reason="POST_AUTH_INVENTORY_UNCONFIRMED",
+                                    message="登录跳转后尚未确认附件清单，页面已保留。请完成登录并返回文章后继续检查；未将此状态判为未发现 SI。",
+                                )
+                                raise SupplementBrowserError(
+                                    "attachment_interaction_required"
+                                )
+                        if html is not None:
+                            if (
+                                self._rendered_discovery(page, html)["status"]
+                                == "DISCOVERED"
+                            ):
+                                self._retained_pages = [
+                                    p for p in self._retained_pages if p is not page
+                                ]
+                            gate["identity"] = "UNIQUE_DOI_CONFIRMED"
+                            return self._remember_page(
+                                page,
+                                requested_url,
+                                html,
+                                transport="browser_owned_article_DOM",
+                                http_status=getattr(response, "status", None),
+                                access_clear=True,
+                            )
+                        gate["identity"] = "IDENTITY_NOT_CONFIRMED"
+                        # An official DOI resolver can expose a genuine article route
+                        # without scholarly metadata of its own. Follow only the core's
+                        # explicit canonical/refresh/article signals, never arbitrary
+                        # links, and still require unique DOI metadata at the final page.
+                        following = self._article_expansions(
+                            page,
+                            deadline=deadline,
+                            max_bytes=max_bytes,
+                            http_status=getattr(response, "status", None),
+                        )
+                        if (
+                            human_wait
+                            and not following
+                            and any(
+                                item.kind
+                                in {ChallengeKind.BOT_CHALLENGE, ChallengeKind.CAPTCHA}
+                                for item in history
+                            )
+                        ):
+                            # The widget disappeared, but the requested DOI has not
+                            # returned. Keep the original tab available for the reader.
+                            if not any(p is page for p in self._retained_pages):
+                                self._retained_pages.append(page)
+                            gate.update(
+                                page_retained=True,
+                                needs_manual_check=True,
+                                reason="POST_VERIFICATION_ARTICLE_UNCONFIRMED",
+                                message="验证后仍未确认目标论文。已保留页面，请在看到论文后继续检查。",
+                            )
+                            raise SupplementBrowserError(
+                                "attachment_interaction_required"
+                            )
+                        break
+                    except Exception as exc:
+                        if (
+                            human_wait
+                            or not _transient_document_read(exc)
+                            or not wait_for_document(attempt, "DOCUMENT_CHANGED")
+                        ):
+                            raise
                 for target, method in reversed(following):
                     if target not in visited and target not in pending:
                         pending.insert(0, target)
@@ -1274,7 +1486,7 @@ class SupplementBrowserTransport:
             except SupplementBrowserError:
                 raise
             except Exception as exc:
-                from aletheia_nexus.workbench.jobs import TaskCancelled
+                from aletheia_nexus.core.task_control import TaskCancelled
 
                 if isinstance(exc, (TaskCancelled, AcquisitionCancelledError)):
                     raise
@@ -1282,6 +1494,9 @@ class SupplementBrowserTransport:
                     {
                         "status": "BROWSER_ARTICLE_OBSERVATION_FAILED",
                         "error_type": type(exc).__name__,
+                        "reason": "DOCUMENT_CHANGED"
+                        if _transient_document_read(exc)
+                        else "OBSERVATION_ERROR",
                     }
                 )
             finally:
@@ -1518,7 +1733,7 @@ class SupplementBrowserTransport:
                     }
                 )
             except Exception as exc:
-                from aletheia_nexus.workbench.jobs import TaskCancelled
+                from aletheia_nexus.core.task_control import TaskCancelled
 
                 if isinstance(exc, (TaskCancelled, AcquisitionCancelledError)):
                     raise
@@ -1680,7 +1895,7 @@ class SupplementBrowserTransport:
             )
             return None
         except Exception as exc:
-            from aletheia_nexus.workbench.jobs import TaskCancelled
+            from aletheia_nexus.core.task_control import TaskCancelled
 
             if isinstance(exc, (TaskCancelled, AcquisitionCancelledError)):
                 raise
@@ -1798,7 +2013,7 @@ class SupplementBrowserTransport:
             )
             return None
         except Exception as exc:
-            from aletheia_nexus.workbench.jobs import TaskCancelled
+            from aletheia_nexus.core.task_control import TaskCancelled
 
             if isinstance(exc, (TaskCancelled, AcquisitionCancelledError)):
                 raise
@@ -1990,6 +2205,24 @@ class SupplementBrowserTransport:
                             "url": redact_url_for_record(response.url),
                         }
                     )
+                    if response.status in {301, 302, 303, 307, 308}:
+                        location = response.headers.get("location")
+                        if isinstance(location, str) and location.strip():
+                            from urllib.parse import urljoin
+
+                            next_url = self._validate_url(
+                                urljoin(str(response.url), location.strip())
+                            )
+                            is_allowed_hop = (
+                                allowed_url(next_url)
+                                if allowed_url
+                                else _attachment_url_allowed(
+                                    source_page, next_url, attachment
+                                )
+                            )
+                            if is_allowed_hop:
+                                owned_urls.add(next_url)
+                                owned_urls.add(_comparable_url(next_url))
                     if (
                         response.status == 200
                         and response.request.frame == page.main_frame
@@ -2057,6 +2290,11 @@ class SupplementBrowserTransport:
         def _on_network_finished(event):
             rid = event.get("requestId")
             if isinstance(rid, str) and rid:
+                encoded = event.get("encodedDataLength")
+                if isinstance(encoded, (int, float)) and encoded > 0:
+                    info = network_responses.get(rid)
+                    if info is not None:
+                        info["encoded_length"] = int(encoded)
                 network_finished.add(rid)
 
         def _on_inline_fetch_paused(event):
@@ -2230,7 +2468,7 @@ class SupplementBrowserTransport:
                     return
                 temp_path.unlink(missing_ok=True)
 
-            if 0 < declared_bytes <= max_bytes:
+            if 0 < declared_bytes <= min(max_bytes, _MAX_INLINE_BASE64_BYTES):
                 body_resp = _safe_cdp_send(
                     session, "Fetch.getResponseBody", {"requestId": request_id}
                 )
@@ -2413,7 +2651,7 @@ class SupplementBrowserTransport:
                 )
                 self._check_cancelled(effective_cancel)
             except Exception as exc:
-                from aletheia_nexus.workbench.jobs import TaskCancelled
+                from aletheia_nexus.core.task_control import TaskCancelled
 
                 if isinstance(exc, (TaskCancelled, AcquisitionCancelledError)):
                     raise
@@ -2516,6 +2754,11 @@ class SupplementBrowserTransport:
                         "page_retained": False,
                     }
                     self.diagnostics.append(gate)
+                    if _BROWSER_ERROR_DOCUMENT in report.evidence:
+                        gate.update(
+                            reason="BROWSER_NETWORK_ERROR",
+                            error_code=report.evidence[-1],
+                        )
                     if report.kind in {
                         ChallengeKind.BOT_CHALLENGE,
                         ChallengeKind.CAPTCHA,
@@ -2568,6 +2811,7 @@ class SupplementBrowserTransport:
                         if response in pdf_responses
                         else self._inline_attachment_response
                     )
+                    diag_before = len(self.diagnostics)
                     resource = read_response(
                         response,
                         url=url,
@@ -2579,6 +2823,28 @@ class SupplementBrowserTransport:
                     )
                     if resource is not None:
                         return resource
+                    if (
+                        response not in pdf_responses
+                        and not owned_guids
+                        and any(
+                            item.get("reason") == "DEFERRED_OVER_INLINE_BASE64_LIMIT"
+                            for item in self.diagnostics[diag_before:]
+                        )
+                    ):
+                        resource = self._inline_attachment_stream(
+                            page,
+                            response=response,
+                            url=url,
+                            source_page=source_page,
+                            output_dir=output_dir,
+                            max_bytes=max_bytes,
+                            deadline=deadline,
+                            attachment=attachment,
+                            allowed_url=allowed_url,
+                            cancel_check=effective_cancel,
+                        )
+                        if resource is not None:
+                            return resource
                 if frame_session is not None and network_finished:
                     resource = self._network_pdf_resource(
                         frame_session,
@@ -2592,6 +2858,8 @@ class SupplementBrowserTransport:
                         attachment=attachment,
                         allowed_url=allowed_url,
                         owned_frames=owned_frames,
+                        max_base64_bytes=_MAX_INLINE_BASE64_BYTES,
+                        defer_unknown_size=bool(pdf_responses),
                     )
                     if resource is not None:
                         return resource
@@ -2644,6 +2912,7 @@ class SupplementBrowserTransport:
                             attachment=attachment,
                             allowed_url=allowed_url,
                             owned_frames=owned_frames,
+                            max_base64_bytes=_MAX_INLINE_BASE64_BYTES,
                         )
                         if resource is not None:
                             return resource
@@ -2901,26 +3170,30 @@ class SupplementBrowserTransport:
         attachment=None,
         allowed_url=None,
         owned_frames: set[str] | None = None,
+        max_base64_bytes: int | None = None,
+        defer_unknown_size: bool = False,
     ):
         from .supplements import _attachment_url_allowed
 
         for rid in list(network_finished):
             if rid in network_read_ids:
                 continue
-            network_read_ids.add(rid)
             info = network_responses.get(rid)
             if (
                 not info
                 or info.get("status") != 200
                 or info.get("mime") != "application/pdf"
             ):
+                network_read_ids.add(rid)
                 continue
             event_frame = info.get("frameId") or ""
             if event_frame and owned_frames and event_frame not in owned_frames:
+                network_read_ids.add(rid)
                 continue
             try:
                 final = self._validate_url(info["url"])
             except (TypeError, ValueError):
+                network_read_ids.add(rid)
                 continue
             is_allowed = (
                 allowed_url(final)
@@ -2928,16 +3201,32 @@ class SupplementBrowserTransport:
                 else _attachment_url_allowed(source_page, final, attachment)
             )
             if not is_allowed:
+                network_read_ids.add(rid)
                 continue
             headers = info.get("headers") or {}
             try:
                 declared = int(headers.get("content-length") or 0)
             except (TypeError, ValueError):
                 declared = 0
-            if declared > max_bytes:
+            try:
+                encoded_length = int(info.get("encoded_length") or 0)
+            except (TypeError, ValueError):
+                encoded_length = 0
+            known_size = max(declared, encoded_length)
+            if known_size > max_bytes:
+                network_read_ids.add(rid)
                 raise AcquisitionTooLargeError(
                     "Browser attachment exceeds the byte limit"
                 )
+            if max_base64_bytes is not None and (
+                known_size > max_base64_bytes
+                or (defer_unknown_size and known_size <= 0)
+            ):
+                # Defer >5 MiB (or unknown-length pre-viewer) inline PDFs to
+                # native viewer save / chunked streaming rather than pulling
+                # whole-file Base64 upfront.
+                continue
+            network_read_ids.add(rid)
             try:
                 resp = frame_session.send("Network.getResponseBody", {"requestId": rid})
             except Exception:
@@ -3052,6 +3341,18 @@ class SupplementBrowserTransport:
             declared = 0
         if declared > max_bytes:
             raise AcquisitionTooLargeError("Browser attachment exceeds the byte limit")
+        if declared > _MAX_INLINE_BASE64_BYTES:
+            # response.body buffers the entire payload in memory over CDP.
+            # Defer >5 MiB inline attachments to native viewer save or the
+            # bounded 1 MiB chunked browser stream instead.
+            self.diagnostics.append(
+                {
+                    "status": diagnostic_status,
+                    "reason": "DEFERRED_OVER_INLINE_BASE64_LIMIT",
+                    "declared_bytes": declared,
+                }
+            )
+            return None
         if declared <= 0:
             # response.body is not a streaming size cap. Unknown-length data
             # uses the core abortable JS stream below, never an unbounded read.
@@ -3201,7 +3502,7 @@ class SupplementBrowserTransport:
             )
             return None
         except Exception as exc:
-            from aletheia_nexus.workbench.jobs import TaskCancelled
+            from aletheia_nexus.core.task_control import TaskCancelled
 
             if isinstance(exc, (TaskCancelled, AcquisitionCancelledError)):
                 raise
@@ -3297,7 +3598,7 @@ class SupplementBrowserTransport:
             )
             return None
         except Exception as exc:
-            from aletheia_nexus.workbench.jobs import TaskCancelled
+            from aletheia_nexus.core.task_control import TaskCancelled
 
             if isinstance(exc, (TaskCancelled, AcquisitionCancelledError)):
                 raise
@@ -3324,6 +3625,92 @@ class SupplementBrowserTransport:
             {
                 "status": "BROWSER_NATIVE_VIEWER_FETCH",
                 "reason": "PDF_BYTES_RECEIVED",
+                "http_status": resource.http_status,
+                "received_bytes": resource.size_bytes,
+            }
+        )
+        return resource
+
+    def _inline_attachment_stream(
+        self,
+        page,
+        *,
+        response,
+        url,
+        source_page,
+        output_dir,
+        max_bytes,
+        deadline,
+        attachment=None,
+        allowed_url=None,
+        cancel_check=None,
+    ):
+        """Stream a >5 MiB inline non-PDF attachment in bounded chunks on our tab."""
+        from .supplements import _attachment_url_allowed
+
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None
+        try:
+            current = self._validate_url(str(page.url))
+            response_url = self._validate_url(str(response.url))
+        except (TypeError, ValueError):
+            return None
+        if _comparable_url(current) != _comparable_url(response_url):
+            return None
+
+        def allowed(value):
+            final = self._validate_url(value)
+            return (
+                allowed_url(final)
+                if allowed_url
+                else _attachment_url_allowed(source_page, final, attachment)
+            )
+
+        if not allowed(current):
+            return None
+        try:
+            resource = stream_browser_file(
+                page,
+                response_url,
+                output_dir=output_dir,
+                max_bytes=max_bytes,
+                timeout=remaining,
+                allowed_url=allowed,
+                cancel_check=cancel_check
+                if cancel_check is not None
+                else getattr(self, "cancel_check", None),
+            )
+        except AcquisitionTooLargeError:
+            raise
+        except BrowserStreamBlockedError as exc:
+            self.diagnostics.append(
+                {
+                    "status": "BROWSER_NATIVE_FILE_STREAM",
+                    "reason": exc.code,
+                    "error_type": type(exc).__name__,
+                }
+            )
+            return None
+        except Exception as exc:
+            from aletheia_nexus.core.task_control import TaskCancelled
+
+            if isinstance(exc, (TaskCancelled, AcquisitionCancelledError)):
+                raise
+            self.diagnostics.append(
+                {
+                    "status": "BROWSER_NATIVE_FILE_STREAM",
+                    "reason": "STREAM_UNAVAILABLE",
+                    "error_type": type(exc).__name__,
+                }
+            )
+            return None
+        if resource.local_path is None:
+            return None
+        self.diagnostics.append(
+            {
+                "status": "BROWSER_NATIVE_FILE_STREAM",
+                "reason": "ATTACHMENT_BYTES_RECEIVED",
                 "http_status": resource.http_status,
                 "received_bytes": resource.size_bytes,
             }

@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import math
 import os
+import stat
+import threading
 from copy import deepcopy
 from dataclasses import fields
 from pathlib import Path
 from typing import Any
+
+from aletheia_nexus.core.task_control import import_failure_code
 
 
 def acquisition_workflow_preferences(value=None, *, translation_defaults=None):
@@ -119,7 +124,20 @@ def translate_missing_english(ctx, ids, configuration, context):
     from .title_rules import needs_chinese_title
 
     if not configuration.get("enabled"):
+        if isinstance(configuration, dict):
+            configuration.pop("consent", None)
+            configuration.pop("consent_grant", None)
         return {"status": "NOT_REQUESTED", "calls": []}
+    consent_granted = bool(
+        configuration.pop("consent", False)
+        if isinstance(configuration, dict)
+        else False
+    )
+    consent_grant = (
+        configuration.pop("consent_grant", None)
+        if isinstance(configuration, dict)
+        else None
+    )
     wanted = set(ids)
     pending = [
         r["id"]
@@ -135,11 +153,19 @@ def translate_missing_english(ctx, ids, configuration, context):
     from .jobs import TaskCancelled
 
     try:
+        translate_kwargs = {}
+        if (
+            consent_grant is not None
+            and "consent_grant"
+            in inspect.signature(ctx.translation.translate).parameters
+        ):
+            translate_kwargs["consent_grant"] = consent_grant
         report = ctx.translation.translate(
             pending,
             configuration.get("options"),
-            consent=bool(configuration.get("consent")),
+            consent=consent_granted,
             context=context,
+            **translate_kwargs,
         )
     except TaskCancelled:
         raise
@@ -242,6 +268,8 @@ def acquisition_worker(
 
     if type(refresh) is not bool:
         raise ValueError("refresh must be boolean")
+    from .defaults import ui_acquisition_defaults, validate_browser_profile_policy
+
     recovery_scope = validate_recovery_scope(recovery_scope)
     if recovery_scope == "inventory_repair":
         raise ValueError(
@@ -268,6 +296,59 @@ def acquisition_worker(
         deepcopy(options),
         deepcopy(postprocess),
     )
+    if not isinstance(options, dict):
+        raise ValueError("acquisition options must be an object")
+
+    raw_public_only = options.get("public_only", True)
+    raw_browser_enabled = options.get("browser_enabled", False)
+    if type(raw_public_only) is not bool:
+        raise ValueError("public_only must be boolean")
+    if type(raw_browser_enabled) is not bool:
+        raise ValueError("browser_enabled must be boolean")
+    browser_allowed = bool(raw_browser_enabled and not raw_public_only)
+    if browser_allowed:
+        raw_browser_opt = options.get("browser")
+        raw_browser: dict[str, Any] = (
+            raw_browser_opt if isinstance(raw_browser_opt, dict) else {}
+        )
+        if "profile_name" in raw_browser or "profile_root" in raw_browser:
+            target_profile = (
+                raw_browser.get("profile_name")
+                if "profile_name" in raw_browser
+                else ui_acquisition_defaults()["browser"]["profile_name"]
+            )
+            validate_browser_profile_policy(
+                target_profile, profile_root=raw_browser.get("profile_root")
+            )
+    else:
+        options["public_only"] = True
+        options["browser_enabled"] = False
+        if isinstance(options.get("browser"), dict):
+            sanitized_browser = dict(options["browser"])
+            sanitized_browser.pop("profile_name", None)
+            sanitized_browser.pop("profile_root", None)
+            sanitized_browser.pop("cdp_endpoint", None)
+            sanitized_browser.pop("executable_path", None)
+            options["browser"] = sanitized_browser
+
+    raw_trans_cfg = (
+        postprocess.get("title_translation") if isinstance(postprocess, dict) else None
+    )
+    initial_translation_consent = False
+    initial_consent_grant = None
+    if isinstance(raw_trans_cfg, dict):
+        initial_consent_grant = raw_trans_cfg.pop("consent_grant", None)
+        raw_trans_cfg.pop("consent_token", None)
+        raw_trans_cfg.pop("consent_nonce", None)
+        if "consent" in raw_trans_cfg:
+            raw_consent_val = raw_trans_cfg.pop("consent")
+            if type(raw_consent_val) is not bool:
+                raise ValueError("title_translation.consent must be boolean")
+            initial_translation_consent = bool(
+                raw_trans_cfg.get("enabled") and raw_consent_val
+            )
+    consent_lock = threading.Lock()
+    consent_consumed = False
     frozen_bindings = deepcopy(main_bindings) if main_bindings is not None else None
 
     def worker(context):
@@ -275,6 +356,16 @@ def acquisition_worker(
         from .jobs import TaskCancelled
         from .messages import error_record
         from .title_rules import needs_chinese_title
+
+        nonlocal consent_consumed
+        with consent_lock:
+            if consent_consumed:
+                run_translation_consent = False
+                run_consent_grant = None
+            else:
+                consent_consumed = True
+                run_translation_consent = initial_translation_consent
+                run_consent_grant = initial_consent_grant
 
         if context is not None:
             context = _AcquisitionProgressContext(context, len(requests))
@@ -295,10 +386,11 @@ def acquisition_worker(
                     **{k: v for k, v in row.items() if k not in {"id", "status"}},
                 )
 
-        def update_paths(row, paper_id):
+        def update_paths(row, paper_id, *, current=None):
             from aletheia_nexus.content.gate import sha256_file
 
-            current = ctx.library.get(paper_id)
+            if current is None:
+                current = ctx.library.get(paper_id)
             if not current:
                 return
             row.update(
@@ -311,16 +403,19 @@ def acquisition_worker(
             attachments = {
                 (a["sha256"], a["role"]): a for a in current.get("attachments", [])
             }
-            supplements = row.get("supplements") or {}
-            for attachment in supplements.get("items", []):
-                attached = attachments.get(
-                    (attachment.get("sha256"), attachment.get("role"))
-                )
-                if attached:
+            supplements = row.get("supplements")
+            if isinstance(supplements, dict):
+                for attachment in supplements.get("items", []):
+                    attached = attachments.get(
+                        (attachment.get("sha256"), attachment.get("role"))
+                    )
+                    if not attached:
+                        continue
                     attachment.setdefault(
                         "original_retrieval_path", attachment.get("path")
                     )
                     attachment["path"] = attached["path"]
+                    attachment["current_path"] = attached["path"]
                     # A rename publishes a copy of the receipt alongside the
                     # new SI file. Keep the acquisition path as history, but
                     # expose the current record to callers and disk checks.
@@ -341,21 +436,38 @@ def acquisition_worker(
                         except (OSError, ValueError):
                             # Preserve conflicting evidence for the post-rename audit.
                             continue
-            if current.get("attachments"):
-                supplements["si_directory"] = str(
-                    Path(current["pdf_path"]).parent / "SI"
-                )
-            new_inv = (
-                Path(current["pdf_path"]).parent
-                / "SI"
-                / "json"
-                / f"{Path(current['pdf_path']).stem}.si-inventory.json"
-            )
-            old_inv = supplements.get("inventory_path")
-            if old_inv and not supplements.get("original_inventory_path"):
-                supplements["original_inventory_path"] = old_inv
-            if new_inv.is_file():
-                supplements["inventory_path"] = str(new_inv)
+                new_pdf_path = Path(current["pdf_path"])
+                new_si_dir = new_pdf_path.parent / "SI"
+                if current.get("attachments") or new_si_dir.is_dir():
+                    supplements["si_directory"] = str(new_si_dir)
+                old_inv_raw = supplements.get("inventory_path")
+                if isinstance(old_inv_raw, str) and old_inv_raw.strip():
+                    old_inv = Path(old_inv_raw)
+                    new_inv = (
+                        new_si_dir / "json" / f"{new_pdf_path.stem}.si-inventory.json"
+                    )
+                    supplements.setdefault("original_inventory_path", old_inv_raw)
+                    if new_inv.is_file():
+                        supplements["inventory_path"] = str(new_inv)
+                        supplements["current_inventory_path"] = str(new_inv)
+                    elif old_inv.is_file():
+                        supplements["current_inventory_path"] = str(old_inv)
+                inv_dict = supplements.get("inventory")
+                if isinstance(inv_dict, dict) and isinstance(
+                    inv_dict.get("entries"), list
+                ):
+                    for inv_entry in inv_dict["entries"]:
+                        if not isinstance(inv_entry, dict):
+                            continue
+                        delivery = inv_entry.get("delivery")
+                        if not isinstance(delivery, dict):
+                            continue
+                        attached = attachments.get(
+                            (delivery.get("sha256"), inv_entry.get("role"))
+                        )
+                        if attached:
+                            delivery.setdefault("original_path", delivery.get("path"))
+                            delivery["current_path"] = attached["path"]
 
         def process_item(row, *, item_context=None):
             nonlocal budget, budget_path, partial
@@ -367,14 +479,19 @@ def acquisition_worker(
             )
             if row.get("status") != "VERIFIED":
                 return row
-            paper = next(
-                (
-                    p
-                    for p in ctx.library.scan()["items"]
-                    if p["pdf_path"] == row.get("pdf_path", row.get("pdf"))
-                ),
-                None,
-            )
+            target_pdf = row.get("pdf_path", row.get("pdf"))
+            finder = getattr(ctx.library, "find_by_pdf_path", None)
+            if callable(finder) and target_pdf:
+                paper = finder(target_pdf)
+            else:
+                paper = next(
+                    (
+                        p
+                        for p in ctx.library.scan()["items"]
+                        if p["pdf_path"] == target_pdf
+                    ),
+                    None,
+                )
             row["postprocess"] = details = {"status": "RUNNING"}
             # A later paid/local failure cannot hide the delivered main.
             record(row)
@@ -421,13 +538,22 @@ def acquisition_worker(
                 if not needs_chinese_title(paper):
                     return {"status": "COMPLETED", "items": [], "calls": []}
                 if budget is None:
+                    budget_kwargs = {}
+                    if (
+                        run_consent_grant is not None
+                        and "consent_grant"
+                        in inspect.signature(ctx.translation.create_budget).parameters
+                    ):
+                        budget_kwargs["consent_grant"] = run_consent_grant
                     budget, budget_path = ctx.translation.create_budget(
-                        configuration.get("options"), context=active_post_context
+                        configuration.get("options"),
+                        context=active_post_context,
+                        **budget_kwargs,
                     )
                 return ctx.translation.translate(
                     [paper_id],
                     configuration.get("options"),
-                    consent=bool(configuration.get("consent")),
+                    consent=run_translation_consent,
                     context=active_post_context,
                     budget=budget,
                 )
@@ -496,6 +622,7 @@ def acquisition_worker(
                         pre_rename_basis = pre_checked.identity_basis
                 except (OSError, ValueError):
                     pre_rename_basis = None
+            current_paper = paper
             if (
                 not skip_rename_for_si_only
                 and template
@@ -514,8 +641,24 @@ def acquisition_worker(
                         result = {**result, "status": "PARTIAL"}
                     return result
 
-                step("organization", rename)
-            update_paths(row, paper_id)
+                org_result = step("organization", rename)
+                new_pdf = next(
+                    (
+                        item.get("new_path")
+                        for item in org_result.get("preview", {}).get("items", [])
+                        if item.get("id") == paper_id and item.get("status") == "READY"
+                    ),
+                    None,
+                )
+                if callable(finder) and new_pdf:
+                    current_paper = finder(new_pdf) or ctx.library.get(paper_id)
+                elif callable(finder) and (target_pdf or paper.get("pdf_path")):
+                    current_paper = finder(
+                        target_pdf or paper.get("pdf_path")
+                    ) or ctx.library.get(paper_id)
+                else:
+                    current_paper = ctx.library.get(paper_id)
+            update_paths(row, paper_id, current=current_paper)
             org_details = details.get("organization")
             if (
                 isinstance(org_details, dict)
@@ -527,6 +670,8 @@ def acquisition_worker(
             ):
                 from aletheia_nexus.content.gate import validate_parser_input
                 from aletheia_nexus.services.supplement_evidence import (
+                    clear_delivery_summary,
+                    verified_delivery_fields,
                     verify_bound_supplements,
                 )
 
@@ -598,6 +743,10 @@ def acquisition_worker(
                             root=getattr(ctx.library, "root", None)
                             or post_rename_source.pdf_path.parent,
                             include_si=True,
+                        )
+                        clear_delivery_summary(supp_after)
+                        supp_after.update(
+                            verified_delivery_fields(post_si_ev, supp_after)
                         )
                         if post_si_ev["category"] != "COMPLETE" and (
                             row.get("si_status") in {"COMPLETED", "SI_NOT_FOUND"}
@@ -771,6 +920,19 @@ def acquisition_worker(
             report.setdefault("warnings", []).extend(warnings)
         if partial and report.get("status") == "COMPLETED":
             report["status"] = "PARTIAL"
+        report.setdefault("browser_allowed", browser_allowed)
+        if not browser_allowed:
+            report.setdefault("browser_profile", None)
+        else:
+            raw_browser_out_val = options.get("browser")
+            raw_browser_out: dict[str, Any] = (
+                raw_browser_out_val if isinstance(raw_browser_out_val, dict) else {}
+            )
+            report.setdefault(
+                "browser_profile",
+                raw_browser_out.get("profile_name")
+                or ui_acquisition_defaults()["browser"]["profile_name"],
+            )
         if report.get("needs_review"):
             review_stage = "需要重新核对；未自动重新下载正文"
             report.setdefault("stage", review_stage)
@@ -813,6 +975,83 @@ class _ImportPostprocessContext:
         return False
 
 
+def _is_reparse_point(path: Path) -> bool:
+    if path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction()):
+        return True
+    return bool(
+        getattr(path.lstat(), "st_file_attributes", 0)
+        & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    )
+
+
+def _cleanup_staged_uploads(ctx, paths) -> None:
+    workspace = getattr(ctx, "workspace", None)
+    if workspace is None:
+        storage = getattr(ctx, "storage", None)
+        workspace = getattr(getattr(storage, "paths", None), "workspace", None)
+    if not workspace:
+        return
+    ws_path = Path(workspace)
+    uploads_dir = ws_path / "uploads"
+    try:
+        for part in (uploads_dir, ws_path):
+            if _is_reparse_point(part):
+                return
+        if not uploads_dir.is_dir():
+            return
+        uploads_root = uploads_dir.resolve(strict=True)
+        ws_root = ws_path.resolve(strict=True)
+    except OSError:
+        return
+    if not uploads_root.is_relative_to(ws_root) or not uploads_root.is_dir():
+        return
+
+    for incoming in paths:
+        candidate = Path(incoming)
+        unsafe = False
+        for part in (candidate, *candidate.parents):
+            try:
+                if _is_reparse_point(part):
+                    unsafe = True
+                    break
+            except FileNotFoundError:
+                if part.is_symlink():
+                    unsafe = True
+                    break
+            except OSError:
+                unsafe = True
+                break
+            if part == uploads_dir or part == uploads_root:
+                break
+        if unsafe:
+            continue
+        try:
+            resolved = candidate.resolve()
+        except OSError:
+            continue
+        if (
+            resolved == uploads_root
+            or not resolved.is_relative_to(uploads_root)
+            or resolved.parent == uploads_root
+            or not resolved.parent.is_relative_to(uploads_root)
+        ):
+            continue
+        try:
+            if resolved.is_file():
+                resolved.unlink(missing_ok=True)
+        except OSError:
+            pass
+        parent = resolved.parent
+        while parent != uploads_root and parent.is_relative_to(uploads_root):
+            try:
+                if _is_reparse_point(parent):
+                    break
+                parent.rmdir()
+            except OSError:
+                break
+            parent = parent.parent
+
+
 def import_papers_worker(
     ctx, paths, *, title=None, folder="", tags=(), translation=None
 ):
@@ -824,66 +1063,70 @@ def import_papers_worker(
 
     def worker(context):
         rows: list[dict] = []
-        for index, incoming in enumerate(paths):
-            context.checkpoint()
+        try:
+            for index, incoming in enumerate(paths):
+                context.checkpoint()
+                context.progress(
+                    index,
+                    len(paths),
+                    item=str(incoming),
+                    stage="导入文件",
+                    import_phase="files",
+                )
+                if context.should_skip(str(incoming)):
+                    rows.append(
+                        {
+                            "path": str(incoming),
+                            "status": "SKIPPED",
+                            "reason": "按用户请求在文件边界跳过，原始文件未改变。",
+                        }
+                    )
+                    context.record(
+                        str(incoming), "SKIPPED", reason="按用户请求跳过下一份文件"
+                    )
+                    continue
+                try:
+                    row = ctx.library.import_pdf(
+                        incoming, title=title or None, folder=folder, tags=tags
+                    )
+                    rows.append(
+                        {"path": str(incoming), "status": "REGISTERED", "paper": row}
+                    )
+                    context.record(str(incoming), "REGISTERED", path=row["pdf_path"])
+                except Exception as exc:
+                    failure = {"error": str(exc)[:500]}
+                    if code := import_failure_code(exc):
+                        failure["error_code"] = code
+                    rows.append({"path": str(incoming), "status": "FAILED", **failure})
+                    context.record(str(incoming), "FAILED", **failure)
+            unused_skip = context.should_skip()
             context.progress(
-                index,
                 len(paths),
-                item=str(incoming),
-                stage="导入文件",
-                import_phase="files",
+                len(paths),
+                stage="导入后处理",
+                import_phase="postprocess",
+                import_skip_notice="已无待导入文件，跳过请求未撤销已登记文件。"
+                if unused_skip
+                else None,
             )
-            if context.should_skip(str(incoming)):
-                rows.append(
-                    {
-                        "path": str(incoming),
-                        "status": "SKIPPED",
-                        "reason": "按用户请求在文件边界跳过，原始文件未改变。",
-                    }
-                )
-                context.record(
-                    str(incoming), "SKIPPED", reason="按用户请求跳过下一份文件"
-                )
-                continue
-            try:
-                row = ctx.library.import_pdf(
-                    incoming, title=title or None, folder=folder, tags=tags
-                )
-                rows.append(
-                    {"path": str(incoming), "status": "REGISTERED", "paper": row}
-                )
-                context.record(str(incoming), "REGISTERED", path=row["pdf_path"])
-            except Exception as exc:
-                rows.append(
-                    {
-                        "path": str(incoming),
-                        "status": "FAILED",
-                        "error": str(exc)[:500],
-                    }
-                )
-                context.record(str(incoming), "FAILED", error=str(exc)[:500])
-        unused_skip = context.should_skip()
-        context.progress(
-            len(paths),
-            len(paths),
-            stage="导入后处理",
-            import_phase="postprocess",
-            import_skip_notice="已无待导入文件，跳过请求未撤销已登记文件。"
-            if unused_skip
-            else None,
-        )
-        imported = [row["paper"]["id"] for row in rows if row["status"] == "REGISTERED"]
-        translated = translate_missing_english(
-            ctx, imported, translation, _ImportPostprocessContext(context)
-        )
-        return {
-            "items": rows,
-            "translation": translated,
-            "status": "COMPLETED"
-            if all(row["status"] == "REGISTERED" for row in rows)
-            and translated["status"] in {"COMPLETED", "NOT_REQUESTED"}
-            else "PARTIAL",
-        }
+            imported = [
+                row["paper"]["id"] for row in rows if row["status"] == "REGISTERED"
+            ]
+            translated = translate_missing_english(
+                ctx, imported, translation, _ImportPostprocessContext(context)
+            )
+            if rows and all(row["status"] == "FAILED" for row in rows):
+                status = "FAILED"
+            elif len(imported) == len(rows) and translated["status"] in {
+                "COMPLETED",
+                "NOT_REQUESTED",
+            }:
+                status = "COMPLETED"
+            else:
+                status = "PARTIAL"
+            return {"items": rows, "translation": translated, "status": status}
+        finally:
+            _cleanup_staged_uploads(ctx, paths)
 
     return worker
 
@@ -980,6 +1223,8 @@ def reacquire_supplements_for_papers(
     *,
     include_peer_review: bool = False,
     browser_profile: str | None = None,
+    public_only: bool | None = None,
+    browser_enabled: bool | None = None,
     max_files: int = 20,
     max_bytes: int = 100 * 1024 * 1024,
     timeout: float | None = None,
@@ -993,6 +1238,7 @@ def reacquire_supplements_for_papers(
 
     from aletheia_nexus.acquire.access.browser import (
         BrowserSession,
+        browser_profile_dir,
     )
     from aletheia_nexus.acquire.access.browser import (
         _validate_config as _validate_browser_config,
@@ -1002,11 +1248,16 @@ def reacquire_supplements_for_papers(
 
     from . import supplements
     from .acquisition import _call_checkpoint, _PumpBoundContext
-    from .defaults import ui_acquisition_defaults
+    from .defaults import ui_acquisition_defaults, validate_browser_profile_policy
     from .jobs import TaskCancelled
+    from .si_progress import BOUND_SI_STAGE
 
     if type(include_peer_review) is not bool:
         raise ValueError("include_peer_review must be boolean")
+    if public_only is not None and type(public_only) is not bool:
+        raise ValueError("public_only must be boolean")
+    if browser_enabled is not None and type(browser_enabled) is not bool:
+        raise ValueError("browser_enabled must be boolean")
     if type(auto_resume_interaction) is not bool:
         raise ValueError("auto_resume_interaction must be boolean")
     if allow_fake_ip is not None and type(allow_fake_ip) is not bool:
@@ -1031,10 +1282,10 @@ def reacquire_supplements_for_papers(
         or interaction_timeout < 0
     ):
         raise ValueError("SI interaction timeout must be non-negative or None")
-    if browser_profile is not None and (
-        not isinstance(browser_profile, str) or not browser_profile.strip()
-    ):
-        raise ValueError("浏览器会话名称必须为非空字符串或 None。")
+    if browser_profile is not None:
+        if not isinstance(browser_profile, str) or not browser_profile.strip():
+            raise ValueError("浏览器会话名称必须为非空字符串或 None。")
+        browser_profile_dir(BrowserAccessConfig(profile_name=browser_profile.strip()))
     if isinstance(paper_ids, (str, bytes)) or not isinstance(
         paper_ids, (list, tuple, set)
     ):
@@ -1047,6 +1298,7 @@ def reacquire_supplements_for_papers(
     prepared = list(dict.fromkeys(pid.strip() for pid in raw_ids))
 
     settings_store = getattr(ctx, "settings", None)
+    has_settings = settings_store is not None and hasattr(settings_store, "get")
     settings_acq = (
         settings_store.get("acquisition")
         if settings_store is not None and hasattr(settings_store, "get")
@@ -1057,12 +1309,28 @@ def reacquire_supplements_for_papers(
         acq_defaults = getattr(acq_obj, "defaults", None)
         if isinstance(acq_defaults, dict):
             settings_acq = acq_defaults
-    use_browser = browser_profile is not None or (
-        isinstance(settings_acq, dict)
-        and bool(settings_acq.get("browser_enabled"))
-        and not bool(settings_acq.get("public_only"))
-    )
 
+    eff_public_only = (
+        public_only
+        if public_only is not None
+        else (
+            bool(settings_acq.get("public_only", False))
+            if isinstance(settings_acq, dict)
+            else (True if has_settings else False)
+        )
+    )
+    eff_browser_enabled = (
+        browser_enabled
+        if browser_enabled is not None
+        else (
+            bool(settings_acq.get("browser_enabled", False))
+            if isinstance(settings_acq, dict)
+            else (browser_profile is not None and not has_settings)
+        )
+    )
+    use_browser = bool(eff_browser_enabled and not eff_public_only)
+
+    browser_config = None
     session_cm: AbstractContextManager[Any]
     if use_browser:
         valid_fields = {f.name for f in fields(BrowserAccessConfig)}
@@ -1083,6 +1351,7 @@ def reacquire_supplements_for_papers(
         )
         browser_config = BrowserAccessConfig(**browser_opts)
         _validate_browser_config(browser_config)
+        validate_browser_profile_policy(browser_config)
         session_cm = BrowserSession(browser_config)
     else:
         session_cm = nullcontext(None)
@@ -1119,7 +1388,7 @@ def reacquire_supplements_for_papers(
         )
         if context is not None:
             _call_checkpoint(context, session_pump)
-            context.progress(0, total, stage="独立 SI 获取")
+            context.progress(0, total, stage=BOUND_SI_STAGE)
         for index, paper_id in enumerate(prepared, 1):
             if context is not None:
                 _call_checkpoint(context, session_pump)
@@ -1129,7 +1398,7 @@ def reacquire_supplements_for_papers(
                     context.progress(
                         index - 1,
                         total,
-                        stage="独立 SI 获取",
+                        stage=BOUND_SI_STAGE,
                         current={"paper_id": paper_id},
                     )
                 row = {
@@ -1142,7 +1411,7 @@ def reacquire_supplements_for_papers(
                 }
                 if context is not None:
                     context.record(paper_id, "FAILED", result=row)
-                    context.progress(index, total, stage="独立 SI 获取", item=row)
+                    context.progress(index, total, stage=BOUND_SI_STAGE, item=row)
                 items.append(row)
                 continue
 
@@ -1157,7 +1426,7 @@ def reacquire_supplements_for_papers(
                     context.progress(
                         index - 1,
                         total,
-                        stage="独立 SI 获取",
+                        stage=BOUND_SI_STAGE,
                         current={
                             "paper_id": paper_id,
                             "doi": paper.get("doi"),
@@ -1184,7 +1453,7 @@ def reacquire_supplements_for_papers(
                         doi=paper.get("doi"),
                         title=paper.get("title"),
                     )
-                    context.progress(index, total, stage="独立 SI 获取", item=row)
+                    context.progress(index, total, stage=BOUND_SI_STAGE, item=row)
                 items.append(row)
                 continue
 
@@ -1194,7 +1463,7 @@ def reacquire_supplements_for_papers(
                     context.progress(
                         index - 1,
                         total,
-                        stage="独立 SI 获取",
+                        stage=BOUND_SI_STAGE,
                         current={
                             "paper_id": paper_id,
                             "doi": None,
@@ -1219,7 +1488,7 @@ def reacquire_supplements_for_papers(
                         doi=None,
                         title=paper_title,
                     )
-                    context.progress(index, total, stage="独立 SI 获取", item=row)
+                    context.progress(index, total, stage=BOUND_SI_STAGE, item=row)
                 items.append(row)
                 continue
 
@@ -1227,7 +1496,7 @@ def reacquire_supplements_for_papers(
                 context.progress(
                     index - 1,
                     total,
-                    stage="独立 SI 获取",
+                    stage=BOUND_SI_STAGE,
                     current={
                         "paper_id": paper_id,
                         "doi": main.doi,
@@ -1252,7 +1521,7 @@ def reacquire_supplements_for_papers(
                         doi=main.doi,
                         title=paper_title,
                     )
-                    context.progress(index, total, stage="独立 SI 获取", item=row)
+                    context.progress(index, total, stage=BOUND_SI_STAGE, item=row)
                     items.append(row)
                     continue
 
@@ -1351,6 +1620,10 @@ def reacquire_supplements_for_papers(
                 "title": paper_title,
                 "pdf_path": str(main.pdf_path),
                 "main_status_unchanged": True,
+                "browser_used": use_browser,
+                "browser_profile": browser_config.profile_name
+                if use_browser and browser_config is not None
+                else None,
             }
             if context is not None:
                 context.record(
@@ -1360,12 +1633,18 @@ def reacquire_supplements_for_papers(
                     doi=main.doi,
                     title=paper_title,
                 )
-                context.progress(index, total, stage="独立 SI 获取", item=row)
+                context.progress(index, total, stage=BOUND_SI_STAGE, item=row)
             items.append(row)
 
-    from aletheia_nexus.services.supplement_evidence import verify_bound_supplements
+    from aletheia_nexus.services.supplement_evidence import (
+        clear_delivery_summary,
+        verified_delivery_fields,
+        verify_bound_supplements,
+        with_delivery_summary,
+    )
 
     for row in items:
+        clear_delivery_summary(row)
         orig_row_status = row.get("status")
         if orig_row_status not in {
             "COMPLETED",
@@ -1446,6 +1725,7 @@ def reacquire_supplements_for_papers(
                 root=getattr(ctx.library, "root", None) or main_cur.pdf_path.parent,
                 include_si=True,
             )
+            row.update(verified_delivery_fields(ev_cur, row))
             ev_issue_cur = ev_cur.get("evidence_issue")
             disk_degraded_cur = ev_issue_cur in {
                 "MISSING_FILE",
@@ -1611,15 +1891,21 @@ def reacquire_supplements_for_papers(
         warnings.append(
             f"已保存 {saved_count} 份 SI 附件与单件回执，但 {len(persistence_incomplete_items)} 篇论文的批次清单持久化未完成（{err_desc}）；恢复写入权限后可从恢复入口重建清单，无需重复下载。"
         )
-    return {
-        "status": overall,
-        "items": items,
-        "total": total,
-        "persistence_incomplete": bool(persistence_incomplete_items),
-        "needs_review": any(
-            item.get("status") == "NEEDS_REVIEW" or bool(item.get("needs_review"))
-            for item in items
-        ),
-        "warnings": warnings,
-        "main_status_unchanged": True,
-    }
+    return with_delivery_summary(
+        {
+            "status": overall,
+            "items": items,
+            "total": total,
+            "persistence_incomplete": bool(persistence_incomplete_items),
+            "needs_review": any(
+                item.get("status") == "NEEDS_REVIEW" or bool(item.get("needs_review"))
+                for item in items
+            ),
+            "warnings": warnings,
+            "main_status_unchanged": True,
+            "browser_used": use_browser,
+            "browser_profile": browser_config.profile_name
+            if use_browser and browser_config is not None
+            else None,
+        }
+    )

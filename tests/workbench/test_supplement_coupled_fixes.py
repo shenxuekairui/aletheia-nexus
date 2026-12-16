@@ -3,6 +3,8 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+from an_testkit.media import mp4_bytes
+
 from aletheia_nexus.workbench.supplement_aliases import enrich_official_aliases
 from aletheia_nexus.workbench.supplement_inventory import (
     candidate_id,
@@ -204,11 +206,7 @@ def _bmff_box(box_type: bytes, payload: bytes) -> bytes:
 
 
 def _valid_mp4_bytes() -> bytes:
-    return (
-        _bmff_box(b"ftyp", b"isom\x00\x00\x02\x00isomiso2mp41")
-        + _bmff_box(b"moov", b"\x00" * 16)
-        + _bmff_box(b"mdat", b"\x00" * 16)
-    )
+    return mp4_bytes()
 
 
 def _valid_rar5_bytes() -> bytes:

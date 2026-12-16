@@ -16,6 +16,7 @@ import math
 import os
 import re
 import time
+from contextlib import nullcontext
 from copy import deepcopy
 from dataclasses import asdict, fields, replace
 from difflib import SequenceMatcher
@@ -47,8 +48,18 @@ from aletheia_nexus.core.urls import redact_url_for_record
 from aletheia_nexus.services.acquisition_input import (
     normalize_request as normalize_request,
 )
-from aletheia_nexus.services.supplement_evidence import verify_bound_supplements
+from aletheia_nexus.services.supplement_evidence import (
+    clear_delivery_summary,
+    verified_delivery_fields,
+    verify_bound_supplements,
+)
 from aletheia_nexus.services.supplement_interaction import _browser_session_label
+
+from .acquisition_labels import (
+    BROWSER_RECOVERY_REASON,
+    browser_recovery_exception,
+    unverified_main_reason,
+)
 
 
 def _call_checkpoint(context, pump=None):
@@ -147,7 +158,6 @@ _MAIN_REASONS = {
     "ERROR": "获取过程发生错误，已保留来源诊断；请核对原因后重试。",
     "RUNNER_ERROR": "获取引擎未能完成当前论文，已保留错误类型；请检查诊断后重试。",
     "AMBIGUOUS": "论文或文件身份仍有歧义，需要人工核对候选，不能自动选择第一项。",
-    "RETRIEVED_UNVERIFIED": "已取得文件，但未通过正文身份核验；未将其登记为已验证正文。",
     "INVALID_DOI": "DOI 无效，请修正输入后重新预览。",
     "DEFERRED": "当前论文尚未调度，等待后续恢复。",
     "SKIPPED": "已按用户决定跳过当前论文，不会自动重新进入此论文。",
@@ -252,6 +262,20 @@ def _outcome(item) -> dict:
                 error=file.error,
             )
             details[-1]["method"] = _diagnostic_text(file.method)
+    # Recovery can fail before any browser attempts are returned.
+    recovery_error = browser_recovery_exception(
+        status, getattr(result, "message", None)
+    )
+    if recovery_error:
+        append(
+            "浏览器恢复",
+            SimpleNamespace(
+                status="ERROR",
+                error="BROWSER_RECOVERY_ERROR",
+                message=recovery_error,
+            ),
+            source_kind="浏览器来源",
+        )
     latest = details[-1] if details else {}
     error = _diagnostic_text(item.error)
     # Earlier routes may have failed before a later verified delivery. Retain
@@ -262,7 +286,7 @@ def _outcome(item) -> dict:
             (row["reason_code"] for row in reversed(details) if row["reason_code"]),
             None,
         )
-        if status != "VERIFIED"
+        if status not in {"VERIFIED", "RETRIEVED_UNVERIFIED"}
         else None
     )
     if status == "ACCESS_DENIED" and (
@@ -273,10 +297,15 @@ def _outcome(item) -> dict:
         code = "ACCESS_RESTRICTED_403"
     base_status = _value(getattr(base, "status", None))
     reason = _MAIN_REASONS.get(status, "当前获取结果需要核对，请查看逐条来源诊断。")
-    if base_status == "LIMIT_REACHED" and status != "VERIFIED":
+    if status == "RETRIEVED_UNVERIFIED":
+        reason = unverified_main_reason(base_status)
+    elif base_status == "LIMIT_REACHED" and status != "VERIFIED":
         reason = (
             "本次公共来源路线或文件候选预算已用尽；尚不能判断所有可用来源都已尝试。"
         )
+    if recovery_error:
+        code = "BROWSER_RECOVERY_ERROR"
+        reason = BROWSER_RECOVERY_REASON
     if code:
         translated = error_record({"code": code, "message": code})
         if translated["known"]:
@@ -297,6 +326,8 @@ def _outcome(item) -> dict:
         "main_status": status,
         "phase": "正文核验完成"
         if status == "VERIFIED"
+        else "候选 PDF 身份待核对"
+        if status == "RETRIEVED_UNVERIFIED"
         else "阅读器已响应，PDF 尚未交付"
         if viewer_not_delivered
         else "获取正文结束",
@@ -1344,14 +1375,18 @@ class AcquisitionService:
             interaction_route = _diagnostic_url(url)
             try:
                 if automatic_wait:
-                    _call_checkpoint(context, session.pump_events)
+                    _call_checkpoint(context, session_pump)
                     context.begin_interaction(
                         {
                             "paper": asdict(current) if current is not None else {},
                             "source": interaction_route,
                             "challenge": challenge.kind.value,
                             "stage": "browser_interaction",
-                            "browser_session": _browser_session_label(session),
+                            "browser_session": (
+                                _browser_session_label(session)
+                                if session is not None
+                                else None
+                            ),
                             "auto_monitoring": True,
                         }
                     )
@@ -1363,13 +1398,17 @@ class AcquisitionService:
                         "source": interaction_route,
                         "challenge": challenge.kind.value,
                         "stage": "browser_interaction",
-                        "browser_session": _browser_session_label(session),
+                        "browser_session": (
+                            _browser_session_label(session)
+                            if session is not None
+                            else None
+                        ),
                     },
                     timeout=options["interaction_timeout"] or None,
-                    pump=session.pump_events,
+                    pump=session_pump,
                 )
                 # Cancellation wins even if it arrived with a skip/continue.
-                _call_checkpoint(context, session.pump_events)
+                _call_checkpoint(context, session_pump)
             except TaskCancelled as exc:
                 raise _CancelAcquisition(exc) from exc
             except Exception as exc:
@@ -1399,7 +1438,7 @@ class AcquisitionService:
                     interaction_active = False
                     return
                 if event == "poll":
-                    decision = context.poll_interaction(pump=session.pump_events)
+                    decision = context.poll_interaction(pump=session_pump)
                     if decision == "skip":
                         interaction_skipped = True
                         raise _SkipInteraction("user_skipped_interaction")
@@ -1417,13 +1456,27 @@ class AcquisitionService:
             wait_for_interaction=automatic_wait and options["interaction_timeout"] == 0,
             interaction_timeout=options["interaction_timeout"] or 180.0,
         )
-        browser = BrowserAccessConfig(**browser_values)
+        use_browser = bool(options["browser_enabled"] and not options["public_only"])
+        browser = BrowserAccessConfig(**browser_values) if use_browser else None
         engine_options = {name: options[name] for name in _ACCESS_DEFAULTS}
         deferred_gates: list[tuple[int, PaperRequest, set[str], str]] = []
         deferred_revisits: list[dict[str, Any]] = []
         verified_domains: set[str] = set()
         revisited_keys: set[str] = set()
-        with BrowserSession(browser) as session:
+        session_cm = (
+            BrowserSession(browser)
+            if use_browser and browser is not None
+            else nullcontext(None)
+        )
+        with session_cm as session:
+            session_pump = (
+                getattr(session, "pump_events", None) if session is not None else None
+            )
+            pumped_context = (
+                _PumpBoundContext(context, session_pump)
+                if context is not None and callable(session_pump)
+                else context
+            )
 
             def _resolve_binding_for_item(paper: PaperRequest) -> dict | None:
                 if main_bindings is not None:
@@ -1512,15 +1565,11 @@ class AcquisitionService:
                     si = acquire_supplements(
                         source.pdf_path,
                         library=self.library,
-                        browser_session=session
-                        if options["browser_enabled"] and not options["public_only"]
-                        else None,
+                        browser_session=session if use_browser else None,
                         max_files=options["max_si_files"],
                         max_bytes=options["si_max_bytes"],
                         timeout=options["timeout"],
-                        context=_PumpBoundContext(context, session.pump_events)
-                        if context is not None
-                        else None,
+                        context=pumped_context,
                         auto_resume_interaction=automatic_wait,
                         interaction_timeout=options["interaction_timeout"],
                         **({"allow_fake_ip": True} if options["allow_fake_ip"] else {}),
@@ -1891,7 +1940,9 @@ class AcquisitionService:
                     _run_supplements_for_verified_source(
                         row, source, paper_index, paper, bound_si_only=True
                     )
-                    connection = session.connection_diagnostic
+                    connection = (
+                        session.connection_diagnostic if session is not None else None
+                    )
                     si_connection_failed = any(
                         diagnostic.get("status") == "BROWSER_CONNECTION_UNAVAILABLE"
                         for diagnostic in (row.get("supplements") or {}).get(
@@ -1905,7 +1956,7 @@ class AcquisitionService:
                         if context is not None and _accepts_kwarg(on_item, "context"):
                             updated = on_item(
                                 row,
-                                context=_PumpBoundContext(context, session.pump_events),
+                                context=pumped_context,
                             )
                         else:
                             updated = on_item(row)
@@ -2078,7 +2129,9 @@ class AcquisitionService:
                         _run_supplements_for_verified_source(
                             row, source, paper_index, current
                         )
-                connection = session.connection_diagnostic
+                connection = (
+                    session.connection_diagnostic if session is not None else None
+                )
                 si_connection_failed = any(
                     diagnostic.get("status") == "BROWSER_CONNECTION_UNAVAILABLE"
                     for diagnostic in (row.get("supplements") or {}).get(
@@ -2102,7 +2155,7 @@ class AcquisitionService:
                     if context is not None and _accepts_kwarg(on_item, "context"):
                         updated = on_item(
                             row,
-                            context=_PumpBoundContext(context, session.pump_events),
+                            context=pumped_context,
                         )
                     else:
                         updated = on_item(row)
@@ -2112,7 +2165,7 @@ class AcquisitionService:
 
             for index, current in enumerate(prepared, 1):
                 if context:
-                    _call_checkpoint(context, session.pump_events)
+                    _call_checkpoint(context, session_pump)
                     if context.should_skip(current.key):
                         row = {
                             "id": current.key,
@@ -2150,7 +2203,7 @@ class AcquisitionService:
                     )
                 if index > 1 and options["bulk_interval"]:
                     deadline = time.monotonic() + options["bulk_interval"]
-                    pump = getattr(session, "pump_events", None)
+                    pump = session_pump
                     while True:
                         remaining = deadline - time.monotonic()
                         if remaining <= 0:
@@ -2189,7 +2242,7 @@ class AcquisitionService:
                     context.progress(
                         index, len(prepared), item=row, stage="acquisition"
                     )
-                    _call_checkpoint(context, session.pump_events)
+                    _call_checkpoint(context, session_pump)
                 if (
                     row["status"]
                     in {
@@ -2206,14 +2259,14 @@ class AcquisitionService:
                             "status": row["status"],
                             "resume_instruction": "当前论文未获取，继续只调度后续；可使用相同检查点重试当前项。",
                         }
-                        if options["browser_enabled"] and not options["public_only"]:
+                        if use_browser and session is not None:
                             boundary_details["browser_session"] = (
                                 _browser_session_label(session)
                             )
                         context.wait_interaction(
                             boundary_details,
                             timeout=options["interaction_timeout"] or None,
-                            pump=session.pump_events,
+                            pump=session_pump,
                         )
                     else:
                         return {
@@ -2249,7 +2302,7 @@ class AcquisitionService:
                     continue
                 revisited_keys.add(deferred_request.key)
                 if context:
-                    _call_checkpoint(context, session.pump_events)
+                    _call_checkpoint(context, session_pump)
                     context.progress(
                         slot_index,
                         len(prepared),
@@ -2292,7 +2345,7 @@ class AcquisitionService:
                         item=fresh_row,
                         stage="acquisition",
                     )
-                    _call_checkpoint(context, session.pump_events)
+                    _call_checkpoint(context, session_pump)
         # Batch-end live re-verification across all earlier verified papers before settlement
         lib_rows_by_path: dict[str, dict[str, Any]] | None = None
         if getattr(self, "library", None) is not None and hasattr(self.library, "scan"):
@@ -2368,6 +2421,7 @@ class AcquisitionService:
                 row["phase"] = "需要重新核对"
                 continue
 
+            row.pop("si_task_status", None)
             orig_si_status = row.get("si_status")
             if options["include_si"] and orig_si_status not in {
                 None,
@@ -2402,6 +2456,18 @@ class AcquisitionService:
                             root=ev_root,
                             include_si=True,
                         )
+                        # Recompute after readback. A stale completion flag must not
+                        # survive an in-flight change to a file, binding or receipt.
+                        clear_delivery_summary(supp)
+                        delivery_fields = verified_delivery_fields(si_ev, supp)
+                        if (
+                            delivery_fields
+                            and orig_si_status == "PARTIAL"
+                            and not row.get("needs_review")
+                        ):
+                            supp.update(delivery_fields)
+                            row["phase"] = "所选附件已核验，部分来源未核完"
+                            row["si_task_status"] = "COMPLETED"
                         ev_issue = si_ev.get("evidence_issue")
                         disk_degraded_issue = ev_issue in {
                             "MISSING_FILE",
@@ -2551,11 +2617,16 @@ class AcquisitionService:
             if row.get("si_status") == "PERSISTENCE_INCOMPLETE"
             or (row.get("supplements") or {}).get("inventory_persisted") is False
         ]
+        coverage_warnings = sum(
+            row.get("status") == "VERIFIED" and row.get("si_task_status") == "COMPLETED"
+            for row in items
+        )
         incomplete_si = [
             row["id"]
             for row in items
             if options["include_si"]
             and row["status"] == "VERIFIED"
+            and row.get("si_task_status") != "COMPLETED"
             and (
                 row.get("si_status") not in {"COMPLETED", "SI_NOT_FOUND"}
                 or (row.get("supplements") or {}).get("truncated", False)
@@ -2581,7 +2652,8 @@ class AcquisitionService:
         if recovery_scope == "si_only":
             all_si_complete = len(items) == len(prepared) and all(
                 row.get("status") == "VERIFIED"
-                and row.get("si_status") in {"COMPLETED", "SI_NOT_FOUND"}
+                and (row.get("si_task_status") or row.get("si_status"))
+                in {"COMPLETED", "SI_NOT_FOUND"}
                 and not (row.get("supplements") or {}).get("truncated", False)
                 and (row.get("supplements") or {}).get("inventory_persisted")
                 is not False
@@ -2604,6 +2676,10 @@ class AcquisitionService:
                 else "FAILED"
             )
         warnings: list[str] = []
+        if coverage_warnings:
+            warnings.append(
+                f"{coverage_warnings} 篇已取得并核验所选附件，部分来源未核完。可按需继续查找。"
+            )
         if persistence_incomplete_items:
             saved_files = 0
             err_types: list[str] = []
@@ -2644,6 +2720,10 @@ class AcquisitionService:
             "total": len(prepared),
             "success": successes,
             "si_incomplete_count": len(incomplete_si),
+            "si_coverage_warning_count": coverage_warnings,
+            "strict_status": "PARTIAL"
+            if coverage_warnings and batch_status == "COMPLETED"
+            else batch_status,
             "needs_review": needs_review,
             "persistence_incomplete": bool(persistence_incomplete_items),
             "recovery_scope": recovery_scope,

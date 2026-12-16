@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import shutil
 import subprocess
@@ -37,6 +38,25 @@ def open_folder(path):
         )
 
 
+class _HashingStream:
+    def __init__(self, stream):
+        self._stream = stream
+        self._hasher = hashlib.sha256()
+
+    def read(self, size: int = -1) -> bytes:
+        chunk = self._stream.read(size)
+        if chunk:
+            self._hasher.update(chunk)
+        return chunk
+
+    def write(self, data: bytes | bytearray | memoryview) -> int:
+        self._hasher.update(data)
+        return self._stream.write(data)
+
+    def hexdigest(self) -> str:
+        return self._hasher.hexdigest()
+
+
 def copy_verified(source, target, *, skip=()):
     """Exclusive creation, streaming hashes, no deletion or merging on failure."""
     files = []
@@ -50,12 +70,15 @@ def copy_verified(source, target, *, skip=()):
                 continue
             dest = target / entry.relative_to(source)
             dest.parent.mkdir(parents=True, exist_ok=True)
-            before = sha256_file(entry)
             with entry.open("rb") as incoming, dest.open("xb") as outgoing:
-                shutil.copyfileobj(incoming, outgoing)
+                src_reader = _HashingStream(incoming)
+                dst_writer = _HashingStream(outgoing)
+                shutil.copyfileobj(src_reader, dst_writer)
                 outgoing.flush()
                 os.fsync(outgoing.fileno())
-            if before != sha256_file(dest) or before != sha256_file(entry):
+            before = src_reader.hexdigest()
+            written = dst_writer.hexdigest()
+            if before != written or sha256_file(dest) != before:
                 raise ValueError("复制校验失败，原位置继续生效；请使用另一个空目录重试")
             shutil.copystat(entry, dest)
             files.append(entry.relative_to(source))
@@ -81,27 +104,39 @@ class StorageManager:
         check_real_path(target)
         target = target.resolve()
         with self._lock, self.context.jobs._condition:
-            if self.busy or self.restart_required:
-                raise ValueError("存储位置已切换，请重新启动工作台")
-            if any(job["status"] not in TERMINAL for job in self.context.jobs.list()):
-                raise ValueError("请等待所有正在运行、排队或暂停的任务结束后再迁移")
-            # Native research/MCP jobs have their own existing OS owner locks.
-            for base in (
-                self.paths.workspace,
-                self.paths.workspace / "research-workspace",
-            ):
-                for owner_path in (base / "jobs").glob("*/.owner"):
-                    check_real_path(owner_path)
+            owners = []
+            try:
+                if self.busy or self.restart_required:
+                    raise ValueError("存储位置已切换，请重新启动工作台")
+                if any(
+                    job["status"] not in TERMINAL for job in self.context.jobs.list()
+                ):
+                    raise ValueError("请等待所有正在运行、排队或暂停的任务结束后再迁移")
+                # Native research/MCP jobs have their own existing OS owner locks.
+                for base in (
+                    self.paths.workspace,
+                    self.paths.workspace / "research-workspace",
+                ):
+                    # Keep lock acquisition independent of filesystem order.
+                    for owner_path in sorted((base / "jobs").glob("*/.owner")):
+                        check_real_path(owner_path)
+                        try:
+                            owner = _lock_job_owner(owner_path)
+                        except FileNotFoundError:
+                            continue
+                        if owner is None:
+                            raise ValueError("请等待科研或 MCP 后台任务完成后再迁移")
+                        owners.append(owner)
+                # Keep this flag and the submission gate under the task lock while
+                # all inspected .owner locks remain held.
+                self.busy = True
+                self.context.jobs.storage_blocked = True
+            finally:
+                for owner in owners:
                     try:
-                        owner = _lock_job_owner(owner_path)
-                    except FileNotFoundError:
-                        continue
-                    if owner is None:
-                        raise ValueError("请等待科研或 MCP 后台任务完成后再迁移")
-                    owner.close()
-            # Keep this flag and the submission gate under the task lock.
-            self.busy = True
-            self.context.jobs.storage_blocked = True
+                        owner.close()
+                    except OSError:
+                        pass
         try:
             source = getattr(self.paths, kind)
             for current in (

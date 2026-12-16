@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import json
-import uuid
 from pathlib import Path
 from urllib.parse import quote
 
+from aletheia_nexus.workbench.defaults import resolve_browser_profile_selector
 from aletheia_nexus.workbench.file_delivery import split_tags
-from aletheia_nexus.workbench.web.components.action_guard import action_guard
+from aletheia_nexus.workbench.web.components.action_guard import (
+    action_guard,
+    read_upload_event,
+    remove_staged_dir_safely,
+    stage_upload_bytes,
+)
 from aletheia_nexus.workbench.web.components.ag_table import (
     SELECTION_COLUMN,
     create_ag_table,
@@ -34,6 +39,80 @@ from aletheia_nexus.workbench.web.presenters.library_presenter import (
     resolve_selected_member_ids,
     resolve_selected_rows,
 )
+
+MAX_ATTACHMENT_UPLOAD_BYTES = 200 * 1024 * 1024
+
+
+def resolve_library_reacquire_si_policy(acq_params: dict | None) -> dict:
+    """Resolve explicit browser permission, policy notice, and profile options for /library SI re-fetch."""
+    params = dict(acq_params) if isinstance(acq_params, dict) else {}
+    public_only = bool(params.get("public_only", False))
+    browser_enabled = bool(params.get("browser_enabled", False))
+    profile_info = resolve_browser_profile_selector(params)
+    browser_allowed = bool(profile_info.get("browser_allowed"))
+    valid = bool(profile_info.get("valid", True))
+    saved_profile = profile_info.get("saved_profile")
+    warnings = [str(w) for w in (profile_info.get("warnings") or []) if w]
+
+    if not browser_allowed:
+        if public_only:
+            policy_notice = (
+                "当前策略为「仅使用公开来源」：受控浏览器已禁用，"
+                "本次补抓仅使用公开 OA 与公开补充材料通道，不会启动任何浏览器会话。"
+            )
+        else:
+            policy_notice = (
+                "当前策略未开启「允许使用 AN 受控浏览器」："
+                "本次补抓仅使用公开 OA 与公开补充材料通道，不会启动任何浏览器会话。"
+            )
+        saved_profile_notice = (
+            f"已保存的默认会话名称「{saved_profile.strip()}」仅作配置保留，当前策略下不会启用。"
+            if isinstance(saved_profile, str) and saved_profile.strip()
+            else None
+        )
+        return {
+            "public_only": public_only,
+            "browser_enabled": browser_enabled,
+            "browser_allowed": False,
+            "valid": valid,
+            "profiles": {},
+            "available_profiles": dict(profile_info.get("available_profiles") or {}),
+            "selected": None,
+            "saved_profile": saved_profile,
+            "warnings": warnings,
+            "policy_notice": policy_notice,
+            "saved_profile_notice": saved_profile_notice,
+        }
+
+    profiles = dict(profile_info.get("profiles") or {})
+    selected = profile_info.get("selected")
+    if valid:
+        policy_notice = (
+            "当前策略允许受控浏览器回退：优先使用公开 OA/SI 通道，"
+            "仅在遇到机构登录或挑战验证时使用所选浏览器会话。"
+        )
+    else:
+        policy_notice = (
+            "当前策略允许受控浏览器回退，但已配置的浏览器会话无效或不可用，"
+            "不会静默回退到其他会话；请重新选择有效会话或修正配置。"
+        )
+        if not warnings:
+            warnings.append(
+                "当前配置的浏览器会话无效或不可用，不会静默回退到其他会话，请检查或重新选择。"
+            )
+    return {
+        "public_only": public_only,
+        "browser_enabled": browser_enabled,
+        "browser_allowed": True,
+        "valid": valid,
+        "profiles": profiles,
+        "available_profiles": dict(profile_info.get("available_profiles") or {}),
+        "selected": selected,
+        "saved_profile": saved_profile,
+        "warnings": warnings,
+        "policy_notice": policy_notice,
+        "saved_profile_notice": None,
+    }
 
 
 def render_library_page(app_ctx, query_params=None) -> None:
@@ -161,7 +240,7 @@ def render_library_page(app_ctx, query_params=None) -> None:
                 zh_confirm = ui.checkbox(
                     "标记中文译名为“人工已确认”",
                     value=bool(
-                        (details.get("translation") or {}).get("confirmed", True)
+                        (details.get("translation") or {}).get("confirmed", False)
                     ),
                 ).props("dense")
                 tags_in = (
@@ -198,11 +277,20 @@ def render_library_page(app_ctx, query_params=None) -> None:
                         custom_name=custom_in.value or "",
                         reading_status=reading_sel.value,
                     )
-                    if (zh_in.value or "").strip():
+                    old_zh = str(details.get("title_zh") or "").strip()
+                    old_confirmed = bool(
+                        (details.get("translation") or {}).get("confirmed", False)
+                    )
+                    new_zh = (zh_in.value or "").strip()
+                    new_confirmed = bool(zh_confirm.value)
+                    if not new_zh:
+                        if old_zh or old_confirmed:
+                            app_ctx.lease.translation.clear(paper_id)
+                    elif new_zh != old_zh or new_confirmed != old_confirmed:
                         app_ctx.lease.translation.edit(
                             paper_id,
-                            zh_in.value.strip(),
-                            confirmed=bool(zh_confirm.value),
+                            new_zh,
+                            confirmed=new_confirmed,
                         )
                     old_tags = set(details.get("tags") or [])
                     new_tags = set(split_tags(tags_in.value or ""))
@@ -248,33 +336,41 @@ def render_library_page(app_ctx, query_params=None) -> None:
                     .classes("w-full")
                 )
 
-                def on_att_upload(e):
-                    staging = (
-                        Path(app_ctx.raw_context.workspace)
-                        / "uploads"
-                        / uuid.uuid4().hex
-                    )
-                    staging.mkdir(parents=True, exist_ok=True)
-                    dest = staging / (Path(e.name).name or "supplement.bin")
-                    e.content.seek(0)
-                    dest.write_bytes(e.content.read())
-                    app_ctx.lease.library.import_attachment(
-                        paper_id,
-                        dest,
-                        role=att_role.value or "SUPPLEMENT",
-                        title=(att_title.value or "").strip() or None,
-                    )
-                    ui.notify("已校验并关联附件至共享 SI/ 目录", type="positive")
-                    dialog.close()
-                    ui.timer(
-                        0.01,
-                        action_guard(lambda: refresh_data(update_url=False)),
-                        once=True,
-                    )
+                async def on_att_upload(e):
+                    staging: Path | None = None
+                    try:
+                        safe_name, raw_bytes = await read_upload_event(
+                            e,
+                            default_name="supplement.bin",
+                            max_bytes=MAX_ATTACHMENT_UPLOAD_BYTES,
+                        )
+                        staging, dest = stage_upload_bytes(
+                            app_ctx.raw_context.workspace, safe_name, raw_bytes
+                        )
+                        app_ctx.lease.library.import_attachment(
+                            paper_id,
+                            dest,
+                            role=att_role.value or "SUPPLEMENT",
+                            title=(att_title.value or "").strip() or None,
+                        )
+                        ui.notify("已校验并关联附件至共享 SI/ 目录", type="positive")
+                        dialog.close()
+                        ui.timer(
+                            0.01,
+                            action_guard(lambda: refresh_data(update_url=False)),
+                            once=True,
+                        )
+                    finally:
+                        if staging is not None:
+                            remove_staged_dir_safely(
+                                app_ctx.raw_context.workspace, staging
+                            )
+                        att_uploader.reset()
 
-                ui.upload(
+                att_uploader = ui.upload(
                     label="选择附件（支持 .pdf/.zip/.tar.gz/.csv 等）",
                     auto_upload=True,
+                    max_file_size=MAX_ATTACHMENT_UPLOAD_BYTES,
                     on_upload=action_guard(on_att_upload),
                 ).classes("w-full")
 
@@ -334,34 +430,25 @@ def render_library_page(app_ctx, query_params=None) -> None:
                             )
                         ),
                     ).props("outline")
-                    if details.get("doi") and details["source_spec"].code not in {
-                        "missing",
-                        "hash_mismatch",
-                    }:
-
-                        def _launch_si_repair(target_pid: str = paper_id) -> None:
-                            job = presenter.submit_bound_si_reacquire(target_pid)
-                            dialog.close()
-                            ui.notify(
-                                f"已提交仅核对 / 补取 SI 任务（不重下正文）：{job.get('label', job.get('id'))}",
-                                type="positive",
+                    ui.button(
+                        "联网补抓 SI",
+                        icon="attachment",
+                        on_click=action_guard(
+                            lambda: _open_reacquire_si_dialog(
+                                [paper_id],
+                                on_done=lambda: (
+                                    dialog.close(),
+                                    ui.timer(
+                                        0.01,
+                                        action_guard(
+                                            lambda: refresh_data(update_url=False)
+                                        ),
+                                        once=True,
+                                    ),
+                                ),
                             )
-                            ui.navigate.to(
-                                f"/tasks?job={quote(str(job.get('id') or ''))}"
-                            )
-
-                        ui.button(
-                            "核对 / 补取 SI（仅 SI）",
-                            icon="fact_check",
-                            on_click=action_guard(_launch_si_repair),
-                        ).props(
-                            "outline color=warning"
-                            if details.get("si_status_code")
-                            in {"NEEDS_REVIEW", "FAILED", "PARTIAL", "SI_INCOMPLETE"}
-                            else "outline color=primary"
-                        ).tooltip(
-                            "基于已验证正文核对并补齐共享 SI/ 附件，绝不重新下载正文 PDF"
-                        )
+                        ),
+                    ).props("outline")
                     try:
                         pdf_href = app_ctx.files.register(details["pdf_path"])
                         ui.link("在新标签页打开正文 PDF", pdf_href, new_tab=True)
@@ -668,6 +755,11 @@ def render_library_page(app_ctx, query_params=None) -> None:
                 on_click=action_guard(_open_batch_parse),
             ).props("flat dense")
             ui.button(
+                "补抓 SI",
+                icon="attachment",
+                on_click=action_guard(_open_batch_reacquire_si),
+            ).props("flat dense")
+            ui.button(
                 "整理集合",
                 icon="bookmarks",
                 on_click=action_guard(_open_org_manager),
@@ -860,6 +952,16 @@ def render_library_page(app_ctx, query_params=None) -> None:
                         icon="edit",
                         on_click=action_guard(lambda: open_details_drawer(pid)),
                     ).props("outline dense").classes("grow")
+                    ui.button(
+                        "联网补抓 SI",
+                        icon="attachment",
+                        on_click=action_guard(
+                            lambda target_pid=pid: _open_reacquire_si_dialog(
+                                [target_pid],
+                                on_done=lambda: render_inspector(),
+                            )
+                        ),
+                    ).props("outline dense")
                     try:
                         pdf_href = app_ctx.files.register(details["pdf_path"])
                         ui.link("正文 PDF", pdf_href, new_tab=True).classes(
@@ -1285,6 +1387,8 @@ def render_library_page(app_ctx, query_params=None) -> None:
                             compact_rows = len(result["grid_rows"]) <= 8
                             grid_options = {
                                 "columnDefs": result["column_defs"],
+                                "tooltipShowDelay": 300,
+                                "tooltipTrigger": "focus",
                                 "rowData": result["grid_rows"],
                                 "rowSelection": "multiple",
                                 "suppressRowClickSelection": True,
@@ -1410,6 +1514,122 @@ def render_library_page(app_ctx, query_params=None) -> None:
             app_ctx.lease,
             scoped_rows,
             on_submitted=lambda _: ui.navigate.to("/tasks"),
+        )
+
+    def _open_reacquire_si_dialog(paper_ids: list[str], *, on_done=None):
+        clean_ids = list(
+            dict.fromkeys(str(p).strip() for p in paper_ids if str(p or "").strip())
+        )
+        if not clean_ids:
+            raise ValueError("请先选择至少一篇论文。")
+        policy_state = resolve_library_reacquire_si_policy(
+            app_ctx.lease.settings.get("acquisition")
+        )
+        with (
+            ui.dialog() as si_dlg,
+            ui.card().classes("an-modal-card w-[520px] max-w-[95vw] p-5 gap-3"),
+        ):
+            ui.label("联网补抓补充材料 (SI)").classes("text-lg font-bold")
+            ui.label(
+                f"将为选定的 {len(clean_ids)} 篇论文联网核查并补抓配套 SI，仅存入同分类共享 SI/ 目录，不会覆盖已有正文 PDF。"
+            ).classes("an-info-banner w-full text-xs")
+            policy_cls = (
+                "an-warn-banner w-full text-xs"
+                if policy_state["browser_allowed"] and not policy_state["valid"]
+                else "an-info-banner w-full text-xs"
+            )
+            ui.label(policy_state["policy_notice"]).classes(policy_cls)
+            if policy_state["saved_profile_notice"]:
+                ui.label(policy_state["saved_profile_notice"]).classes(
+                    "an-field-hint w-full"
+                )
+            for warn in policy_state["warnings"]:
+                ui.label(warn).classes("an-warn-banner w-full text-xs")
+            if policy_state["browser_allowed"]:
+                if policy_state["profiles"]:
+                    sel_label = (
+                        "浏览器会话（仅在允许回退时使用）"
+                        if policy_state["valid"]
+                        else "浏览器会话（原会话无效，请重新选择有效会话）"
+                    )
+                    profile_sel = (
+                        ui.select(
+                            policy_state["profiles"],
+                            value=policy_state["selected"],
+                            label=sel_label,
+                        )
+                        .props("outlined dense")
+                        .classes("w-full")
+                    )
+                else:
+                    profile_sel = (
+                        ui.select(
+                            {},
+                            value=None,
+                            label="浏览器会话（暂无可用有效会话）",
+                        )
+                        .props("outlined dense")
+                        .classes("w-full")
+                    )
+                    profile_sel.disable()
+            else:
+                profile_sel = (
+                    ui.select(
+                        {},
+                        value=None,
+                        label="浏览器会话（当前策略已禁用）",
+                    )
+                    .props("outlined dense")
+                    .classes("w-full")
+                )
+                profile_sel.disable()
+            peer_cb = ui.checkbox("同时获取审稿材料 (Peer Review)", value=False).props(
+                "dense"
+            )
+
+            def _submit():
+                if not policy_state["browser_allowed"]:
+                    chosen_profile = None
+                else:
+                    chosen_profile = (
+                        profile_sel.value
+                        if profile_sel is not None
+                        else policy_state["selected"]
+                    )
+                    if not chosen_profile and not policy_state["valid"]:
+                        raise ValueError(
+                            policy_state["warnings"][0]
+                            if policy_state["warnings"]
+                            else policy_state["policy_notice"]
+                        )
+                presenter.submit_reacquire_si(
+                    clean_ids,
+                    include_peer_review=bool(peer_cb.value),
+                    browser_profile=chosen_profile,
+                    public_only=policy_state["public_only"],
+                    browser_enabled=policy_state["browser_enabled"],
+                )
+                si_dlg.close()
+                ui.notify("已提交补抓 SI 任务，请在任务中心查看进度", type="positive")
+                if on_done is not None:
+                    on_done()
+
+            with ui.row().classes("w-full justify-end gap-2 pt-1"):
+                ui.button("取消", on_click=si_dlg.close).props("flat")
+                ui.button(
+                    "开始补抓 SI",
+                    icon="attachment",
+                    on_click=action_guard(_submit),
+                ).props("color=primary")
+        si_dlg.open()
+
+    async def _open_batch_reacquire_si():
+        ids = await selected_member_ids()
+        _open_reacquire_si_dialog(
+            ids,
+            on_done=lambda: ui.timer(
+                0.01, action_guard(lambda: refresh_data(update_url=False)), once=True
+            ),
         )
 
     async def _open_org_manager():

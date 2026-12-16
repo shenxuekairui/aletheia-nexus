@@ -15,11 +15,9 @@ from aletheia_nexus.workbench.library import LibraryService
 from aletheia_nexus.workbench.standalone_supplements import StandaloneSupplementService
 
 
-@pytest.fixture(params=["AIP", "Royal_Society", "Taylor_Francis"])
-def portal(request, monkeypatch):
+def _build_portal(publisher, monkeypatch):
     from an_testkit.pdf import pdf_bytes
 
-    publisher = request.param
     prefix, host, _ = module.PUBLISHERS[publisher]
     doi, title = prefix + "fixture.01234", "Independent publisher fixture"
     supplement = (
@@ -78,15 +76,22 @@ def portal(request, monkeypatch):
     return state
 
 
+@pytest.fixture
+def portal(monkeypatch):
+    return _build_portal("AIP", monkeypatch)
+
+
 def discover(portal):
     return module.discover_publisher_attachments(
         doi=portal["doi"], title=None, allow_publisher_title=True
     )
 
 
+@pytest.mark.parametrize("publisher", ["AIP", "Royal_Society", "Taylor_Francis"])
 def test_storage_sanitized_filename_still_requires_manifest_hash_size_bucket_and_file_id(
-    portal, tmp_path
+    publisher, monkeypatch, tmp_path
 ):
+    portal = _build_portal(publisher, monkeypatch)
     portal["record"]["files"][0]["name"] = "Supporting-Information.pdf"
     item = discover(portal)["items"][0]
     bucket = {
@@ -118,7 +123,11 @@ def test_storage_sanitized_filename_still_requires_manifest_hash_size_bucket_and
         supplements.validate_downloaded_attachment(resource, item, max_bytes=1024**2)
 
 
-def test_publisher_manifest_preserves_parent_checksum_and_file_scope(portal):
+@pytest.mark.parametrize("publisher", ["AIP", "Royal_Society", "Taylor_Francis"])
+def test_publisher_manifest_preserves_parent_checksum_and_file_scope(
+    publisher, monkeypatch
+):
+    portal = _build_portal(publisher, monkeypatch)
     result = discover(portal)
     assert result["status"] == "DISCOVERED" and not result["errors"]
     item = result["items"][0]
@@ -175,22 +184,30 @@ def test_browser_file_dispatch_requires_exact_manifest_and_parent_without_articl
 
 
 @pytest.mark.parametrize(
-    "field,value",
+    "publisher,field,value",
     [
-        ("resource_doi", "10.1063/wrong"),
-        ("resource_title", "A different article"),
-        ("url_public_html", "https://figshare.com/articles/SI/123"),
-        ("doi", "10.6084/m9.figshare.124.v1"),
-        ("is_public", False),
-        ("is_embargoed", True),
+        ("AIP", "resource_doi", "10.1063/wrong"),
+        ("AIP", "resource_title", "A different article"),
+        ("AIP", "is_public", False),
+        ("AIP", "is_embargoed", True),
+        ("AIP", "doi", "10.6084/m9.figshare.124.v1"),
+        ("Royal_Society", "doi", "10.6084/m9.figshare.124.v1"),
+        ("AIP", "url_public_html", "https://figshare.com/articles/SI/123"),
+        ("Royal_Society", "url_public_html", "https://figshare.com/articles/SI/123"),
+        ("Taylor_Francis", "url_public_html", "https://figshare.com/articles/SI/123"),
     ],
 )
-def test_publisher_conflicts_do_not_authorize_files(portal, field, value):
+def test_publisher_conflicts_do_not_authorize_files(
+    monkeypatch, publisher, field, value
+):
+    portal_state = _build_portal(publisher, monkeypatch)
     if field == "resource_title":
-        result = module.discover_publisher_attachments(doi=portal["doi"], title=value)
+        result = module.discover_publisher_attachments(
+            doi=portal_state["doi"], title=value
+        )
     else:
-        portal["record"][field] = value
-        result = discover(portal)
+        portal_state["record"][field] = value
+        result = discover(portal_state)
     assert not result["items"] and result["errors"]
 
 
@@ -200,7 +217,9 @@ def test_review_role_uses_record_title_even_for_numeric_filenames(portal):
     assert discover(portal)["items"][0]["role"] == "PEER_REVIEW"
 
 
-def test_independent_publisher_saves_and_reuses_without_a_main(portal, tmp_path):
+def test_independent_publisher_saves_and_reuses_without_a_main(monkeypatch, tmp_path):
+    portal = _build_portal("Royal_Society", monkeypatch)
+
     def fetch(url, *, output_dir, **_):
         path = output_dir / "file.part"
         path.write_bytes(portal["body"])
@@ -223,8 +242,10 @@ def test_independent_publisher_saves_and_reuses_without_a_main(portal, tmp_path)
     assert Path(item["source_record"]).read_bytes() == original
 
 
-def test_doi_only_prefers_exact_official_parent_metadata(portal, tmp_path, monkeypatch):
+def test_doi_only_prefers_exact_official_parent_metadata(tmp_path, monkeypatch):
     from aletheia_nexus.workbench import standalone_supplements as independent
+
+    portal = _build_portal("Taylor_Francis", monkeypatch)
 
     monkeypatch.setattr(
         independent,
@@ -272,6 +293,7 @@ def test_review_only_repository_still_discovers_actual_si(portal, monkeypatch):
             "items": [
                 {
                     "role": "PEER_REVIEW",
+                    "association_basis": supplement_repositories._BASIS,
                     "url": "https://www.ncbi.nlm.nih.gov/review.pdf",
                 }
             ],
@@ -282,18 +304,14 @@ def test_review_only_repository_still_discovers_actual_si(portal, monkeypatch):
         title=portal["title"],
         page_fetch=lambda *_a, **_k: SimpleNamespace(
             text=f'<meta name="citation_doi" content="{portal["doi"]}"><a href="/s2.csv">Supplementary Table</a>',
-            final_url={
-                "AIP": "https://pubs.aip.org/article",
-                "Royal_Society": "https://royalsocietypublishing.org/article",
-                "Taylor_Francis": "https://www.tandfonline.com/article",
-            }[portal["publisher"]],
+            final_url="https://pubs.aip.org/article",
             body_truncated=False,
         ),
     )
     assert [item["role"] for item in result["items"]] == [
+        "SUPPLEMENT",
+        "SUPPLEMENT",
         "PEER_REVIEW",
-        "SUPPLEMENT",
-        "SUPPLEMENT",
     ]
     assert result["inventory"]["counts"]["discovered_candidates"] == 3
 

@@ -126,6 +126,8 @@ def test_native_table_fixed_limit_error_is_explicit_and_has_no_partial_notes(
         app.close()
 
 
+@pytest.mark.mcp
+@pytest.mark.slow
 def test_native_table_real_sdk_stdio_lists_and_reads_without_keys(
     native_source, tmp_path
 ):

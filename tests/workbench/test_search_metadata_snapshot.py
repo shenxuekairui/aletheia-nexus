@@ -1,30 +1,30 @@
 """Bounded search reuse retains fresh byte, path and scope verification."""
 
+import hashlib
 import json
-import runpy
+import os
 from collections import Counter
 from pathlib import Path
+from threading import Lock
 
 import pytest
+from an_testkit.pdf import write_pdf
 
 from aletheia_nexus.content.local import register_local_pdf
 from aletheia_nexus.content.parser import ParserConfig
 from aletheia_nexus.content.service import parse_document
 from aletheia_nexus.processing.engine import write_json
 from aletheia_nexus.processing.provider import ProcessingError
+from aletheia_nexus.research_app import _snapshot_paths
 from aletheia_nexus.workbench.library import LibraryService
 from aletheia_nexus.workbench.research import WorkbenchResearch
 
 
-@pytest.fixture
-def workspace(tmp_path):
-    writer = runpy.run_path(
-        str(Path(__file__).resolve().parents[2] / "scripts/generate_v07_fixtures.py")
-    )["_write_pdf"]
+def _build_workspace(tmp_path: Path, count: int):
     root = tmp_path / "library"
-    for number in range(4):
+    for number in range(count):
         incoming = tmp_path / f"fixture-{number}.pdf"
-        writer(
+        write_pdf(
             incoming,
             [
                 [
@@ -42,16 +42,47 @@ def workspace(tmp_path):
     service = WorkbenchResearch(library, tmp_path / "workspace")
     parsed = service.parse(ids)
     assert all(item["status"] == "PARSED" for item in parsed["items"])
+    return service, ids, parsed
+
+
+@pytest.fixture(scope="module")
+def parsed_search_files(tmp_path_factory):
+    """Only read-only search cases can share these parsed files."""
+    root = tmp_path_factory.mktemp("parsed-search")
+    service, ids, _ = _build_workspace(root, 4)
+    service.close()
+    return root, tuple(ids)
+
+
+@pytest.fixture
+def readonly_workspace(parsed_search_files):
+    root, ids = parsed_search_files
+    # A new service per case keeps search caches and query state independent.
+    service = WorkbenchResearch(LibraryService(root / "library"), root / "workspace")
+    yield service, list(ids)
+    service.close()
+
+
+@pytest.fixture
+def workspace(tmp_path):
+    service, ids, parsed = _build_workspace(tmp_path, 4)
+    yield service, ids, parsed
+    service.close()
+
+
+@pytest.fixture
+def workspace_single(tmp_path):
+    service, ids, parsed = _build_workspace(tmp_path, 1)
     yield service, ids, parsed
     service.close()
 
 
 def test_full_metadata_indexes_read_once_per_search_and_scope_is_unchanged(
-    workspace, monkeypatch
+    readonly_workspace, monkeypatch
 ):
     from aletheia_nexus.workbench import library as library_module
 
-    service, ids, _ = workspace
+    service, ids = readonly_workspace
     baseline = service.search("needle", ids, limit=4)
     calls, registry_reads = Counter(), []
     read, registry_read = Path.read_bytes, library_module._read
@@ -88,6 +119,48 @@ def test_full_metadata_indexes_read_once_per_search_and_scope_is_unchanged(
     )
 
 
+def test_mixed_pages_match_a_single_ranking_even_with_tied_scores(tmp_path):
+    from an_testkit.library import make_attachment, make_verified_paper
+
+    library = LibraryService(tmp_path / "lib")
+    papers = [
+        make_verified_paper(
+            library, doi=f"10.1000/ranking.{i}", title=f"Needle Measurement {i:02d}"
+        )
+        for i in range(7)
+    ]
+    make_attachment(
+        papers[0],
+        suffix=".csv",
+        content=b"material,voltage\nNeedle,0037.4\n",
+        library=library,
+    )
+    research = WorkbenchResearch(library, tmp_path / "ws")
+    try:
+        ids = [r["id"] for r in papers]
+        research.parse(ids)
+        full = research.search("Needle", ids)
+        expected = [h["id"] for h in full["hits"]]
+        assert len(set(expected)) == full["total_hits"] == 8
+        assert full["tabular_hit_count"] == 1 and full["total_paper_count"] == 7
+        pages = [
+            research.search(
+                "Needle",
+                ids,
+                limit=3,
+                offset=offset,
+                expected_snapshot=full["snapshot_id"],
+            )
+            for offset in range(0, len(expected), 3)
+        ]
+        assert [h["id"] for page in pages for h in page["hits"]] == expected
+        assert [h["number"] for page in pages for h in page["hits"]] == list(
+            range(1, 9)
+        )
+    finally:
+        research.close()
+
+
 def test_next_search_sees_new_active_version_not_previous_request_snapshot(workspace):
     service, ids, parsed = workspace
     paper_id = ids[0]
@@ -109,11 +182,11 @@ def test_next_search_sees_new_active_version_not_previous_request_snapshot(works
 
 @pytest.mark.parametrize("changed", ["pdf", "sidecar", "artifact", "artifact_bytes"])
 def test_concurrent_source_or_artifact_mutation_still_fails_final_verification(
-    workspace, monkeypatch, changed
+    workspace_single, monkeypatch, changed
 ):
     from aletheia_nexus.workbench import research as module
 
-    service, ids, parsed = workspace
+    service, ids, parsed = workspace_single
     document = parsed["items"][0]["document"]
     original = module.search_corpus
 
@@ -139,9 +212,9 @@ def test_concurrent_source_or_artifact_mutation_still_fails_final_verification(
 
 
 def test_parsed_source_checked_once_per_document_per_query_without_public_objects(
-    workspace, monkeypatch
+    readonly_workspace, monkeypatch
 ):
-    service, ids, _ = workspace
+    service, ids = readonly_workspace
     json.dumps(service.prepare(ids))
     original = service.app.check_document
     calls = Counter()
@@ -159,9 +232,9 @@ def test_parsed_source_checked_once_per_document_per_query_without_public_object
 
 
 def test_reply_mutation_does_not_alias_retained_corpus_and_new_keywords_reuse_it(
-    workspace, monkeypatch
+    readonly_workspace, monkeypatch
 ):
-    service, ids, _ = workspace
+    service, ids = readonly_workspace
     first = service.search("needle", ids, limit=4)
     assert service._search_session is not None
     first["hits"][0]["source"]["title"] = "Caller changed title"
@@ -184,11 +257,11 @@ def test_reply_mutation_does_not_alias_retained_corpus_and_new_keywords_reuse_it
     ["library_pdf", "library_sidecar", "snapshot_pdf", "snapshot_sidecar", "artifact"],
 )
 def test_cached_page_hashes_all_original_and_snapshot_files_even_if_stat_is_unchanged(
-    workspace, changed
+    workspace_single, changed
 ):
     import os
 
-    service, ids, parsed = workspace
+    service, ids, parsed = workspace_single
     first = service.search("needle", ids)
     assert first["hits"] and service._search_session is not None
     paper = service.library.get(ids[0])
@@ -215,8 +288,10 @@ def test_cached_page_hashes_all_original_and_snapshot_files_even_if_stat_is_unch
     assert service._search_session is None
 
 
-def test_cache_is_one_scope_and_memory_limit_prevents_retention(workspace, monkeypatch):
-    service, ids, _ = workspace
+def test_cache_is_one_scope_and_memory_limit_prevents_retention(
+    readonly_workspace, monkeypatch
+):
+    service, ids = readonly_workspace
     service.search("needle", ids)
     assert service._search_session is not None
     first = service._search_session
@@ -269,16 +344,13 @@ def test_version_snapshot_cannot_select_b_and_publish_it_under_a_signature(
 
 @pytest.mark.parametrize("existing_invalid", [False, True])
 def test_cached_negative_scope_discovers_new_or_repaired_external_cli_artifact(
-    workspace, existing_invalid
+    workspace_single, existing_invalid
 ):
     import os
 
-    service, ids, _ = workspace
-    writer = runpy.run_path(
-        str(Path(__file__).resolve().parents[2] / "scripts/generate_v07_fixtures.py")
-    )["_write_pdf"]
+    service, ids, _ = workspace_single
     incoming = service.library.root.parent / "external.pdf"
-    writer(
+    write_pdf(
         incoming,
         [[(50, 730, 14, "An external needle sample")]],
         title="External sample",
@@ -364,11 +436,8 @@ def test_warm_library_row_cannot_lend_its_native_id_to_another_valid_source_pair
 
 def test_supplement_parent_must_match_the_actually_gated_selected_main(workspace):
     service, ids, _ = workspace
-    writer = runpy.run_path(
-        str(Path(__file__).resolve().parents[2] / "scripts/generate_v07_fixtures.py")
-    )["_write_pdf"]
     incoming = service.library.root.parent / "wrong-parent-si.pdf"
-    writer(incoming, [[(50, 730, 14, "Synthetic supplemental needle")]], title="SI")
+    write_pdf(incoming, [[(50, 730, 14, "Synthetic supplemental needle")]], title="SI")
     attachment = service.library.import_attachment(ids[0], incoming)
     frozen_rows = {row["id"]: row for row in service.library.scan()["items"]}
     other = frozen_rows[ids[1]]
@@ -388,11 +457,11 @@ def test_supplement_parent_must_match_the_actually_gated_selected_main(workspace
 
 @pytest.mark.parametrize("changed", ["locator", "memory", "scope"])
 def test_locator_memory_snapshot_or_authorized_scope_cannot_change_during_search(
-    workspace, monkeypatch, changed
+    workspace_single, monkeypatch, changed
 ):
     from aletheia_nexus.workbench import research as module
 
-    service, ids, parsed = workspace
+    service, ids, parsed = workspace_single
     artifact = Path(parsed["items"][0]["document"]["artifact"])
     original = module.search_corpus
 
@@ -439,13 +508,10 @@ def test_legacy_discovery_does_not_replace_parser_configuration_for_later_new_ma
     workspace,
 ):
     service, _, _ = workspace
-    writer = runpy.run_path(
-        str(Path(__file__).resolve().parents[2] / "scripts/generate_v07_fixtures.py")
-    )["_write_pdf"]
     pdfs = []
     for name in ("legacy", "new"):
         incoming = service.library.root.parent / f"{name}.pdf"
-        writer(incoming, [[(50, 730, 14, f"A {name} needle sample")]], title=name)
+        write_pdf(incoming, [[(50, 730, 14, f"A {name} needle sample")]], title=name)
         pdfs.append(
             register_local_pdf(incoming, output_dir=service.library.root, title=name)
         )
@@ -457,3 +523,91 @@ def test_legacy_discovery_does_not_replace_parser_configuration_for_later_new_ma
     prepared = service.prepare([by_name["legacy"], by_name["new"]])
     assert len(prepared["documents"]) == 2 and not prepared["unparsed"]
     assert legacy_artifact.is_file()
+
+
+def test_parallel_boundaries_recheck_every_file_and_reject_same_stat_changes(
+    tmp_path, monkeypatch
+):
+    from aletheia_nexus.workbench import research as module
+
+    library = LibraryService(tmp_path / "library")
+    service = WorkbenchResearch(library, tmp_path / "workspace")
+    files = []
+    for number in range(80):
+        path = library.root / f"file-{number}.bin"
+        path.write_bytes(f"original-{number:04}".encode())
+        files.append(path)
+    session = {
+        "paths": [(str(path), path) for path in files],
+        "files": [
+            (path, hashlib.sha256(path.read_bytes()).hexdigest(), "source_changed")
+            for path in files
+        ],
+        "documents": [],
+    }
+    original_path, original_hash = service.app.path, module.sha256_file
+    calls, lock = Counter(), Lock()
+
+    def authorize(path, **kwargs):
+        with lock:
+            calls[("path", str(path))] += 1
+        return original_path(path, **kwargs)
+
+    def fingerprint(path):
+        with lock:
+            calls[("hash", str(path))] += 1
+        return original_hash(path)
+
+    monkeypatch.setattr(service.app, "path", authorize)
+    monkeypatch.setattr(module, "sha256_file", fingerprint)
+    try:
+        service._validate_search_session(session)
+        service._validate_search_session(session)
+        assert len(calls) == 160 and set(calls.values()) == {2}
+        old = files[-1].stat()
+        files[-1].write_bytes(b"changed--0079")
+        assert files[-1].stat().st_size == old.st_size
+        os.utime(files[-1], ns=(old.st_atime_ns, old.st_mtime_ns))
+        with pytest.raises(ProcessingError, match="source_changed"):
+            service._validate_search_session(session)
+
+        def revoked(path, **kwargs):
+            if str(path) == str(files[40]):
+                raise ProcessingError("path_outside_allowed_directories")
+            return original_path(path, **kwargs)
+
+        monkeypatch.setattr(service.app, "path", revoked)
+        with pytest.raises(ProcessingError, match="path_outside_allowed_directories"):
+            service._validate_search_session(session)
+    finally:
+        service.close()
+
+
+def test_long_windows_snapshot_uses_short_locator_and_keeps_full_sidecar_hash():
+    workspace = Path("C:/") / ("project" * 11) / "workbench-state/research-workspace"
+    pdf_hash, sidecar_hash = "a" * 64, "b" * 64
+    original = (
+        workspace
+        / "materials"
+        / pdf_hash
+        / "json"
+        / (sidecar_hash + ".acquisition.json")
+    )
+    assert len(str(original)) >= 240
+    pdf, sidecar = _snapshot_paths(workspace, pdf_hash, sidecar_hash, windows=True)
+    assert len(str(sidecar)) < 240
+    assert sidecar.name == sidecar_hash + ".acquisition.json"
+    assert pdf.parent == sidecar.parent.parent
+
+
+def test_short_or_non_windows_snapshot_preserves_existing_layout():
+    workspace = Path("root")
+    for windows in (True, False):
+        pdf, sidecar = _snapshot_paths(workspace, "a" * 64, "b" * 64, windows=windows)
+        assert pdf == workspace / "materials" / ("a" * 64) / "paper.pdf"
+        assert sidecar.parent == pdf.parent / "json"
+
+
+def test_excessively_long_workspace_has_specific_error_before_copy():
+    with pytest.raises(ProcessingError, match="workspace_path_too_long"):
+        _snapshot_paths(Path("root") / ("x" * 200), "a" * 64, "b" * 64, windows=True)

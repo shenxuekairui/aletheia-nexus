@@ -2,11 +2,22 @@
 
 from __future__ import annotations
 
+import json
 import shutil
+import zipfile
 from copy import deepcopy
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
-from aletheia_nexus.workbench.defaults import browser_readiness
+from aletheia_nexus.core.diagnostics import export_diagnostic_bundle
+from aletheia_nexus.core.release_check import check_latest_release
+from aletheia_nexus.workbench.defaults import (
+    browser_readiness,
+    validate_custom_browser_executable,
+)
+from aletheia_nexus.workbench.file_delivery import FileRegistry
 from aletheia_nexus.workbench.web.drafts import strip_sensitive_draft_fields
 from aletheia_nexus.workbench.web.tokens import ROW_HEIGHT_LABELS
 
@@ -14,8 +25,9 @@ from aletheia_nexus.workbench.web.tokens import ROW_HEIGHT_LABELS
 class SettingsPresenter:
     """Coordinates settings persistence, API lock status, storage migration, and readiness."""
 
-    def __init__(self, ctx):
+    def __init__(self, ctx, files: FileRegistry | None = None):
         self.ctx = ctx
+        self.files = files if files is not None else getattr(ctx, "files", None)
 
     def can_change_api(self) -> bool:
         fn = getattr(self.ctx, "can_change_api_configuration", None)
@@ -81,6 +93,20 @@ class SettingsPresenter:
 
     def save_defaults_section(self, section: str, payload: dict[str, Any]) -> None:
         clean = strip_sensitive_draft_fields(deepcopy(payload))
+        if section == "acquisition" and isinstance(clean, dict):
+            browser = clean.get("browser")
+            if isinstance(browser, dict) and "executable_path" in browser:
+                raw_exe = browser.get("executable_path")
+                if raw_exe is None or (
+                    isinstance(raw_exe, str) and not raw_exe.strip()
+                ):
+                    browser["executable_path"] = None
+                else:
+                    if not isinstance(raw_exe, str):
+                        raise ValueError("自定义浏览器程序路径必须为文本。")
+                    browser["executable_path"] = validate_custom_browser_executable(
+                        raw_exe
+                    )
         self.ctx.settings.set(section, clean)
 
     def defaults_sections(self) -> dict[str, Any]:
@@ -105,3 +131,58 @@ class SettingsPresenter:
             "browser": br,
             "api": api,
         }
+
+    def export_diagnostics(
+        self, *, files: FileRegistry | None = None
+    ) -> dict[str, Any]:
+        """Export a redacted diagnostic ZIP into <workspace>/exports and register it."""
+        ws_root = Path(self.ctx.workspace).resolve()
+        exports_dir = ws_root / "exports"
+        ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        output_path = exports_dir / f"an-diagnostics-{ts}.zip"
+        if output_path.exists():
+            output_path = exports_dir / f"an-diagnostics-{ts}-{uuid4().hex[:6]}.zip"
+
+        storage_paths = getattr(getattr(self.ctx, "storage", None), "paths", None)
+        lib_obj = getattr(self.ctx, "library", None)
+        lib_root = getattr(storage_paths, "library", None) or getattr(
+            lib_obj, "root", None
+        )
+        lib_state = getattr(storage_paths, "library_state_dir", None) or getattr(
+            lib_obj, "state_dir", None
+        )
+        bundle_path = export_diagnostic_bundle(
+            output_path,
+            workspace=ws_root,
+            library=lib_root,
+            library_state_dir=lib_state,
+            paths=storage_paths,
+        )
+        with zipfile.ZipFile(bundle_path, mode="r") as archive:
+            entries = list(archive.namelist())
+            manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
+
+        registry = files or self.files or getattr(self.ctx, "files", None)
+        if registry is None:
+            registry = FileRegistry([self.ctx.library.root, self.ctx.workspace])
+        url = registry.register(bundle_path)
+        return {
+            "path": str(bundle_path),
+            "filename": bundle_path.name,
+            "url": url,
+            "download_url": f"{url}?download=true",
+            "size_bytes": bundle_path.stat().st_size,
+            "manifest": manifest,
+            "entries": entries,
+            "redacted_items": [
+                "API 密钥、授权令牌（Bearer / Authorization）与环境变量密钥",
+                "浏览器 Cookies、会话认证文件与临时授权凭据",
+                "签名 URL 参数与本地绝对路径（用户目录/工作区/文献库路径均已脱敏）",
+                "研究目标、检索词、规则、笔记、文献标题、表格原值、引文与模型原始输出",
+                "文献库 PDF/SI 原文、附件文件名与附件字节（诊断包永不包含文献原件）",
+            ],
+        }
+
+    def check_for_updates(self, *, transport: Any = None) -> dict[str, Any]:
+        """Explicitly check GitHub Releases for a newer stable version (fail-safe)."""
+        return check_latest_release(transport=transport)

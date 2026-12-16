@@ -82,8 +82,9 @@ def test_failed_receipt_is_readable_without_following_record_paths(
     app, pdf, sidecar, record = registered
     inaccessible = app.workspace.parent / "outside.pdf"
     record.update(status="AUTH_REQUIRED", pdf_validation=None, identity_validation=None)
+    url_canary = "private-receipt-url-7b9f2d"
     record["retrieval"].update(
-        local_path=str(inaccessible), final_url="https://invalid.example/private"
+        local_path=str(inaccessible), final_url=f"https://invalid.example/{url_canary}"
     )
     record["locators"] = {"pdf": str(inaccessible)}
     sidecar.write_text(json.dumps(record), encoding="utf-8")
@@ -97,7 +98,7 @@ def test_failed_receipt_is_readable_without_following_record_paths(
     report = app.get_acquisition_status(str(sidecar))
     assert report["recorded_status"] == "AUTH_REQUIRED"
     assert report["current_check"]["status"] == "NOT_CHECKED"
-    assert "private" not in json.dumps(report)
+    assert url_canary not in json.dumps(report)
     checked = app.get_acquisition_status(str(sidecar), pdf=str(pdf))
     assert checked["current_check"]["error"] == "STATUS_NOT_VERIFIED"
     with pytest.raises(ValueError, match="explicitly selected"):

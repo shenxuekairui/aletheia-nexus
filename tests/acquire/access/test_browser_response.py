@@ -848,7 +848,7 @@ def test_real_chromium_native_pdf_viewer_save_works_in_isolated_and_persistent_c
 
     from aletheia_nexus.acquire.access.browser_engine import viewer
     from aletheia_nexus.acquire.access.browser_engine.runtime import (
-        fixed_portable_browser,
+        resolve_managed_browser_launch,
     )
 
     repo_root = Path(__file__).resolve().parents[3]
@@ -870,13 +870,13 @@ def test_real_chromium_native_pdf_viewer_save_works_in_isolated_and_persistent_c
     srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{srv.server_port}/article.pdf"
-    executable = fixed_portable_browser()
-    launch_kwargs = {"headless": True}
-    if executable is not None:
-        launch_kwargs["executable_path"] = str(executable)
 
     try:
         with sync_playwright() as p:
+            launch_kwargs, selection_meta = resolve_managed_browser_launch(
+                p.chromium, headless=True
+            )
+            assert selection_meta["pdf_viewer_capable"] is True, selection_meta
             browser = p.chromium.launch(**launch_kwargs)
             try:
                 # 1. Isolated accept_downloads=True context saves exact PDF bytes.

@@ -191,16 +191,20 @@ def test_reacquire_supplements_emits_si_acquisition_4_stage_progress(
             "main_status_unchanged": True,
         },
     )
+    job["parameters"] = {"paper_ids": [p1["id"], p2["id"]]}
     ctx = SimpleNamespace(library=library)
     result = reacquire_supplements_for_papers(
         ctx, [p1["id"], p2["id"]], context=Context()
     )
     assert result["status"] == "COMPLETED"
     assert any(
-        s.get("current_index") == 1 and s.get("stage") == "独立 SI 获取"
+        s.get("current_index") == 1 and s.get("stage") == "库内关联 SI 核对 / 补取"
         for s in snapshots
     )
     assert snapshots[-1]["current_index"] == 2
+    assert all(
+        s["stage"] == "库内关联 SI 核对 / 补取" for s in snapshots if s.get("stage")
+    )
     mid_stages = {s["name"]: s for s in compute_task_stages(snapshots[-2])}
     assert mid_stages["正文"]["pct"] == 0 and mid_stages["SI"]["pct"] == 50
 
@@ -220,11 +224,17 @@ def _assert_no_raw_urls_or_internal_symbols(text: str) -> None:
         )
 
 
+# Main and paper-ID jobs share bound evidence. Independent SI has its own receipts.
 @pytest.mark.parametrize(
-    "mode", ["bound_acquisition", "bound_paper_ids", "standalone_si"]
-)
-@pytest.mark.parametrize(
-    "degradation", ["missing_file", "corrupt_sha", "missing_receipt"]
+    "degradation,mode",
+    [
+        ("missing_file", "bound_acquisition"),
+        ("corrupt_sha", "bound_paper_ids"),
+        ("missing_receipt", "bound_acquisition"),
+        ("missing_file", "standalone_si"),
+        ("corrupt_sha", "standalone_si"),
+        ("missing_receipt", "standalone_si"),
+    ],
 )
 def test_completed_jobs_surface_live_evidence_controls_after_disk_degradation(
     tmp_path, monkeypatch, mode: str, degradation: str

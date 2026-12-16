@@ -10,9 +10,9 @@
 原有 acquire、import、parse、search、export、EvidenceJudge 接口继续使用，
 本指南详细说明统一的 `aletheia-nexus research` 契约及行为。
 
-各路径的正确率、遗漏及完整记录结果见 [科研验收记录](V08_ACCEPTANCE.md)，
+各路径的正确率、遗漏及完整记录结果见 [科研验收记录](archive/V08_ACCEPTANCE.md)，
 最新十篇对照见 [十篇论文对照](V08_TEN_PAPER_COMPARISON.md)，工程门槛与发行状态见
-[整合发布检查](V08_RELEASE_ACCEPTANCE.md)。模型阅读、有效交付与科学正确率分开报告；
+[整合发布检查](archive/V08_RELEASE_ACCEPTANCE.md)。模型阅读、有效交付与科学正确率分开报告；
 助手原文复核不冒称人工金标准，不承诺所有领域达到 90%，关键实验条件应查看原文。
 
 ## 快速开始
@@ -20,7 +20,7 @@
 从当前发布候选源码安装后，复制 `examples/research-theme.json`，把文献路径改为自己
 的 `.parsed.json` 路径。路径相对于任务 JSON 所在目录解析，也支持绝对路径。
 未登记的 PDF 先使用既有 `import` 命令，正文与 SI 的登记方式见
-[科研流程](V072_RESEARCH_WORKFLOW.md)。不要为 AI 绕过来源校验。
+[科研流程](archive/V072_RESEARCH_WORKFLOW.md)。不要为 AI 绕过来源校验。
 
 ```powershell
 python -m pip install -e ".[dev]"
@@ -155,7 +155,7 @@ $env:DEEPSEEK_API_KEY = [Environment]::GetEnvironmentVariable('DEEPSEEK_API_KEY'
 跨任务的累计评测可用仓库脚本（所有相关运行必须使用同一输出根目录）：
 
 ```powershell
-python scripts/run_v08_evaluation.py task-a.json task-b.json --output-dir research-evaluation --max-total-cny 100 --allow-remote
+python benchmarks/run_v08_evaluation.py task-a.json task-b.json --output-dir research-evaluation --max-total-cny 100 --allow-remote
 ```
 
 脚本串行执行并持有系统文件锁，避免多个评测同时花费同一余额。HTTP 前记录预留；
@@ -166,7 +166,7 @@ python scripts/run_v08_evaluation.py task-a.json task-b.json --output-dir resear
 时间范围及 API Key 范围覆盖已有调用，再单独执行（金额仅为示例）：
 
 ```powershell
-python scripts/run_v08_evaluation.py --output-dir research-evaluation --max-total-cny 100 --record-provider-bill-cny 40.45 --bill-note "服务商账单覆盖当前已有调用；已核对时间和API Key范围"
+python benchmarks/run_v08_evaluation.py --output-dir research-evaluation --max-total-cny 100 --record-provider-bill-cny 40.45 --bill-note "服务商账单覆盖当前已有调用；已核对时间和API Key范围"
 ```
 
 此命令只记录本地费用，不调用模型。`provider-bills/` 保存每次核对点及已覆盖调用的
@@ -218,7 +218,7 @@ PARTIAL。失败的复核不作为成功缓存，重跑会重新处理。成功�
 实现沿用 Poppler，不新增图像库依赖。超出 max_images 或 48 MiB 内联请求体上限时
 在发送前明确失败。DeepSeek 会在推理前缩放大图，因此局部图有可能保留更多文字细节，
 但不能仅凭图像更清晰就宣称提取更准确。参见[官方图像文档](https://api-docs.deepseek.com/guides/vision/)
-与[准确率改进记录](V08_ACCURACY_WORK.md)。
+与[准确率改进记录](archive/V08_ACCURACY_WORK.md)。
 
 `type` 可为 `organize`、`extract`、`procedure`、`compare`，共用同一提取引擎。
 `objective` 写研究问题；`fields` 每项包含唯一 `id`、含义 `description` 和类型。
@@ -544,9 +544,9 @@ confirm必须为false；只替换选中诊断，不删除或重排索引，旧�
 助手原页复核、真正人工标注和独立留出评测必须分别记录。最初任务书提出的
 20–30 篇/100 字段/40 记录规模及查准率 90%、支持率 95% 是初步评测目标，
 不是已达到的成绩或通用质量承诺。当前交付按已冻结实验、泛化收益和已知限制说明，
-不以硬性达到 90% 作为宣称完成的依据。另见 [设计与审计](V08_DESIGN.md)。
-评分定义和评阅文件格式见 [评测口径](V08_EVALUATION.md)，实际执行见
-[验收记录](V08_ACCEPTANCE.md)。[十篇论文对照](V08_TEN_PAPER_COMPARISON.md)
+不以硬性达到 90% 作为宣称完成的依据。另见 [设计与审计](archive/V08_DESIGN.md)。
+评分定义和评阅文件格式见 [评测口径](archive/V08_EVALUATION.md)，实际执行见
+[验收记录](archive/V08_ACCEPTANCE.md)。[十篇论文对照](V08_TEN_PAPER_COMPARISON.md)
 单独说明 AN 与网页原生 PDF 阅读的范围、模型及历史回答限制，不等同于新的独立留出评测。
 
 

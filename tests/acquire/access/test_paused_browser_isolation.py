@@ -182,6 +182,20 @@ def test_external_cdp_uses_no_defaults_and_never_installs_global_route_or_browse
         assert session._is_controlled_page(adopted)
         assert adopted.routes == []
 
+        # A page close notification arrives after its CDP target is gone.
+        # Release local state without queuing commands to the dead target.
+        gone = OwnedPage("https://publisher.example/closed")
+        session.register_controlled_page(gone)
+        closed_session = dict(context.cdp_sessions)[gone]
+        calls = list(closed_session.commands)
+        gone.close()
+        for callback in tuple(gone.handlers["close"]):
+            callback(gone)
+        assert closed_session.commands == calls and not closed_session.detached
+        assert id(gone) not in session._page_fetch_sessions
+        assert id(gone) not in session._page_listeners
+        assert not session._is_controlled_page(gone)
+
         sessions_by_page = {id(p): s for p, s in context.cdp_sessions}
         assert id(user_page) not in sessions_by_page
         for controlled in (owned, popup, adopted):

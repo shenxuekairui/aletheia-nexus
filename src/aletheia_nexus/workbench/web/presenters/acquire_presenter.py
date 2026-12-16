@@ -4,17 +4,32 @@ from __future__ import annotations
 
 import hashlib
 import math
+import os
 from collections.abc import Sequence
 from copy import deepcopy
+from dataclasses import fields
 from pathlib import Path
+from threading import RLock
 from typing import Any
 from uuid import uuid4
 
 from aletheia_nexus.acquire.access.browser import (
     _validate_config as _validate_browser_config,
 )
+from aletheia_nexus.acquire.access.browser import browser_profile_dir
 from aletheia_nexus.acquire.access.models import BrowserAccessConfig
+from aletheia_nexus.core.consent import (
+    ConsentError,
+    canonical_digest,
+    consume_consent_grant,
+    issue_consent_grant,
+    strip_consent_fields,
+)
 from aletheia_nexus.core.identifiers.doi import normalize_doi
+from aletheia_nexus.services.standalone_supplements import (
+    StandaloneSupplementService,
+    normalize_requested_si_title,
+)
 from aletheia_nexus.services.supplement_evidence import (
     verify_bound_supplements,
     verify_standalone_supplements,
@@ -37,8 +52,14 @@ from aletheia_nexus.workbench.acquisition_workflow import (
     import_papers_worker,
     read_acquisition_preset,
 )
-from aletheia_nexus.workbench.defaults import ui_acquisition_defaults
+from aletheia_nexus.workbench.defaults import (
+    browser_access_allowed,
+    ui_acquisition_defaults,
+    validate_browser_profile_policy,
+    validate_custom_browser_executable,
+)
 from aletheia_nexus.workbench.file_delivery import (
+    is_reparse_point,
     resolve_library_folder,
     scan_library_folders,
     split_tags,
@@ -46,7 +67,11 @@ from aletheia_nexus.workbench.file_delivery import (
 from aletheia_nexus.workbench.input_normalization import InputNormalizationService
 from aletheia_nexus.workbench.jobs import TERMINAL
 from aletheia_nexus.workbench.scientific_text import scientific_filename_text
-from aletheia_nexus.workbench.standalone_supplements import StandaloneSupplementService
+from aletheia_nexus.workbench.translation import (
+    TranslationService,
+    translation_options,
+)
+from aletheia_nexus.workbench.web.drafts import strip_sensitive_draft_fields
 from aletheia_nexus.workbench.web.status_registry import status_spec
 
 LARGE_TEXT_BYTES = 6000
@@ -57,12 +82,139 @@ def text_fingerprint(text: str) -> str:
     return hashlib.sha256((text or "").encode("utf-8")).hexdigest()[:16]
 
 
+def acquire_translation_fingerprint(
+    options: dict[str, Any] | None,
+    *,
+    items: list[dict[str, Any]] | None = None,
+    text: str | None = None,
+) -> str:
+    """Bind auto-translation consent to exact translation options, cost, model, and input."""
+    checked = translation_options(options)
+    payload: dict[str, Any] = {
+        "action": "acquire_title_translation_submit",
+        "target_language": checked.get("target_language"),
+        "batch_size": checked.get("batch_size"),
+        "max_calls": checked.get("max_calls"),
+        "max_cost": checked.get("max_cost"),
+        "max_output_tokens": checked.get("max_output_tokens"),
+        "model": checked.get("model") or {},
+    }
+    if text is not None:
+        payload["text_sha256"] = hashlib.sha256(
+            str(text).encode("utf-8", errors="surrogatepass")
+        ).hexdigest()
+    elif items is not None:
+        payload["items"] = [
+            {
+                "doi": str(r.get("doi") or "").strip(),
+                "title": str(r.get("title") or "").strip(),
+            }
+            for r in items
+        ]
+    return canonical_digest(payload)
+
+
+def _strip_restricted_browser_fields(params: dict[str, Any]) -> None:
+    """Remove saved browser session/profile fields when browser access is restricted."""
+    if isinstance(params.get("browser"), dict):
+        sanitized = dict(params["browser"])
+        sanitized.pop("profile_name", None)
+        sanitized.pop("profile_root", None)
+        sanitized.pop("cdp_endpoint", None)
+        sanitized.pop("executable_path", None)
+        params["browser"] = sanitized
+    params.pop("browser_profile", None)
+
+
+def _validate_allowed_browser_params(params: dict[str, Any]) -> None:
+    """Validate custom executable and browser profile policy when browser is permitted."""
+    raw_browser = params.get("browser")
+    if isinstance(raw_browser, dict):
+        raw_exe = raw_browser.get("executable_path")
+        if raw_exe:
+            params["browser"] = {
+                **raw_browser,
+                "executable_path": validate_custom_browser_executable(raw_exe),
+            }
+            raw_browser = params["browser"]
+        if "profile_name" in raw_browser or "profile_root" in raw_browser:
+            target_profile = (
+                raw_browser.get("profile_name")
+                if "profile_name" in raw_browser
+                else ui_acquisition_defaults()["browser"]["profile_name"]
+            )
+            validate_browser_profile_policy(
+                target_profile,
+                profile_root=raw_browser.get("profile_root"),
+            )
+
+
 def is_large_normalization_input(text: str) -> bool:
     raw = text or ""
     return (
         len(raw.encode("utf-8")) > LARGE_TEXT_BYTES
         or len(raw.splitlines()) > LARGE_TEXT_LINES
     )
+
+
+def cleanup_staged_uploads(workspace: str | Path, paths: list[str | Path]) -> int:
+    """Safely remove staged upload files under <workspace>/uploads/<uuid>/ and empty uuid dirs."""
+    ws_lex = Path(os.path.abspath(workspace))
+    uploads_lex = ws_lex / "uploads"
+    if is_reparse_point(ws_lex) or is_reparse_point(uploads_lex):
+        return 0
+    ws_root = ws_lex.resolve()
+    uploads_root = (ws_root / "uploads").resolve()
+    removed = 0
+    candidate_dirs: set[Path] = set()
+    for raw in paths:
+        if not raw:
+            continue
+        p = Path(raw)
+        lex = Path(os.path.abspath(p))
+        matched_lex_root = None
+        if lex != uploads_root and lex.is_relative_to(uploads_root):
+            matched_lex_root = uploads_root
+        elif lex != uploads_lex and lex.is_relative_to(uploads_lex):
+            matched_lex_root = uploads_lex
+        if matched_lex_root is None:
+            continue
+        try:
+            if any(
+                is_reparse_point(part)
+                for part in (lex, *lex.parents)
+                if part == matched_lex_root or part.is_relative_to(matched_lex_root)
+            ):
+                continue
+            if ".." in p.parts and any(
+                is_reparse_point(part)
+                for part in (p, *p.parents)
+                if part == matched_lex_root or part.is_relative_to(matched_lex_root)
+            ):
+                continue
+            resolved = lex.resolve()
+        except OSError:
+            continue
+        if resolved == uploads_root or not resolved.is_relative_to(uploads_root):
+            continue
+        if resolved.is_file():
+            resolved.unlink(missing_ok=True)
+            removed += 1
+        parent = resolved.parent
+        if parent != uploads_root and parent.is_relative_to(uploads_root):
+            candidate_dirs.add(parent)
+    for d in sorted(candidate_dirs, key=lambda item: len(item.parts), reverse=True):
+        try:
+            if (
+                d.is_dir()
+                and not is_reparse_point(d)
+                and d.resolve().is_relative_to(uploads_root)
+                and not any(d.iterdir())
+            ):
+                d.rmdir()
+        except OSError:
+            continue
+    return removed
 
 
 def _normalize_standalone_request(raw_doi: str, raw_title: Any) -> dict[str, Any]:
@@ -94,28 +246,31 @@ def _build_standalone_browser_config(
             if isinstance(browser_profile, str) and browser_profile.strip()
             else None
         )
-    defaults = default_browser if isinstance(default_browser, dict) else {}
-    effective_profile = (
-        browser_profile.strip()
-        if isinstance(browser_profile, str) and browser_profile.strip()
-        else str(defaults.get("profile_name") or "human-handoff").strip()
-        or "human-handoff"
-    )
-    profile_root = defaults.get("profile_root")
-    cfg = BrowserAccessConfig(
-        profile_name=effective_profile,
-        profile_root=Path(profile_root) if profile_root is not None else None,
-        headless=False,
-        interactive=True,
-        wait_for_interaction=bool(
-            auto_resume_interaction and float(interaction_timeout) == 0.0
-        ),
+    defaults = ui_acquisition_defaults()["browser"]
+    raw_browser = default_browser if isinstance(default_browser, dict) else {}
+    valid_fields = {f.name for f in fields(BrowserAccessConfig)}
+    browser_opts = {
+        k: v for k, v in {**defaults, **raw_browser}.items() if k in valid_fields
+    }
+    if browser_profile is not None:
+        browser_opts["profile_name"] = browser_profile.strip()
+    browser_opts.update(
+        wait_for_interaction=bool(auto_resume_interaction and interaction_timeout == 0),
         interaction_timeout=float(interaction_timeout)
-        if float(interaction_timeout) > 0
+        if interaction_timeout
         else 180.0,
-        allow_fake_ip=bool(allow_fake_ip),
+        allow_fake_ip=allow_fake_ip,
     )
+    if browser_opts.get("profile_root") is not None:
+        browser_opts["profile_root"] = Path(browser_opts["profile_root"])
+    if browser_opts.get("executable_path"):
+        browser_opts["executable_path"] = validate_custom_browser_executable(
+            browser_opts["executable_path"]
+        )
+    cfg = BrowserAccessConfig(**browser_opts)
+    validate_browser_profile_policy(cfg)
     _validate_browser_config(cfg)
+    effective_profile = cfg.profile_name
     return cfg, effective_profile
 
 
@@ -204,6 +359,26 @@ class AcquirePresenter:
 
     def __init__(self, ctx):
         self.ctx = ctx
+        self._submit_lock = RLock()
+
+    def issue_translation_consent_grant(
+        self,
+        requests_or_rows: list[dict[str, Any]] | None = None,
+        *,
+        options: dict[str, Any] | None = None,
+        text: str | None = None,
+    ) -> str:
+        """Mint a single-use consent grant bound to auto-translation options and input."""
+        trans_defaults = self.ctx.settings.get("translation") or {}
+        effective_opts = options if options is not None else trans_defaults
+        return issue_consent_grant(
+            "acquire_title_translation_submit",
+            acquire_translation_fingerprint(
+                effective_opts,
+                items=requests_or_rows if text is None else None,
+                text=text,
+            ),
+        )
 
     def default_parameters(self) -> dict[str, Any]:
         defaults = ui_acquisition_defaults()
@@ -321,6 +496,8 @@ class AcquirePresenter:
         preview_dirty: bool = False,
         label: str = "论文获取",
         refresh: bool = False,
+        consent_grant: str | None = None,
+        consent_text: str | None = None,
     ) -> dict[str, Any]:
         if type(refresh) is not bool:
             raise ValueError("refresh must be boolean")
@@ -352,7 +529,22 @@ class AcquirePresenter:
             raise ValueError("没有已启用的待获取论文条目。")
 
         trans_defaults = self.ctx.settings.get("translation") or {}
-        clean_params = {k: v for k, v in (parameters or {}).items() if k != "refresh"}
+        clean_params = strip_consent_fields(
+            {k: deepcopy(v) for k, v in (parameters or {}).items() if k != "refresh"}
+        )
+        browser_allowed = browser_access_allowed(clean_params)
+        if isinstance(clean_params.get("browser"), dict):
+            raw_exe = clean_params["browser"].get("executable_path")
+            if raw_exe:
+                clean_params["browser"] = {
+                    **clean_params["browser"],
+                    "executable_path": validate_custom_browser_executable(raw_exe),
+                }
+        if browser_allowed:
+            _validate_allowed_browser_params(clean_params)
+        else:
+            _strip_restricted_browser_fields(clean_params)
+
         raw_trans = (
             workflow.get("title_translation") if isinstance(workflow, dict) else None
         )
@@ -365,23 +557,27 @@ class AcquirePresenter:
         explicit_consent = (
             bool(raw_trans.get("consent")) if isinstance(raw_trans, dict) else False
         )
+        provided_grant = (
+            consent_grant
+            if consent_grant is not None
+            else (
+                raw_trans.get("consent_grant") if isinstance(raw_trans, dict) else None
+            )
+        )
+        clean_workflow = strip_consent_fields(deepcopy(workflow or {}))
         recipe = acquisition_recipe(
             clean_params,
-            workflow,
+            clean_workflow,
             translation_defaults=trans_defaults,
         )
         parser_defaults = self.ctx.research.parser_options()
-        postprocess = acquisition_postprocess_snapshot(
-            recipe["workflow"], parser_defaults
+        postprocess = strip_consent_fields(
+            acquisition_postprocess_snapshot(recipe["workflow"], parser_defaults)
         )
-        worker_postprocess = deepcopy(postprocess)
-        if isinstance(worker_postprocess.get("title_translation"), dict):
-            worker_postprocess["title_translation"]["consent"] = bool(
-                worker_postprocess["title_translation"].get("enabled")
-                and explicit_consent
-            )
-
         params = recipe["parameters"]
+        if not browser_allowed:
+            _strip_restricted_browser_fields(params)
+
         job_id = uuid4().hex
         ckpt = str(
             (
@@ -390,34 +586,77 @@ class AcquirePresenter:
                 / f"{job_id}.checkpoint.json"
             )
         )
-        submit_params = {
-            **params,
-            "library": str(self.ctx.library.root),
-            "requests": requests,
-            "workflow": postprocess,
-            "checkpoint": ckpt,
-            "refresh": refresh,
-        }
+        submit_params = strip_consent_fields(
+            {
+                **params,
+                "library": str(self.ctx.library.root),
+                "requests": requests,
+                "workflow": postprocess,
+                "checkpoint": ckpt,
+                "refresh": refresh,
+                "browser_allowed": browser_allowed,
+            }
+        )
+        if not browser_allowed:
+            _strip_restricted_browser_fields(submit_params)
+            submit_params["browser_profile"] = None
+        else:
+            submit_params["browser_profile"] = (params.get("browser") or {}).get(
+                "profile_name"
+            )
+
         job_label = (
             f"{label}（重新获取，{len(requests)} 篇）"
             if refresh
             else f"{label}（{len(requests)} 篇）"
         )
-        return self.ctx.jobs.submit(
-            "acquisition",
-            job_label,
-            requests,
-            acquisition_worker(
-                self.ctx,
+        with self._submit_lock:
+            worker_postprocess = deepcopy(postprocess)
+            trans_cfg = worker_postprocess.get("title_translation")
+            if (
+                isinstance(trans_cfg, dict)
+                and trans_cfg.get("enabled")
+                and explicit_consent
+            ):
+                checked_trans_opts = translation_options(trans_cfg.get("options"))
+                if provided_grant is not None:
+                    try:
+                        consume_consent_grant(
+                            provided_grant,
+                            action_kind="acquire_title_translation_submit",
+                            fingerprint=acquire_translation_fingerprint(
+                                checked_trans_opts,
+                                items=requests if consent_text is None else None,
+                                text=consent_text,
+                            ),
+                        )
+                    except ConsentError:
+                        raise ValueError(
+                            "本次自动翻译授权已使用、过期或输入/费用范围已变更，请重新核对设置并勾选授权。"
+                        ) from None
+                trans_cfg["consent"] = True
+                trans_cfg["consent_grant"] = issue_consent_grant(
+                    "acquire_title_translation",
+                    TranslationService._budget_configuration(checked_trans_opts),
+                )
+            elif isinstance(trans_cfg, dict):
+                trans_cfg["consent"] = False
+                trans_cfg.pop("consent_grant", None)
+            return self.ctx.jobs.submit(
+                "acquisition",
+                job_label,
                 requests,
-                params,
-                worker_postprocess,
-                checkpoint_path=ckpt,
-                refresh=refresh,
-            ),
-            parameters=submit_params,
-            job_id=job_id,
-        )
+                acquisition_worker(
+                    self.ctx,
+                    requests,
+                    params,
+                    worker_postprocess,
+                    checkpoint_path=ckpt,
+                    refresh=refresh,
+                ),
+                parameters=submit_params,
+                job_id=job_id,
+            )
 
     def submit_refresh_acquisition(self, job_id: str) -> dict[str, Any]:
         """Re-run an acquisition job with refresh=True (ignoring verified main PDF cache)."""
@@ -435,9 +674,25 @@ class AcquirePresenter:
             "consent",
             "refresh",
         }
-        engine_params = {
-            k: deepcopy(v) for k, v in raw_params.items() if k in allowed_param_keys
-        }
+        engine_params = strip_consent_fields(
+            {k: deepcopy(v) for k, v in raw_params.items() if k in allowed_param_keys}
+        )
+        cur_acq = self.ctx.settings.get("acquisition") or {}
+        if not isinstance(cur_acq, dict):
+            cur_acq = {}
+        if (
+            "public_only" in cur_acq or "browser_enabled" in cur_acq
+        ) and not browser_access_allowed(cur_acq):
+            if "public_only" in cur_acq:
+                engine_params["public_only"] = bool(cur_acq["public_only"])
+            if "browser_enabled" in cur_acq:
+                engine_params["browser_enabled"] = bool(cur_acq["browser_enabled"])
+        browser_allowed = browser_access_allowed(engine_params)
+        if not browser_allowed:
+            _strip_restricted_browser_fields(engine_params)
+        else:
+            _validate_allowed_browser_params(engine_params)
+
         raw_wf = (
             raw_params.get("workflow")
             if isinstance(raw_params.get("workflow"), dict)
@@ -451,7 +706,7 @@ class AcquirePresenter:
             "auto_parse",
             "title_translation",
         }
-        safe_wf = (
+        safe_wf = strip_consent_fields(
             {k: deepcopy(v) for k, v in raw_wf.items() if k in allowed_wf_keys}
             if raw_wf
             else self.default_workflow()
@@ -463,10 +718,16 @@ class AcquirePresenter:
         recipe = acquisition_recipe(
             engine_params, safe_wf, translation_defaults=trans_defaults
         )
-        postprocess = acquisition_postprocess_snapshot(
-            recipe["workflow"], self.ctx.research.parser_options()
+        postprocess = strip_consent_fields(
+            acquisition_postprocess_snapshot(
+                recipe["workflow"], self.ctx.research.parser_options()
+            )
         )
+        if isinstance(postprocess.get("title_translation"), dict):
+            postprocess["title_translation"]["consent"] = False
         params = recipe["parameters"]
+        if not browser_allowed:
+            _strip_restricted_browser_fields(params)
         new_job_id = uuid4().hex
         ckpt = str(
             (
@@ -475,30 +736,41 @@ class AcquirePresenter:
                 / f"{new_job_id}.checkpoint.json"
             )
         )
-        submit_params = {
-            **params,
-            "library": str(self.ctx.library.root),
-            "requests": requests,
-            "workflow": postprocess,
-            "checkpoint": ckpt,
-            "refresh": True,
-            "source_job_id": job_id,
-        }
-        return self.ctx.jobs.submit(
-            "acquisition",
-            f"重新获取（{len(requests)} 篇）",
-            requests,
-            acquisition_worker(
-                self.ctx,
-                requests,
-                params,
-                postprocess,
-                checkpoint_path=ckpt,
-                refresh=True,
-            ),
-            parameters=submit_params,
-            job_id=new_job_id,
+        submit_params = strip_consent_fields(
+            {
+                **params,
+                "library": str(self.ctx.library.root),
+                "requests": requests,
+                "workflow": postprocess,
+                "checkpoint": ckpt,
+                "refresh": True,
+                "source_job_id": job_id,
+                "browser_allowed": browser_allowed,
+            }
         )
+        if not browser_allowed:
+            _strip_restricted_browser_fields(submit_params)
+            submit_params["browser_profile"] = None
+        else:
+            submit_params["browser_profile"] = (params.get("browser") or {}).get(
+                "profile_name"
+            )
+        with self._submit_lock:
+            return self.ctx.jobs.submit(
+                "acquisition",
+                f"重新获取（{len(requests)} 篇）",
+                requests,
+                acquisition_worker(
+                    self.ctx,
+                    requests,
+                    params,
+                    deepcopy(postprocess),
+                    checkpoint_path=ckpt,
+                    refresh=True,
+                ),
+                parameters=submit_params,
+                job_id=new_job_id,
+            )
 
     def load_preset_for_ui(self, preset_name: str) -> dict[str, Any]:
         raw = self.ctx.settings.load_preset("acquisition", preset_name)
@@ -515,6 +787,46 @@ class AcquirePresenter:
             recipe["workflow"]["title_translation"]["consent"] = False
         return recipe
 
+    def save_preset_from_ui(
+        self,
+        name: str,
+        *,
+        parameters: dict[str, Any],
+        workflow: dict[str, Any],
+    ) -> dict[str, Any]:
+        clean_name = (name or "").strip()
+        if not clean_name:
+            raise ValueError("请填写预设名称。")
+        clean_params = strip_consent_fields(
+            strip_sensitive_draft_fields(
+                {
+                    k: deepcopy(v)
+                    for k, v in (parameters or {}).items()
+                    if k != "refresh"
+                }
+            )
+        )
+        if isinstance(clean_params.get("browser"), dict):
+            raw_exe = clean_params["browser"].get("executable_path")
+            if raw_exe:
+                clean_params["browser"]["executable_path"] = (
+                    validate_custom_browser_executable(raw_exe)
+                )
+            elif "executable_path" in clean_params["browser"]:
+                clean_params["browser"]["executable_path"] = None
+        clean_wf = strip_consent_fields(
+            strip_sensitive_draft_fields(deepcopy(workflow or {}))
+        )
+        trans_defaults = self.ctx.settings.get("translation") or {}
+        recipe = acquisition_recipe(
+            clean_params,
+            clean_wf,
+            translation_defaults=trans_defaults,
+        )
+        sanitized_recipe = strip_consent_fields(strip_sensitive_draft_fields(recipe))
+        self.ctx.settings.save_preset("acquisition", clean_name, sanitized_recipe)
+        return sanitized_recipe
+
     def normalization_service(self) -> InputNormalizationService:
         return self.ctx.input_normalization
 
@@ -525,9 +837,10 @@ class AcquirePresenter:
         max_files: int = 20,
         max_size_mib: int = 100,
         include_peer_review: bool = False,
-        browser_enabled: bool = False,
-        browser_profile: str | None = None,
         browser_session: object | None = None,
+        browser_profile: str | None = None,
+        public_only: bool | None = None,
+        browser_enabled: bool | None = None,
         interaction_timeout: int | float = 0,
         auto_resume_interaction: bool = False,
         allow_fake_ip: bool = False,
@@ -540,8 +853,6 @@ class AcquirePresenter:
             raise ValueError("include_peer_review 必须为布尔值。")
         if type(auto_resume_interaction) is not bool:
             raise ValueError("auto_resume_interaction 必须为布尔值。")
-        if type(browser_enabled) is not bool:
-            raise ValueError("browser_enabled 必须为布尔值。")
         if type(allow_fake_ip) is not bool:
             raise ValueError("allow_fake_ip 必须为布尔值。")
         if (
@@ -551,41 +862,33 @@ class AcquirePresenter:
             or interaction_timeout < 0
         ):
             raise ValueError("人工验证等待秒数必须为有限非负数值。")
-        if browser_profile is not None and not isinstance(browser_profile, str):
-            raise ValueError("browser_profile 必须为字符串或 None。")
-
-        live_browser_session: object | None = None
-        effective_browser_enabled = browser_enabled
-        effective_profile_arg: str | None = (
-            browser_profile.strip()
-            if isinstance(browser_profile, str) and browser_profile.strip()
-            else None
+        if public_only is not None and type(public_only) is not bool:
+            raise ValueError("public_only 必须为布尔值或 None。")
+        if browser_enabled is not None and type(browser_enabled) is not bool:
+            raise ValueError("browser_enabled 必须为布尔值或 None。")
+        live_session = None
+        if browser_session is not None and not isinstance(browser_session, str):
+            live_session = browser_session
+            browser_session = None
+        if browser_enabled is None and (live_session is not None or browser_session):
+            acq = self.ctx.settings.get("acquisition") or {}
+            browser_enabled = acq.get("browser_enabled", True)
+        if (
+            browser_profile is not None
+            and browser_session is not None
+            and browser_profile != browser_session
+        ):
+            raise ValueError("select either browser_profile or browser_session")
+        raw_profile = (
+            browser_profile if browser_profile is not None else browser_session
         )
-        if browser_session is not None:
-            if isinstance(browser_session, str):
-                cleaned_bs = browser_session.strip()
-                if cleaned_bs:
-                    effective_browser_enabled = True
-                    if effective_profile_arg is None:
-                        effective_profile_arg = cleaned_bs
-            else:
-                live_browser_session = browser_session
-                effective_browser_enabled = True
-
-        default_browser = self.default_parameters().get("browser")
-        browser_cfg: BrowserAccessConfig | None = None
-        persisted_profile: str | None = effective_profile_arg
-        if live_browser_session is None:
-            browser_cfg, persisted_profile = _build_standalone_browser_config(
-                browser_enabled=effective_browser_enabled,
-                browser_profile=effective_profile_arg,
-                interaction_timeout=float(interaction_timeout),
-                auto_resume_interaction=auto_resume_interaction,
-                allow_fake_ip=allow_fake_ip,
-                default_browser=default_browser
-                if isinstance(default_browser, dict)
-                else None,
-            )
+        clean_profile: str | None = None
+        if raw_profile is not None:
+            if not isinstance(raw_profile, str) or not raw_profile.strip():
+                raise ValueError("浏览器会话名称必须为非空字符串或 None。")
+            stripped = raw_profile.strip()
+            browser_profile_dir(BrowserAccessConfig(profile_name=stripped))
+            clean_profile = stripped
 
         report = self.ctx.acquisition.preview_inputs(doi_text)
         errors = report.get("errors") or []
@@ -614,46 +917,141 @@ class AcquirePresenter:
         if not requests:
             raise ValueError("独立 SI 获取需要每条输入都包含有效的 DOI。")
 
-        svc = StandaloneSupplementService(self.ctx.library)
-        norm_it: int | float = (
-            int(interaction_timeout)
-            if float(interaction_timeout).is_integer()
-            else float(interaction_timeout)
+        return self._submit_standalone_si_requests(
+            requests,
+            max_files=max_files,
+            max_size_mib=max_size_mib,
+            include_peer_review=include_peer_review,
+            browser_session=clean_profile,
+            live_session=live_session,
+            allow_fake_ip=allow_fake_ip,
+            public_only=public_only,
+            browser_enabled=browser_enabled,
+            interaction_timeout=interaction_timeout,
+            auto_resume_interaction=auto_resume_interaction,
+            label=f"独立 SI 获取（{len(requests)} 篇）",
         )
-        persisted_options: dict[str, Any] = {
-            "library": str(Path(self.ctx.library.root).resolve()),
-            "max_files": max_files,
-            "max_bytes": max_size_mib * 1024 * 1024,
-            "include_peer_review": include_peer_review,
-            "interaction_timeout": norm_it,
-            "auto_resume_interaction": auto_resume_interaction,
-            "browser_enabled": bool(effective_browser_enabled),
-            "browser_profile": persisted_profile,
-            "allow_fake_ip": allow_fake_ip,
+
+    def _submit_standalone_si_requests(
+        self,
+        requests: list[dict[str, Any]],
+        *,
+        max_files: int = 20,
+        max_size_mib: int = 100,
+        max_bytes: int | None = None,
+        include_peer_review: bool = False,
+        browser_session: str | None = None,
+        live_session: object | None = None,
+        allow_fake_ip: bool = False,
+        public_only: bool | None = None,
+        browser_enabled: bool | None = None,
+        interaction_timeout: int | float = 0,
+        auto_resume_interaction: bool = False,
+        label: str | None = None,
+        resume_of: str | None = None,
+        lineage_root_id: str | None = None,
+        recovery_scope: str | None = None,
+    ) -> dict[str, Any]:
+        if not 1 <= int(max_files) <= 100:
+            raise ValueError("单篇 SI 数量上限须在 1 到 100 之间。")
+        eff_max_bytes = (
+            int(max_bytes) if max_bytes is not None else int(max_size_mib) * 1024 * 1024
+        )
+        if not 1 <= eff_max_bytes <= 2048 * 1024 * 1024:
+            raise ValueError("单文件大小上限须在 1 到 2048 MiB 之间。")
+        clean_profile: str | None = None
+        if browser_session is not None:
+            if not isinstance(browser_session, str) or not browser_session.strip():
+                raise ValueError("浏览器会话名称必须为非空字符串或 None。")
+            stripped = browser_session.strip()
+            browser_profile_dir(BrowserAccessConfig(profile_name=stripped))
+            clean_profile = stripped
+
+        sanitized_requests: list[dict[str, Any]] = []
+        for req in requests:
+            doi = str(req.get("doi") or "").strip()
+            if not doi:
+                raise ValueError("独立 SI 获取需要每条输入都包含有效的 DOI。")
+            raw_title = str(req.get("title") or "").strip() or None
+            clean_title = normalize_requested_si_title(raw_title, doi)
+            sanitized_requests.append({"doi": doi, "title": clean_title})
+        if not sanitized_requests:
+            raise ValueError("独立 SI 获取需要每条输入都包含有效的 DOI。")
+
+        acq_settings = self.ctx.settings.get("acquisition") or {}
+        if not isinstance(acq_settings, dict):
+            acq_settings = {}
+        eff_public_only = (
+            public_only
+            if public_only is not None
+            else bool(acq_settings.get("public_only", False))
+        )
+        eff_browser_enabled = (
+            browser_enabled
+            if browser_enabled is not None
+            else bool(acq_settings.get("browser_enabled", False))
+        )
+        browser_allowed = bool(eff_browser_enabled and not eff_public_only)
+        eff_auto_resume = bool(auto_resume_interaction) if browser_allowed else False
+        eff_interaction_timeout = interaction_timeout if browser_allowed else 0
+        browser_cfg, effective_profile = _build_standalone_browser_config(
+            browser_enabled=browser_allowed and live_session is None,
+            browser_profile=clean_profile if browser_allowed else None,
+            interaction_timeout=eff_interaction_timeout,
+            auto_resume_interaction=eff_auto_resume,
+            allow_fake_ip=allow_fake_ip,
+            default_browser=acq_settings.get("browser"),
+        )
+        svc = StandaloneSupplementService(self.ctx.library)
+        call_options: dict[str, Any] = {
+            "max_files": int(max_files),
+            "max_bytes": eff_max_bytes,
+            "include_peer_review": bool(include_peer_review),
+            "public_only": eff_public_only,
+            "browser_enabled": eff_browser_enabled,
+            "interaction_timeout": eff_interaction_timeout,
+            "auto_resume_interaction": eff_auto_resume,
         }
-
-        def _run_standalone(_ctx):
-            call_kwargs: dict[str, Any] = {
-                "context": _ctx,
-                "max_files": max_files,
-                "max_bytes": max_size_mib * 1024 * 1024,
-                "include_peer_review": include_peer_review,
-                "interaction_timeout": norm_it,
-                "auto_resume_interaction": auto_resume_interaction,
-                "allow_fake_ip": allow_fake_ip,
-            }
-            if live_browser_session is not None:
-                call_kwargs["browser_session"] = live_browser_session
-            elif browser_cfg is not None:
-                call_kwargs["browser_config"] = browser_cfg
-            return svc.acquire_many(requests, **call_kwargs)
-
+        if allow_fake_ip:
+            call_options["allow_fake_ip"] = True
+        if browser_allowed and live_session is not None:
+            call_options["browser_session"] = live_session
+            effective_profile = None
+        elif browser_cfg is not None:
+            call_options["browser_config"] = browser_cfg
+        else:
+            call_options["browser_profile"] = effective_profile
+            call_options["browser_session"] = effective_profile
+        param_options: dict[str, Any] = {
+            "library": str(self.ctx.library.root),
+            "max_files": int(max_files),
+            "max_bytes": eff_max_bytes,
+            "include_peer_review": bool(include_peer_review),
+            "public_only": eff_public_only,
+            "browser_enabled": eff_browser_enabled,
+            "browser_profile": effective_profile,
+            "browser_session": effective_profile,
+            "interaction_timeout": eff_interaction_timeout,
+            "auto_resume_interaction": eff_auto_resume,
+            "allow_fake_ip": allow_fake_ip,
+            "browser_allowed": browser_allowed,
+            "browser_handoff_active": browser_allowed,
+        }
+        if resume_of:
+            param_options["source_job_id"] = resume_of
+        if lineage_root_id:
+            param_options["lineage_root_id"] = lineage_root_id
+        if recovery_scope:
+            param_options["recovery_scope"] = recovery_scope
         return self.ctx.jobs.submit(
             "si_acquisition",
-            f"独立 SI 获取（{len(requests)} 篇）",
-            requests,
-            _run_standalone,
-            parameters={"requests": requests, **persisted_options},
+            label or f"独立 SI 获取（{len(sanitized_requests)} 篇）",
+            sanitized_requests,
+            lambda _ctx: svc.acquire_many(
+                sanitized_requests, context=_ctx, **call_options
+            ),
+            parameters={"requests": sanitized_requests, **param_options},
+            resume_of=resume_of,
         )
 
     def submit_local_import(
@@ -881,8 +1279,16 @@ class AcquirePresenter:
             raise ValueError("force_recheck_si 必须为布尔值。")
         force_recheck_si = raw_force
 
+        acq = self.ctx.settings.get("acquisition") or {}
+        public_only = param_map.get(
+            "public_only",
+            acq.get("public_only", preview_opts.get("public_only", False)),
+        )
+        if type(public_only) is not bool:
+            raise ValueError("public_only 必须为布尔值。")
         raw_browser_enabled = param_map.get(
-            "browser_enabled", preview_opts.get("browser_enabled", False)
+            "browser_enabled",
+            acq.get("browser_enabled", preview_opts.get("browser_enabled", False)),
         )
         if type(raw_browser_enabled) is not bool:
             raise ValueError("browser_enabled 必须为布尔值。")
@@ -908,11 +1314,21 @@ class AcquirePresenter:
                     isinstance(raw_profile, str) and raw_profile.strip()
                 ):
                     raw_profile = raw_bs.strip()
-                if "browser_enabled" not in param_map and raw_bs.strip():
-                    browser_enabled = True
             else:
                 live_browser_session = raw_bs
+            if (
+                "browser_enabled" not in param_map
+                and "browser_enabled" not in acq
+                and raw_bs
+            ):
                 browser_enabled = True
+
+        browser_allowed = browser_enabled and not public_only and not local_repair_only
+        if not browser_allowed:
+            raw_profile = None
+            live_browser_session = None
+            auto_resume_interaction = False
+            interaction_timeout = 0
 
         if raw_profile is not None and not isinstance(raw_profile, str):
             raise ValueError("browser_profile 必须为字符串或 None。")
@@ -924,7 +1340,7 @@ class AcquirePresenter:
             if isinstance(raw_profile, str) and raw_profile.strip()
             else None
         )
-        if live_browser_session is None and not local_repair_only:
+        if live_browser_session is None and browser_allowed:
             browser_cfg, persisted_profile = _build_standalone_browser_config(
                 browser_enabled=browser_enabled,
                 browser_profile=persisted_profile,
@@ -985,6 +1401,15 @@ class AcquirePresenter:
                     f"独立 SI（{norm_d}）在预览后证据发生变化或存在冲突（{ev_recheck.get('reason') or ev_recheck.get('evidence_issue')}），"
                     "已停止提交；请重新打开恢复预览。"
                 )
+            if (
+                not local_repair_only
+                and ev_recheck.get("reason_code") == "si_discovery_incomplete"
+                and row.get("reason_code") != "si_discovery_incomplete"
+            ):
+                raise ValueError(
+                    f"独立 SI（{norm_d}）所选附件已恢复并核验。请点击“重新核对磁盘证据”，"
+                    "如需继续联网查找其他来源，请重新勾选该项。"
+                )
             preview_valid_items = [
                 it
                 for it in row_resolved
@@ -1041,6 +1466,9 @@ class AcquirePresenter:
             "interaction_timeout": interaction_timeout,
             "auto_resume_interaction": auto_resume_interaction,
             "browser_enabled": bool(browser_enabled),
+            "public_only": public_only,
+            "browser_allowed": browser_allowed,
+            "browser_handoff_active": browser_allowed,
             "browser_profile": persisted_profile,
             "allow_fake_ip": allow_fake_ip,
             "local_repair_only": local_repair_only,
@@ -1178,33 +1606,64 @@ class AcquirePresenter:
                     )
 
         trans_defaults = self.ctx.settings.get("translation") or {}
-        safe_wf = deepcopy(workflow)
+        safe_wf = strip_consent_fields(deepcopy(workflow or {}))
         if isinstance(safe_wf.get("title_translation"), dict):
             safe_wf["title_translation"]["consent"] = False
-        clean_params = {
-            k: v
-            for k, v in (parameters or {}).items()
-            if k
-            not in {
-                "refresh",
-                "force_recheck_si",
-                "local_repair_only",
-                "source_job_id",
-                "recovery_scope",
-                "checkpoint_source",
-                "lineage_root_id",
-                "main_bindings",
+        cur_acq = self.ctx.settings.get("acquisition") or {}
+        if not isinstance(cur_acq, dict):
+            cur_acq = {}
+        preview_opts = strip_consent_fields(
+            _normalize_bound_preview_options(preview.get("options"))
+        )
+        preview_opts.pop("browser_profile", None)
+        clean_params = strip_consent_fields(
+            {
+                k: deepcopy(v)
+                for k, v in (parameters or {}).items()
+                if k
+                not in {
+                    "refresh",
+                    "force_recheck_si",
+                    "local_repair_only",
+                    "source_job_id",
+                    "recovery_scope",
+                    "checkpoint_source",
+                    "lineage_root_id",
+                    "browser_profile",
+                    "main_bindings",
+                }
             }
-        }
-        preview_opts = _normalize_bound_preview_options(preview.get("options"))
+        )
+        eff_public_only = (
+            bool(clean_params["public_only"])
+            if "public_only" in clean_params
+            else bool(
+                cur_acq.get("public_only", False)
+                or preview_opts.get("public_only", False)
+            )
+        )
+        eff_browser_enabled = (
+            bool(clean_params["browser_enabled"])
+            if "browser_enabled" in clean_params
+            else bool(
+                cur_acq.get("browser_enabled", False)
+                and preview_opts.get("browser_enabled", True)
+            )
+        )
+        browser_allowed = bool(eff_browser_enabled and not eff_public_only)
         merged_params = {**preview_opts, **clean_params}
-        if isinstance(preview_opts.get("browser"), dict) and isinstance(
-            clean_params.get("browser"), dict
-        ):
-            merged_params["browser"] = {
-                **preview_opts["browser"],
-                **clean_params["browser"],
-            }
+        merged_params["public_only"] = eff_public_only
+        merged_params["browser_enabled"] = eff_browser_enabled
+        if browser_allowed:
+            if "browser" not in clean_params:
+                if isinstance(cur_acq.get("browser"), dict):
+                    merged_params["browser"] = deepcopy(cur_acq["browser"])
+                else:
+                    _strip_restricted_browser_fields(merged_params)
+            _validate_allowed_browser_params(merged_params)
+        else:
+            _strip_restricted_browser_fields(merged_params)
+
         recipe = acquisition_recipe(
             merged_params, safe_wf, translation_defaults=trans_defaults
         )
@@ -1350,9 +1809,16 @@ class AcquirePresenter:
                 ) from exc
             raise
 
-        postprocess = acquisition_postprocess_snapshot(
-            recipe["workflow"], self.ctx.research.parser_options()
+        postprocess = strip_consent_fields(
+            acquisition_postprocess_snapshot(
+                recipe["workflow"], self.ctx.research.parser_options()
+            )
         )
+        if isinstance(postprocess.get("title_translation"), dict):
+            postprocess["title_translation"]["consent"] = False
+        params = recipe["parameters"]
+        if not browser_allowed:
+            _strip_restricted_browser_fields(params)
         preserve_tokens: list[str] = list(
             postprocess.get("preserve_existing_names_for") or ()
         )
@@ -1402,40 +1868,51 @@ class AcquirePresenter:
                 or (parent_job.get("parameters") or {}).get("checkpoint")
             )
             checkpoint_source_sha256 = None
-        submit_params: dict[str, Any] = {
-            **recipe["parameters"],
-            "library": str(self.ctx.library.root),
-            "requests": reqs,
-            "workflow": postprocess,
-            "checkpoint": str(ckpt),
-            "source_job_id": parent_id,
-            "recovery_scope": effective_scope,
-            "checkpoint_source": checkpoint_source,
-            "lineage_root_id": lineage_root_id,
-        }
+        submit_params: dict[str, Any] = strip_consent_fields(
+            {
+                **params,
+                "library": str(self.ctx.library.root),
+                "requests": reqs,
+                "workflow": postprocess,
+                "checkpoint": str(ckpt),
+                "source_job_id": parent_id,
+                "recovery_scope": effective_scope,
+                "checkpoint_source": checkpoint_source,
+                "lineage_root_id": lineage_root_id,
+                "browser_allowed": browser_allowed,
+            }
+        )
         if checkpoint_source_sha256:
             submit_params["checkpoint_source_sha256"] = checkpoint_source_sha256
         if main_bindings:
             submit_params["main_bindings"] = main_bindings
-        return self.ctx.jobs.submit(
-            "acquisition",
-            f"恢复获取（{len(reqs)} 篇）",
-            reqs,
-            acquisition_worker(
-                self.ctx,
+        if not browser_allowed:
+            _strip_restricted_browser_fields(submit_params)
+            submit_params["browser_profile"] = None
+        else:
+            submit_params["browser_profile"] = (params.get("browser") or {}).get(
+                "profile_name"
+            )
+        with self._submit_lock:
+            return self.ctx.jobs.submit(
+                "acquisition",
+                f"恢复获取（{len(reqs)} 篇）",
                 reqs,
-                recipe["parameters"],
-                postprocess,
-                checkpoint_path=str(ckpt),
-                recovery_scope=effective_scope,
-                main_bindings=main_bindings or None,
-                checkpoint_source=checkpoint_source,
-                checkpoint_source_sha256=checkpoint_source_sha256,
-            ),
-            parameters=submit_params,
-            resume_of=parent_id,
-            job_id=child_job_id,
-        )
+                acquisition_worker(
+                    self.ctx,
+                    reqs,
+                    params,
+                    postprocess,
+                    checkpoint_path=str(ckpt),
+                    recovery_scope=effective_scope,
+                    main_bindings=main_bindings or None,
+                    checkpoint_source=checkpoint_source,
+                    checkpoint_source_sha256=checkpoint_source_sha256,
+                ),
+                parameters=submit_params,
+                resume_of=parent_id,
+                job_id=child_job_id,
+            )
 
     def active_or_recent_acquisition_jobs(
         self, jobs: list[dict[str, Any]]

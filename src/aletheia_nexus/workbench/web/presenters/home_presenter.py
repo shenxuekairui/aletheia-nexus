@@ -13,7 +13,7 @@ from aletheia_nexus.workbench.web.presenters.library_presenter import (
     reconcile_paper_si_status,
 )
 from aletheia_nexus.workbench.web.status_registry import (
-    job_status_dimension,
+    job_status_summary,
     status_spec,
 )
 
@@ -52,10 +52,7 @@ def summarize_tasks_for_home(jobs: list[dict[str, Any]]) -> dict[str, Any]:
     shown = (active_sorted if active_sorted else jobs)[:4]
     cards = []
     for job in shown:
-        spec = status_spec(
-            job_status_dimension(job.get("kind"), job.get("status")),
-            job.get("status"),
-        )
+        spec, notice = job_status_summary(job)
         cards.append(
             {
                 "id": job.get("id"),
@@ -63,7 +60,7 @@ def summarize_tasks_for_home(jobs: list[dict[str, Any]]) -> dict[str, Any]:
                 "kind": job.get("kind"),
                 "status": job.get("status"),
                 "status_spec": spec,
-                "stage_text": "任务已结束，历史已保存"
+                "stage_text": notice or "任务已结束，历史已保存"
                 if job.get("status") in TERMINAL
                 else (job.get("stage") or spec.label),
                 "is_terminal": job.get("status") in TERMINAL,

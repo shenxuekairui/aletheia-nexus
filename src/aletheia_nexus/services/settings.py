@@ -2,31 +2,29 @@
 
 from __future__ import annotations
 
-import errno
 import json
 import os
 import re
-import time
+import time as time
 from copy import deepcopy
 from pathlib import Path
 from threading import RLock
 from uuid import uuid4
 
+from aletheia_nexus.core.atomic import (
+    _MAX_REPLACE_ATTEMPTS as _MAX_REPLACE_ATTEMPTS,
+)
+from aletheia_nexus.core.atomic import (
+    _is_transient_replace_error as _is_transient_replace_error,
+)
+from aletheia_nexus.core.atomic import (
+    atomic_replace,
+)
+
 SCHEMA = "aletheia-nexus/workbench-settings/v1"
 SECRET_KEY = re.compile(
     r"(?:api[_-]?key|secret|password|cookie|authorization|access[_-]?token)", re.I
 )
-
-
-_MAX_REPLACE_ATTEMPTS = 12
-
-
-def _is_transient_replace_error(exc: OSError) -> bool:
-    return (
-        isinstance(exc, PermissionError)
-        or getattr(exc, "winerror", None) in {5, 32}
-        or exc.errno in {errno.EACCES, errno.EBUSY}
-    )
 
 
 def atomic_json(path: Path, payload: object) -> None:
@@ -43,18 +41,7 @@ def atomic_json(path: Path, payload: object) -> None:
             handle.write("\n")
             handle.flush()
             os.fsync(handle.fileno())
-        for attempt in range(_MAX_REPLACE_ATTEMPTS):
-            try:
-                os.replace(temporary, path)
-                break
-            except OSError as exc:
-                if (
-                    attempt + 1 >= _MAX_REPLACE_ATTEMPTS
-                    or not _is_transient_replace_error(exc)
-                    or not temporary.exists()
-                ):
-                    raise
-                time.sleep(min(0.05, 0.005 * (attempt + 1)))
+        atomic_replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -134,6 +121,7 @@ class SettingsStore:
 __all__ = [
     "SCHEMA",
     "SECRET_KEY",
+    "atomic_replace",
     "atomic_json",
     "state_directory",
     "check_preferences",

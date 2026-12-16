@@ -44,7 +44,7 @@ def test_si_only_requires_its_own_grant_and_never_calls_main_engine(
     try:
         preview = app.acquire_documents(payload)
         assert preview["status"] == "AUTHORIZATION_REQUIRED" and not calls
-        assert "独立公开 SI" in preview["plan"]
+        assert "Independent public SI acquisition" in preview["plan"]
         token = app.authorize("acquire", request())
         with pytest.raises(ProcessingError, match="expired_or_changed"):
             app.acquire_documents(payload, authorization=token, background=False)
@@ -217,7 +217,7 @@ def test_interruption_before_checkpoint_restarts_only_approved_scope(
         Path(first["checkpoint"]).unlink()
         resume = {**request(), "resume_job_id": first["job_id"]}
         preview = app.acquire_documents(resume)
-        assert "未留下断点文件" in preview["plan"]
+        assert "No checkpoint file was left" in preview["plan"]
         state["second_available"] = True
         recovered = app.acquire_documents(
             resume, authorization=app.authorize("acquire", resume), background=False
@@ -225,5 +225,78 @@ def test_interruption_before_checkpoint_restarts_only_approved_scope(
         assert recovered["status"] == "COMPLETED"
         assert not any(item["resumed"] for item in recovered["items"])
         assert calls == ["10.5555/first", "10.5555/second"] * 2
+    finally:
+        app.close()
+
+
+def test_si_only_writes_to_main_library_pool_and_binds_without_nicegui(
+    tmp_path, monkeypatch
+):
+    from types import SimpleNamespace
+
+    from an_testkit.pdf import write_pdf
+
+    from aletheia_nexus import research_acquisition
+    from aletheia_nexus.content.local import register_local_pdf
+    from aletheia_nexus.services.library import LibraryService
+    from aletheia_nexus.services.standalone_supplements import (
+        StandaloneSupplementService,
+    )
+
+    lib_root = tmp_path / "main-library"
+    lib = LibraryService(lib_root)
+    doi = "10.5555/pool-si"
+    title = "Library Pool SI Article"
+    main_pdf = lib_root / "main-pool.pdf"
+    write_pdf(
+        main_pdf,
+        [[(50, 730, 14, title), (50, 680, 12, doi)]],
+        title=title,
+    )
+    register_local_pdf(main_pdf, output_dir=lib_root, doi=doi, title=title)
+    lib.scan()
+
+    app = make_app(tmp_path, network=True)
+    app.library = lib
+    try:
+        payload = {"papers": [{"doi": doi}], "si_only": True}
+        preview = app.acquire_documents(payload)
+        assert str(lib_root / "SI" / "independent") in preview["plan"]
+
+        def fake_acquire_many(self, requests, *, context, **policy):
+            assert self.library.root == lib_root
+            si_dir = self.library.root / "SI" / "independent"
+            si_dir.mkdir(parents=True, exist_ok=True)
+            return {
+                "status": "COMPLETED",
+                "items": [{"doi": doi, "status": "SAVED"}],
+                "main_status": "NOT_REQUESTED",
+                "model_calls": 0,
+            }
+
+        monkeypatch.setattr(
+            StandaloneSupplementService, "acquire_many", fake_acquire_many
+        )
+        token = app.authorize("acquire", payload)
+        result = app.acquire_documents(payload, authorization=token, background=False)
+        assert result["status"] == "COMPLETED"
+        assert (lib_root / "SI" / "independent").is_dir()
+
+        bind_calls = []
+        monkeypatch.setattr(
+            StandaloneSupplementService,
+            "bind",
+            lambda self, pdf, ids=None: (
+                bind_calls.append((self.library.root, Path(pdf), ids))
+                or {"status": "COMPLETED", "items": []}
+            ),
+        )
+        bound = research_acquisition.bind_standalone_supplements(
+            SimpleNamespace(library=lib, path=lambda p: Path(p)),
+            main_pdf,
+            ["si_123"],
+        )
+        assert bound["status"] == "COMPLETED"
+        assert bind_calls == [(lib_root, main_pdf, ["si_123"])]
     finally:
         app.close()

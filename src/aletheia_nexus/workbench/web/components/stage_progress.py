@@ -4,6 +4,13 @@ from __future__ import annotations
 
 from typing import Any
 
+from aletheia_nexus.workbench.si_progress import (
+    is_bound_paper_ids_si_job,
+    sanitize_bound_si_text,
+)
+from aletheia_nexus.workbench.task_view import is_existing_import
+from aletheia_nexus.workbench.web.status_registry import job_status_summary
+
 _TERMINAL_WARN_STATES = {
     "PARTIAL": "部分完成",
     "FAILED": "失败",
@@ -74,6 +81,10 @@ def compute_task_stages(job: dict[str, Any]) -> list[dict[str, Any]]:
     base_pct = 100 if status == "COMPLETED" else int((idx / total) * 100)
 
     if kind == "si_acquisition":
+        bound = is_bound_paper_ids_si_job(job)
+        if bound:
+            # Older receipts used the standalone label even for library repairs.
+            stage_text = sanitize_bound_si_text(stage_text)
         has_persistence_incomplete = (
             status == "PERSISTENCE_INCOMPLETE"
             or bool(result.get("persistence_incomplete"))
@@ -102,10 +113,20 @@ def compute_task_stages(job: dict[str, Any]) -> list[dict[str, Any]]:
                 tone="primary",
             )
         return [
-            {"name": "正文", "pct": 0, "state": "未请求", "tone": "neutral"},
+            {
+                "name": "正文",
+                "pct": 0,
+                "state": "不重下正文" if bound else "未请求",
+                "tone": "neutral",
+            },
             {"name": "SI", "pct": si_pct, "state": si_state, "tone": si_tone},
             {"name": "翻译命名", "pct": 0, "state": "保留原名", "tone": "neutral"},
-            {"name": "解析", "pct": 0, "state": "独立池", "tone": "neutral"},
+            {
+                "name": "解析",
+                "pct": 0,
+                "state": "未请求" if bound else "独立池",
+                "tone": "neutral",
+            },
         ]
 
     if kind == "parse":
@@ -159,7 +180,11 @@ def compute_task_stages(job: dict[str, Any]) -> list[dict[str, Any]]:
 
     if kind in {"research", "research_plan", "input_normalization"}:
         res_pct, res_state, res_tone = _single_stage_state(
-            status, base_pct, stage_text, done_label="已完成", tone="secondary"
+            status,
+            base_pct,
+            stage_text,
+            done_label=job_status_summary(job)[0].label,
+            tone="secondary",
         )
         return [
             {"name": "正文", "pct": 0, "state": "未请求", "tone": "neutral"},
@@ -169,8 +194,13 @@ def compute_task_stages(job: dict[str, Any]) -> list[dict[str, Any]]:
         ]
 
     if kind == "import":
+        already_present = bool(items) and all(map(is_existing_import, items))
         imp_pct, imp_state, imp_tone = _single_stage_state(
-            status, base_pct, stage_text, done_label="已导入", tone="primary"
+            status,
+            base_pct,
+            stage_text,
+            done_label="文库已有" if already_present else "已导入",
+            tone="primary",
         )
         trans_res = _dict(result.get("translation"))
         parse_res = _dict(result.get("parsing"))

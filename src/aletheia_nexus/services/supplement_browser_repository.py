@@ -45,7 +45,7 @@ def read_pmc_evidence(browser, prefix, url, _directory, maximum, timeout):
 
     cancel_check = getattr(browser, "cancel_check", None)
     if callable(cancel_check) and cancel_check():
-        from aletheia_nexus.workbench.jobs import TaskCancelled
+        from aletheia_nexus.core.task_control import TaskCancelled
 
         raise TaskCancelled("cancelled_during_pmc_browser_evidence")
     browser.session._ensure_started()
@@ -79,7 +79,7 @@ def read_pmc_evidence(browser, prefix, url, _directory, maximum, timeout):
         browser.diagnostics.append({"status": "BROWSER_PUBLIC_MANIFEST", **evidence})
         return data, evidence
     except Exception as exc:
-        from aletheia_nexus.workbench.jobs import TaskCancelled
+        from aletheia_nexus.core.task_control import TaskCancelled
 
         if isinstance(
             exc, (TaskCancelled, AcquisitionCancelledError, ValueError, RuntimeError)
@@ -108,7 +108,7 @@ def read_public_manifest(browser, url, *, timeout, search=None):
         raise ValueError("figshare_browser_metadata_scope_mismatch")
     cancel_check = getattr(browser, "cancel_check", None)
     if callable(cancel_check) and cancel_check():
-        from aletheia_nexus.workbench.jobs import TaskCancelled
+        from aletheia_nexus.core.task_control import TaskCancelled
 
         raise TaskCancelled("cancelled_during_browser_manifest")
     url = str(httpx.URL(validate_browser_network_url(url)))
@@ -134,7 +134,7 @@ def read_public_manifest(browser, url, *, timeout, search=None):
         page.route("**/*", guard)
         response = page.goto(url, wait_until="domcontentloaded", timeout=timeout * 1000)
         if callable(cancel_check) and cancel_check():
-            from aletheia_nexus.workbench.jobs import TaskCancelled
+            from aletheia_nexus.core.task_control import TaskCancelled
 
             raise TaskCancelled("cancelled_during_browser_manifest")
         if blocked or str(httpx.URL(page.url)) != url:

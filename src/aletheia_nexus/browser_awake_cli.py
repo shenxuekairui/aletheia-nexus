@@ -113,7 +113,7 @@ def keep_awake(endpoint, *, interval=20, stop_file=None, notify=lambda _: None):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
-        description="保持现有 AN 浏览器页面唤醒，不启动浏览器、不导航或改动登录。"
+        description="Keep existing AN browser pages awake without launching a browser, navigating, or modifying login state."
     )
     parser.add_argument("--profile", default="default")
     parser.add_argument("--profile-root", type=Path)
@@ -164,7 +164,9 @@ def main(argv=None):
         # No launch fallback: reuse only the profile's verified browser identity.
         endpoint = _active_endpoint(profile)
         if not endpoint:
-            raise ValueError("所选 AN 浏览器未运行；保活不会新开窗口。")
+            raise ValueError(
+                "Selected AN browser is not running; keep-awake will not launch a new window."
+            )
         keep_awake(
             endpoint, interval=args.interval, stop_file=args.stop_file, notify=record
         )
@@ -174,7 +176,7 @@ def main(argv=None):
         return 0
     except Exception as exc:
         record({"status": "STOPPED", "error_type": type(exc).__name__})
-        print(f"AN 页面保活已停止：{type(exc).__name__}")
+        print(f"AN page keep-awake stopped: {type(exc).__name__}")
         return 1
 
 

@@ -263,3 +263,88 @@ def test_workspace_migration_preserves_windows_credential_scope(configured, tmp_
     assert all(
         secret not in p.read_text(encoding="utf-8") for p in target.rglob("*.json")
     )
+
+
+def test_storage_owner_handles_held_until_busy_and_closed_on_failure(
+    configured, tmp_path, monkeypatch
+):
+    from aletheia_nexus.research_app import _lock_job_owner
+
+    ctx, prefs, paths = configured
+    jobs_dir = paths.workspace / "jobs"
+    owner1_path = jobs_dir / "job-1" / ".owner"
+    owner2_path = jobs_dir / "job-2" / ".owner"
+    owner1_path.parent.mkdir(parents=True)
+    owner2_path.parent.mkdir(parents=True)
+    owner1_path.write_text("1", encoding="utf-8")
+    owner2_path.write_text("2", encoding="utf-8")
+
+    # Lock job-2 externally so job-1 is acquired first, then job-2 fails
+    held_lock = _lock_job_owner(owner2_path, create=False)
+    assert held_lock is not None
+
+    opened_handles = []
+    real_lock_owner = storage._lock_job_owner
+
+    def tracking_lock(p):
+        h = real_lock_owner(p)
+        if h is not None:
+            opened_handles.append(h)
+        return h
+
+    monkeypatch.setattr(storage, "_lock_job_owner", tracking_lock)
+    try:
+        with pytest.raises(ValueError, match="MCP"):
+            ctx.storage.change("workspace", tmp_path / "blocked-target")
+        assert len(opened_handles) == 1
+        assert opened_handles[0].closed
+        assert not ctx.storage.busy
+        assert not ctx.jobs.storage_blocked
+    finally:
+        held_lock.close()
+
+    # Now both succeed and handles stay open until after busy + storage_blocked
+    opened_handles.clear()
+    seen_busy_while_open = []
+    real_lock_owner2 = storage._lock_job_owner
+
+    class TrackingProxy:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def close(self):
+            seen_busy_while_open.append((ctx.storage.busy, ctx.jobs.storage_blocked))
+            return self._inner.close()
+
+    monkeypatch.setattr(
+        storage,
+        "_lock_job_owner",
+        lambda p: (lambda h: TrackingProxy(h) if h is not None else None)(
+            real_lock_owner2(p)
+        ),
+    )
+    report = ctx.storage.change("workspace", tmp_path / "ok-target")
+    assert report["restart_required"]
+    assert seen_busy_while_open == [(True, True), (True, True)]
+
+
+def test_copy_verified_uses_single_read_pass_plus_single_verify(tmp_path, monkeypatch):
+    src = tmp_path / "src"
+    dst = tmp_path / "dst"
+    src.mkdir()
+    dst.mkdir()
+    (src / "a.bin").write_bytes(b"hello-" * 1000)
+    (src / "b.bin").write_bytes(b"world-" * 1000)
+
+    hashed_paths = []
+    orig_sha = storage.sha256_file
+
+    def spy_sha(p):
+        hashed_paths.append(Path(p))
+        return orig_sha(p)
+
+    monkeypatch.setattr(storage, "sha256_file", spy_sha)
+    count = storage.copy_verified(src, dst)
+    assert count == 2
+    assert len(hashed_paths) == 2
+    assert all(p.is_relative_to(dst) for p in hashed_paths)

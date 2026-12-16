@@ -33,7 +33,7 @@
 
 获取正文时可同时收集多份 SI，包括 PDF、表格、Word 和压缩包等；成功附件保留来源，失败或截断会单独提示。通用页面规则结合出版社适配，实际覆盖受来源访问条件影响。操作见[工作台手册](docs/WORKBENCH_USER_GUIDE.md)，实现与实测见[SI 获取能力](docs/SI_PUBLISHER_COVERAGE.md)。
 
-v0.8.2 源码还支持在“获取论文 → 单独获取 SI（无需正文）”输入 DOI，或运行 `aletheia-nexus si acquire DOI --library "你的文库目录"`。公开 SI 可独立于正文保存，之后按 DOI 关联已入库正文；非 OA 正文不代表 SI 也需要订阅。见[独立 SI 使用说明](docs/WORKBENCH_USER_GUIDE.md#无需正文独立获取-si)。
+只需要附件时，在“获取论文 → 独立 SI 获取池”输入 DOI，或运行 `aletheia-nexus si acquire DOI --library "你的文库目录"`。公开 SI 可独立于正文保存，之后按 DOI 关联已入库正文；非 OA 正文不代表 SI 也需要订阅。见[独立 SI 使用说明](docs/WORKBENCH_USER_GUIDE.md#无需正文独立获取-si)。
 
 材料可以沿一条连续的工作流积累：
 
@@ -61,20 +61,26 @@ v0.8.2 源码还支持在“获取论文 → 单独获取 SI（无需正文）�
 
 ## 快速开始
 
-需要 Python 3.11 或更新版本，建议使用虚拟环境。安装发布包后打开本地工作台：
+### Windows 安装包
+
+1. 在 [GitHub Releases](https://github.com/shenxuekairui/aletheia-nexus/releases) 选择附有 Windows x64 安装包的版本。核对同版 SHA-256，运行安装程序。安装包内含 Python、工作台、Poppler 和中英文 OCR，浏览器使用本机兼容的 Edge 或 Chrome。
+2. 从开始菜单打开“溯光（Aletheia Nexus）”。在“获取论文 → 本地 PDF 导入”导入一份 PDF，在“文献库”打开原文并解析，再到“科研检索”查找原文中的一句话。这个流程不需要模型密钥。
+3. 要下载论文或附件，进入“获取论文”。遇到机构登录或验证时，在溯光打开的专用浏览器中完成。下载有缺项时，在“任务中心”核对已保存文件，再选择要补取的项目。
+
+升级前记下当前文库、索引和工作区位置。要换目录，使用“设置 → 三类目录与迁移”，操作后按提示重启。详见[工作台手册](docs/WORKBENCH_USER_GUIDE.md#数据存储管理)。
+
+### Python 安装与 MCP
+
+Windows 安装包不含 MCP。需要 MCP 或使用其他系统时，建议在 Python 3.11 或更高版本的独立环境中安装。先在 [PyPI](https://pypi.org/project/aletheia-nexus/) 核对版本。若使用源码，在项目根目录将第一行换为 `python -m pip install -e ".[ui,mcp]"`。
 
 ```powershell
-python -m pip install "aletheia-nexus[ui,mcp]>=0.8.1"
+python -m pip install "aletheia-nexus[ui,mcp]>=0.9.0"
 aletheia-nexus --version
 aletheia-nexus doctor
-aletheia-nexus ui --library "$env:USERPROFILE\AN-Library" --workspace "$env:USERPROFILE\AN-Workspace"
+aletheia-nexus ui
 ```
 
-浏览器默认打开 `http://127.0.0.1:8080`。关闭服务后再次运行启动命令即可，无需重新安装。省略 `--workspace` 时自动使用已保存位置或用户主目录下的 `.aletheia-nexus/workbench`，从 Windows System32、桌面或其他磁盘启动均可，无需管理员权限。文库省略时也使用已保存位置或用户级默认目录。
-
-v0.8.2 源码增加“设置 → 数据存储管理”：分别查看、打开和修改文献库、JSON 索引、工作区目录，选择“迁移现有数据并切换”或“使用新的空目录”。迁移复制并校验数据，保留原目录，完成后重启。[默认路径、升级与迁移说明](docs/WORKBENCH_USER_GUIDE.md#数据存储管理)。可以导入自己的 PDF 文件夹，也可以先获取一篇公开论文；仅需命令行与本地解析时，安装 `python -m pip install aletheia-nexus` 即可。若从源码开始，在克隆的项目目录内使用 `python -m pip install -e ".[ui,mcp]"`。
-
-UI 和 MCP 为可选依赖。浏览器二进制、Poppler 或 OCR 引擎按环境诊断和使用手册另行配置；安装 Playwright Python 包不会自动准备所有浏览器运行时。已发布安装包的版本与文件请核对 [PyPI](https://pypi.org/project/aletheia-nexus/)和 [GitHub Releases](https://github.com/shenxuekairui/aletheia-nexus/releases)，不要将源码进展当作发行状态。
+工作台默认打开 `http://127.0.0.1:8080`。直接运行 `aletheia-nexus ui` 可沿用已保存的位置。Python 版的浏览器、PDF 渲染与 OCR 工具按环境诊断提示配置。
 
 ### 从一句科研需求开始
 
@@ -97,7 +103,7 @@ aletheia-nexus acquire 10.1371/journal.pone.0310216 --public-only --output-dir "
 aletheia-nexus mcp serve --allow-dir "./papers" --workspace "./results"
 ```
 
-获取支持公开来源及已有合法机构权限；需要登录或验证码时，在专用浏览器中由用户完成。MCP 默认使用本地 stdio，文献访问受允许目录限制，远程操作需要独立授权。详细配置见[自然语言与 MCP 指南](https://github.com/shenxuekairui/aletheia-nexus/blob/main/docs/V08_ENTRYPOINTS.md)。
+请仅将溯光用于您有合法访问权限的内容。可使用公开来源或您已有的机构权限。需要登录或验证码时，请在专用浏览器中自行完成。MCP 默认使用本地 stdio，文献访问受允许目录限制，远程操作需要独立授权。详细配置见[自然语言与 MCP 指南](https://github.com/shenxuekairui/aletheia-nexus/blob/main/docs/V08_ENTRYPOINTS.md)。
 
 ## 你的资料，持续保留在本地
 
@@ -118,7 +124,8 @@ AI 仍可能漏掉信息、误读图表或混淆实验对象与条件；解析�
 | 科研整理与提取 | [科研指南](https://github.com/shenxuekairui/aletheia-nexus/blob/main/docs/V08_USER_GUIDE.md) | [Research guide](https://github.com/shenxuekairui/aletheia-nexus/blob/main/docs/V08_USER_GUIDE.en.md) |
 | 自然语言与 MCP | [入口与配置](https://github.com/shenxuekairui/aletheia-nexus/blob/main/docs/V08_ENTRYPOINTS.md) | [Entrypoints and configuration](https://github.com/shenxuekairui/aletheia-nexus/blob/main/docs/V08_ENTRYPOINTS.en.md) |
 | 科研质量与最新对照 | [质量说明](https://github.com/shenxuekairui/aletheia-nexus/blob/main/docs/V08_STATUS.md) · [十篇对照](https://github.com/shenxuekairui/aletheia-nexus/blob/main/docs/V08_TEN_PAPER_COMPARISON.md) | [Quality](https://github.com/shenxuekairui/aletheia-nexus/blob/main/docs/V08_STATUS.en.md) · [Ten-paper comparison](https://github.com/shenxuekairui/aletheia-nexus/blob/main/docs/V08_TEN_PAPER_COMPARISON.en.md) |
-| 版本与验收 | [发布说明](https://github.com/shenxuekairui/aletheia-nexus/blob/main/docs/RELEASE_NOTES_v0.8.1.md) · [版本记录](https://github.com/shenxuekairui/aletheia-nexus/blob/main/docs/RELEASE_HISTORY.md) · [验收](https://github.com/shenxuekairui/aletheia-nexus/blob/main/docs/V08_RELEASE_ACCEPTANCE.md) | [Release notes](https://github.com/shenxuekairui/aletheia-nexus/blob/main/docs/RELEASE_NOTES_v0.8.1.en.md) · [Release history](https://github.com/shenxuekairui/aletheia-nexus/blob/main/docs/RELEASE_HISTORY.en.md) · [Acceptance](https://github.com/shenxuekairui/aletheia-nexus/blob/main/docs/V08_RELEASE_ACCEPTANCE.en.md) |
+| 版本与验收 | [更新日志 (CHANGELOG)](https://github.com/shenxuekairui/aletheia-nexus/blob/main/CHANGELOG.md) · [版本记录](https://github.com/shenxuekairui/aletheia-nexus/blob/main/docs/RELEASE_HISTORY.md) · [历史归档索引](https://github.com/shenxuekairui/aletheia-nexus/blob/main/docs/archive/INDEX.md) | [Changelog](https://github.com/shenxuekairui/aletheia-nexus/blob/main/CHANGELOG.md) · [Release history](https://github.com/shenxuekairui/aletheia-nexus/blob/main/docs/RELEASE_HISTORY.en.md) · [Archive index](https://github.com/shenxuekairui/aletheia-nexus/blob/main/docs/archive/INDEX.en.md) |
+| 前端设计规范 | [AN v10 设计交付包](https://github.com/shenxuekairui/aletheia-nexus/blob/main/docs/design/v10_release_package/README.md) | [AN v10 Design Package](https://github.com/shenxuekairui/aletheia-nexus/blob/main/docs/design/v10_release_package/README.md) |
 
 欢迎通过 [Issues](https://github.com/shenxuekairui/aletheia-nexus/issues)反馈真实科研需求与使用问题，或按[贡献指南](https://github.com/shenxuekairui/aletheia-nexus/blob/main/CONTRIBUTING.md)参与开发和文档改进。社区遵循[行为准则](https://github.com/shenxuekairui/aletheia-nexus/blob/main/CODE_OF_CONDUCT.md)，敏感信息按[安全说明](https://github.com/shenxuekairui/aletheia-nexus/blob/main/SECURITY.md)报告。
 

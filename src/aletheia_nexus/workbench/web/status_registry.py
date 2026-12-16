@@ -9,7 +9,7 @@ and scientific reporting.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
 Dimension = Literal[
     "source",
@@ -650,6 +650,20 @@ for _code, _label, _tone, _icon, _exp in (
         "SI 获取遇到登录或验证码，需人工完成",
     ),
     (
+        "MISSING_ON_DISK",
+        "磁盘文件缺失",
+        "danger",
+        "broken_image",
+        "历史清单记录已交付的附件当前在磁盘缺失，未计为有效交付",
+    ),
+    (
+        "TAMPERED_ON_DISK",
+        "磁盘校验不符",
+        "danger",
+        "gpp_bad",
+        "历史清单记录已交付的附件当前 SHA-256 或结构校验不符，未计为有效交付",
+    ),
+    (
         "FILE_CONFLICT",
         "文件内容冲突",
         "warn",
@@ -1160,6 +1174,34 @@ def job_status_dimension(kind: str | None, status: str | None = None) -> Dimensi
     if normalized_kind == "si_acquisition":
         return "supplement"
     return "acquisition"
+
+
+def job_status_summary(job: dict[str, Any]) -> tuple[StatusSpec, str]:
+    """Explain what was delivered while preserving the task's recorded state."""
+    kind = job.get("kind")
+    status = str(job.get("status") or "QUEUED")
+    result = job.get("result")
+    note = ""
+    if isinstance(result, dict):
+        if (
+            kind == "research"
+            and status == "COMPLETED"
+            and result.get("status") == "PREPARED"
+        ):
+            status = "PREPARED"
+            note = "原文材料已整理，尚未提取字段。"
+        elif kind == "import" and status == "PARTIAL":
+            items = result.get("items")
+            if (
+                isinstance(items, list)
+                and items
+                and all(
+                    isinstance(item, dict) and item.get("status") == "FAILED"
+                    for item in items
+                )
+            ):
+                note = "本次没有文件导入成功。请查看各文件的失败原因后重新导入。"
+    return status_spec(job_status_dimension(kind, status), status), note
 
 
 def is_registered(dimension: Dimension, code: str) -> bool:

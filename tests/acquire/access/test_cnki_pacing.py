@@ -58,8 +58,16 @@ def pacing(monkeypatch, tmp_path, in_memory_background_pages):
     return session, provider, clock
 
 
-@pytest.mark.parametrize("interval", [5.0, 0.0, 8.5])
-@pytest.mark.parametrize("elapsed", [0.0, 2.0, 10.0])
+@pytest.mark.parametrize(
+    "interval,elapsed",
+    [
+        (0.0, 0.0),
+        (5.0, 0.0),
+        (5.0, 2.0),
+        (5.0, 10.0),
+        (8.5, 2.0),
+    ],
+)
 def test_cnki_waits_only_for_remaining_time_after_previous_completion(
     pacing, tmp_path, interval, elapsed
 ):

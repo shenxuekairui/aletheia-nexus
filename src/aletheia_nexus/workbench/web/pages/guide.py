@@ -74,7 +74,7 @@ GUIDE_TOPICS = (
         "id": "research_plan",
         "num": "06",
         "title": "6. 选材篮锁定、研究策略与双阶段规划",
-        "summary": "先在选材篮或检索确认材料范围与 SI 边界，再决定本地零费用规划或外发模型研究。",
+        "summary": "先确认选材范围。本地执行只整理原文材料，可在任务中心下载。需要提取字段时，请选择模型分析并确认授权。",
         "bullets": (
             "新建普通任务默认采用 source_first（先读后组装）策略；历史缺少策略字段的任务严格保留 direct 不被静默修改。",
             "启用额外补充页推理（max_supplement_rounds > 0）时，必须额外确认 extra_pages_consent 授权。",
@@ -208,7 +208,7 @@ def render_guide_page(app_ctx) -> None:  # noqa: ARG001
                             "text-[14px] font-medium text-[var(--an-text-primary)] leading-relaxed pt-1"
                         )
                         with ui.column().classes(
-                            "gap-1.5 pl-3 pt-1 border-l-2 border-[#DCE6F5]"
+                            "gap-1.5 pl-3 pt-1 border-l-2 border-[var(--an-border-subtle)]"
                         ):
                             for bullet in topic["bullets"]:
                                 ui.label(bullet).classes(

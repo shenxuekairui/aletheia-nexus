@@ -102,6 +102,20 @@ def test_explicit_access_boundary_takes_precedence_over_matching_identity():
     assert identity.status == IdentityStatus.MATCH
     assert classify_page_type(parsed, identity) == PageType.LOGIN
 
+    for suffix, expected in (
+        ("", PageType.ARTICLE),
+        ("You do not have permission to read the article.", PageType.ACCESS_DENIED),
+        ("Sign in to access.", PageType.LOGIN),
+        ("Verify you are human.", PageType.CHALLENGE),
+    ):
+        parsed = parse_html(
+            '<meta name="citation_doi" content="10.1000/target">'
+            "<body>You do not have permission under this licence to share "
+            f"adapted material derived from this article. {suffix}</body>"
+        )
+        identity = validate_page_identity(target_doi="10.1000/target", parsed=parsed)
+        assert classify_page_type(parsed, identity) == expected
+
 
 def test_weak_get_access_navigation_does_not_override_matching_identity():
     parsed = parse_html(

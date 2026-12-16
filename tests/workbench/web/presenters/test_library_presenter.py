@@ -211,7 +211,6 @@ def test_selection_column_locked_and_view_title_modes():
     assert view_title(row, {"title_mode": "original"}) == "Orig"
 
 
-@pytest.mark.slow
 def test_paper_query_param_locate_and_cross_page_merged_untranslated_candidates(
     tmp_path,
 ):
@@ -226,9 +225,10 @@ def test_paper_query_param_locate_and_cross_page_merged_untranslated_candidates(
             TranslationPresenter,
         )
 
-        # Create >50 papers spanning 2 AG Grid pages, plus Chinese original, manual, and translated
+        # 6 real PDFs: Chinese original, manual confirmed, machine translated,
+        # plus 3 untranslated across 2 folders.
         expected_needing: list[str] = []
-        for idx in range(55):
+        for idx in range(6):
             p = tmp_path / f"paper_{idx}.pdf"
             write_pdf(p, width=200 + idx, height=300)
             if idx == 0:
@@ -250,16 +250,17 @@ def test_paper_query_param_locate_and_cross_page_merged_untranslated_candidates(
                     translation={"source": "model", "confirmed": False},
                 )
             else:
+                folder = "催化" if idx == 3 else "电化学"
                 item = ctx.library.import_pdf(
-                    p, title=f"Untranslated Catalyst {idx}", folder="电化学"
+                    p, title=f"Untranslated Catalyst {idx}", folder=folder
                 )
                 expected_needing.append(item["id"])
 
         presenter = LibraryPresenter(app_ctx.lease)
         res = presenter.query({})
         cand = res["untranslated_candidates"]
-        assert cand["paper_count"] == 52
-        assert cand["source_count"] == 52
+        assert cand["paper_count"] == 3
+        assert cand["source_count"] == 3
         assert set(cand["member_ids"]) == set(expected_needing)
 
         # Candidate set matches TranslationPresenter default estimate 1:1
@@ -271,7 +272,6 @@ def test_paper_query_param_locate_and_cross_page_merged_untranslated_candidates(
         target_id = expected_needing[-1]
         loc_hit = presenter.locate_paper_in_result(target_id, res)
         assert loc_hit["found"] is True and loc_hit["in_current_filter"] is True
-        assert loc_hit["group_index"] >= 50  # On page 2!
 
         filtered_res = presenter.query({"folder": "催化"})
         loc_hidden = presenter.locate_paper_in_result(target_id, filtered_res)
@@ -279,6 +279,30 @@ def test_paper_query_param_locate_and_cross_page_merged_untranslated_candidates(
 
         loc_missing = presenter.locate_paper_in_result("paper_nonexistent", res)
         assert loc_missing["found"] is False
+
+    # Cross-page (>50) AG Grid locate check via 55-entry in-memory visible_groups
+    paged_result = {
+        "visible_groups": [
+            {
+                "id": f"p_{i}",
+                "catalog_key": f"cat_{i}",
+                "member_ids": [f"p_{i}"],
+                "all_member_ids": [f"p_{i}"],
+            }
+            for i in range(55)
+        ],
+        "grid_rows": [
+            {"id": f"p_{i}", "_view_row_key": f'["cat_{i}",["p_{i}"]]'}
+            for i in range(55)
+        ],
+        "all_rows": [
+            {"id": f"p_{i}", "title_original": f"Paper {i}", "title_zh": ""}
+            for i in range(55)
+        ],
+    }
+    loc_page2 = LibraryPresenter.locate_paper_in_result("p_54", paged_result)
+    assert loc_page2["found"] is True and loc_page2["in_current_filter"] is True
+    assert loc_page2["group_index"] >= 50  # On page 2!
 
     # Merged catalog group with 2 sources (1 needing translation, 1 already translated)
     merged_groups = [
@@ -611,6 +635,39 @@ def test_library_presenter_si_reconciliation_semantics_and_missing_jobs_guard(tm
         assert det_deliv["si_inventory_summary"]["unique_delivered_files"] == 2
         assert "MATCHED ≠ 整篇已穷尽" in det_deliv["si_completeness_notice"]
 
+        # With incomplete source discovery every selected identity must still be
+        # accounted for, including in the presence of a valid but unrelated file.
+        inv = _build_inv("10.1000/si-deliv", candidate_statuses=("SAVED", "REUSED"))
+        inv["discovery"] = {
+            "status": "INCOMPLETE",
+            "issues": [{"source": "publisher:html", "reason": "SOURCE_ERRORS"}],
+        }
+        pdf = Path_from_row(r_deliv["pdf_path"])
+        (pdf.parent / "SI" / "json" / f"{pdf.stem}.si-inventory.json").write_text(
+            json.dumps(inv), encoding="utf-8"
+        )
+        selected = [
+            {
+                "role": "SUPPLEMENT",
+                "sha256": str(i) * 64,
+                "integrity_status": "VERIFIED",
+                "exists": True,
+                "source_status": "PRESENT",
+                "valid": True,
+            }
+            for i in range(2)
+        ]
+        checked_row = {**r_deliv, "si_count": 2, "attachments": selected}
+        verified = reconcile_paper_si_status(checked_row)
+        assert (
+            verified["code"] == "MAIN_LINKED"
+            and "来源未核完" in verified["custom_label"]
+        )
+        selected[-1]["sha256"] = "f" * 64
+        assert reconcile_paper_si_status(checked_row)["code"] == "PARTIAL"
+        selected[0]["integrity_status"] = "CORRUPT_FILE"
+        assert reconcile_paper_si_status(checked_row)["code"] == "NEEDS_REVIEW"
+
         # Job-receipt reconciliation for waiting human, paused, running, queued & multi-paper isolation
         wait_res = reconcile_paper_si_status(
             {"id": r_unreq["id"], "doi": "10.1000/si-unreq", "si_count": 0},
@@ -699,6 +756,93 @@ def Path_from_row(raw: str):
     from pathlib import Path
 
     return Path(raw)
+
+
+def test_library_presenter_submit_reacquire_si_real_context(tmp_path, monkeypatch):
+    from aletheia_nexus.workbench.web.presenters import library_presenter as lp_mod
+
+    pdf_path = tmp_path / "reacquire_si.pdf"
+    write_pdf(
+        pdf_path,
+        [
+            [
+                (50, 730, 14, "Electrochemical Catalyst"),
+                (50, 680, 12, "DOI 10.1000/si-reacq"),
+            ]
+        ],
+        title="Electrochemical Catalyst",
+    )
+
+    with workbench_app_context(tmp_path) as app_ctx:
+        ctx = app_ctx.raw_context
+        item = ctx.library.import_pdf(
+            pdf_path,
+            title="Electrochemical Catalyst",
+            doi="10.1000/si-reacq",
+        )
+        acq = dict(ctx.settings.get("acquisition") or {})
+        acq["allow_fake_ip"] = True
+        ctx.settings.set("acquisition", acq)
+
+        recorded_calls = []
+
+        def fake_reacquire(
+            bound_ctx,
+            paper_ids,
+            *,
+            include_peer_review=False,
+            browser_profile=None,
+            max_files=20,
+            max_bytes=100 * 1024 * 1024,
+            interaction_timeout=0.0,
+            auto_resume_interaction=True,
+            allow_fake_ip=None,
+            context=None,
+        ):
+            recorded_calls.append(
+                {
+                    "paper_ids": list(paper_ids),
+                    "include_peer_review": include_peer_review,
+                    "browser_profile": browser_profile,
+                    "allow_fake_ip": allow_fake_ip,
+                }
+            )
+            return {
+                "status": "COMPLETED",
+                "items": [
+                    {"paper_id": paper_ids[0], "status": "COMPLETED", "items": []}
+                ],
+                "total": len(paper_ids),
+                "main_status_unchanged": True,
+            }
+
+        monkeypatch.setattr(lp_mod, "reacquire_supplements_for_papers", fake_reacquire)
+
+        pres = LibraryPresenter(app_ctx.lease)
+        with pytest.raises(ValueError, match="至少一篇"):
+            pres.submit_reacquire_si([])
+        with pytest.raises(ValueError, match="profile_name"):
+            pres.submit_reacquire_si([item["id"]], browser_profile="../escape")
+
+        job = pres.submit_reacquire_si(
+            [item["id"], item["id"]],
+            include_peer_review=True,
+            browser_profile="inst-edge",
+        )
+        stored = wait_job(ctx.jobs, job["id"])
+        assert stored["kind"] == "si_acquisition"
+        assert stored["status"] == "COMPLETED"
+        assert stored["parameters"]["allow_fake_ip"] is True
+        assert stored["parameters"]["browser_profile"] == "inst-edge"
+        assert stored["parameters"]["include_peer_review"] is True
+        assert recorded_calls == [
+            {
+                "paper_ids": [item["id"]],
+                "include_peer_review": True,
+                "browser_profile": "inst-edge",
+                "allow_fake_ip": True,
+            }
+        ]
 
 
 def test_corrupt_si_inventory_sidecar_never_crashes_home_or_library(tmp_path):

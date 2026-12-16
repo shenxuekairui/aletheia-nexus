@@ -14,6 +14,7 @@ from aletheia_nexus.acquire.fulltext.resolution.transport import retrieve_page
 from aletheia_nexus.core.urls import redact_url_for_record
 
 from .supplement_inventory import candidate_id, record_source
+from .supplement_metadata_retry import check_temporary_status, read_public_metadata
 
 
 class _BinaryDirectoryResponse(Exception):
@@ -21,9 +22,13 @@ class _BinaryDirectoryResponse(Exception):
         self.page = page
 
 
-def expand_supplement_pages(discovery, *, fetch, doi, title, timeout):
+def expand_supplement_pages(
+    discovery, *, fetch, doi, title, timeout, allow_fake_ip=False
+):
     from .supplements import _official_link, discover_attachments
 
+    if type(allow_fake_ip) is not bool:
+        raise ValueError("allow_fake_ip must be boolean")
     files: list[dict[str, Any]] = []
     errors: list[dict[str, Any]] = []
     diagnostics: list[dict[str, Any]] = []
@@ -83,6 +88,7 @@ def expand_supplement_pages(discovery, *, fetch, doi, title, timeout):
                             response_filename_suffix,
                         )
 
+                        check_temporary_status(response)
                         mime = (
                             response.headers.get("content-type", "")
                             .split(";", 1)[0]
@@ -121,14 +127,19 @@ def expand_supplement_pages(discovery, *, fetch, doi, title, timeout):
                         yield response
 
             if fetch is retrieve_page:
-                try:
+
+                def read_directory():
                     with OfficialPageClient(follow_redirects=False) as client:
-                        page = fetch(
+                        return fetch(
                             item["url"],
                             timeout=timeout,
                             max_bytes=5 * 1024**2,
                             client=client,
+                            **({"allow_fake_ip": True} if allow_fake_ip else {}),
                         )
+
+                try:
+                    page = read_public_metadata(read_directory)
                 except _BinaryDirectoryResponse as response:
                     page = response.page
             else:
@@ -222,7 +233,7 @@ def expand_supplement_pages(discovery, *, fetch, doi, title, timeout):
                         }
                     )
         except Exception as exc:
-            from aletheia_nexus.workbench.jobs import TaskCancelled
+            from aletheia_nexus.core.task_control import TaskCancelled
 
             if isinstance(exc, (TaskCancelled, AcquisitionCancelledError)):
                 raise

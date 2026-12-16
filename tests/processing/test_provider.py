@@ -5,7 +5,13 @@ import httpx
 import pytest
 from an_testkit.processing import metadata_example
 
-from aletheia_nexus.processing.contracts import TEXT, obj, validate_task
+from aletheia_nexus.processing.contracts import (
+    PROMPT,
+    PROMPT_VERSION,
+    TEXT,
+    obj,
+    validate_task,
+)
 from aletheia_nexus.processing.provider import (
     CallBudget,
     DeepSeekProvider,
@@ -14,6 +20,13 @@ from aletheia_nexus.processing.provider import (
     _wire_schema,
     accounted_cost,
     project_response,
+)
+from aletheia_nexus.processing.source_first import (
+    ASSEMBLY_PROMPT,
+    INVENTORY_PHASE,
+    INVENTORY_PROMPT,
+    SOURCE_FIRST_VERSION,
+    assembly_request,
 )
 
 
@@ -769,14 +782,9 @@ def test_disabled_steps_completion_never_erases_or_infers_scientific_content(fau
     task, candidate, _ = disabled_steps_example()
     record = candidate["records"][0]
     field = record["fields"]["method"]
-    if fault.startswith("enabled") or fault.startswith("default"):
+    if fault == "enabled_record_missing":
         task["include_steps"] = True
-        if fault.startswith("default"):
-            del task["include_steps"]
-        if fault == "enabled_record_missing":
-            del record["steps"]
-        else:
-            del field["step_ids"]
+        del record["steps"]
     elif fault == "null_steps":
         record["steps"] = None
     elif fault == "nonempty_step_ids":
@@ -810,3 +818,56 @@ def test_missing_enabled_field_links_mean_unprovided_association(explicit_steps)
     assert projected["records"][0]["fields"]["method"]["step_ids"] == []
     assert projected.metadata["changes"][0]["reason"] == "unprovided_field_step_links"
     assert candidate == original
+
+
+@pytest.mark.parametrize("custom", [False, True])
+@pytest.mark.parametrize("phase", ["inventory", "assembly", "direct"])
+def test_scientific_phases_and_custom_operations_keep_matching_prompt_history(
+    monkeypatch, custom, phase
+):
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "synthetic-release-key")
+    payloads = []
+
+    def handler(request):
+        payloads.append(json.loads(request.content))
+        return httpx.Response(
+            200,
+            json={
+                "status": "completed",
+                "output": [
+                    {
+                        "type": "message",
+                        "content": [{"type": "output_text", "text": '{"value":"ok"}'}],
+                    }
+                ],
+            },
+        )
+
+    custom_provider = DeepSeekProvider(
+        {"name": "synthetic-model", "min_interval_seconds": 0, "max_retries": 0},
+        enabled=True,
+        transport=httpx.MockTransport(handler),
+        **(
+            {"instructions": "Translate only titles.", "prompt_version": "title-test/1"}
+            if custom
+            else {}
+        ),
+    )
+    request = {"phase": "document_extraction"}
+    if phase == "inventory":
+        request = {"phase": INVENTORY_PHASE}
+    elif phase == "assembly":
+        request = assembly_request(request, {"items": []})
+    budget = CallBudget(1)
+    assert custom_provider.generate(request, obj({"value": TEXT}), [], budget, 100) == {
+        "value": "ok"
+    }
+    expected_prompt, expected_version = {
+        "inventory": (INVENTORY_PROMPT, SOURCE_FIRST_VERSION + ":inventory"),
+        "assembly": (ASSEMBLY_PROMPT, SOURCE_FIRST_VERSION + ":assembly"),
+        "direct": (PROMPT, PROMPT_VERSION),
+    }[phase]
+    if custom:
+        expected_prompt, expected_version = "Translate only titles.", "title-test/1"
+    assert payloads[0]["instructions"].startswith(expected_prompt)
+    assert budget.calls[0]["prompt_version"] == expected_version

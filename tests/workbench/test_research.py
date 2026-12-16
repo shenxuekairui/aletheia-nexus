@@ -490,7 +490,7 @@ def test_material_request_adds_explicit_si_to_new_unapproved_plan(research):
     original = research.library.get("p1")
     source = research.library.root / "incoming-si.pdf"
     writer = runpy.run_path(
-        str(Path(__file__).resolve().parents[2] / "scripts/generate_v07_fixtures.py")
+        str(Path(__file__).resolve().parents[2] / "benchmarks/generate_v07_fixtures.py")
     )["_write_pdf"]
     writer(
         source,
@@ -670,3 +670,706 @@ def test_cancel_after_completed_paper_retains_native_diagnostics(research):
     assert rows[0]["status"] == "COMPLETED", rows[0].get("error")
     assert rows[1]["status"] == "PENDING"
     assert receipt["native_runs"][0]["usage"]["http_attempts"] == 1
+
+
+def test_tabular_si_prepare_search_remote_and_immutability(tmp_path):
+    from an_testkit.library import make_attachment, make_verified_paper
+
+    from aletheia_nexus.content.gate import sha256_file
+    from aletheia_nexus.workbench.library import LibraryService
+    from aletheia_nexus.workbench.research import WorkbenchResearch
+
+    lib = LibraryService(tmp_path / "lib")
+    paper = make_verified_paper(
+        lib,
+        doi="10.1000/tab.1",
+        title="Catalyst Benchmark Paper",
+    )
+    csv_att = make_attachment(
+        paper,
+        suffix=".csv",
+        role="SOURCE_DATA",
+        filename="metrics_data.csv",
+        content=b"sample,overpotential_mv\nIrO2_nano_marker,245\n",
+        library=lib,
+    )
+    csv_sheet = Path(csv_att["path"]).stem
+    tsv_att = make_attachment(
+        paper,
+        suffix=".tsv",
+        role="SUPPLEMENT",
+        filename="tafel_data.tsv",
+        content=b"sample\ttafel_mv_dec\nRuO2_tsv_marker\t42.5\n",
+        library=lib,
+    )
+    tsv_sheet = Path(tsv_att["path"]).stem
+    xlsx_att = make_attachment(
+        paper,
+        suffix=".xlsx",
+        role="SUPPLEMENT",
+        library=lib,
+    )
+    peer_att = make_attachment(
+        paper,
+        suffix=".csv",
+        role="PEER_REVIEW",
+        filename="peer_review.csv",
+        content=b"comment\nsecret_peer_review_only\n",
+        library=lib,
+    )
+    hashes_before = {
+        p: sha256_file(Path(p))
+        for p in (
+            paper["pdf_path"],
+            paper["sidecar_path"],
+            csv_att["path"],
+            csv_att["source"],
+            tsv_att["path"],
+            tsv_att["source"],
+            xlsx_att["path"],
+            xlsx_att["source"],
+            peer_att["path"],
+            peer_att["source"],
+        )
+    }
+
+    service = WorkbenchResearch(lib, tmp_path / "workspace")
+    try:
+        without_si = service.prepare([paper["id"]], include_si=False)
+        assert without_si["table_notices"] == []
+        assert not without_si["documents"][0].get("notes")
+
+        prepared = service.prepare([paper["id"]], include_si=True)
+        assert prepared["unparsed"] == []
+        assert prepared["table_notices"] == []
+        assert len(prepared["documents"]) == 1
+        notes_joined = "\n".join(prepared["documents"][0].get("notes") or [])
+        assert f"{csv_sheet}!A2=IrO2_nano_marker" in notes_joined
+        assert f"{csv_sheet}!B2=245" in notes_joined
+        assert f"{tsv_sheet}!A2=RuO2_tsv_marker" in notes_joined
+        assert f"{tsv_sheet}!B2=42.5" in notes_joined
+        assert "Data!A2=alpha" in notes_joined
+        assert "Data!B2=1.25" in notes_joined
+        assert "secret_peer_review_only" not in notes_joined
+
+        # Local search finds tabular SI cells with exact sheet!cell coordinates
+        csv_search = service.search("IrO2_nano_marker", [paper["id"]], include_si=True)
+        assert csv_search["total_hits"] == 1
+        hit = csv_search["hits"][0]
+        assert hit["paper_id"] == paper["id"]
+        assert hit["role"] == "SUPPLEMENT"
+        assert hit["sheet"] == csv_sheet
+        assert hit["coordinate"] == f"{csv_sheet}!A2"
+        assert f"{csv_sheet}!A2=IrO2_nano_marker" in hit["text"]
+
+        xlsx_search = service.search("alpha", [paper["id"]], include_si=True)
+        assert any(h.get("coordinate") == "Data!A2" for h in xlsx_search["hits"])
+        assert (
+            service.search("IrO2_nano_marker", [paper["id"]], include_si=False)[
+                "total_hits"
+            ]
+            == 0
+        )
+        assert (
+            service.search(
+                "IrO2_nano_marker", [paper["id"]], include_si=True, role="ARTICLE"
+            )["total_hits"]
+            == 0
+        )
+        assert (
+            service.search("secret_peer_review_only", [paper["id"]], include_si=True)[
+                "total_hits"
+            ]
+            == 0
+        )
+
+        # Exporting tabular search evidence succeeds cleanly
+        exported = service.export_evidence(csv_search["hits"])
+        assert all(Path(p).is_file() for p in exported["outputs"])
+        evidence_md = Path(exported["directory"], "evidence.md").read_text("utf-8")
+        assert f"{csv_sheet}!A2" in evidence_md
+
+        # Local plan and remote mock execution propagate tabular coordinate notes
+        task = service.local_plan(
+            "Extract overpotential", [paper["id"]], include_si=True, mode="parsed"
+        )
+        assert "table_notices" not in task
+        assert any(
+            f"{csv_sheet}!A2=IrO2_nano_marker" in n
+            for n in task["documents"][0].get("notes", [])
+        )
+
+        captured_requests = []
+
+        class MockProvider:
+            identity = {"provider": "deterministic-tabular"}
+
+            def generate(self, request, schema, images, budget, max_output_tokens):
+                captured_requests.append(request)
+                budget.reserve(0.0).update(status="completed", estimated_cost=0)
+                doc = request["material"]["documents"][0]
+                return {
+                    "records": [
+                        {
+                            "id": "r1",
+                            "subject": "IrO2_nano_marker",
+                            "stage": "measurement",
+                            "fields": {
+                                "finding": {
+                                    "value": "245 mV",
+                                    "raw_value": "245",
+                                    "unit": "mV",
+                                    "status": "normalized",
+                                    "nature": "reported",
+                                    "context": f"Cited from {csv_sheet}!B2",
+                                    "step_ids": [],
+                                    "citations": [
+                                        {
+                                            "source_id": doc["id"],
+                                            "page": 1,
+                                            "block_id": None,
+                                            "quote": f"{csv_sheet}!B2=245",
+                                        }
+                                    ],
+                                }
+                            },
+                            "steps": [],
+                        }
+                    ],
+                    "claims": [],
+                    "issues": [],
+                    "requests": [],
+                }
+
+        receipt = service.execute(task, consent=True, provider=MockProvider())
+        assert receipt["status"] == "COMPLETED"
+        assert captured_requests
+        sent_notes = "\n".join(
+            captured_requests[0]["material"]["documents"][0]["notes"]
+        )
+        assert f"{csv_sheet}!B2=245" in sent_notes
+        assert "Data!B2=1.25" in sent_notes
+
+        assert {p: sha256_file(Path(p)) for p in hashes_before} == hashes_before
+    finally:
+        service.close()
+
+
+def test_tabular_si_security_tamper_and_symlink_rejections(tmp_path):
+    import json
+
+    from an_testkit.library import make_attachment, make_verified_paper
+
+    from aletheia_nexus.workbench.library import LibraryService
+    from aletheia_nexus.workbench.research import WorkbenchResearch
+
+    lib = LibraryService(tmp_path / "lib")
+    paper_a = make_verified_paper(lib, doi="10.1000/sec.a", title="Paper A")
+    paper_b = make_verified_paper(lib, doi="10.1000/sec.b", title="Paper B")
+
+    # 1. File bytes tampered -> attachment_hash_mismatch
+    tampered_bytes = make_attachment(
+        paper_a,
+        suffix=".csv",
+        filename="tampered_bytes.csv",
+        content=b"a,b\n1,2\n",
+        library=lib,
+    )
+    Path(tampered_bytes["path"]).write_bytes(b"a,b\n1,999\n")
+
+    # 2. Missing .attachment.json sidecar
+    missing_receipt = make_attachment(
+        paper_a,
+        suffix=".csv",
+        filename="missing_receipt.csv",
+        content=b"a,b\n3,4\n",
+        library=lib,
+    )
+    Path(missing_receipt["source"]).unlink()
+
+    # 3. Parent pdf_sha256 mismatch in .attachment.json
+    wrong_parent = make_attachment(
+        paper_a,
+        suffix=".tsv",
+        filename="wrong_parent.tsv",
+        content=b"a\tb\n5\t6\n",
+        library=lib,
+    )
+    wp_path = Path(wrong_parent["source"])
+    wp_payload = json.loads(wp_path.read_text("utf-8"))
+    wp_payload["parent"]["pdf_sha256"] = paper_b["pdf_sha256"]
+    wp_payload["parent"]["article_id"] = paper_b["article_id"]
+    wp_path.write_text(json.dumps(wp_payload), encoding="utf-8")
+
+    # 4. Invalid UTF-8 CSV fails closed
+    bad_utf8 = make_attachment(
+        paper_a,
+        suffix=".csv",
+        filename="bad_utf8.csv",
+        content=b"a,b\n1,\xff\xfe\n",
+        library=lib,
+    )
+
+    service = WorkbenchResearch(lib, tmp_path / "workspace")
+    try:
+        prepared = service.prepare([paper_a["id"]], include_si=True)
+        assert len(prepared["documents"]) == 1
+        assert len(prepared["unparsed"]) == 4
+        err_by_id = {row["id"]: row for row in prepared["unparsed"]}
+        assert (
+            err_by_id[tampered_bytes["id"]]["error"]
+            == "attachment hash does not match its registry"
+        )
+        assert err_by_id[missing_receipt["id"]]["error"] == "FileNotFoundError"
+        assert err_by_id[wrong_parent["id"]]["error"] == "source_identity_mismatch"
+        assert err_by_id[bad_utf8["id"]]["error"] == "UnicodeDecodeError"
+        assert not prepared["documents"][0].get("notes")
+    finally:
+        service.close()
+
+    # 5. Symlink tabular SI rejected even inside library root
+    lib2 = LibraryService(tmp_path / "lib2")
+    paper2 = make_verified_paper(lib2, doi="10.1000/sec.c", title="Paper C")
+    valid_csv = make_attachment(
+        paper2,
+        suffix=".csv",
+        filename="real.csv",
+        content=b"k,v\nx,1\n",
+        library=lib2,
+    )
+    outside = tmp_path / "outside.csv"
+    outside.write_text("k,v\ny,2\n", encoding="utf-8")
+    att_path = Path(valid_csv["path"])
+    att_path.unlink()
+    try:
+        att_path.symlink_to(outside)
+    except OSError:
+        pytest.skip("OS does not allow this account to create symlinks")
+
+    service2 = WorkbenchResearch(lib2, tmp_path / "ws2")
+    try:
+        res = service2.prepare([paper2["id"]], include_si=True)
+        assert len(res["unparsed"]) == 1
+        assert (
+            res["unparsed"][0]["error"]
+            == "symbolic links are not permitted for library files"
+        )
+        assert not res["documents"][0].get("notes")
+    finally:
+        service2.close()
+
+
+def test_tabular_si_search_toctou_detects_post_session_tamper(tmp_path):
+    from an_testkit.library import make_attachment, make_verified_paper
+
+    from aletheia_nexus.workbench.library import LibraryService
+    from aletheia_nexus.workbench.research import WorkbenchResearch
+
+    lib = LibraryService(tmp_path / "lib")
+    paper = make_verified_paper(lib, doi="10.1000/toctou.1", title="TOCTOU Paper")
+    csv_att = make_attachment(
+        paper,
+        suffix=".csv",
+        filename="data.csv",
+        content=b"key,val\nto_find,42\n",
+        library=lib,
+    )
+    service = WorkbenchResearch(lib, tmp_path / "ws")
+    try:
+        service.parse([paper["id"]])
+        first = service.search("to_find", [paper["id"]], include_si=True)
+        assert first["total_hits"] == 1
+        Path(csv_att["path"]).write_text("key,val\ntampered,99\n", encoding="utf-8")
+        with pytest.raises(ProcessingError, match="source_changed"):
+            service.search("to_find", [paper["id"]], include_si=True)
+    finally:
+        service.close()
+
+
+def test_tabular_si_oversized_emits_out_of_band_table_notices(tmp_path, monkeypatch):
+    from an_testkit.library import make_attachment, make_verified_paper
+
+    from aletheia_nexus.processing.contracts import validate_task
+    from aletheia_nexus.workbench.library import LibraryService
+    from aletheia_nexus.workbench.research import WorkbenchResearch
+
+    lib = LibraryService(tmp_path / "lib")
+    paper = make_verified_paper(lib, doi="10.1000/big.1", title="Oversized SI Paper")
+    clean_paper = make_verified_paper(lib, doi="10.1000/clean.1", title="Clean Paper")
+    rows_csv = "a,b\n" + "".join(f"r{i},{i}\n" for i in range(5500))
+    big_csv = make_attachment(
+        paper,
+        suffix=".csv",
+        filename="huge_table.csv",
+        content=rows_csv.encode("utf-8"),
+        library=lib,
+    )
+    assert Path(big_csv["path"]).is_file()
+
+    service = WorkbenchResearch(lib, tmp_path / "ws")
+    try:
+        prepared = service.prepare([paper["id"]], include_si=True)
+        assert len(prepared["documents"]) == 1
+        assert prepared["unparsed"] == []
+        assert len(prepared["table_notices"]) == 1
+        notice = prepared["table_notices"][0]
+        assert notice["paper_id"] == paper["id"]
+        assert notice["filename"] == Path(big_csv["path"]).name
+        assert notice["reason"] == "max_cells_exceeded"
+        assert notice["available_sheets"] == [Path(big_csv["path"]).stem]
+        assert "max_cells" in notice["detail"]
+        assert service.last_table_notices == prepared["table_notices"]
+
+        # local_plan stays validate_task-clean while preserving out-of-band notices
+        task = service.local_plan("Analyze data", [paper["id"]], include_si=True)
+        assert "table_notices" not in task
+        validate_task(task)
+        assert service.last_table_notices == prepared["table_notices"]
+
+        configured = service.configure_plan(
+            task, {"extraction_strategy": "source_first"}
+        )
+        assert "table_notices" not in configured["task"]
+        validate_task(configured["task"])
+        assert configured["table_notices"] == prepared["table_notices"]
+
+        monkeypatch.setattr(
+            "aletheia_nexus.workbench.research.draft_task",
+            lambda app, request, **kwargs: {
+                "task": validate_task(
+                    {
+                        **task,
+                        "mode": "hybrid",
+                        "allow_remote": True,
+                        "extraction_strategy": "source_first",
+                    }
+                ),
+                "task_fingerprint": "fp",
+                "documents": [],
+                "plan": "plan",
+                "remote_enabled": True,
+            },
+        )
+        planned = service.plan(
+            "Analyze data", [paper["id"]], include_si=True, consent=True
+        )
+        assert "table_notices" not in planned["task"]
+        validate_task(planned["task"])
+        assert planned["table_notices"] == prepared["table_notices"]
+
+        # Subsequent plan without oversized tables resets last_table_notices
+        clean_task = service.local_plan(
+            "Analyze clean", [clean_paper["id"]], include_si=True
+        )
+        validate_task(clean_task)
+        assert service.last_table_notices == []
+    finally:
+        service.close()
+
+
+def test_tabular_si_accepts_si_and_data_roles_and_rejects_internal_symlink(tmp_path):
+    import json
+
+    from an_testkit.library import make_attachment, make_verified_paper
+
+    from aletheia_nexus.content.gate import sha256_file
+    from aletheia_nexus.workbench.library import LibraryService
+    from aletheia_nexus.workbench.research import WorkbenchResearch
+
+    lib = LibraryService(tmp_path / "lib")
+    paper = make_verified_paper(lib, doi="10.1000/roles.1", title="Roles Paper")
+    si_dir = Path(paper["pdf_path"]).parent / "SI"
+    (si_dir / "json").mkdir(parents=True, exist_ok=True)
+    extra_rows = []
+    for role, fname, cell_val in (
+        ("SI", "si_role.csv", "si_role_marker"),
+        ("DATA", "data_role.tsv", "data_role_marker"),
+    ):
+        fpath = si_dir / fname
+        content = (
+            f"k,v\n{cell_val},1\n"
+            if fname.endswith(".csv")
+            else f"k\tv\n{cell_val}\t2\n"
+        )
+        fpath.write_text(content, encoding="utf-8")
+        digest = sha256_file(fpath)
+        rpath = si_dir / "json" / f"{fname}.attachment.json"
+        rpath.write_text(
+            json.dumps(
+                {
+                    "schema": "aletheia-nexus/local-attachment/v1",
+                    "status": "REGISTERED",
+                    "role": role,
+                    "sha256": digest,
+                    "parent": {
+                        "paper_id": paper["id"],
+                        "article_id": paper["article_id"],
+                        "pdf_sha256": paper["pdf_sha256"],
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        extra_rows.append(
+            {
+                "id": f"att_{role.lower()}",
+                "role": role,
+                "path": str(fpath),
+                "sha256": digest,
+                "parent_id": paper["id"],
+                "parent_sha256": paper["pdf_sha256"],
+                "source": str(rpath),
+            }
+        )
+
+    class AugmentedLibrary:
+        def __init__(self, inner):
+            self._inner = inner
+            self.root = inner.root
+
+        def scan(self):
+            res = self._inner.scan()
+            for item in res["items"]:
+                if item["id"] == paper["id"]:
+                    item["attachments"].extend(extra_rows)
+            return res
+
+        def update_metadata(self, paper_id, **fields):
+            return self._inner.update_metadata(paper_id, **fields)
+
+    service = WorkbenchResearch(AugmentedLibrary(lib), tmp_path / "ws")
+    try:
+        prepared = service.prepare([paper["id"]], include_si=True)
+        assert prepared["unparsed"] == []
+        joined = "\n".join(prepared["documents"][0]["notes"])
+        assert "si_role!A2=si_role_marker" in joined
+        assert "data_role!A2=data_role_marker" in joined
+    finally:
+        service.close()
+
+    # Internal symlink pointing inside library root is still rejected
+    lib2 = LibraryService(tmp_path / "lib2")
+    p2 = make_verified_paper(lib2, doi="10.1000/roles.2", title="Internal Sym")
+    real_csv = make_attachment(
+        p2, suffix=".csv", filename="real.csv", content=b"a,b\n1,2\n", library=lib2
+    )
+    target_inside = lib2.root / "target_inside.csv"
+    target_inside.write_text("a,b\n1,2\n", encoding="utf-8")
+    att_p = Path(real_csv["path"])
+    att_p.unlink()
+    try:
+        att_p.symlink_to(target_inside)
+    except OSError:
+        pytest.skip("OS does not allow this account to create symlinks")
+    s2 = WorkbenchResearch(lib2, tmp_path / "ws2")
+    try:
+        prep2 = s2.prepare([p2["id"]], include_si=True)
+        assert len(prep2["unparsed"]) == 1
+        assert (
+            prep2["unparsed"][0]["error"]
+            == "symbolic links are not permitted for library files"
+        )
+    finally:
+        s2.close()
+
+
+def test_skip_is_a_durable_file_boundary_and_finished_count_reaches_total(research):
+    class Context:
+        updates = []
+        records = []
+
+        def checkpoint(self):
+            pass
+
+        def should_skip(self, item_id):
+            return item_id == "p1"
+
+        def progress(self, current, total, **details):
+            self.updates.append((current, total, details))
+
+        def record(self, item_id, status, **details):
+            self.records.append((item_id, status))
+
+    context = Context()
+    result = research.parse(["p1", "p2"], context=context)
+    assert result["status"] == "PARTIAL"
+    assert context.records == [("p1", "SKIPPED"), ("p2", "PARSED")]
+    assert context.updates[-1][:2] == (2, 2)
+    assert not research.versions("p1")[0]["versions"]
+    assert research.versions("p2")[0]["versions"]
+
+
+def test_version_projection_has_gated_title_and_role_without_changing_identity(
+    research,
+):
+    research.parse(["p1"])
+    material = research.versions("p1")[0]
+    assert material["title"] == "Alpha catalysis"
+    assert material["document_role"] == "ARTICLE"
+    assert material["id"] == "p1"
+    document = material["versions"][0]["document"]
+    assert material["active_artifact"] == document["artifact"]
+    assert document["id"] == material["id"]
+    pdf = Path(research.library.get("p1")["pdf_path"])
+    pdf.write_bytes(pdf.read_bytes() + b" changed after the trusted version")
+    with pytest.raises((ValueError, RuntimeError)):
+        research.versions("p1")
+
+
+def test_parse_cache_invalidates_on_parser_version_bump_while_historical_plans_stay_bound(
+    research, monkeypatch
+):
+    import aletheia_nexus.content.parser as content_parser
+
+    first = research.parse(["p1"])
+    first_row = first["items"][0]
+    first_artifact = Path(first_row["document"]["artifact"])
+    first_bytes = first_artifact.read_bytes()
+    assert first_row["reused"] is False
+
+    # Same parser version & options -> reused
+    second = research.parse(["p1"])
+    assert second["items"][0]["reused"] is True
+    assert second["items"][0]["document"]["artifact"] == str(first_artifact)
+
+    # Freeze a historical plan pointing at the old artifact
+    historical_plan = research.local_plan("历史研究绑定校验", ["p1"])
+    assert historical_plan["documents"][0]["artifact"] == str(first_artifact)
+
+    # Upgrade PARSER_VERSION -> active parse() MUST create a new immutable artifact
+    # even with new_version=False, while keeping old artifact untouched in history
+    monkeypatch.setattr(content_parser, "PARSER_VERSION", "3.10.99-test")
+    upgraded = research.parse(["p1"])
+    upgraded_row = upgraded["items"][0]
+    upgraded_artifact = Path(upgraded_row["document"]["artifact"])
+    assert upgraded_row["reused"] is False
+    assert upgraded_artifact != first_artifact
+    assert upgraded_row["parser"]["version"] == "3.10.99-test"
+    assert first_artifact.read_bytes() == first_bytes
+
+    versions = research.versions("p1")[0]["versions"]
+    artifacts = [v["document"]["artifact"] for v in versions]
+    assert str(first_artifact) in artifacts and str(upgraded_artifact) in artifacts
+    assert versions[-1]["parser_version"] == "3.10.99-test"
+    assert (
+        versions[-1]["execution_fingerprint"]
+        == upgraded_row["parser"]["execution_fingerprint"]
+    )
+
+    # Historical task remains bound to first_artifact; executing it never overwrites or reparses
+    assert historical_plan["documents"][0]["artifact"] == str(first_artifact)
+    assert research.execute(historical_plan)["status"] == "PREPARED"
+    assert first_artifact.read_bytes() == first_bytes
+
+
+def test_missing_derived_artifact_invalidates_cache_and_reparses_cleanly(
+    research, monkeypatch
+):
+    import aletheia_nexus.content.parser as content_parser
+
+    first = research.parse(["p1"])
+    old_artifact = Path(first["items"][0]["document"]["artifact"])
+    assert old_artifact.is_file()
+
+    # Delete ONLY the old derived parsed artifact; original library PDF stays intact
+    old_artifact.unlink()
+    assert not old_artifact.exists()
+
+    # Normal parse (new_version=False) on same version must recover by re-parsing
+    recovered = research.parse(["p1"])
+    rec_row = recovered["items"][0]
+    assert rec_row["status"] == "PARSED"
+    assert rec_row["reused"] is False
+    rec_artifact = Path(rec_row["document"]["artifact"])
+    assert rec_artifact.is_file() and rec_artifact != old_artifact
+
+    # Also test after parser version bump with deleted prior derived artifact
+    rec_artifact.unlink()
+    monkeypatch.setattr(content_parser, "PARSER_VERSION", "3.10.100-test")
+    upgraded = research.parse(["p1"])
+    upg_row = upgraded["items"][0]
+    assert upg_row["status"] == "PARSED"
+    assert upg_row["reused"] is False
+    assert upg_row["parser"]["version"] == "3.10.100-test"
+    assert Path(upg_row["document"]["artifact"]).is_file()
+
+
+def test_shared_result_reader_lists_each_paper_under_a_common_goal(research):
+    class Provider:
+        identity = {"provider": "self-authored-local-fixture"}
+
+        def generate(self, request, schema, images, budget, max_output_tokens):
+            return {
+                "records": [],
+                "claims": [],
+                "requests": [],
+                "issues": [
+                    {
+                        "kind": "material_insufficient",
+                        "detail": "Local mock; no scientific or network claim.",
+                        "source_id": request["material"]["documents"][0]["id"],
+                        "page": 1,
+                    }
+                ],
+            }
+
+    task = research.local_plan("Common task objective", ["p1", "p2"], mode="parsed")
+    research.execute(task, consent=True, provider=Provider())
+    rows = research.results()
+    assert len(rows) == 2
+    assert {r["title"] for r in rows} == {"Alpha catalysis", "Beta measurement"}
+    assert {r["objective"] for r in rows} == {"Common task objective"}
+    assert all(r["run"] for r in rows)
+
+
+def test_native_comparison_projection_keeps_real_type_scope_and_claim_count(research):
+    class Provider:
+        identity = {"provider": "self-authored-local-fixture"}
+
+        def generate(self, request, schema, images, budget, max_output_tokens):
+            document = request["material"]["documents"][0]
+            if request["phase"] == "cross_document_synthesis":
+                block = document["blocks"][0]
+                return {
+                    "claims": [
+                        {
+                            "text": "Synthetic comparison delivery, not scientific scoring.",
+                            "nature": "ai_synthesis",
+                            "citations": [
+                                {
+                                    "source_id": document["id"],
+                                    "block_id": block["id"],
+                                    "page": block["page"],
+                                    "quote": block["text"],
+                                }
+                            ],
+                        }
+                    ],
+                    "issues": [],
+                }
+            return {
+                "records": [],
+                "claims": [],
+                "requests": [],
+                "issues": [
+                    {
+                        "kind": "material_insufficient",
+                        "detail": "Local mock only.",
+                        "source_id": document["id"],
+                        "page": 1,
+                    }
+                ],
+            }
+
+    task = research.local_plan(
+        "Mock cross-paper acceptance", ["p1", "p2"], mode="parsed"
+    )
+    task["synthesize"] = True
+    research.execute(task, consent=True, provider=Provider())
+    rows = research.results()
+    comparison = next(row for row in rows if row["comparison"])
+    assert comparison["paper_count"] == 2
+    assert comparison["records"] == 0 and comparison["claims"] == 1
+    assert research.read_result(comparison["path"])["comparison"] is True
+    singles = [row for row in rows if not row["comparison"]]
+    assert len(singles) == 2 and all(row["paper_count"] == 1 for row in singles)

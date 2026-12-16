@@ -60,6 +60,7 @@ from aletheia_nexus.acquire.discovery.models import (
     FullTextCandidate,
     HostType,
 )
+from aletheia_nexus.acquire.fulltext.exceptions import AcquisitionCancelledError
 from aletheia_nexus.acquire.fulltext.models import (
     AcquisitionResult,
     AcquisitionStatus,
@@ -75,6 +76,7 @@ from aletheia_nexus.acquire.fulltext.urls import (
 )
 from aletheia_nexus.acquire.metadata.titles import page_validation_title
 from aletheia_nexus.core.identifiers.doi import normalize_doi
+from aletheia_nexus.core.task_control import TaskCancelled
 
 _BROWSER_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 _SAFE_INTERNAL_SCHEMES = (
@@ -214,6 +216,11 @@ _MODAL_DISMISS_SELECTOR = ", ".join(
 _OBSERVATION_TIMEOUT = 2.0
 _FRAME_SCAN_TIMEOUT = 3.0
 _OBSERVATION_UNAVAILABLE = "Browser access-state observation unavailable"
+_BROWSER_ERROR_DOCUMENT = "Browser network error document"
+_INTERACTION_TAB_CLOSED = ChallengeReport(
+    ChallengeKind.UNKNOWN,
+    (_OBSERVATION_UNAVAILABLE, "Browser interaction tab closed before confirmation"),
+)
 _NATIVE_PDF = "Browser reports a native PDF document"
 _HANDOFF_NOT_STARTED = "Institution control did not open an authentication flow"
 _PURCHASE_LOGIN_OPTION = "Visible login option at a purchase boundary"
@@ -424,6 +431,19 @@ def _report_for_page(page) -> ChallengeReport:
                 f"Main document read failed: {type(exc).__name__}",
             ),
         )
+    # The address bar can still show HTTPS, but location.href belongs to
+    # Chromium. Its privacy warning mentions passwords and login and must
+    # never trigger a credential handoff. Preserve only the network code.
+    if url.startswith(("chrome-error://", "edge-error://")):
+        match = re.search(r"\bERR_[A-Z0-9_]{1,64}\b", visible_text)
+        return ChallengeReport(
+            ChallengeKind.UNKNOWN,
+            (
+                _OBSERVATION_UNAVAILABLE,
+                _BROWSER_ERROR_DOCUMENT,
+                match.group() if match else "BROWSER_NETWORK_ERROR",
+            ),
+        )
     report = classify_access_challenge(
         title=title,
         url=url,
@@ -462,6 +482,17 @@ def _report_for_page(page) -> ChallengeReport:
             if remaining <= 0:
                 incomplete = True
                 break
+            # A native viewer can stall JS on every poll. The URL only selects
+            # a probe: require current browser MIME before skipping the read.
+            if is_pdf_document_url(str(getattr(frame, "url", ""))):
+                if native_pdf_url(
+                    page, frame=frame, timeout=min(_OBSERVATION_TIMEOUT, remaining)
+                ):
+                    continue
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    incomplete = True
+                    break
             frame_title, frame_url, frame_text, frame_html = _page_snapshot(
                 frame, timeout=min(_OBSERVATION_TIMEOUT, remaining)
             )
@@ -474,6 +505,8 @@ def _report_for_page(page) -> ChallengeReport:
             )
             if embedded.kind in _AUTH_KINDS:
                 return embedded
+        except (TaskCancelled, AcquisitionCancelledError):
+            raise
         except Exception:
             if native_pdf_url(page, frame=frame, timeout=_OBSERVATION_TIMEOUT):
                 # Native embedded viewers may not expose a usable JS context.
@@ -555,6 +588,17 @@ def _auth_wait_report(
     return report
 
 
+def _closed_tab_result(completion_check) -> ChallengeReport:
+    # A different tab can finish delivery in the same event turn that closes
+    # this one. Only the caller's existing verification can confirm delivery.
+    if completion_check is not None and completion_check():
+        return ChallengeReport(
+            ChallengeKind.NONE,
+            ("Delivery confirmed as the interaction tab closed",),
+        )
+    return _INTERACTION_TAB_CLOSED
+
+
 def _wait_until_challenge_changes(
     page,
     *,
@@ -585,6 +629,15 @@ def _wait_until_challenge_changes(
         allow_authentication=allow_authentication,
         interaction_poll_callback=interaction_poll_callback,
     )
+    # The raw observer keeps the last gate for diagnostics. Resolve a live
+    # handoff against the tab's current state before notifying the caller.
+    if (
+        (completion_check is not None or interaction_poll_callback is not None)
+        and report.kind != ChallengeKind.NONE
+        and _is_page_closed(page)
+    ):
+        report = _closed_tab_result(completion_check)
+        _append_report(history, report)
     _notify_interaction_poll(interaction_poll_callback, "resolved", report, page)
     return report
 
@@ -668,6 +721,9 @@ def _observe_challenge_changes(
             # with a generic TargetClosedError at the DOI level.
             return last_challenge if report.kind == ChallengeKind.NONE else report
 
+        if _BROWSER_ERROR_DOCUMENT in report.evidence:
+            _append_report(history, report)
+            return report
         if (
             report.kind == ChallengeKind.UNKNOWN
             and _OBSERVATION_UNAVAILABLE in report.evidence
@@ -703,7 +759,17 @@ def _observe_challenge_changes(
                 clear_url = None
                 continue
             failed_observations = 0
-            has_content = bool(title.strip() or visible_text.strip())
+            # A verification widget may vanish while the same interstitial
+            # reloads. Its waiting title alone must not count as a usable page.
+            waiting_title = title.strip().casefold().rstrip(".… ").strip() in {
+                "请稍候",
+                "请稍等",
+                "just a moment",
+                "please wait",
+            }
+            has_content = bool(
+                visible_text.strip() or (title.strip() and not waiting_title)
+            )
             is_pdf_route = _NATIVE_PDF in report.evidence
             if not (has_content or is_pdf_route):
                 try:
@@ -795,6 +861,9 @@ def _resolve_page_challenge(
     if report.kind in {ChallengeKind.ENTITLEMENT, ChallengeKind.ACCESS_DENIED}:
         return report, tuple(history), False
 
+    if _BROWSER_ERROR_DOCUMENT in report.evidence:
+        return report, tuple(history), False
+
     # Browser-native challenges frequently disappear after JavaScript/cookies run.
     report = _wait_until_challenge_changes(
         page,
@@ -824,6 +893,11 @@ def _resolve_page_challenge(
         # Automatic grace has already retried it; let acquisition try another
         # route instead of entering an indefinite login/CAPTCHA handoff.
         return report, tuple(history), False
+
+    # The automatic grace period can outlive the tab that showed the gate.
+    if _is_page_closed(page):
+        _append_report(history, _INTERACTION_TAB_CLOSED)
+        return _INTERACTION_TAB_CLOSED, tuple(history), False
 
     # The visible persistent browser is the handoff surface. The user may complete
     # legitimate SSO, MFA, CAPTCHA or other account verification. AN never records
@@ -870,6 +944,9 @@ def _resolve_page_challenge(
         history=history,
         **wait_options,
     )
+    if report.kind != ChallengeKind.NONE and _is_page_closed(page):
+        report = _INTERACTION_TAB_CLOSED
+        _append_report(history, report)
     return report, tuple(history), True
 
 
@@ -2053,6 +2130,10 @@ def _resolve_external_auth_page(
             else {}
         ),
     )
+    if result[0] == _INTERACTION_TAB_CLOSED and completion_check is not None:
+        final = _closed_tab_result(completion_check)
+        if final.kind == ChallengeKind.NONE:
+            result = final, (*result[1], final), result[2]
     _notify_interaction_poll(
         config.interaction_poll_callback, "resolved", result[0], page
     )
@@ -2178,7 +2259,7 @@ def _observe_external_auth_page(
                 pass
         try:
             if page.is_closed():
-                return ChallengeReport(kind=ChallengeKind.NONE), True
+                return _INTERACTION_TAB_CLOSED, True
             current_url = str(page.url)
             current_host = (urlsplit(current_url).hostname or "").lower()
         except Exception:
@@ -2224,17 +2305,21 @@ def _observe_external_auth_page(
     _append_report(history, report)
     # Retry technical observation failures without presenting them as login.
     for _ in range(2):
-        if completed or _OBSERVATION_UNAVAILABLE not in report.evidence:
+        if (
+            completed
+            or _BROWSER_ERROR_DOCUMENT in report.evidence
+            or _OBSERVATION_UNAVAILABLE not in report.evidence
+        ):
             break
-        page.wait_for_timeout(config.poll_interval * 1000)
+        try:
+            page.wait_for_timeout(config.poll_interval * 1000)
+        except Exception:
+            break
         report, completed = observe()
         _append_report(history, report)
     if _OBSERVATION_UNAVAILABLE in report.evidence:
-        if not config.interactive or (
-            not config.wait_for_interaction and config.interaction_timeout <= 0
-        ):
-            return report, tuple(history), False
-        report = fallback
+        # No gate was observed. Do not invent SSO from a failed DOM read.
+        return report, tuple(history), False
     # A remembered institution may have activated without any user action.
     # Briefly confirm that already-clear return even in non-interactive mode;
     # this is page stabilization, not permission to wait through a new login.
@@ -2244,9 +2329,14 @@ def _observe_external_auth_page(
         try:
             page.wait_for_timeout(min(config.poll_interval, 0.25) * 1000)
         except Exception:
+            if _is_page_closed(page):
+                _append_report(history, _INTERACTION_TAB_CLOSED)
+                return _INTERACTION_TAB_CLOSED, tuple(history), False
             return fallback, tuple(history), False
         report, completed = observe()
         _append_report(history, report)
+    if _OBSERVATION_UNAVAILABLE in report.evidence:
+        return report, tuple(history), False
     if completed or report.kind in {
         ChallengeKind.ENTITLEMENT,
         ChallengeKind.ACCESS_DENIED,
@@ -2288,9 +2378,8 @@ def _observe_external_auth_page(
             )
         try:
             if page.is_closed():
-                cleared = ChallengeReport(kind=ChallengeKind.NONE)
-                _append_report(history, cleared)
-                return cleared, tuple(history), True
+                _append_report(history, _INTERACTION_TAB_CLOSED)
+                return _INTERACTION_TAB_CLOSED, tuple(history), True
             before_wait = time.monotonic()
             page.wait_for_timeout(wait_seconds * 1000)
             if manual_takeover_report is not None and not config.wait_for_interaction:
@@ -2301,24 +2390,22 @@ def _observe_external_auth_page(
                 else:
                     no_sleep_polls = 0
         except Exception:
-            try:
-                if page.is_closed():
-                    cleared = ChallengeReport(kind=ChallengeKind.NONE)
-                    _append_report(history, cleared)
-                    return cleared, tuple(history), True
-            except Exception:
-                pass
+            if _is_page_closed(page):
+                _append_report(history, _INTERACTION_TAB_CLOSED)
+                return _INTERACTION_TAB_CLOSED, tuple(history), True
             return last_report, tuple(history), True
 
         report, completed = observe()
         _append_report(history, report)
+        if completed or _BROWSER_ERROR_DOCUMENT in report.evidence:
+            return report, tuple(history), True
         if _OBSERVATION_UNAVAILABLE in report.evidence:
             failed_observations += 1
             report = last_report
             continue
         failed_observations = 0
         last_report = report
-        if completed or report.kind in {
+        if report.kind in {
             ChallengeKind.ENTITLEMENT,
             ChallengeKind.ACCESS_DENIED,
         }:
@@ -2337,7 +2424,10 @@ def _run_institution_handoff_core(
     """Use one explicit institution-access control, then observe legitimate auth."""
 
     boundary = _report_for_page(page)
-    if boundary.kind in {ChallengeKind.ENTITLEMENT, ChallengeKind.ACCESS_DENIED}:
+    if (
+        boundary.kind in {ChallengeKind.ENTITLEMENT, ChallengeKind.ACCESS_DENIED}
+        or _BROWSER_ERROR_DOCUMENT in boundary.evidence
+    ):
         return False, (boundary,), False, boundary
     if _OBSERVATION_UNAVAILABLE in boundary.evidence:
         return False, (), False, ChallengeReport(kind=ChallengeKind.NONE)
@@ -2514,9 +2604,11 @@ def _run_institution_handoff_core(
             except Exception:
                 pass
 
-        if auth_page_closed:
-            report = ChallengeReport(kind=ChallengeKind.NONE)
-        else:
+        if auth_page_closed and report == _INTERACTION_TAB_CLOSED:
+            # A popup can close after legitimate SSO. Resume the live parent
+            # to check delivery without claiming the popup confirmed access.
+            report = ChallengeReport(ChallengeKind.NONE, report.evidence[-1:])
+        elif not auth_page_closed:
             # The resolver already checked the return destination (including a
             # new publisher tab). Do not overwrite successful completion merely
             # because authentication originally opened on an external domain.
@@ -2971,7 +3063,7 @@ def _attempt_browser_route(
             ),
             None,
         )
-        viewer_kwargs = {"diagnostics": viewer_diagnostics}
+        viewer_kwargs: dict[str, Any] = {"diagnostics": viewer_diagnostics}
         if active_inline_capture is not None:
             viewer_kwargs["native_capture"] = active_inline_capture
 
@@ -3014,6 +3106,7 @@ def _attempt_browser_route(
             # merely because the local viewer had no supported save control.
             if viewer_diagnostics and (
                 is_pdf_document_url(str(viewer_page.url or ""))
+                or "NativePdfViewerUnsupportedInHeadlessShell" in viewer_diagnostics
                 or any(
                     "NativePdfViewerPlaceholder" in (attempt.error or "")
                     for attempt in file_attempts
@@ -3033,7 +3126,11 @@ def _attempt_browser_route(
                                 (
                                     code
                                     for code in reversed(viewer_diagnostics)
-                                    if code != "NativePdfViewerOwnedPageActivated"
+                                    if code
+                                    not in {
+                                        "NativePdfViewerOwnedPageActivated",
+                                        "NativePdfViewerEdgeHiddenToolbarSave",
+                                    }
                                 ),
                                 "NativePdfViewerLocalSaveControlUnavailable",
                             )
@@ -3332,9 +3429,9 @@ def _attempt_browser_route(
                     attempt = _download_to_file_attempt(
                         _LocalBrowserDownload(path, url or source.url),
                         parent=source,
-                        source_page_url=current_url
-                        if current_url.startswith(("http://", "https://"))
-                        else source.url,
+                        source_page_url=_safe_http_page_url(
+                            current_url, url, _navigation_referrer, source.url
+                        ),
                         output_dir=output_dir,
                         expected_title=expected_title,
                         config=config,
@@ -3640,6 +3737,8 @@ def _attempt_browser_route(
                 (
                     "Institution control opened no authentication flow; file acquisition retried"
                     if _HANDOFF_NOT_STARTED in access_final.evidence
+                    else "Institution tab closed; resumed the original page to check delivery"
+                    if _INTERACTION_TAB_CLOSED.evidence[-1] in access_final.evidence
                     else "Institutional access handoff completed; current browser page resumed"
                 ),
                 *retry.evidence,
@@ -3980,6 +4079,8 @@ def _attempt_browser_route(
             and (nav_status == 403 or "ACCESS_RESTRICTED_403" in final_report.evidence)
             else None
         )
+        if _BROWSER_ERROR_DOCUMENT in final_report.evidence:
+            final_error = final_report.evidence[-1]
         return finish_route(
             _status_from_challenge(final_report),
             final_url=page.url,
@@ -4350,6 +4451,17 @@ def _attempt_browser_route(
         except Exception:
             pass
 
+        # A native download can finish before the tab settles. In Chromium
+        # the response capture can leave a network-error document behind.
+        # Only count an actual file that passes the normal identity gates.
+        if getattr(control_capture, "started", False) and not new_blocked_urls():
+            if process_pending_downloads() is not None:
+                return finish_route(
+                    BrowserAttemptStatus.VERIFIED,
+                    final_url=page.url,
+                    evidence=("Explicit article-PDF browser control produced a file",),
+                )
+
         # A PDF control may replace the current article page with an HTML
         # viewer whose same-origin iframe owns the real PDF. Popup processing
         # cannot see that navigation, so
@@ -4638,6 +4750,19 @@ def _attempt_browser_route(
                 final_url=_verified_wait_final_url(),
                 evidence=(
                     "Verified target PDF delivered during PDF-control interaction",
+                ),
+            )
+        if (
+            _BROWSER_ERROR_DOCUMENT in final.evidence
+            and not new_blocked_urls()
+            and process_pending_downloads() is not None
+        ):
+            return finish_route(
+                BrowserAttemptStatus.VERIFIED,
+                final_url=page.url,
+                evidence=(
+                    *final.evidence,
+                    "Verified file delivered by the PDF control",
                 ),
             )
         if final.kind == ChallengeKind.NONE:

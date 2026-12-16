@@ -12,7 +12,14 @@ from urllib.parse import urlsplit
 
 from aletheia_nexus.content.schema import classify_parse_warning
 from aletheia_nexus.core.paper_request import normalize_doi
+from aletheia_nexus.core.task_control import import_failure_code
+from aletheia_nexus.services.supplement_evidence import has_verified_selection
 
+from .acquisition_labels import (
+    BROWSER_RECOVERY_REASON,
+    browser_recovery_exception,
+    unverified_main_reason,
+)
 from .labels import status_label, value_label
 from .messages import error_record, user_message
 from .scientific_text import scientific_filename_text
@@ -288,6 +295,8 @@ def _task_status_dimension(kind: str | None, status: str | None = None) -> str:
     if status in {"INTERACTION_REQUIRED", "AUTH_REQUIRED"}:
         return "human"
     normalized_kind = str(kind or "").strip().lower()
+    if normalized_kind == "import" and status == "REGISTERED":
+        return "source"
     if normalized_kind in {"parse", "translation", "translate"}:
         return "parse"
     if normalized_kind == "si_acquisition":
@@ -864,6 +873,22 @@ def _connection_items(job):
     return list(latest.values())
 
 
+def _selection_notice(item: dict, *, standalone: bool) -> str:
+    """Only project an explicit, verified selection with no remaining delivery failures."""
+    if item.get("needs_review") or item.get("persistence_incomplete"):
+        return ""
+    if not standalone and (
+        (item.get("main_status") or item.get("status")) != "VERIFIED"
+        or item.get("si_status") != "PARTIAL"
+        or item.get("si_task_status") != "COMPLETED"
+    ):
+        return ""
+    result = item if standalone else item.get("supplements")
+    if not isinstance(result, dict) or not has_verified_selection(result):
+        return ""
+    return sanitize_ordinary_text(result.get("coverage_notice"), allow_empty=True)
+
+
 def browser_connection_summaries(job: dict) -> list[dict]:
     """Safe, grouped recovery cards; no raw messages, actions, URLs or IDs.
 
@@ -894,6 +919,8 @@ def browser_connection_summaries(job: dict) -> list[dict]:
 
     groups: dict[tuple, dict] = {}
     for index, item in enumerate(_connection_items(job)):
+        if _selection_notice(item, standalone=independent_si):
+            continue
         if independent_si:
             state = item.get("status")
             si_only = state in (_SI_INCOMPLETE | {"BROWSER_UNAVAILABLE"})
@@ -1058,6 +1085,18 @@ def _is_bound_paper_ids_si_job(job: dict, item: dict | None = None) -> bool:
     return False
 
 
+def is_existing_import(item: object) -> bool:
+    """The worker records a successful registration even for an existing paper."""
+    if not isinstance(item, dict):
+        return False
+    paper = item.get("paper")
+    return item.get("status") == "ALREADY_PRESENT" or (
+        item.get("status") == "REGISTERED"
+        and isinstance(paper, dict)
+        and paper.get("import_status") == "ALREADY_PRESENT"
+    )
+
+
 def task_rows(job: dict) -> list[dict]:
     raw_params = job.get("parameters")
     if isinstance(raw_params, dict) and "planning_max_cost" in raw_params:
@@ -1122,6 +1161,23 @@ def task_rows(job: dict) -> list[dict]:
     for index, item in enumerate(items, 1):
         if not isinstance(item, dict):
             continue
+        receipt_item = item
+        if job.get("kind") == "import":
+            # Keep the source receipt for expert diagnostics. Navigation must use
+            # the registered paper, even if its temporary upload is already gone.
+            paper = item.get("paper")
+            if item.get("status") == "REGISTERED" and isinstance(paper, dict):
+                item = {
+                    **item,
+                    "paper_id": paper.get("id") or item.get("paper_id"),
+                    "title": paper.get("title_display") or paper.get("title_original"),
+                    "folder": paper.get("folder") or "文库根目录",
+                    "path": paper.get("pdf_path") or item.get("path"),
+                }
+            elif item.get("status") == "FAILED":
+                code = import_failure_code(item.get("error"), item.get("error_code"))
+                if code:
+                    item = {**item, "error": code}
         si_acq_item = job.get("kind") == "si_acquisition"
         bound_paper_ids_si = _is_bound_paper_ids_si_job(job, item)
         if si_acq_item:
@@ -1159,6 +1215,13 @@ def task_rows(job: dict) -> list[dict]:
             if si_acq_item
             else item.get("main_status") or item.get("status", "UNKNOWN")
         )
+        # Keep strict results in the original receipt, including rejected source routes.
+        coverage_note = _selection_notice(item, standalone=si_acq_item)
+        if coverage_note:
+            if si_acq_item:
+                state = "COMPLETED"
+            else:
+                item = {**item, "si_status": "COMPLETED"}
         main_conn_diags, si_conn_diags = _connection_diagnostics_by_stage(
             item, independent_si=si_acq_item
         )
@@ -1221,7 +1284,7 @@ def task_rows(job: dict) -> list[dict]:
                     or entry.get("reason") == "FILE_CONFLICT"
                 )
             )
-            discovery_inc = bool(item.get("discovery_incomplete"))
+            discovery_inc = bool(item.get("discovery_incomplete") or coverage_note)
             si_label = "关联 SI" if bound_paper_ids_si else "独立 SI"
             main_tail = "（未重下正文）" if bound_paper_ids_si else "正文未请求。"
             if state == "NEEDS_REVIEW":
@@ -1256,6 +1319,12 @@ def task_rows(job: dict) -> list[dict]:
                 reason = f"已保存或复用 {saved} 份附件{extra_txt}；{main_tail}" + (
                     reason or ""
                 )
+            next_step = sanitize_ordinary_text(item.get("next_step"), allow_empty=True)
+            if next_step and next_step not in reason:
+                reason = f"{reason} 下一步：{next_step}"
+            if coverage_note:
+                reason = f"{coverage_note} {main_tail}"
+                needs_network = False
             if oversized:
                 reason += f" {oversized} 份文件过大，未下载；可调高单文件上限后重试。"
             if reference_only:
@@ -1295,6 +1364,15 @@ def task_rows(job: dict) -> list[dict]:
             reason = _parse_item_reason(item, state, reused)
         elif kind in {"translation", "translate"}:
             reason = _translation_item_reason(item, state)
+        elif kind in {"acquisition", "acquire"} and state == "RETRIEVED_UNVERIFIED":
+            # Historical receipts can name an earlier 403 or an exhausted
+            # public route even though a candidate later failed identity checks.
+            reason = unverified_main_reason(item.get("base_status"))
+            item = {**item, "phase": "候选 PDF 身份待核对"}
+        elif kind in {"acquisition", "acquire"} and browser_recovery_exception(
+            state, item.get("message")
+        ):
+            reason = BROWSER_RECOVERY_REASON
         elif state == "NEEDS_REVIEW" and not reason:
             reason = "正文来源、文件字节、哈希或位置已发生变化，需要重新核对；未自动重新下载正文。"
         elif state == "VERIFIED":
@@ -1309,7 +1387,9 @@ def task_rows(job: dict) -> list[dict]:
                 )
             else:
                 reason = connection_reason or "正文已取得并通过来源身份核验。"
-            if (
+            if coverage_note:
+                reason += " " + coverage_note
+            elif (
                 not connection_reason
                 and item.get("si_status") == "PERSISTENCE_INCOMPLETE"
             ):
@@ -1339,6 +1419,9 @@ def task_rows(job: dict) -> list[dict]:
             if kind == "parse" and state == "PARSED" and manual_review_required
             else state
         )
+        if kind == "import" and is_existing_import(item):
+            display_status = "ALREADY_PRESENT"
+            reason = "文库已有这份文件，未新增副本。"
         raw_warnings = item.get("warnings")
         warnings_list = (
             deepcopy(raw_warnings)
@@ -1351,6 +1434,11 @@ def task_rows(job: dict) -> list[dict]:
             state=state,
             si_status=str(item.get("si_status") or "NOT_REQUESTED"),
         )
+        if coverage_note and si_acq_item:
+            # The only remaining errors concern coverage. Keep their full records
+            # in expert diagnostics and show the per-paper notice here.
+            historical_notes.extend(errors_list)
+            errors_list = []
         raw_detail_str = str(item.get("detail") or "").strip()
         safe_detail = (
             raw_detail_str
@@ -1375,6 +1463,7 @@ def task_rows(job: dict) -> list[dict]:
         rows.append(
             {
                 "id": str(item.get("id") or item.get("item_id") or index),
+                "receipt_index": index,
                 "paper_id": paper_id,
                 "job_kind": kind,
                 "title": scientific_filename_text(title),
@@ -1382,15 +1471,18 @@ def task_rows(job: dict) -> list[dict]:
                 or identity.get("document_role", "ARTICLE"),
                 "status": state,
                 "display_status": display_status,
-                "status_dimension": _task_status_dimension(kind, state),
+                "status_dimension": _task_status_dimension(kind, display_status),
                 "si_status": raw_si_status,
+                "coverage_notice": coverage_note,
                 "phase": item.get("phase") or value_label(job.get("kind")),
                 "source": source
                 if isinstance(source, str)
                 else item.get("source_kind", ""),
                 "attempts": item.get("attempts"),
-                "folder": item.get("folder")
-                or (str(Path(path).parent) if path else ""),
+                # An unsuccessful upload has no destination in the library.
+                "folder": ""
+                if kind == "import" and state == "FAILED"
+                else item.get("folder") or (str(Path(path).parent) if path else ""),
                 "reason": reason,
                 "resumed": bool(item.get("resumed")),
                 "reused": reused,
@@ -1422,8 +1514,8 @@ def task_rows(job: dict) -> list[dict]:
                     }
                 ),
                 "raw_item": (
-                    deepcopy(item)
-                    if kind in {"parse", "translation", "translate"}
+                    deepcopy(receipt_item)
+                    if kind in {"parse", "translation", "translate", "import"}
                     else None
                 ),
             }
@@ -1809,8 +1901,10 @@ def attachment_rows(job: dict, *, library=None) -> list[dict]:
             if isinstance(inv_obj, dict)
             else []
         )
+        coverage_note = _selection_notice(paper, standalone=independent_si)
         if (
-            supplements.get("truncated")
+            coverage_note
+            or supplements.get("truncated")
             or supplements.get("errors")
             or persisted_false
             or file_limit_entries
@@ -1828,6 +1922,9 @@ def attachment_rows(job: dict, *, library=None) -> list[dict]:
                     f"已保存 {delivered_count} 份附件与单件回执，但 .si-inventory.json 持久化未完成；"
                     "恢复写入权限后可从恢复入口重建清单，无需重复下载。"
                 )
+            elif coverage_note:
+                cov_status = "DISCOVERY_INCOMPLETE"
+                cov_reason = coverage_note
             elif (
                 independent_si
                 and paper.get("inventory_rebuilt")
@@ -1963,6 +2060,26 @@ def task_costs(job: dict) -> list[dict]:
     return summaries
 
 
+def task_cost_text(cost: dict) -> str:
+    """Keep cost estimates, unknown charges and reservations distinct."""
+    calls = cost["calls"]
+    currency = cost["currency"]
+    known = cost["known_cost"]
+    parts = [cost["label"], f"调用 {calls} 次"]
+    if isinstance(known, (int, float)) and math.isfinite(known):
+        label = "已知部分预计费用" if cost["unknown_calls"] else "预计费用"
+        parts.append(f"{label} {known:g} {currency}")
+    else:
+        known = None
+    if cost["unknown_calls"]:
+        parts.append(f"其中 {cost['unknown_calls']} 次费用待核对")
+    elif known is None and calls:
+        parts.append("费用待核对")
+    if cost["reserved_cost"]:
+        parts.append(f"预留 {cost['reserved_cost']:g} {currency}")
+    return " · ".join(parts)
+
+
 def task_counts(rows: list[dict]) -> dict:
     success = {
         "COMPLETED",
@@ -2040,8 +2157,15 @@ def task_state_text(job):
 
 
 def task_stage_text(job):
-    """Describe cancellation from actual task scope, including old receipts."""
+    """Describe recorded import outcomes and the scope of pending cancellation."""
     st = str(job.get("status") or "")
+    if job.get("kind") == "import" and st in {"COMPLETED", "PARTIAL"}:
+        result = job.get("result")
+        items = result.get("items") if isinstance(result, dict) else None
+        if isinstance(items, list):
+            existing = sum(is_existing_import(item) for item in items)
+            if existing:
+                return f"文库已有 {existing} 份，未重复入库。"
     if st != "CANCEL_REQUESTED":
         stage = job.get("stage")
         if stage:
@@ -2102,6 +2226,7 @@ _RECOVERY_SCOPE_LABELS = {
     "main_failed": "仅重试失败正文",
     "selected_subset": "所选子集恢复",
     "all": "全部可重试项",
+    "standalone_si": "独立 SI 恢复（正文未请求）",
     "inventory_repair": "仅重建本地 SI 清单",
 }
 

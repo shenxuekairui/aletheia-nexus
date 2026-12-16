@@ -285,6 +285,38 @@ def test_tasks_presenter_legacy_reason_sanitization_and_historical_vs_coexisting
         research=SimpleNamespace(history=lambda: []),
     )
     p = TasksPresenter(ctx)
+    old_import = {
+        "kind": "import",
+        "status": "PARTIAL",
+        "result": {"items": [{"status": "FAILED", "path": "uploads/stale/bad.pdf"}]},
+    }
+    assert "没有文件导入成功" in p.job_summary_card(old_import)["stage_text"]
+    assert "没有文件导入成功" in p.job_details(old_import)["stage_text"]
+    assert old_import["status"] == "PARTIAL"
+    old_import["result"]["items"].append({"status": "REGISTERED"})
+    mixed = p.job_details(old_import)
+    assert "没有文件导入成功" not in mixed["stage_text"]
+    failed, saved = mixed["rows"]
+    assert not failed["folder"] and failed["title"] == "bad.pdf"
+    assert failed["raw_item"]["path"] == "uploads/stale/bad.pdf"
+    assert saved["status_dimension"] == "source"
+
+    existing = {
+        "status": "REGISTERED",
+        "paper": {"id": "paper_a", "import_status": "ALREADY_PRESENT"},
+    }
+    duplicate = {
+        "kind": "import",
+        "status": "COMPLETED",
+        "result": {"items": [existing]},
+    }
+    details = p.job_details(duplicate)
+    assert "文库已有 1 份" in p.job_summary_card(duplicate)["stage_text"]
+    assert details["stages"][0]["state"] == "文库已有"
+    row = details["rows"][0]
+    assert row["display_status"] == "ALREADY_PRESENT" and row["paper_id"] == "paper_a"
+    assert row["raw_item"]["status"] == existing["status"] == "REGISTERED"
+
     conn_diag = {
         "schema": "aletheia-nexus/browser-connection-diagnostic/v1",
         "code": "browser_cdp_attach_timeout",
@@ -512,6 +544,7 @@ def test_lifecycle_controls_filtering_grouping_progress_and_lineage(tmp_path):
         "total": 4,
         "pct": 50,
         "text": "2/4",
+        "summary_label": "进度 2/4（50%）",
     }
     assert compute_job_progress(
         {"status": "QUEUED", "current_index": 0, "total": 0}
@@ -520,10 +553,17 @@ def test_lifecycle_controls_filtering_grouping_progress_and_lineage(tmp_path):
         "total": 0,
         "pct": 0,
         "text": "0/0",
+        "summary_label": "进度 0/0（0%）",
     }
     assert compute_job_progress(
         {"status": "PAUSED", "progress": {"index": 3, "total": 5}}
-    ) == {"current": 3, "total": 5, "pct": 60, "text": "3/5"}
+    ) == {
+        "current": 3,
+        "total": 5,
+        "pct": 60,
+        "text": "3/5",
+        "summary_label": "进度 3/5（60%）",
+    }
     assert compute_job_progress(
         {"status": "PAUSED", "current_index": 9, "total": 4}
     ) == {
@@ -531,6 +571,7 @@ def test_lifecycle_controls_filtering_grouping_progress_and_lineage(tmp_path):
         "total": 4,
         "pct": 100,
         "text": "4/4",
+        "summary_label": "进度 4/4（100%）",
     }
 
     # 3. Grouping & filtering never put PAUSED/PAUSE_REQUESTED/CANCEL_REQUESTED/CANCELLED under 已完成
@@ -878,7 +919,7 @@ def test_job_details_forwards_library_and_resolves_relocated_path(
     from aletheia_nexus.workbench import task_view
 
     # 1. Stub ctx without .library never raises AttributeError
-    presenter_no_lib = tp_mod.TasksPresenter(SimpleNamespace())
+    presenter_no_lib = tp_mod.TasksPresenter(object())
     det_no_lib = presenter_no_lib.job_details(
         {"id": "job-no-lib", "kind": "si_acquisition", "status": "COMPLETED"}
     )
@@ -966,6 +1007,7 @@ def test_job_details_forwards_library_and_resolves_relocated_path(
 
 def test_tasks_presenter_job_details_live_evidence_on_completed_jobs_and_minimal_mock(
     tmp_path,
+    monkeypatch,
 ):
     import hashlib
     import json
@@ -1097,15 +1139,88 @@ def test_tasks_presenter_job_details_live_evidence_on_completed_jobs_and_minimal
         healthy = tp.job_details(done)
         assert healthy["live_evidence"]["checked"] is True
         assert healthy["live_evidence"]["degraded"] is False
+        assert not healthy["coverage_update"]
+        with monkeypatch.context() as patch:
+            from aletheia_nexus.services import supplement_evidence
+
+            previous = json.dumps(done, sort_keys=True)
+            patch.setattr(
+                supplement_evidence,
+                "inspect_job_evidence",
+                lambda *a, **kw: {
+                    "checked": True,
+                    "status": "VERIFIED",
+                    "coverage_warning_count": 1,
+                    "guidance": "所选附件均已核验，部分来源未核完。",
+                },
+            )
+            notice = tp.job_details(done)
+            assert "部分来源未核完" in notice["coverage_update"]
+            assert not notice["needs_review"]
+            assert json.dumps(done, sort_keys=True) == previous
         assert healthy["needs_review"] is False
         assert healthy["controls"]["retry_acq"] is False
+
+        # A recorded source-only warning must yield to later, actual disk damage.
+        covered = json.loads(json.dumps(done))
+        selection = covered["result"]["items"][0]
+        selection.update(
+            status="PARTIAL",
+            task_status="COMPLETED",
+            delivery_status="VERIFIED",
+            discovery_status="INCOMPLETE",
+            coverage_notice="所选附件已核验，部分来源未核完。",
+            inventory_persisted=True,
+            errors=[{"status": "PAGE_FAILED"}],
+        )
+        selection["inventory"]["discovery"] = {
+            "status": "INCOMPLETE",
+            "issues": [{"source": "article", "reason": "SOURCE_ERRORS"}],
+        }
+        inv_path.write_text(json.dumps(selection["inventory"]), encoding="utf-8")
+        before = json.dumps(covered, sort_keys=True)
+        from aletheia_nexus.workbench.acquisition import AcquisitionService
+        from aletheia_nexus.workbench.acquisition_recovery import recovery_preview
+
+        service = AcquisitionService(ctx.library.root, library=ctx.library)
+        selected = tp.job_details(covered)
+        optional = recovery_preview(covered, service)["rows"][0]
+        assert optional["can_retry"] and not optional["selected"]
+        assert optional["remaining_count"] == 0
+        assert optional["reused_count"] == 1
+        assert selected["rows"][0]["coverage_notice"]
+        assert not selected["needs_review"]
+        assert not selected["needs_network"]
+
+        # No attachment may be marked as damaged when only the listing is missing.
+        saved_inventory = inv_path.read_bytes()
+        inv_path.unlink()
+        no_inventory = tp.job_details(covered)
+        assert no_inventory["rows"][0]["si_status"] == "NEEDS_REVIEW"
+        assert not no_inventory["rows"][0]["coverage_notice"]
+        assert no_inventory["attachment_rows"][-1]["status"] == "NEEDS_REVIEW"
+        assert "清单" in no_inventory["rows"][0]["reason"]
+        inv_path.write_bytes(saved_inventory)
 
         # Post-completion missing SI file
         held_file = tmp_path / "held_a.csv"
         si_file.rename(held_file)
+        failed_selection = tp.job_details(covered)
+        assert failed_selection["live_evidence"]["degraded"]
+        missing = recovery_preview(covered, service)["rows"][0]
+        assert missing["can_retry"] and missing["selected"]
+        assert missing["remaining_count"] == 1
+        assert missing["reused_count"] == 0
+        assert failed_selection["rows"][0]["si_status"] == "NEEDS_REVIEW"
+        assert not failed_selection["rows"][0]["coverage_notice"]
+        assert failed_selection["attachment_rows"][-1]["status"] == "NEEDS_REVIEW"
+        assert failed_selection["counts"]["success"] == 0
+        assert json.dumps(covered, sort_keys=True) == before
+        inv_path.write_text(json.dumps(inv_payload), encoding="utf-8")
         det_missing = tp.job_details(done)
         assert done["status"] == "COMPLETED"
         assert det_missing["live_evidence"]["degraded"] is True
+        assert not det_missing["coverage_update"]
         assert det_missing["needs_review"] is True
         assert det_missing["controls"]["retry_acq"] is True
         assert det_missing["needs_network"] is True
@@ -1125,6 +1240,7 @@ def test_tasks_presenter_job_details_live_evidence_on_completed_jobs_and_minimal
         det_sha = tp.job_details(done)
         assert det_sha["live_evidence"]["degraded"] is True
         assert det_sha["needs_review"] is True
+        assert det_sha["rows"][0]["si_status"] == "NEEDS_REVIEW"
         assert det_sha["controls"]["retry_acq"] is True
         assert det_sha["attachment_rows"][0]["evidence_issue"] in {
             "FILE_CONFLICT",
@@ -1137,6 +1253,8 @@ def test_tasks_presenter_job_details_live_evidence_on_completed_jobs_and_minimal
         det_rc = tp.job_details(done)
         assert det_rc["live_evidence"]["degraded"] is True
         assert det_rc["needs_review"] is True
+        assert det_rc["rows"][0]["si_status"] == "NEEDS_REVIEW"
+        assert not recovery_preview(done, service)["rows"][0]["selected"]
         assert det_rc["controls"]["retry_acq"] is True
 
     # 3. Real bound COMPLETED job: healthy -> post_missing SI -> tampered main PDF
@@ -1256,10 +1374,22 @@ def test_tasks_presenter_job_details_live_evidence_on_completed_jobs_and_minimal
         assert b_healthy["needs_review"] is False
         assert b_healthy["controls"]["retry_acq"] is False
 
+        # Parent verification can fail before attachment rows are inspected.
+        main_bytes = pdf.read_bytes()
+        pdf.write_bytes(main_bytes + b"changed")
+        changed_main = tp.job_details(bound_done)
+        assert changed_main["rows"][0]["status"] == "NEEDS_REVIEW"
+        assert changed_main["rows"][0]["si_status"] == "NEEDS_REVIEW"
+        assert "正文" in changed_main["rows"][0]["reason"]
+        pdf.write_bytes(main_bytes)
+        assert tp.job_details(bound_done)["rows"][0]["status"] == "VERIFIED"
+
         # Delete SI file after completion -> degraded + retry_acq enabled
         bound_si.unlink()
         b_missing = tp.job_details(bound_done)
         assert b_missing["live_evidence"]["degraded"] is True
+        assert b_missing["rows"][0]["status"] == "VERIFIED"
+        assert b_missing["rows"][0]["si_status"] == "NEEDS_REVIEW"
         assert b_missing["needs_review"] is True
         assert b_missing["controls"]["retry_acq"] is True
 

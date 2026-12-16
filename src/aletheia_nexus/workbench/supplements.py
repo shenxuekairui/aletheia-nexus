@@ -10,6 +10,7 @@ from aletheia_nexus.services.supplements import (
     attachment_role,
     discover_attachments,
     discover_supplement_candidates,
+    rebuild_supplement_inventory,
     supplement_outcome,
     validate_downloaded_attachment,
 )
@@ -19,6 +20,7 @@ __all__ = [
     "attachment_role",
     "discover_attachments",
     "discover_supplement_candidates",
+    "rebuild_supplement_inventory",
     "supplement_outcome",
     "validate_downloaded_attachment",
 ]

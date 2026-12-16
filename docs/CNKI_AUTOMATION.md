@@ -2,7 +2,7 @@
 
 本文描述 `integration/cnki-acquisition-final` 集成分支，不代表同版本号的 PyPI 包已经包含这些新增功能。验证该版本请检出该分支后安装 `python -m pip install -e ".[dev,browser]"`；本次不发布 PyPI、不修改 `main`。
 
-接入与验证规则详见 [CNKI 接入设计](CNKI_INTEGRATION_DESIGN.md) 和 [最终集成验收](CNKI_FINAL_INTEGRATION_REPORT.md)；[v3 验收报告](CNKI_V3_INTEGRATION_REPORT.md) 保留历史阶段证据。v3 保留 DOI 排版修复与冲突保护，新增无 DOI 书目验证、保守分流和批量书目请求。默认将可解析但未验证的 PDF 和溯源隔离保存到 `_unverified/`，不计为成功。可用 `--no-cnki-keep-unverified` 禁用。
+接入与验证规则详见 [CNKI 接入设计](archive/CNKI_INTEGRATION_DESIGN.md) 和 [最终集成验收](archive/CNKI_FINAL_INTEGRATION_REPORT.md)；[v3 验收报告](archive/CNKI_V3_INTEGRATION_REPORT.md) 保留历史阶段证据。v3 保留 DOI 排版修复与冲突保护，新增无 DOI 书目验证、保守分流和批量书目请求。默认将可解析但未验证的 PDF 和溯源隔离保存到 `_unverified/`，不计为成功。可用 `--no-cnki-keep-unverified` 禁用。
 
 默认通过修复版浏览器原生点击 PDF 控件并捕获附件/响应，保留页面 JavaScript、TLS 和机构会话状态。`--cnki-context-request` 可显式选择复用 Cookie 的 HTTP 请求方式；`--no-cnki-context-request` 明确选择原生方式。两种方式都不猜测地址、不绕过认证。
 
@@ -19,9 +19,9 @@ aletheia-nexus browser-install
 然后从仓库根目录运行：
 
 ```powershell
-python scripts/download_cnki.py --doi "10.16560/j.cnki.gzhx.20230412" --output-dir downloads/cnki
-python scripts/download_cnki.py --title "论文的完整标题" --author "第一作者" --output-dir downloads/cnki
-python scripts/download_cnki.py --doi "10.7503/cjcu20250333" --title "已知的中文标题" --profile cnki
+python benchmarks/download_cnki.py --doi "10.16560/j.cnki.gzhx.20230412" --output-dir downloads/cnki
+python benchmarks/download_cnki.py --title "论文的完整标题" --author "第一作者" --output-dir downloads/cnki
+python benchmarks/download_cnki.py --doi "10.7503/cjcu20250333" --title "已知的中文标题" --profile cnki
 ```
 
 - DOI 模式：优先复用已有标题，再解析 Crossref/DataCite；中文 DOI 的回退包含 CHNDOI 和适用的 CJCU 官方页面。已给出标题时直接使用该标题检索。
@@ -50,7 +50,7 @@ Windows 可见模式未指定 `--channel` 时，优先使用已安装且 >=155 �
 直接 CNKI 批量测试可以重复 `--doi`，共用一个 BrowserSession，不经过公开来源回退：
 
 ```powershell
-python scripts/download_cnki.py --doi "10.7503/cjcu20250333" --doi "10.13822/j.cnki.hxsj.2024.0476" --profile cnki
+python benchmarks/download_cnki.py --doi "10.7503/cjcu20250333" --doi "10.13822/j.cnki.hxsj.2024.0476" --profile cnki
 ```
 
 同一进程依次完成全部 DOI，最后才保持窗口；已验证结果不因后续失败丢失。普通单篇无 PDF/身份失败允许继续下一篇；交互模式未解决认证或浏览器关闭则停止，不重放已开始的下载。`--non-interactive` 遇到认证会记录并继续后续 DOI。多 DOI 不允许共用一个 `--title`。返回码：全部 VERIFIED 为 0，有失败为 1，未解决认证为 2。
@@ -178,7 +178,7 @@ PDF 文本专用 DOI 提取支持全角字符和 DOI 标点附近的排版空白
 
 ## 2026-10-09 在线诊断与边界
 
-以下为历史快照。2026-10-10 续测及补测后的最新结果为 CNKI 相关 **30/30 用例通过**（20 个多学科 DOI、7 个原始 DOI、3 个标题用例），其中自动分流保留 1 份期刊官网公开下载，其余来自 CNKI。包含人工认证、检查点续跑及失败后补测，不代表从空会话一次全自动成功；完整 58 项结果、修复证据和权限边界见 [获取层续测报告](ACQUISITION_RECOVERY_FIXES.md#2026-10-1058-项续测与失败项补测)。
+以下为历史快照。2026-10-10 续测及补测后的最新结果为 CNKI 相关 **30/30 用例通过**（20 个多学科 DOI、7 个原始 DOI、3 个标题用例），其中自动分流保留 1 份期刊官网公开下载，其余来自 CNKI。包含人工认证、检查点续跑及失败后补测，不代表从空会话一次全自动成功；完整 58 项结果、修复证据和权限边界见 [获取层续测报告](archive/ACQUISITION_RECOVERY_FIXES.md#2026-10-1058-项续测与失败项补测)。
 
 对原 7 篇 DOI 的真实知网测试发现：英文元数据对应中文译名会被原相似度筛选排除；未引用的化学式标点导致主题检索返回不相关论文；PDF 全角 DOI 和 `CO_2` 排版导致身份漏判。上面的修复分别覆盖这些问题。
 
@@ -202,4 +202,4 @@ $env:AN_RUN_BROWSER_SMOKE="1"
 python -m pytest -q tests/acquire/access/test_cnki_browser_integration.py
 ```
 
-页面结构变化可能需要更新选择器。上面的早期离线测试数字为历史记录；后续现场证据及本次功能修复验收见 [CNKI_FINAL_FIX_REPORT.md](CNKI_FINAL_FIX_REPORT.md)。模拟测试不代表真实订阅权限或七篇在线下载全部成功。
+页面结构变化可能需要更新选择器。上面的早期离线测试数字为历史记录；后续现场证据及本次功能修复验收见 [CNKI_FINAL_FIX_REPORT.md](archive/CNKI_FINAL_FIX_REPORT.md)。模拟测试不代表真实订阅权限或七篇在线下载全部成功。

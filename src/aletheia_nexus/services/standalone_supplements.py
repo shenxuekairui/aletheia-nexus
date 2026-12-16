@@ -31,8 +31,10 @@ from .supplement_evidence import (
     discovery_allows_completion,
     finalize_si_outcome,
     validate_inventory_payload,
+    verified_delivery_fields,
     verify_attachment_receipt_file,
     verify_standalone_supplements,
+    with_delivery_summary,
 )
 from .supplement_figshare import PUBLISHERS
 from .supplement_interaction import (
@@ -44,6 +46,7 @@ from .supplement_inventory import (
     DELIVERED,
     candidate_id,
     incomplete_discovery_errors,
+    inventory_result_fields,
     reconcile_delivery,
     reconcile_inventory,
     record_delivery,
@@ -85,6 +88,122 @@ atomic_json = _SETTINGS_ATOMIC_JSON
 SCHEMA = "aletheia-nexus/standalone-attachment-source/v1"
 ROOT = Path("SI") / "independent"
 ROLES = {"SUPPLEMENT", "SOURCE_DATA", "REPORTING_SUMMARY", "PEER_REVIEW"}
+_DOI_PREFIX_RE = re.compile(
+    r"^(?:https?://(?:dx\.)?doi\.org/|doi:\s*|10\.\d{4,9}/)", re.I
+)
+_LATEX_VARIANT_GREEK_RE = re.compile(
+    r"\\var(epsilon|phi|theta|rho|sigma|pi|Gamma|Delta|Theta|Lambda|Xi|Pi|Sigma|Upsilon|Phi|Psi|Omega)(?![A-Za-z])"
+)
+_LATEX_FONT_SWITCH_RE = re.compile(r"\{\\(?:rm|bf|it|tt|sf|sc|sl|cal)\b\s*")
+_LATEX_FORMATTING_CMD_RE = re.compile(
+    r"\\(?:mathrm|textrm|textnormal|text|textit|textbf|mathbf|mathit|mathsf|mathtt|mathcal|mathbb|boldsymbol|bm|emph|ce|textsubscript|textsuperscript|operatorname|rm|bf|it)\s*(?=\{)"
+)
+_GREEK_TO_ASCII = {
+    "α": "alpha",
+    "β": "beta",
+    "γ": "gamma",
+    "δ": "delta",
+    "ε": "epsilon",
+    "ζ": "zeta",
+    "η": "eta",
+    "θ": "theta",
+    "ι": "iota",
+    "κ": "kappa",
+    "λ": "lambda",
+    "μ": "mu",
+    "µ": "mu",
+    "ν": "nu",
+    "ξ": "xi",
+    "π": "pi",
+    "ρ": "rho",
+    "σ": "sigma",
+    "ς": "sigma",
+    "τ": "tau",
+    "υ": "upsilon",
+    "φ": "phi",
+    "ϕ": "phi",
+    "χ": "chi",
+    "ψ": "psi",
+    "ω": "omega",
+    "ø": "o",
+    "ł": "l",
+    "đ": "d",
+}
+
+
+def is_doi_pseudo_title(title: str | None, doi: str | None) -> bool:
+    """Return True when ``title`` is merely a bare DOI or DOI URL matching ``doi``."""
+    if not isinstance(title, str) or not isinstance(doi, str):
+        return False
+    raw = title.strip()
+    if not raw or not _DOI_PREFIX_RE.match(raw):
+        return False
+    try:
+        return normalize_doi(raw) == normalize_doi(doi)
+    except ValueError:
+        return False
+
+
+def normalize_requested_si_title(title: str | None, doi: str | None) -> str | None:
+    """Strip empty or DOI-pseudo titles while preserving genuine user-supplied titles."""
+    if not isinstance(title, str):
+        return None
+    cleaned = title.strip()
+    if not cleaned:
+        return None
+    if is_doi_pseudo_title(cleaned, doi):
+        return None
+    return cleaned
+
+
+def _standalone_failure_details(exc: Exception) -> dict[str, Any]:
+    """Map standalone SI failure exceptions to safe, human-readable Chinese diagnostics."""
+    err_type = type(exc).__name__
+    msg = str(exc or "").strip()
+    if isinstance(exc, ValueError) and (
+        "requested SI title conflicts with DOI metadata" in msg
+    ):
+        return {
+            "error": "requested_si_title_conflicts_with_doi_metadata",
+            "error_type": err_type,
+            "reason_code": "title_metadata_mismatch",
+            "reason": (
+                "所填论文标题与 DOI 官方元数据标题不一致，已拒绝继续发现附件；"
+                "请留空标题仅提交 DOI，或核对并修正论文标题后重试。"
+            ),
+            "next_step": "留空标题仅提交 DOI，或核对并修正论文标题后重试。",
+        }
+    if isinstance(exc, ValueError) and "DOI metadata identity mismatch" in msg:
+        return {
+            "error": "doi_metadata_identity_mismatch",
+            "error_type": err_type,
+            "reason_code": "doi_metadata_mismatch",
+            "reason": "元数据返回的 DOI 与输入不一致，已停止获取；请核对 DOI 拼写后重试。",
+            "next_step": "核对 DOI 拼写后重试。",
+        }
+    if err_type == "AcquisitionUnsafeUrlError":
+        return {
+            "error": err_type,
+            "error_type": err_type,
+            "reason_code": "unsafe_url",
+            "reason": (
+                "目标地址未通过当前网络安全策略校验（如保留/本地地址或代理虚拟 IP），"
+                "已拦截访问；请检查网络代理或 DNS 配置后重试。"
+            ),
+            "next_step": "检查网络代理或 DNS 配置后重试。",
+        }
+    safe_code = (
+        msg
+        if isinstance(exc, ValueError) and re.fullmatch(r"[a-z0-9_]+", msg)
+        else err_type
+    )
+    return {
+        "error": safe_code,
+        "error_type": err_type,
+        "reason_code": "standalone_si_failed",
+        "reason": "独立 SI 获取失败；请核对 DOI、可选标题与网络/浏览器会话配置后重试。",
+        "next_step": "核对 DOI、可选标题或网络/浏览器会话配置后重试。",
+    }
 
 
 def _now():
@@ -113,7 +232,7 @@ def _raise_if_cancelled(
     cancel_event=None,
     pump=None,
 ):
-    from aletheia_nexus.workbench.jobs import TaskCancelled
+    from aletheia_nexus.core.task_control import TaskCancelled
 
     if context is not None and callable(getattr(context, "checkpoint", None)):
         _call_checkpoint(context, pump=pump)
@@ -137,17 +256,7 @@ def _normalize_standalone_title(doi: str, title: Any) -> str | None:
         return None
     if not isinstance(title, str):
         raise ValueError("standalone SI title must be a string or None")
-    cleaned = title.strip()
-    if not cleaned:
-        return None
-    if cleaned.casefold() == doi.casefold():
-        return None
-    try:
-        if normalize_doi(cleaned) == doi:
-            return None
-    except (TypeError, ValueError):
-        pass
-    return cleaned
+    return normalize_requested_si_title(title, doi)
 
 
 def _commit_standalone_receipt_matches(
@@ -482,8 +591,9 @@ class StandaloneSupplementService:
         )
         norm_doi = normalize_doi(doi)
         if "title" in options:
-            options["title"] = _normalize_standalone_title(
-                norm_doi, options.get("title")
+            options = dict(options)
+            options["title"] = normalize_requested_si_title(
+                options.get("title"), norm_doi
             )
         if browser_session is not None:
             from .supplements_browser import SupplementBrowserTransport
@@ -513,7 +623,7 @@ class StandaloneSupplementService:
         except SIWaitStopped as exc:
             if exc.error is not None:
                 if isinstance(exc.error, AcquisitionCancelledError):
-                    from aletheia_nexus.workbench.jobs import TaskCancelled
+                    from aletheia_nexus.core.task_control import TaskCancelled
 
                     tc = TaskCancelled(str(exc.error))
                     for attr in (
@@ -538,7 +648,7 @@ class StandaloneSupplementService:
                 "interaction_skipped": True,
             }
         except AcquisitionCancelledError as exc:
-            from aletheia_nexus.workbench.jobs import TaskCancelled
+            from aletheia_nexus.core.task_control import TaskCancelled
 
             tc = TaskCancelled(str(exc))
             for attr in ("inventory_persisted", "si_persistence_error", "inventory"):
@@ -1241,7 +1351,7 @@ class StandaloneSupplementService:
                 target_exc.inventory = reconciled_inventory
             return target_exc
 
-        def _build_cancelled_inventory() -> dict[str, Any]:
+        def _build_stopped_inventory(reason="CANCELLED") -> dict[str, Any]:
             existing = discovery_state.get("discovery")
             if isinstance(existing, dict) and isinstance(
                 existing.get("inventory"), dict
@@ -1252,7 +1362,7 @@ class StandaloneSupplementService:
                 fallback_sources,
                 "article",
                 "official_article",
-                {"status": "CANCELLED", "reason": "CANCELLED"},
+                {"status": reason, "reason": reason},
             )
             return reconcile_inventory(doi, fallback_sources, [])
 
@@ -1337,10 +1447,7 @@ class StandaloneSupplementService:
                         )
                     if not candidate_inv.is_file() or candidate_inv.stat().st_size <= 0:
                         raise OSError("inventory_file_missing_after_write")
-                    reloaded_inv = json.loads(
-                        candidate_inv.read_text(encoding="utf-8"),
-                        parse_constant=_reject_json_constant,
-                    )
+                    reloaded_inv = _read_journal_json(candidate_inv)
                     validated_inv, inv_errs = validate_inventory_payload(
                         reloaded_inv, expected_doi=doi
                     )
@@ -1385,19 +1492,20 @@ class StandaloneSupplementService:
                 cancel_event=cancel_event,
                 pump=pump_fn,
             )
-            # Registered official repositories supply an exact DOI-bound parent title.
-            publisher_metadata = (
-                metadata_lookup is None
-                and not title
-                and any(doi.startswith(prefix) for prefix, *_ in PUBLISHERS.values())
-            )
-            if not publisher_metadata:
+
+            def _load_doi_metadata() -> None:
+                nonlocal metadata, title, source_record
                 try:
                     model = (metadata_lookup or get_metadata)(doi)
-                    metadata = asdict(model)
+                    raw_meta = asdict(model)
                     if normalize_doi(model.doi) != doi:
                         raise ValueError("DOI metadata identity mismatch")
-                    if title and model.title and _title(title) != _title(model.title):
+                    if (
+                        title
+                        and model.title
+                        and self._normalized_parent_title(title)
+                        != self._normalized_parent_title(model.title)
+                    ):
                         raise ValueError(
                             "requested SI title conflicts with DOI metadata"
                         )
@@ -1414,7 +1522,7 @@ class StandaloneSupplementService:
                             }
                         }
                     metadata = {
-                        key: metadata.get(key)
+                        key: raw_meta.get(key)
                         for key in [
                             "doi",
                             "title",
@@ -1427,7 +1535,7 @@ class StandaloneSupplementService:
                 except ValueError:
                     raise
                 except Exception as exc:
-                    from aletheia_nexus.workbench.jobs import TaskCancelled
+                    from aletheia_nexus.core.task_control import TaskCancelled
 
                     if isinstance(
                         exc, (TaskCancelled, AcquisitionCancelledError, SIWaitStopped)
@@ -1436,11 +1544,20 @@ class StandaloneSupplementService:
                     diagnostics.append(
                         {"status": "METADATA_UNAVAILABLE", "error": type(exc).__name__}
                     )
+
+            # Registered official repositories supply an exact DOI-bound parent title.
+            publisher_metadata = (
+                metadata_lookup is None
+                and not title
+                and any(doi.startswith(prefix) for prefix, *_ in PUBLISHERS.values())
+            )
+            if not publisher_metadata:
+                _load_doi_metadata()
             prefix = None
             try:
                 prefix = (pmc_lookup or self._pmc_prefix)(doi, timeout)
             except Exception as exc:
-                from aletheia_nexus.workbench.jobs import TaskCancelled
+                from aletheia_nexus.core.task_control import TaskCancelled
 
                 if isinstance(
                     exc, (TaskCancelled, AcquisitionCancelledError, SIWaitStopped)
@@ -1463,6 +1580,84 @@ class StandaloneSupplementService:
                 **discovery_cancel_kwargs,
             )
             discovery_state["discovery"] = discovery
+            if publisher_metadata and not discovery.get("title") and not title:
+                # When a registered Figshare publisher (such as ACS) has no
+                # Figshare record for this DOI, fall back to DOI metadata so
+                # receipts still get a verified parent title and any publisher
+                # landing URL missing from the initial DOI-only route is tried.
+                _load_doi_metadata()
+                fallback_url = (
+                    (source_record or {}).get("candidate", {}).get("url")
+                    if isinstance(source_record, dict)
+                    else None
+                )
+                checked_pages = {
+                    attempt.get("page")
+                    for src in discovery.get("inventory", {}).get("sources", ())
+                    for attempt in src.get("attempts", ())
+                    if isinstance(attempt, dict) and attempt.get("page")
+                }
+                discovery_incomplete = bool(discovery["errors"]) or (
+                    discovery.get("inventory", {}).get("discovery", {}).get("status")
+                    != "CHECKED"
+                )
+                if (
+                    not discovery["items"]
+                    and discovery_incomplete
+                    and isinstance(fallback_url, str)
+                    and fallback_url.strip()
+                    and fallback_url not in checked_pages
+                    and not any(
+                        error.get("status") == "INTERACTION_REQUIRED"
+                        for error in discovery["errors"]
+                    )
+                ):
+                    previous_discovery = discovery
+                    diagnostics.extend(previous_discovery["diagnostics"])
+                    fallback_discovery = discover_supplement_candidates(
+                        doi=doi,
+                        title=title,
+                        source_record=source_record,
+                        page_urls=[fallback_url],
+                        timeout=timeout,
+                        max_bytes=max_bytes,
+                        page_fetch=page_fetch,
+                        browser=browser,
+                        allow_fake_ip=allow_fake_ip,
+                        **discovery_cancel_kwargs,
+                    )
+                    previous_sources = previous_discovery["inventory"]["sources"]
+                    checked = {
+                        s["id"]
+                        for s in previous_sources
+                        if s["status"] != "NOT_CHECKED"
+                    }
+                    sources = previous_sources + [
+                        s
+                        for s in fallback_discovery["inventory"]["sources"]
+                        if s["status"] != "NOT_CHECKED" or s["id"] not in checked
+                    ]
+                    observations = (
+                        previous_discovery["items"] + fallback_discovery["items"]
+                    )
+                    merged = dict(fallback_discovery)
+                    merged["inventory"] = reconcile_inventory(
+                        doi, sources, observations
+                    )
+                    merged["items"] = list(
+                        {candidate_id(i): i for i in observations}.values()
+                    )
+                    merged["title"] = (
+                        fallback_discovery.get("title")
+                        or previous_discovery.get("title")
+                        or title
+                    )
+                    if not merged["items"] and not merged["errors"]:
+                        merged["errors"].extend(
+                            incomplete_discovery_errors(merged["inventory"])
+                        )
+                    discovery = merged
+                    discovery_state["discovery"] = discovery
             while any(
                 error.get("status") == "INTERACTION_REQUIRED"
                 for error in discovery["errors"]
@@ -1611,13 +1806,36 @@ class StandaloneSupplementService:
                     )
                 discovery_state["discovery"] = discovery
         except BaseException as exc:
-            from aletheia_nexus.workbench.jobs import TaskCancelled
+            from aletheia_nexus.core.task_control import TaskCancelled
 
             inner_err = exc.error if isinstance(exc, SIWaitStopped) else exc
+            if isinstance(exc, SIWaitStopped) and inner_err is None:
+                stopped, path = _persist_inventory(
+                    stop_reason="INTERACTION_SKIPPED",
+                    inventory_override=_build_stopped_inventory("INTERACTION_SKIPPED"),
+                )
+                return {
+                    "status": "SKIPPED",
+                    "items": [],
+                    "errors": [],
+                    "diagnostics": diagnostics,
+                    "interaction_skipped": True,
+                    "inventory": stopped,
+                    "inventory_path": str(path) if path is not None else None,
+                    "inventory_persisted": inventory_persisted,
+                    "inventory_error": inventory_persistence_error,
+                    **inventory_result_fields(
+                        stopped, inventory_persisted, diagnostics
+                    ),
+                    "doi": doi,
+                    "main_status": "NOT_REQUESTED",
+                    "association_status": "DOI_ONLY",
+                    "si_count": 0,
+                }
             if isinstance(inner_err, (TaskCancelled, AcquisitionCancelledError)):
                 reconciled_inventory, inv_path = _persist_inventory(
                     stop_reason="CANCELLED",
-                    inventory_override=_build_cancelled_inventory(),
+                    inventory_override=_build_stopped_inventory(),
                 )
                 if isinstance(inner_err, TaskCancelled) and isinstance(
                     exc, SIWaitStopped
@@ -1811,7 +2029,9 @@ class StandaloneSupplementService:
                                 )
                                 break
                             except Exception as exc:
-                                from aletheia_nexus.workbench.jobs import TaskCancelled
+                                from aletheia_nexus.core.task_control import (
+                                    TaskCancelled,
+                                )
 
                                 if isinstance(
                                     exc, (TaskCancelled, AcquisitionCancelledError)
@@ -1898,6 +2118,22 @@ class StandaloneSupplementService:
                             raise ValueError(
                                 "standalone SI path exceeds 240 characters"
                             )
+                        browser_profile = (
+                            getattr(
+                                getattr(
+                                    getattr(browser, "session", None), "config", None
+                                ),
+                                "profile_name",
+                                None,
+                            )
+                            if browser is not None
+                            else None
+                        )
+                        browser_label = (
+                            _browser_session_label(browser.session)
+                            if browser is not None
+                            else None
+                        )
                         payload = {
                             "schema": SCHEMA,
                             "id": identifier,
@@ -1925,6 +2161,8 @@ class StandaloneSupplementService:
                             "validation": {**validation, "parser_ready": False},
                             "transport": transport,
                             "transport_diagnostics": file_diagnostics,
+                            "browser_profile": browser_profile,
+                            "browser_session": browser_label,
                             "limits": {"max_bytes": max_bytes},
                         }
                         staged_receipt = dl_dir / ("." + uuid4().hex + ".receipt.part")
@@ -2156,7 +2394,7 @@ class StandaloneSupplementService:
                         current_recorded = True
                         iteration_completed = True
                     except Exception as exc:
-                        from aletheia_nexus.workbench.jobs import TaskCancelled
+                        from aletheia_nexus.core.task_control import TaskCancelled
 
                         if isinstance(exc, (TaskCancelled, AcquisitionCancelledError)):
                             raise
@@ -2207,7 +2445,7 @@ class StandaloneSupplementService:
                     break
             current_attachment = None
         except BaseException as exc:
-            from aletheia_nexus.workbench.jobs import TaskCancelled
+            from aletheia_nexus.core.task_control import TaskCancelled
 
             inner_err = exc.error if isinstance(exc, SIWaitStopped) else exc
             is_cancel = isinstance(
@@ -2315,6 +2553,7 @@ class StandaloneSupplementService:
                 library=self.library,
                 supplements_data={
                     "status": prelim_status,
+                    "errors": errors,
                     "items": items,
                     "inventory": reconciled_inventory,
                     "inventory_path": str(inv_path)
@@ -2544,8 +2783,11 @@ class StandaloneSupplementService:
                     final_status = "PARTIAL"
                 else:
                     final_status = "FAILED"
-        return {
+        result_payload = {
             "status": final_status,
+            **inventory_result_fields(
+                reconciled_inventory, inventory_persisted, diagnostics
+            ),
             "doi": doi,
             "title": title,
             "items": items,
@@ -2583,6 +2825,94 @@ class StandaloneSupplementService:
                 for item in items
             ),
         }
+        result_payload.update(verified_delivery_fields(post_ev, result_payload))
+        return result_payload
+
+    def rebuild_inventory(
+        self,
+        doi: str,
+        *,
+        include_peer_review: bool = False,
+        persist: bool = True,
+    ) -> dict[str, Any]:
+        """Reconstruct a standalone DOI's .si-inventory.json from verified on-disk receipts."""
+        if type(include_peer_review) is not bool:
+            raise ValueError("include_peer_review must be boolean")
+        if type(persist) is not bool:
+            raise ValueError("persist must be boolean")
+        norm_doi = normalize_doi(doi)
+        doi_hash = hashlib.sha256(norm_doi.encode()).hexdigest()[:16]
+        directory = self.library.path(ROOT / doi_hash)
+        cached, warnings = self._verified_doi_cache(norm_doi)
+        candidates: list[dict[str, Any]] = []
+        deliveries: list[dict[str, Any]] = []
+        seen: set[tuple[str, str]] = set()
+        for entry in cached:
+            rec = entry.get("record") or {}
+            role = str(entry.get("role") or "")
+            sha = str(entry.get("sha256") or "")
+            if not role or not sha or (role, sha) in seen:
+                continue
+            seen.add((role, sha))
+            url = str(
+                rec.get("source_url")
+                or rec.get("final_url")
+                or f"urn:an-standalone:{rec.get('source_url_sha256') or sha}"
+            )
+            cand = {
+                "role": role,
+                "url": url,
+                "label": rec.get("link_label") or entry.get("file_name"),
+            }
+            candidates.append(cand)
+            record_delivery(
+                deliveries,
+                cand,
+                {
+                    "status": "REUSED",
+                    "path": entry["path"],
+                    "role": role,
+                    "sha256": sha,
+                    "source_record": entry["source_record"],
+                },
+            )
+        sources: list[dict[str, Any]] = []
+        record_source(
+            sources,
+            "local_receipts",
+            "local_receipt_rebuild",
+            {
+                "status": "DISCOVERED" if candidates else "NOT_FOUND",
+                "items": candidates,
+            },
+            transport="local",
+        )
+        base_inv = reconcile_inventory(norm_doi, sources, candidates)
+        rebuilt = reconcile_delivery(
+            base_inv,
+            deliveries,
+            excluded_roles=() if include_peer_review else ("PEER_REVIEW",),
+        )
+        rebuilt["delivery"]["rebuilt_from_receipts"] = True
+        rebuilt["delivery"]["inventory_reconciled"] = True
+        inv_path: Path | None = None
+        if persist:
+            candidate_inv = self.library.path(
+                directory / "json" / f"{doi_hash}.si-inventory.json"
+            )
+            atomic_json(candidate_inv, rebuilt)
+            inv_path = candidate_inv
+        return {
+            "status": "COMPLETED" if candidates else "SI_NOT_FOUND",
+            "doi": norm_doi,
+            "rebuilt": True,
+            "verified_count": len(candidates),
+            "skipped_invalid": len(warnings),
+            "inventory": rebuilt,
+            "inventory_path": str(inv_path) if inv_path is not None else None,
+            "inventory_reconciled": True,
+            "warnings": warnings,
+        }
 
     def acquire_many(
         self,
@@ -2590,85 +2920,172 @@ class StandaloneSupplementService:
         *,
         context=None,
         browser_config=None,
+        browser_profile=None,
+        public_only=None,
+        browser_enabled=None,
         allow_fake_ip=False,
         **options,
     ):
+        from contextlib import AbstractContextManager, nullcontext
+
         from .acquisition_input import normalize_request
 
         if type(allow_fake_ip) is not bool:
             raise ValueError("allow_fake_ip must be boolean")
+        if public_only is not None and type(public_only) is not bool:
+            raise ValueError("public_only must be boolean")
+        if browser_enabled is not None and type(browser_enabled) is not bool:
+            raise ValueError("browser_enabled must be boolean")
+
+        if isinstance(options.get("browser_session"), str):
+            raw_session_name = options.pop("browser_session")
+            if not raw_session_name.strip():
+                raise ValueError("浏览器会话名称必须为非空字符串或 None。")
+            if browser_profile is not None and browser_profile != raw_session_name:
+                raise ValueError("select either browser_profile or browser_session")
+            browser_profile = raw_session_name
+
+        if browser_profile is not None:
+            if not isinstance(browser_profile, str) or not browser_profile.strip():
+                raise ValueError("浏览器会话名称必须为非空字符串或 None。")
+            browser_profile = browser_profile.strip()
+            from aletheia_nexus.acquire.access.browser import browser_profile_dir
+            from aletheia_nexus.acquire.access.models import BrowserAccessConfig
+
+            browser_profile_dir(BrowserAccessConfig(profile_name=browser_profile))
+
         prepared = list(dict.fromkeys(normalize_request(value) for value in requests))
         if not prepared or any(not request.doi for request in prepared):
             raise ValueError("独立获取 SI 需要每篇论文的 DOI；请先核对输入。")
-        if browser_config is not None:
+
+        explicit_session = options.pop("browser_session", None)
+        if public_only is True or browser_enabled is False:
+            use_browser = False
+            explicit_session = None
+            browser_config = None
+        elif public_only is False and browser_enabled is True:
+            use_browser = True
+        else:
+            use_browser = bool(
+                (browser_enabled is True and public_only is not True)
+                or browser_config is not None
+                or explicit_session is not None
+            )
+
+        active_profile = None
+        session_cm: AbstractContextManager[Any]
+        if use_browser:
             from aletheia_nexus.acquire.access.browser import BrowserSession
+            from aletheia_nexus.acquire.access.models import BrowserAccessConfig
+            from aletheia_nexus.services.browser_policy import (
+                interactive_browser_options,
+                validate_browser_profile_policy,
+            )
 
-            if options.get("browser_session") is not None:
-                raise ValueError("select either browser_config or browser_session")
-            # BrowserSession starts lazily, only if public acquisition needs it.
-            with BrowserSession(browser_config) as session:
-                return self.acquire_many(
-                    prepared,
-                    context=context,
-                    browser_session=session,
-                    allow_fake_ip=allow_fake_ip,
-                    **options,
-                )
+            if explicit_session is not None:
+                if browser_config is not None:
+                    raise ValueError("select either browser_config or browser_session")
+                session_cfg = getattr(explicit_session, "config", None)
+                if isinstance(session_cfg, BrowserAccessConfig):
+                    validate_browser_profile_policy(session_cfg)
+                    active_profile = session_cfg.profile_name
+                session_cm = nullcontext(explicit_session)
+            else:
+                if browser_config is not None:
+                    if browser_profile is not None:
+                        raise ValueError(
+                            "select either browser_config or browser_profile"
+                        )
+                    cfg = browser_config
+                else:
+                    browser_opts = interactive_browser_options()
+                    if browser_profile is not None:
+                        browser_opts["profile_name"] = browser_profile
+                    req_timeout = options.get("interaction_timeout")
+                    if req_timeout is not None and not isinstance(req_timeout, bool):
+                        browser_opts["interaction_timeout"] = (
+                            float(req_timeout) if req_timeout else 180.0
+                        )
+                        if bool(options.get("auto_resume_interaction")):
+                            browser_opts["wait_for_interaction"] = (
+                                float(req_timeout) == 0.0
+                            )
+                    cfg = BrowserAccessConfig(**browser_opts)
+                validate_browser_profile_policy(cfg)
+                active_profile = cfg.profile_name
+                # BrowserSession starts lazily, only if public acquisition needs it.
+                session_cm = BrowserSession(cfg)
+        else:
+            session_cm = nullcontext(None)
+
         items = []
-        session = options.get("browser_session")
-        session_pump = (
-            getattr(session, "pump_events", None) if session is not None else None
-        )
-        for index, request in enumerate(prepared, 1):
-            if context is not None:
-                _call_checkpoint(context, session_pump)
-                context.progress(
-                    index - 1,
-                    len(prepared),
-                    stage="单独获取 SI",
-                    current={"doi": request.doi},
-                )
-            try:
-                result = self.acquire(
-                    request.doi,
-                    title=request.title,
-                    context=context,
-                    **({"allow_fake_ip": True} if allow_fake_ip else {}),
-                    **options,
-                )
-            except Exception as exc:
-                from aletheia_nexus.workbench.jobs import TaskCancelled
+        with session_cm as session:
+            session_pump = (
+                getattr(session, "pump_events", None) if session is not None else None
+            )
+            acquire_options = dict(options)
+            if session is not None:
+                acquire_options["browser_session"] = session
+            for index, request in enumerate(prepared, 1):
+                if context is not None:
+                    _call_checkpoint(context, session_pump)
+                    context.progress(
+                        index - 1,
+                        len(prepared),
+                        stage="单独获取 SI",
+                        current={"doi": request.doi},
+                    )
+                req_title = normalize_requested_si_title(request.title, request.doi)
+                try:
+                    result = self.acquire(
+                        request.doi,
+                        title=req_title,
+                        context=context,
+                        **({"allow_fake_ip": True} if allow_fake_ip else {}),
+                        **acquire_options,
+                    )
+                except Exception as exc:
+                    from aletheia_nexus.core.task_control import TaskCancelled
 
-                if isinstance(exc, (TaskCancelled, AcquisitionCancelledError)):
-                    cancel_exc = (
-                        exc
-                        if isinstance(exc, TaskCancelled)
-                        else TaskCancelled(str(exc))
+                    if isinstance(exc, (TaskCancelled, AcquisitionCancelledError)):
+                        cancel_exc = (
+                            exc
+                            if isinstance(exc, TaskCancelled)
+                            else TaskCancelled(str(exc))
+                        )
+                        self._record_cancelled_to_context(
+                            context, request.doi, req_title, cancel_exc
+                        )
+                        if isinstance(exc, AcquisitionCancelledError):
+                            for attr in (
+                                "inventory_persisted",
+                                "si_persistence_error",
+                                "inventory",
+                            ):
+                                if hasattr(exc, attr):
+                                    setattr(cancel_exc, attr, getattr(exc, attr))
+                            raise cancel_exc from exc
+                        raise
+                    failure = _standalone_failure_details(exc)
+                    result = {
+                        "status": "FAILED",
+                        "doi": request.doi,
+                        "title": req_title,
+                        "items": [],
+                        **failure,
+                    }
+                result.update(
+                    main_status="NOT_REQUESTED",
+                    association_status="DOI_ONLY",
+                    browser_used=use_browser,
+                    browser_profile=active_profile,
+                )
+                items.append(result)
+                if context is not None:
+                    context.record(request.doi, result["status"], result=result)
+                    context.progress(
+                        index, len(prepared), stage="单独获取 SI", item=result
                     )
-                    self._record_cancelled_to_context(
-                        context, request.doi, request.title, cancel_exc
-                    )
-                    if isinstance(exc, AcquisitionCancelledError):
-                        for attr in (
-                            "inventory_persisted",
-                            "si_persistence_error",
-                            "inventory",
-                        ):
-                            if hasattr(exc, attr):
-                                setattr(cancel_exc, attr, getattr(exc, attr))
-                        raise cancel_exc from exc
-                    raise
-                result = {
-                    "status": "FAILED",
-                    "doi": request.doi,
-                    "items": [],
-                    "error": type(exc).__name__,
-                }
-            result.update(main_status="NOT_REQUESTED", association_status="DOI_ONLY")
-            items.append(result)
-            if context is not None:
-                context.record(request.doi, result["status"], result=result)
-                context.progress(index, len(prepared), stage="单独获取 SI", item=result)
         complete = sum(
             item["status"] in {"COMPLETED", "SI_NOT_FOUND"} for item in items
         )
@@ -2695,43 +3112,50 @@ class StandaloneSupplementService:
         any_discovery_incomplete = any(
             bool(item.get("discovery_incomplete")) for item in items
         )
-        return {
-            "status": "SI_NOT_FOUND"
-            if items
-            and all(item["status"] == "SI_NOT_FOUND" for item in items)
-            and not any_discovery_incomplete
-            else "COMPLETED"
-            if items
-            and complete == len(items)
-            and not has_persistence_incomplete
-            and not any_needs_review
-            and not any_discovery_incomplete
-            else "PARTIAL"
-            if (
-                saved
-                or has_persistence_incomplete
-                or complete > 0
-                or any(item.get("status") == "PARTIAL" for item in items)
-            )
-            else "INTERACTION_REQUIRED"
-            if any(item["status"] == "INTERACTION_REQUIRED" for item in items)
-            else "SKIPPED_TOO_LARGE"
-            if items and all(item["status"] == "SKIPPED_TOO_LARGE" for item in items)
-            else "NEEDS_REVIEW"
-            if items and all(item["status"] == "NEEDS_REVIEW" for item in items)
-            else "FAILED",
-            "items": items,
-            "persistence_incomplete": has_persistence_incomplete,
-            "needs_review": any_needs_review,
-            "discovery_incomplete": any_discovery_incomplete,
-            "reused_count": sum(int(it.get("reused_count") or 0) for it in items),
-            "saved_count": sum(int(it.get("saved_count") or 0) for it in items),
-            "conflict_count": sum(int(it.get("conflict_count") or 0) for it in items),
-            "main_status": "NOT_REQUESTED",
-            "association_status": "DOI_ONLY",
-            "network_access": True,
-            "model_calls": 0,
-        }
+        return with_delivery_summary(
+            {
+                "status": "SI_NOT_FOUND"
+                if items
+                and all(item["status"] == "SI_NOT_FOUND" for item in items)
+                and not any_discovery_incomplete
+                else "COMPLETED"
+                if items
+                and complete == len(items)
+                and not has_persistence_incomplete
+                and not any_needs_review
+                and not any_discovery_incomplete
+                else "PARTIAL"
+                if (
+                    saved
+                    or has_persistence_incomplete
+                    or complete > 0
+                    or any(item.get("status") == "PARTIAL" for item in items)
+                )
+                else "INTERACTION_REQUIRED"
+                if any(item["status"] == "INTERACTION_REQUIRED" for item in items)
+                else "SKIPPED_TOO_LARGE"
+                if items
+                and all(item["status"] == "SKIPPED_TOO_LARGE" for item in items)
+                else "NEEDS_REVIEW"
+                if items and all(item["status"] == "NEEDS_REVIEW" for item in items)
+                else "FAILED",
+                "items": items,
+                "persistence_incomplete": has_persistence_incomplete,
+                "needs_review": any_needs_review,
+                "discovery_incomplete": any_discovery_incomplete,
+                "reused_count": sum(int(it.get("reused_count") or 0) for it in items),
+                "saved_count": sum(int(it.get("saved_count") or 0) for it in items),
+                "conflict_count": sum(
+                    int(it.get("conflict_count") or 0) for it in items
+                ),
+                "main_status": "NOT_REQUESTED",
+                "association_status": "DOI_ONLY",
+                "network_access": True,
+                "model_calls": 0,
+                "browser_used": use_browser,
+                "browser_profile": active_profile,
+            }
+        )
 
     def recover_many(
         self,
@@ -2841,10 +3265,7 @@ class StandaloneSupplementService:
                         )
                     if not candidate_inv.is_file() or candidate_inv.stat().st_size <= 0:
                         raise OSError("inventory_file_missing_after_write")
-                    reloaded_inv = json.loads(
-                        candidate_inv.read_text(encoding="utf-8"),
-                        parse_constant=_reject_json_constant,
-                    )
+                    reloaded_inv = _read_journal_json(candidate_inv)
                     validated_inv, inv_errs = validate_inventory_payload(
                         reloaded_inv, expected_doi=doi
                     )
@@ -3262,7 +3683,7 @@ class StandaloneSupplementService:
                                 **acquire_opts,
                             )
                         except Exception as exc:
-                            from aletheia_nexus.workbench.jobs import TaskCancelled
+                            from aletheia_nexus.core.task_control import TaskCancelled
 
                             if isinstance(
                                 exc, (TaskCancelled, AcquisitionCancelledError)
@@ -3533,7 +3954,7 @@ class StandaloneSupplementService:
                                 **acquire_opts,
                             )
                         except Exception as exc:
-                            from aletheia_nexus.workbench.jobs import TaskCancelled
+                            from aletheia_nexus.core.task_control import TaskCancelled
 
                             if isinstance(
                                 exc, (TaskCancelled, AcquisitionCancelledError)
@@ -3666,7 +4087,7 @@ class StandaloneSupplementService:
                                 ),
                             }
             except Exception as exc:
-                from aletheia_nexus.workbench.jobs import TaskCancelled
+                from aletheia_nexus.core.task_control import TaskCancelled
 
                 if isinstance(exc, (TaskCancelled, AcquisitionCancelledError)):
                     cancel_exc = (
@@ -3764,22 +4185,34 @@ class StandaloneSupplementService:
         else:
             batch_status = "FAILED"
 
-        return {
-            "status": batch_status,
-            "items": items,
-            "persistence_incomplete": has_persistence_incomplete,
-            "reused_count": sum(int(it.get("reused_count") or 0) for it in items),
-            "saved_count": sum(int(it.get("saved_count") or 0) for it in items),
-            "conflict_count": sum(int(it.get("conflict_count") or 0) for it in items),
-            "inventory_rebuilt": any(bool(it.get("inventory_rebuilt")) for it in items),
-            "needs_network": any(bool(it.get("needs_network")) for it in items),
-            "needs_review": any_needs_review,
-            "discovery_incomplete": any_discovery_incomplete,
-            "association_status": "DOI_ONLY",
-            "main_status": "NOT_REQUESTED",
-            "network_access": any_network_used,
-            "model_calls": 0,
-        }
+        return with_delivery_summary(
+            {
+                "status": batch_status,
+                "items": items,
+                "persistence_incomplete": has_persistence_incomplete,
+                "reused_count": sum(int(it.get("reused_count") or 0) for it in items),
+                "saved_count": sum(int(it.get("saved_count") or 0) for it in items),
+                "conflict_count": sum(
+                    int(it.get("conflict_count") or 0) for it in items
+                ),
+                "inventory_rebuilt": any(
+                    bool(it.get("inventory_rebuilt")) for it in items
+                ),
+                "needs_network": any(bool(it.get("needs_network")) for it in items),
+                "needs_review": any_needs_review,
+                "discovery_incomplete": any_discovery_incomplete,
+                "association_status": "DOI_ONLY",
+                "main_status": "NOT_REQUESTED",
+                "network_access": any_network_used,
+                "browser_used": session is not None and not local_repair_only,
+                "browser_profile": getattr(
+                    getattr(session, "config", None), "profile_name", None
+                )
+                if not local_repair_only
+                else None,
+                "model_calls": 0,
+            }
+        )
 
     def _record_cancelled_to_context(
         self,
@@ -3928,7 +4361,16 @@ class StandaloneSupplementService:
             return ""
         text = html.unescape(value)
         text = parse_html(text).visible_text
-        text = unicodedata.normalize("NFKC", text)
+        text = _LATEX_VARIANT_GREEK_RE.sub(r"\1", text)
+        text = _LATEX_FONT_SWITCH_RE.sub("{", text)
+        text = _LATEX_FORMATTING_CMD_RE.sub("", text)
+        text = unicodedata.normalize("NFKC", text).casefold()
+        text = "".join(_GREEK_TO_ASCII.get(ch, ch) for ch in text)
+        text = "".join(
+            ch
+            for ch in unicodedata.normalize("NFKD", text)
+            if unicodedata.category(ch) != "Mn"
+        )
         text = re.sub(r"\s+", " ", text).strip()
         return _title(text)
 
@@ -3953,4 +4395,6 @@ __all__ = [
     "ROOT",
     "ROLES",
     "StandaloneSupplementService",
+    "is_doi_pseudo_title",
+    "normalize_requested_si_title",
 ]

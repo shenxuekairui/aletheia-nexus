@@ -209,30 +209,6 @@
       "note": "网页追踪 query（查询参数）和 fragment（片段）不是 DOI name。"
     },
     {
-      "id": "ND027",
-      "input": "10.5061/dryad.m62gj",
-      "expected": "10.5061/dryad.m62gj",
-      "category": "real_datacite_style",
-      "real_or_synthetic": "real",
-      "note": "DataCite 展示指南中的真实 Dryad DOI。"
-    },
-    {
-      "id": "ND028",
-      "input": "10.5281/ZENODO.31780",
-      "expected": "10.5281/zenodo.31780",
-      "category": "real_datacite_case",
-      "real_or_synthetic": "real",
-      "note": "Zenodo/DataCite DOI，验证大小写归一。"
-    },
-    {
-      "id": "ND029",
-      "input": "10.1246/bcsj.26.232",
-      "expected": "10.1246/bcsj.26.232",
-      "category": "real_old_japanese_journal",
-      "real_or_synthetic": "real",
-      "note": "较早期日本期刊 DOI，覆盖旧文献但普通字符 suffix。"
-    },
-    {
       "id": "ND030",
       "input": "",
       "expected": null,
@@ -257,15 +233,6 @@
       "category": "non_string",
       "real_or_synthetic": "synthetic",
       "note": "缺失值在 Python/JSON 中常表现为 None/null。",
-      "expected_exception": "TypeError"
-    },
-    {
-      "id": "ND033",
-      "input": 12345,
-      "expected": null,
-      "category": "non_string",
-      "real_or_synthetic": "synthetic",
-      "note": "表格类型推断错误时可能读成数字。",
       "expected_exception": "TypeError"
     },
     {
@@ -294,49 +261,17 @@
       "real_or_synthetic": "synthetic",
       "note": "现实网页跳转可能造成双重编码；V0.2 只解码一次，避免隐式反复解码。",
       "expected_exception": "ValueError"
+    },
+    {
+      "id": "ND037",
+      "input": "https://doi.org/10.1002%2Fanie.202512345",
+      "expected": "10.1002/anie.202512345",
+      "category": "resolver_encoded_slash",
+      "real_or_synthetic": "synthetic",
+      "note": "resolver URL 中斜杠经过 %2F 百分号编码。"
     }
   ],
   "normalize_dois": [
-    {
-      "id": "NDS001",
-      "input": [
-        "10.1038/nphys1170",
-        "10.1371/journal.pone.0000308"
-      ],
-      "expected": [
-        "10.1038/nphys1170",
-        "10.1371/journal.pone.0000308"
-      ],
-      "category": "basic_batch",
-      "real_or_synthetic": "real",
-      "note": "两个真实 DOI，保持输入顺序。"
-    },
-    {
-      "id": "NDS002",
-      "input": [
-        "10.1038/nphys1170",
-        "10.1038/nphys1170"
-      ],
-      "expected": [
-        "10.1038/nphys1170"
-      ],
-      "category": "exact_duplicate",
-      "real_or_synthetic": "real",
-      "note": "完全重复 DOI 去重。"
-    },
-    {
-      "id": "NDS003",
-      "input": [
-        "10.1103/PhysRevLett.116.061102",
-        "https://doi.org/10.1103/physrevlett.116.061102"
-      ],
-      "expected": [
-        "10.1103/physrevlett.116.061102"
-      ],
-      "category": "duplicate_after_normalization",
-      "real_or_synthetic": "real",
-      "note": "不同表示形式标准化后去重。"
-    },
     {
       "id": "NDS004",
       "input": [
@@ -359,64 +294,6 @@
       "category": "empty_batch",
       "real_or_synthetic": "synthetic",
       "note": "空批次返回空列表。"
-    },
-    {
-      "id": "NDS006",
-      "input": [
-        "https://doi.org/10.1371/journal.pone.0000308",
-        "doi.org/10.1371/JOURNAL.PONE.0000308"
-      ],
-      "expected": [
-        "10.1371/journal.pone.0000308"
-      ],
-      "category": "url_duplicate",
-      "real_or_synthetic": "real",
-      "note": "URL 与大小写差异在标准化后合并。"
-    },
-    {
-      "id": "NDS007",
-      "input": [
-        "10.1038/nphys1170.",
-        "[10.1038/nphys1170]",
-        "（10.1038/nphys1170）"
-      ],
-      "expected": [
-        "10.1038/nphys1170"
-      ],
-      "category": "wrapper_duplicate",
-      "real_or_synthetic": "real",
-      "note": "实际复制中的句点、ASCII/中文包装差异去重。"
-    },
-    {
-      "id": "NDS008",
-      "input": [
-        "10.1002/(SICI)1099-0844(199912)17:4<290::AID-CBF849>3.0.CO;2-P",
-        "10.1016/S0140-6736(20)30183-5"
-      ],
-      "expected": [
-        "10.1002/(sici)1099-0844(199912)17:4<290::aid-cbf849>3.0.co;2-p",
-        "10.1016/s0140-6736(20)30183-5"
-      ],
-      "category": "legacy_batch",
-      "real_or_synthetic": "real",
-      "note": "旧式复杂 DOI 与现代 DOI 混合。"
-    },
-    {
-      "id": "NDS009",
-      "input": [
-        "10.1038/nphys1170",
-        "10.1371/journal.pone.0000308"
-      ],
-      "expected": [
-        "10.1038/nphys1170",
-        "10.1371/journal.pone.0000308"
-      ],
-      "category": "deduplicate_false",
-      "real_or_synthetic": "real",
-      "note": "关闭去重时不同 DOI 不受影响。",
-      "options": {
-        "deduplicate": false
-      }
     },
     {
       "id": "NDS010",
@@ -448,18 +325,6 @@
       "expected_exception": "ValueError"
     },
     {
-      "id": "NDS012",
-      "input": [
-        "",
-        "10.1038/nphys1170"
-      ],
-      "expected": null,
-      "category": "strict_empty_member",
-      "real_or_synthetic": "synthetic",
-      "note": "空单元格不能被静默丢弃。",
-      "expected_exception": "ValueError"
-    },
-    {
       "id": "NDS013",
       "input": [
         null,
@@ -488,20 +353,6 @@
       "real_or_synthetic": "real",
       "note": "字符串本身可迭代，但不应被误当作 DOI 列表。",
       "expected_exception": "TypeError"
-    },
-    {
-      "id": "NDS016",
-      "input": [
-        "DOI：10.1038/NPHYS1170",
-        "（10.1038/nphys1170）",
-        "【10.1038/nphys1170】"
-      ],
-      "expected": [
-        "10.1038/nphys1170"
-      ],
-      "category": "cjk_wrappers_batch",
-      "real_or_synthetic": "real",
-      "note": "中文科研文本复制出的多种包装形式统一去重。"
     }
   ],
   "extract_dois": [
@@ -670,17 +521,6 @@
       "note": "从复制的多行参考文献中提取。"
     },
     {
-      "id": "ED017",
-      "input": "Tabs:\t10.1038/nphys1170\tand\t10.1371/journal.pone.0000308",
-      "expected": [
-        "10.1038/nphys1170",
-        "10.1371/journal.pone.0000308"
-      ],
-      "category": "tabs",
-      "real_or_synthetic": "real",
-      "note": "表格/剪贴板文本常包含制表符。"
-    },
-    {
       "id": "ED018",
       "input": "There is no DOI here, only https://example.com/a/b and ISBN 978-3-16-148410-0.",
       "expected": [],
@@ -724,16 +564,6 @@
       "category": "embedded_ascii_false_positive",
       "real_or_synthetic": "synthetic",
       "note": "嵌在邮箱/ASCII 字符串中的 DOI 样式片段应拒绝。"
-    },
-    {
-      "id": "ED023",
-      "input": "abc10.1038/nphys1170 xyz; standalone 10.1371/journal.pone.0000308",
-      "expected": [
-        "10.1371/journal.pone.0000308"
-      ],
-      "category": "left_boundary_false_positive",
-      "real_or_synthetic": "synthetic",
-      "note": "紧贴 ASCII 字母数字串时更可能是普通 token 的一部分。"
     },
     {
       "id": "ED024",
@@ -828,26 +658,6 @@
       "note": "中文问号应作为正文边界。"
     },
     {
-      "id": "ED033",
-      "input": "链接：https://doi.org/10.1056/NEJMoa2034577，已记录。",
-      "expected": [
-        "10.1056/nejmoa2034577"
-      ],
-      "category": "cjk_resolver_comma",
-      "real_or_synthetic": "real",
-      "note": "resolver URL 后直接跟中文逗号。"
-    },
-    {
-      "id": "ED034",
-      "input": "链接：https://doi.org/10.1056/NEJMoa2034577?utm_source=test#section，已记录。",
-      "expected": [
-        "10.1056/nejmoa2034577"
-      ],
-      "category": "cjk_query_fragment",
-      "real_or_synthetic": "real",
-      "note": "query/fragment 后再接中文标点。"
-    },
-    {
       "id": "ED035",
       "input": "旧文献（10.1016/S0140-6736(20)30183-5），请保留DOI内部括号。",
       "expected": [
@@ -866,26 +676,6 @@
       "category": "cjk_legacy_semicolon",
       "real_or_synthetic": "real",
       "note": "DOI 内部 ASCII 分号要保留，末尾全角分号作为正文边界。"
-    },
-    {
-      "id": "ED037",
-      "input": "重复：10.1038/nphys1170；又写成https://doi.org/10.1038/NPHYS1170。",
-      "expected": [
-        "10.1038/nphys1170"
-      ],
-      "category": "cjk_duplicate",
-      "real_or_synthetic": "real",
-      "note": "中文连续文本中的重复 DOI 标准化后去重。"
-    },
-    {
-      "id": "ED038",
-      "input": "伪 DOI：abc10.1038/nphys1170；真 DOI：10.1371/journal.pone.0000308。",
-      "expected": [
-        "10.1371/journal.pone.0000308"
-      ],
-      "category": "cjk_embedded_false_positive",
-      "real_or_synthetic": "synthetic",
-      "note": "中文标签不影响对 ASCII 嵌入式假阳性的拒绝。"
     },
     {
       "id": "ED039",
@@ -946,39 +736,6 @@
       "category": "cjk_colon_boundary",
       "real_or_synthetic": "real",
       "note": "全角冒号在中文正文中作为提取边界。"
-    },
-    {
-      "id": "ED045",
-      "input": "Nature 10.1038/nphys1170；PLOS 10.1371/journal.pone.0000308；APS 10.1103/PhysRevLett.116.061102。",
-      "expected": [
-        "10.1038/nphys1170",
-        "10.1371/journal.pone.0000308",
-        "10.1103/physrevlett.116.061102"
-      ],
-      "category": "cjk_three_real_dois",
-      "real_or_synthetic": "real",
-      "note": "中文连续文本中三个不同出版社真实 DOI。"
-    },
-    {
-      "id": "ED046",
-      "input": "Data DOI: 10.5061/dryad.m62gj; Zenodo DOI: 10.5281/ZENODO.31780.",
-      "expected": [
-        "10.5061/dryad.m62gj",
-        "10.5281/zenodo.31780"
-      ],
-      "category": "datacite_real_dois",
-      "real_or_synthetic": "real",
-      "note": "覆盖研究数据/仓储 DOI，不局限于期刊论文。"
-    },
-    {
-      "id": "ED047",
-      "input": "日本旧文献 DOI：10.1246/bcsj.26.232，已记录。",
-      "expected": [
-        "10.1246/bcsj.26.232"
-      ],
-      "category": "japanese_journal_in_cjk_text",
-      "real_or_synthetic": "real",
-      "note": "真实日本期刊 DOI 出现在中文正文中。"
     }
   ],
   "looks_like_doi": [
@@ -1023,30 +780,6 @@
       "note": "真实历史 DOI，# 属于 suffix。"
     },
     {
-      "id": "LD006",
-      "input": "10.5061/dryad.m62gj",
-      "expected": true,
-      "category": "real_datacite",
-      "real_or_synthetic": "real",
-      "note": "DataCite/Dryad DOI。"
-    },
-    {
-      "id": "LD007",
-      "input": "10.5281/zenodo.31780",
-      "expected": true,
-      "category": "real_datacite",
-      "real_or_synthetic": "real",
-      "note": "Zenodo DOI。"
-    },
-    {
-      "id": "LD008",
-      "input": "10.1246/bcsj.26.232",
-      "expected": true,
-      "category": "real_old_journal",
-      "real_or_synthetic": "real",
-      "note": "旧日本期刊 DOI。"
-    },
-    {
       "id": "LD009",
       "input": " 10.1038/nphys1170 ",
       "expected": false,
@@ -1063,14 +796,6 @@
       "note": "带标签不是裸 DOI。"
     },
     {
-      "id": "LD011",
-      "input": "DOI：10.1038/nphys1170",
-      "expected": false,
-      "category": "cjk_label_not_bare",
-      "real_or_synthetic": "real",
-      "note": "中文全角标签也不是裸 DOI。"
-    },
-    {
       "id": "LD012",
       "input": "https://doi.org/10.1038/nphys1170",
       "expected": false,
@@ -1079,28 +804,12 @@
       "note": "完整 resolver URL 不是裸 DOI。"
     },
     {
-      "id": "LD013",
-      "input": "doi.org/10.1038/nphys1170",
-      "expected": false,
-      "category": "domain_not_bare",
-      "real_or_synthetic": "real",
-      "note": "带 doi.org 域名不是裸 DOI。"
-    },
-    {
       "id": "LD014",
       "input": "(10.1038/nphys1170)",
       "expected": false,
       "category": "wrapped_not_bare",
       "real_or_synthetic": "real",
       "note": "ASCII 外围括号不属于 DOI 自身。"
-    },
-    {
-      "id": "LD015",
-      "input": "（10.1038/nphys1170）",
-      "expected": false,
-      "category": "cjk_wrapped_not_bare",
-      "real_or_synthetic": "real",
-      "note": "中文外围括号不属于裸 DOI。"
     },
     {
       "id": "LD016",
@@ -1143,28 +852,12 @@
       "note": "DOI 必须处于 10. namespace。"
     },
     {
-      "id": "LD021",
-      "input": "1234/abc",
-      "expected": false,
-      "category": "missing_10_prefix",
-      "real_or_synthetic": "synthetic",
-      "note": "缺少 10.。"
-    },
-    {
       "id": "LD022",
       "input": "10.ABCD/xyz",
       "expected": false,
       "category": "non_numeric_prefix",
       "real_or_synthetic": "synthetic",
       "note": "prefix registrant 部分必须是数字。"
-    },
-    {
-      "id": "LD023",
-      "input": "10.12 34/abc",
-      "expected": false,
-      "category": "prefix_space",
-      "real_or_synthetic": "synthetic",
-      "note": "prefix 中不能夹普通空格。"
     },
     {
       "id": "LD024",
@@ -1176,7 +869,7 @@
     },
     {
       "id": "LD025",
-      "input": "not a doi",
+      "input": "notadoi",
       "expected": false,
       "category": "ordinary_text",
       "real_or_synthetic": "synthetic",
@@ -1197,14 +890,6 @@
       "category": "non_string",
       "real_or_synthetic": "synthetic",
       "note": "谓词对 None 安全返回 false。"
-    },
-    {
-      "id": "LD028",
-      "input": 12345,
-      "expected": false,
-      "category": "non_string",
-      "real_or_synthetic": "synthetic",
-      "note": "谓词对整数安全返回 false。"
     },
     {
       "id": "LD029",

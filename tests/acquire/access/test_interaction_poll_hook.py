@@ -1,20 +1,21 @@
 """A cooperative hook observes existing clearance rules without replacing them."""
 
+import os
 import threading
 import time
+from threading import get_ident
 
 import pytest
 
-from aletheia_nexus.acquire.access import browser_route, cnki_runtime
-from aletheia_nexus.acquire.access.models import (
+from aletheia_nexus.acquire.access import (
     BrowserAccessConfig,
-    ChallengeKind,
-    ChallengeReport,
+    BrowserSession,
+    browser_route,
+    cnki_runtime,
 )
-
-
-class Skip(BaseException):
-    pass
+from aletheia_nexus.acquire.access.browser_engine.runtime import fixed_portable_browser
+from aletheia_nexus.acquire.access.browser_route import _resolve_page_challenge
+from aletheia_nexus.acquire.access.models import ChallengeKind, ChallengeReport
 
 
 class Cancel(BaseException):
@@ -118,10 +119,9 @@ def test_generic_verified_delivery_uses_existing_completion_check(monkeypatch):
     assert events[-1] == ("resolved", ChallengeKind.NONE) and len(page.waits) == 2
 
 
-@pytest.mark.parametrize("signal", [Skip, Cancel])
 @pytest.mark.parametrize("waiter", ["generic", "institution", "cnki"])
 def test_control_baseexceptions_escape_all_waiters_without_false_resolution(
-    monkeypatch, signal, waiter
+    monkeypatch, waiter
 ):
     page = Page(
         [("https://identity.example/login?token=private-secret", ChallengeKind.SSO)]
@@ -131,7 +131,7 @@ def test_control_baseexceptions_escape_all_waiters_without_false_resolution(
     def hook(event, report, url):
         events.append(event)
         if event == "poll":
-            raise signal("user control")
+            raise Cancel("user control")
 
     config = BrowserAccessConfig(
         auto_challenge_grace=0,
@@ -144,7 +144,7 @@ def test_control_baseexceptions_escape_all_waiters_without_false_resolution(
         "challenge_for_page",
         lambda p: ChallengeReport(ChallengeKind.CAPTCHA),
     )
-    with pytest.raises(signal):
+    with pytest.raises(Cancel):
         if waiter == "generic":
             browser_route._resolve_page_challenge(page, config=config)
         elif waiter == "institution":
@@ -290,3 +290,99 @@ def test_missing_hook_is_legacy_compatible_and_no_hook_field_is_required(monkeyp
     observe(monkeypatch, page)
     result, _, _ = browser_route._resolve_page_challenge(page, config=config)
     assert result.kind == ChallengeKind.NONE
+
+
+@pytest.mark.parametrize("scenario", ["unreadable", "closed", "closed_in_grace"])
+def test_technical_failure_never_starts_or_clears_login(monkeypatch, scenario):
+    unavailable = ChallengeReport(
+        ChallengeKind.UNKNOWN, (browser_route._OBSERVATION_UNAVAILABLE,)
+    )
+    page = Page([("https://identity.example/login", ChallengeKind.SSO)])
+    page.is_closed = lambda: len(page.waits) >= (4 if scenario == "unreadable" else 1)
+    observe(monkeypatch, page)
+    if scenario == "unreadable":
+        monkeypatch.setattr(browser_route, "_report_for_page", lambda p: unavailable)
+    prompts, resolutions = [], []
+    config = BrowserAccessConfig(
+        interactive=True,
+        auto_challenge_grace=0.01,
+        wait_for_interaction=True,
+        poll_interval=0.001,
+        interaction_callback=lambda report, url: prompts.append(report.kind),
+        interaction_poll_callback=lambda e, report, url: resolutions.append(
+            (e, report.kind)
+        ),
+    )
+    if scenario == "closed_in_grace":
+        result, history, used = browser_route._resolve_page_challenge(
+            page, config=config
+        )
+    else:
+        result, history, used = browser_route._resolve_external_auth_page(
+            page, source_host="publisher.example", config=config
+        )
+    if scenario == "closed":
+        assert prompts == [ChallengeKind.SSO] and used
+        assert resolutions[-1][0] == "resolved"
+        assert resolutions[-1][1] != ChallengeKind.NONE
+    else:
+        assert prompts == [] and not used
+        assert browser_route._OBSERVATION_UNAVAILABLE in result.evidence
+        assert history[-1] == result
+
+
+@pytest.mark.browser_live
+def test_real_local_dom_clearance_resumes_without_manual_continue(tmp_path):
+    pytest.importorskip("playwright.sync_api")
+    owner = get_ident()
+    events, notices, requests = [], [], []
+    page = None
+
+    def notify(report, url):
+        notices.append(report.kind)
+        # This is deliberately synthetic ordinary HTML, not operating any
+        # verification widget: emulate a person finishing a local form.
+        page.evaluate(
+            "setTimeout(() => {document.title='Local article ready';document.body.innerHTML='<h1>Local article ready</h1><p>Ordinary content after a local form.</p>';}, 150)"
+        )
+
+    def poll(event, report, url):
+        assert get_ident() == owner
+        events.append((event, report.kind))
+
+    config = BrowserAccessConfig(
+        profile_root=tmp_path / "isolated-profile",
+        profile_name="auto-resume-fixture",
+        launch_mode="managed",
+        executable_path=os.environ.get("AN_TEST_BROWSER_EXECUTABLE")
+        or fixed_portable_browser(),
+        headless=False,
+        interactive=True,
+        navigation_timeout=10,
+        auto_challenge_grace=0,
+        wait_for_interaction=False,
+        interaction_timeout=3,
+        poll_interval=0.025,
+        interaction_callback=notify,
+        interaction_poll_callback=poll,
+    )
+    with BrowserSession(config) as session:
+        context = session._ensure_started()
+
+        def fixture(route):
+            requests.append(route.request.url)
+            route.fulfill(
+                content_type="text/html",
+                body="<title>Local form fixture</title><h1>CAPTCHA verification</h1><p>Please verify you are human.</p>",
+            )
+
+        context.route("https://local-interaction.example/**", fixture)
+        page = context.new_page()
+        page.goto("https://local-interaction.example/form")
+        report, history, used = _resolve_page_challenge(page, config=config)
+        assert report.kind == ChallengeKind.NONE and used
+        assert notices == [ChallengeKind.CAPTCHA]
+        assert events[-1] == ("resolved", ChallengeKind.NONE)
+        assert sum(event[0] == "poll" for event in events) >= 4
+        assert history[-1].kind == ChallengeKind.NONE
+        assert requests == ["https://local-interaction.example/form"]

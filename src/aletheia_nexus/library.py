@@ -14,6 +14,7 @@ from aletheia_nexus.core.artifact_paths import (
     json_output_path,
 )
 from aletheia_nexus.core.organization import normalize_folder
+from aletheia_nexus.services.settings import atomic_replace
 
 _LABEL_SCHEMA = "aletheia-nexus/library-labels/v1"
 
@@ -68,19 +69,25 @@ def update_tags(pdf: str | Path, *, add=(), remove=()) -> list[str]:
         dict.fromkeys(t for t in [*tags, *(t.strip() for t in add)] if t not in removed)
     )
     path = json_output_path(pdf.with_suffix(".library.json"))
+    if any(
+        p.is_symlink() or (hasattr(p, "is_junction") and p.is_junction())
+        for p in (path, *path.parents)
+    ):
+        raise ValueError("Library labels must not be symbolic links")
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(path.name + "." + uuid4().hex + ".part")
     try:
-        temporary.write_text(
-            json.dumps(
+        with temporary.open("x", encoding="utf-8") as handle:
+            json.dump(
                 {"schema": _LABEL_SCHEMA, "pdf_sha256": digest, "tags": tags},
+                handle,
                 ensure_ascii=False,
                 indent=2,
             )
-            + "\n",
-            encoding="utf-8",
-        )
-        os.replace(temporary, path)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        atomic_replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
     return tags

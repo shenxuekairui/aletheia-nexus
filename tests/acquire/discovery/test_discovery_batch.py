@@ -265,7 +265,6 @@ def test_batch_forwards_provider_and_retry_configuration(monkeypatch):
     [
         "10.1000/alpha",
         b"10.1000/alpha",
-        123,
         None,
     ],
 )

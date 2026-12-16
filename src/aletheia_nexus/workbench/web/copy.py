@@ -4,7 +4,7 @@ from __future__ import annotations
 
 BRAND_SHORT = "溯光"
 BRAND_EN = "Aletheia Nexus"
-BRAND_SUBTITLE = "本地科研工作台 · v0.8"
+BRAND_SUBTITLE = "本地科研工作台 · v0.9"
 
 NAV_GROUPS = (
     {
@@ -134,3 +134,18 @@ STORAGE_LOCK_MESSAGE = "数据存储位置正在切换或已保存，请等待�
 PLACEHOLDER_COPY = {
     "notice": "当前处于 Gate 2 骨架与双标杆页验证阶段；该业务路由将在 Gate 2 确认后的 Phase 4 完整接入。",
 }
+
+
+def table_limit_label(notice: dict) -> str:
+    reason = notice.get("reason")
+    label = {
+        "max_cells_exceeded": "单元格数量超限",
+        "max_bytes_exceeded": "文件大小超限（含解压后内容）",
+        "max_chars_exceeded": "证据文本字符数超限，请减少工作表或拆分数据",
+        "table_limit_exceeded": "表格超出处理上限",
+    }.get(reason, reason or "表格无法读取")
+    observed, limit = notice.get("observed"), notice.get("limit")
+    if isinstance(observed, int) and isinstance(limit, int):
+        prefix = "" if reason == "max_chars_exceeded" else "至少 "
+        return f"{label}（{prefix}{observed:,}，上限 {limit:,}）"
+    return label

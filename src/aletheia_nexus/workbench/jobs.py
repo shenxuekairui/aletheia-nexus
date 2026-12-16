@@ -2,36 +2,33 @@
 
 from __future__ import annotations
 
+import builtins
 import json
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
-from datetime import datetime, timezone
 from pathlib import Path
 from threading import Condition, Event, Lock, RLock
 from typing import Any
 from uuid import uuid4
 
+from aletheia_nexus.core.diagnostics import project_task_for_diagnostics
 from aletheia_nexus.core.logging_utils import (
     WorkspaceEventLogger,
+    is_diagnostic_sensitive_key,
     redact_sensitive,
+    sanitize_diagnostic_value,
     summarize_exception,
 )
+from aletheia_nexus.core.task_control import TaskCancelled as TaskCancelled
+from aletheia_nexus.core.task_control import now as now
+from aletheia_nexus.core.task_control import safe_data as safe_data
 from aletheia_nexus.research_app import _lock_job_owner
 
 from .settings import atomic_json, state_directory
 
 TERMINAL = {"COMPLETED", "PARTIAL", "FAILED", "CANCELLED", "INTERRUPTED"}
-
-
-def now() -> str:
-    return datetime.now(timezone.utc).isoformat()
-
-
-def safe_data(value):
-    """No raw exception/provider body or environment credential in task receipts."""
-    return redact_sensitive(value, max_str_len=None)
 
 
 def _archive_interaction(receipt, resolution, control=None):
@@ -199,10 +196,6 @@ def _project_cancelled_partial_result(receipt: dict) -> dict | None:
     if not projected_items:
         return None
     return {"status": "CANCELLED", "items": projected_items}
-
-
-class TaskCancelled(RuntimeError):
-    pass
 
 
 class TaskContext:
@@ -551,11 +544,28 @@ class TaskManager:
         details: dict | None = None,
     ) -> None:
         try:
+            ws_root = self.directory.parent
             with self._condition:
                 receipt = self._receipts.get(job_id, {})
-                stage = receipt.get("stage")
+                raw_stage = receipt.get("stage")
                 kind = receipt.get("kind")
-            merged_details = {"kind": kind, **(details or {})} if kind else details
+            stage = (
+                sanitize_diagnostic_value(raw_stage, max_str_len=256, workspace=ws_root)
+                if isinstance(raw_stage, str)
+                else raw_stage
+            )
+            filtered_details = (
+                {
+                    k: v
+                    for k, v in details.items()
+                    if not is_diagnostic_sensitive_key(str(k))
+                }
+                if isinstance(details, dict)
+                else None
+            )
+            merged_details = (
+                {"kind": kind, **(filtered_details or {})} if kind else filtered_details
+            )
             self._event_logger.log_event(
                 event,
                 level=level,
@@ -768,11 +778,19 @@ class TaskManager:
             def _result_discovery_complete(res_obj: object) -> bool:
                 if not isinstance(res_obj, dict):
                     return True
-                if res_obj.get("discovery_incomplete"):
-                    return False
                 from aletheia_nexus.services.supplement_evidence import (
                     discovery_allows_completion,
+                    has_verified_selection,
                 )
+
+                if res_obj.get("discovery_incomplete") and not (
+                    res_obj.get("si_coverage_warning_count")
+                    and any(
+                        isinstance(it, dict) and has_verified_selection(it)
+                        for it in res_obj.get("items") or ()
+                    )
+                ):
+                    return False
 
                 top_inv = res_obj.get("inventory")
                 if isinstance(top_inv, dict) and isinstance(
@@ -782,6 +800,8 @@ class TaskManager:
                         return False
                 for it in res_obj.get("items") or ():
                     if not isinstance(it, dict):
+                        continue
+                    if has_verified_selection(it):
                         continue
                     if it.get("discovery_incomplete"):
                         return False
@@ -793,6 +813,11 @@ class TaskManager:
                             return False
                     it_supp = it.get("supplements")
                     if isinstance(it_supp, dict):
+                        if (
+                            has_verified_selection(it_supp)
+                            and it.get("si_task_status") == "COMPLETED"
+                        ):
+                            continue
                         if it_supp.get("discovery_incomplete"):
                             return False
                         supp_inv = it_supp.get("inventory")
@@ -1018,6 +1043,26 @@ class TaskManager:
     def get(self, job_id: str) -> dict:
         with self._condition:
             return deepcopy(self._receipts[job_id])
+
+    def diagnostic_summary(self, job_id: str) -> dict:
+        """Return an allowlist-projected, sanitized summary without mutating disk receipts."""
+        with self._condition:
+            receipt = deepcopy(self._receipts[job_id])
+        return project_task_for_diagnostics(receipt, workspace=self.directory.parent)
+
+    def diagnostic_summaries(self) -> builtins.list[dict]:
+        """Return allowlist-projected diagnostic summaries for all tracked tasks."""
+        with self._condition:
+            receipts = deepcopy(
+                sorted(
+                    self._receipts.values(), key=lambda r: r["created_at"], reverse=True
+                )
+            )
+        ws_root = self.directory.parent
+        return [
+            project_task_for_diagnostics(receipt, workspace=ws_root)
+            for receipt in receipts
+        ]
 
     def control(self, job_id: str, action: str) -> dict:
         hooks_to_run = []

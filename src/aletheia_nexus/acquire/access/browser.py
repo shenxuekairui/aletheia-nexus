@@ -33,6 +33,7 @@ from aletheia_nexus.acquire.access.browser_engine.runtime import (
     affected_download_version,
     fixed_installed_browser,
     fixed_portable_browser,
+    resolve_managed_browser_launch,
     safe_installed_browser,
 )
 from aletheia_nexus.acquire.access.browser_engine.viewer import is_pdf_document_url
@@ -942,6 +943,16 @@ class BrowserSession:
         self._browser_listeners: list[tuple[str, object]] = []
         self._page_listeners: dict[int, tuple[object, list[tuple[str, object]]]] = {}
         self._guard_handler = None
+        self._runtime_selection: dict[str, Any] | None = None
+
+    @property
+    def runtime_selection(self) -> dict[str, Any] | None:
+        """Selected managed browser runtime and PDF viewer capability metadata."""
+        return (
+            deepcopy(self._runtime_selection)
+            if self._runtime_selection is not None
+            else None
+        )
 
     @property
     def connection_recovery(self):
@@ -1892,11 +1903,21 @@ class BrowserSession:
         self._pending_popup_tids.clear()
 
     def new_background_page(self):
-        from .browser_engine.pages import new_background_page
+        from .browser_engine.pages import BackgroundTabTimeout, new_background_page
 
-        page = new_background_page(
-            self._ensure_started(), timeout=min(5.0, self.config.navigation_timeout)
-        )
+        context = self._ensure_started()
+        deadline = time.monotonic() + self.config.navigation_timeout
+        try:
+            page = new_background_page(
+                context, timeout=min(5.0, self.config.navigation_timeout)
+            )
+        except BackgroundTabTimeout:
+            # Retry once only when the unused target was positively closed.
+            # A failed route or a started download must never be replayed here.
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or self._context_closed:
+                raise
+            page = new_background_page(context, timeout=min(5.0, remaining))
         self._register_controlled_page(page)
         return page
 
@@ -2038,24 +2059,23 @@ class BrowserSession:
             self._context_closed = False
             return context
 
+        selected_launch, selection_meta = resolve_managed_browser_launch(
+            playwright.chromium,
+            headless=self.config.headless,
+            channel=self.config.channel,
+            executable_path=self.config.executable_path,
+            default_channel_fn=_default_browser_channel,
+            portable_browser_fn=fixed_portable_browser,
+        )
+        self._runtime_selection = selection_meta
         launch_kwargs: dict[str, object] = {
-            "headless": self.config.headless,
+            **selected_launch,
             "accept_downloads": True,
             "service_workers": "allow",
             # Follow the OS by default; freeze the selected mode for this
             # session, including reconnects. Never modify the OS proxy settings.
             "args": [] if self._use_system_proxy else ["--no-proxy-server"],
         }
-        channel = self.config.channel or (
-            None if self.config.headless else _default_browser_channel()
-        )
-        executable = self.config.executable_path or (
-            None if channel else fixed_portable_browser()
-        )
-        if executable:
-            launch_kwargs["executable_path"] = str(executable)
-        elif channel:
-            launch_kwargs["channel"] = channel
 
         try:
             context = playwright.chromium.launch_persistent_context(
@@ -2394,7 +2414,13 @@ class BrowserSession:
                     )
                     self._unregister_controlled_page(page, target_closed=already_closed)
                     if not already_closed and not page.is_closed():
-                        page.close()
+                        try:
+                            page.close()
+                        except Exception as exc:
+                            # An auto-closing document can disappear between the
+                            # checks above and close(). Preserve the actual attempt.
+                            if _is_cancellation_error(exc) or not page.is_closed():
+                                raise
                 self._blocked_unsafe_urls.clear()
                 self._pdf_responses.clear()
                 self._downloads.clear()

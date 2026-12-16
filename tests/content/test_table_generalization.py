@@ -7,8 +7,7 @@ from aletheia_nexus.content.models import LayoutLine
 from aletheia_nexus.content.parser import _prepare_table_lines
 
 
-@pytest.mark.parametrize("scale", [0.6, 1.0, 1.8])
-@pytest.mark.parametrize("offset", [0, 170])
+@pytest.mark.parametrize("offset, scale", [(0, 0.6), (170, 1.8)])
 def test_two_line_label_straddles_one_numeric_experiment(scale, offset):
     def line(t, x, y, w=25):
         return LayoutLine(
@@ -75,8 +74,7 @@ def test_text_around_a_row_does_not_override_ambiguous_cell_identity(case):
     assert not {"upper", "lower"} <= {c["text"] for c in cells if c["row"] == row}
 
 
-@pytest.mark.parametrize("scale", [0.7, 1.0, 1.5])
-@pytest.mark.parametrize("label", ["X—Y", "CH3", "[¢]", "→"])
+@pytest.mark.parametrize("label, scale", [("X—Y", 0.7), ("CH3", 1.5), ("→", 0.7)])
 def test_diagram_ocr_between_aligned_rows_keeps_the_complete_numeric_table(
     scale, label
 ):
@@ -173,9 +171,15 @@ def test_interstitial_ocr_exception_does_not_skip_conditions_or_bridge_separate_
     assert not _interstitial_ocr_row([ink], previous, following, 8)
 
 
-@pytest.mark.parametrize("scale", [0.6, 1.0, 1.8])
-@pytest.mark.parametrize("caption_width", [120, 340, 440])
-@pytest.mark.parametrize("bottom", [40, 500])
+@pytest.mark.parametrize(
+    ("scale", "caption_width", "bottom"),
+    [
+        (0.6, 120, 40),
+        (1.8, 120, 500),
+        (0.6, 440, 40),
+        (1.8, 440, 500),
+    ],
+)
 def test_caption_grid_and_integer_cells_survive_scale_position_and_title_length(
     scale, caption_width, bottom
 ):

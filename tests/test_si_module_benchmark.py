@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from scripts.freeze_si_modules_benchmark import ReferenceLinks
-from scripts.si_benchmark_metrics import (
+from benchmarks.freeze_si_modules_benchmark import ReferenceLinks
+from benchmarks.si_benchmark_metrics import (
     eligibility,
     match_references,
     matches,
@@ -114,7 +114,7 @@ def test_empty_unknown_reference_is_null_instead_of_perfect_recall():
 
 
 def test_discovery_inputs_do_not_expose_reference_file_urls(monkeypatch):
-    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "benchmarks"))
     from benchmark_si_modules import discovery_inputs
 
     case = {
@@ -163,7 +163,7 @@ def test_size_policy_distinguishes_unknown_excluded_and_cap_boundary():
 
 def test_frozen_inventory_is_complete_and_untampered(monkeypatch):
     root = Path(__file__).parents[1]
-    monkeypatch.syspath_prepend(str(root / "scripts"))
+    monkeypatch.syspath_prepend(str(root / "benchmarks"))
     from finalize_si_benchmark_references import validate
     from si_benchmark_metrics import digest
 
@@ -180,7 +180,7 @@ def test_frozen_inventory_is_complete_and_untampered(monkeypatch):
 
 
 def test_public_reference_writer_retains_download_selectors(tmp_path, monkeypatch):
-    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "benchmarks"))
     from capture_si_benchmark_references import save_reference
 
     url = "https://journals.plos.org/plosone/article/file?type=supplementary&id=10.1371/journal.pone.test.s001"

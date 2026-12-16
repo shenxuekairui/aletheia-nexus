@@ -159,16 +159,24 @@ class SupplementMarkup(HTMLParser):
             if self.stack[index][0] != tag:
                 continue
             above = self.stack[index + 1 :]
-            if tag in _INLINE_TAGS and any(
+            if tag not in _HIDDEN_CONTAINERS and any(
+                node[0] in _HIDDEN_CONTAINERS for node in above
+            ):
+                del self.stack[index]
+            elif tag in _INLINE_TAGS and any(
                 node[0] in _SECTION_CONTAINERS | _HIDDEN_CONTAINERS
                 or node[1] is not None
                 for node in above
             ):
                 del self.stack[index]
-            elif tag == "div" and any(
-                node[0] in (_SECTION_CONTAINERS - {"div"}) | _HIDDEN_CONTAINERS
-                or node[1] is not None
-                for node in above
+            elif (
+                tag in _SECTION_CONTAINERS
+                and self.stack[index][1] is None
+                and any(
+                    node[0] in (_SECTION_CONTAINERS - {tag}) | _HIDDEN_CONTAINERS
+                    or node[1] is not None
+                    for node in above
+                )
             ):
                 del self.stack[index]
             else:

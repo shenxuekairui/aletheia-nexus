@@ -254,6 +254,7 @@ def test_catalog_and_tags_reject_redirected_label_directory(local_library, tmp_p
         app.list_documents(str(app.workspace), catalog=True, recursive=True)
 
 
+@pytest.mark.slow
 def test_stdio_explicit_si_catalog_and_workspace_labels(local_library, monkeypatch):
     pytest.importorskip("mcp")
     from mcp import Client, StdioServerParameters

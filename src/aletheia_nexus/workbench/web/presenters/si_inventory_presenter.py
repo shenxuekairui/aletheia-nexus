@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +16,65 @@ from aletheia_nexus.workbench.task_view import (
     sanitize_ordinary_text,
 )
 from aletheia_nexus.workbench.web.status_registry import StatusSpec, status_spec
+
+
+def resolve_inventory_current_paths(
+    inventory: dict[str, Any] | None,
+    *,
+    library: Any = None,
+    main_pdf_sha256: str | None = None,
+) -> dict[str, Any] | None:
+    """Resolve current on-disk attachment paths via live library lookup without mutating receipts."""
+    if not isinstance(inventory, dict) or not inventory:
+        return None
+    projected = deepcopy(inventory)
+    by_role_sha: dict[tuple[str, str], str] = {}
+    by_sha: dict[str, str] = {}
+    if library is not None and hasattr(library, "scan"):
+        try:
+            papers = (library.scan() or {}).get("items") or []
+        except Exception:
+            papers = []
+        for paper in papers:
+            if not isinstance(paper, dict):
+                continue
+            if main_pdf_sha256 and paper.get("pdf_sha256") != main_pdf_sha256:
+                continue
+            for att in paper.get("attachments") or []:
+                if not isinstance(att, dict):
+                    continue
+                sha = att.get("sha256")
+                role = att.get("role")
+                raw_path = att.get("path")
+                if (
+                    isinstance(sha, str)
+                    and isinstance(raw_path, str)
+                    and Path(raw_path).is_file()
+                ):
+                    if isinstance(role, str):
+                        by_role_sha[(role, sha)] = raw_path
+                    by_sha.setdefault(sha, raw_path)
+    for entry in projected.get("entries") or []:
+        if not isinstance(entry, dict):
+            continue
+        delivery = entry.get("delivery")
+        if not isinstance(delivery, dict):
+            continue
+        raw_cur = delivery.get("current_path") or delivery.get("path")
+        if isinstance(raw_cur, str) and raw_cur and Path(raw_cur).is_file():
+            delivery["current_path"] = raw_cur
+            continue
+        sha = delivery.get("sha256")
+        role = entry.get("role")
+        if isinstance(sha, str):
+            found = (
+                by_role_sha.get((str(role), sha)) if isinstance(role, str) else None
+            ) or by_sha.get(sha)
+            if found:
+                if delivery.get("path") and delivery.get("path") != found:
+                    delivery.setdefault("original_path", delivery["path"])
+                delivery["current_path"] = found
+    return projected
 
 
 def _as_dict(value: Any) -> dict[str, Any]:
@@ -151,6 +211,7 @@ def summarize_si_inventory(inventory: dict[str, Any] | None) -> dict[str, Any] |
     effective_delivery_status = (
         "PERSISTENCE_INCOMPLETE" if persistence_incomplete else delivery_status
     )
+    attempt_status = _as_str(delivery.get("attempt_status"), delivery_status)
     cancelled = bool(
         (
             delivery.get("cancelled")
@@ -159,6 +220,11 @@ def summarize_si_inventory(inventory: dict[str, Any] | None) -> dict[str, Any] |
         )
         or stop_reason == "CANCELLED"
         or delivery_status == "CANCELLED"
+        or attempt_status == "CANCELLED"
+    )
+    inventory_reconciled = delivery.get("inventory_reconciled", True) is not False
+    inventory_write_failed = bool(
+        delivery.get("inventory_write_failed") or not inventory_reconciled
     )
     saved_count = (
         sum(1 for e in entries if _as_dict(e.get("delivery")).get("status") == "SAVED")
@@ -375,7 +441,9 @@ def summarize_si_inventory(inventory: dict[str, Any] | None) -> dict[str, Any] |
         1 for e in entries if _as_dict(e.get("delivery")).get("status") == "FAILED"
     ) or _as_nonneg_int(by_status.get("FAILED"), 0)
     stop_reason_label = (
-        "已取消（在取消边界停止，已落盘附件保持完整）"
+        "最近一次重试已取消（累计已验证附件完整保留）"
+        if cancelled and delivery_status == "COMPLETED"
+        else "已取消（在取消边界停止，已落盘附件保持完整）"
         if cancelled
         else (stop_reason if stop_reason else None)
     )
@@ -392,9 +460,16 @@ def summarize_si_inventory(inventory: dict[str, Any] | None) -> dict[str, Any] |
         if persistence_incomplete
         else None
     )
+    limit_details = _as_dict(delivery.get("file_limit"))
+    suggested = _as_nonneg_int(limit_details.get("suggested_min_max_files"), 0)
+    limit_target = (
+        f"至 {suggested}"
+        if suggested > _as_nonneg_int(limit_details.get("max_files"), 0)
+        else ""
+    )
     file_limit_notice = (
         f"尚有 {file_limit_count} 项候选受单篇数量上限（FILE_LIMIT）未尝试；"
-        "如需补齐剩余材料，请调高“每篇最多获取 SI 数量”后发起恢复（已有附件将自动复用）。"
+        f"如需补齐剩余材料，请调高“每篇最多获取 SI 数量”{limit_target} 后发起恢复（已有附件将自动复用）。"
         if file_limit_count > 0
         else None
     )
@@ -422,6 +497,7 @@ def summarize_si_inventory(inventory: dict[str, Any] | None) -> dict[str, Any] |
         "completeness_spec": completeness_spec,
         "completeness_notice": "已核对适用路线与已知清单不构成整篇论文全部潜在 SI 的绝对完整保证（MATCHED ≠ 整篇已穷尽）。",
         "discovery_spec": status_spec("supplement", discovery_status),
+        "attempt_status": attempt_status,
         "discovery_complete": discovery_complete,
         "discovery_incomplete": discovery_incomplete,
         "discovery_issues": projected_discovery_issues,
@@ -431,6 +507,9 @@ def summarize_si_inventory(inventory: dict[str, Any] | None) -> dict[str, Any] |
         "stop_reason": stop_reason,
         "stop_reason_label": stop_reason_label,
         "cancelled": cancelled,
+        "inventory_reconciled": inventory_reconciled,
+        "inventory_write_failed": inventory_write_failed,
+        "file_limit_hint": file_limit_notice,
         "persisted": persisted,
         "persistence_incomplete": persistence_incomplete,
         "persistence_error": persistence_error,

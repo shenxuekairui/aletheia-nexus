@@ -1,10 +1,21 @@
 """First-use UI preferences; CLI/MCP engine defaults remain unchanged."""
 
+import os
 from importlib.util import find_spec
 from pathlib import Path
 
 from aletheia_nexus.acquire.access.browser import browser_profile_dir
+from aletheia_nexus.acquire.access.browser_engine.runtime import (
+    fixed_installed_browser,
+    fixed_portable_browser,
+    windows_browser_version,
+)
 from aletheia_nexus.acquire.access.models import BrowserAccessConfig
+from aletheia_nexus.core.logging_utils import is_reparse_point, redact_sensitive
+from aletheia_nexus.services.browser_policy import interactive_browser_options
+from aletheia_nexus.services.browser_policy import (
+    validate_browser_profile_policy as validate_browser_profile_policy,
+)
 
 from .acquisition import get_acquisition_defaults
 
@@ -28,16 +39,17 @@ def ui_acquisition_defaults():
         interaction_timeout=0.0,
         bulk_interval=1.0,
     )
-    values["browser"].update(
-        profile_name="human-handoff",
-        headless=False,
-        interactive=True,
-        launch_mode="auto",
-        channel=None,
-        use_system_proxy=None,
-        direct_connection=False,
-    )
+    values["browser"].update(interactive_browser_options())
     return values
+
+
+def browser_access_allowed(parameters=None) -> bool:
+    """Return True only when browser access is explicitly permitted by policy."""
+    if not isinstance(parameters, dict):
+        return False
+    return bool(parameters.get("browser_enabled")) and not bool(
+        parameters.get("public_only")
+    )
 
 
 def browser_profile_choices(browserconfig=None):
@@ -69,9 +81,12 @@ def browser_profile_choices(browserconfig=None):
     }
 
     def linked(path):
-        return path.is_symlink() or (
-            hasattr(path, "is_junction") and path.is_junction()
-        )
+        if path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction()):
+            return True
+        try:
+            return is_reparse_point(path)
+        except OSError:
+            return False
 
     def valid_name(name):
         try:
@@ -90,10 +105,18 @@ def browser_profile_choices(browserconfig=None):
                 "会话根目录包含符号链接或目录联接，未读取其中的会话列表。"
             )
             return result
-        if valid_name(current) and linked(root / current):
+        if root.exists() and not root.is_dir():
+            result["warnings"].append(
+                "会话根目录不是有效目录，请检查配置；未替换已保存值。"
+            )
+            return result
+        if valid_name(current) and (
+            linked(root / current)
+            or ((root / current).exists() and not (root / current).is_dir())
+        ):
             result["options"].remove(current)
             result["warnings"].append(
-                "当前会话目录是符号链接或目录联接，请检查路径；未替换已保存值。"
+                "当前会话目录无效或为符号链接/目录联接，请检查路径；未替换已保存值。"
             )
         for entry in root.iterdir():
             if valid_name(entry.name) and not linked(entry) and entry.is_dir():
@@ -108,6 +131,100 @@ def browser_profile_choices(browserconfig=None):
         set(result["options"]), key=lambda name: (name.casefold(), name)
     )
     return result
+
+
+def resolve_browser_profile_selector(acq_params=None, *, choices_fn=None) -> dict:
+    """Resolve browser profile UI options & policy without leaking saved sessions into restricted modes."""
+    params = acq_params if isinstance(acq_params, dict) else {}
+    browser_allowed = browser_access_allowed(params)
+    browser_cfg = (
+        params.get("browser") if isinstance(params.get("browser"), dict) else None
+    )
+    top_profile = params.get("browser_profile")
+    if browser_cfg is not None:
+        lookup_cfg = browser_cfg
+    elif top_profile is not None:
+        lookup_cfg = {"profile_name": top_profile}
+    else:
+        lookup_cfg = None
+
+    picker = choices_fn or browser_profile_choices
+    if lookup_cfg is not None:
+        try:
+            choices = picker(lookup_cfg)
+        except TypeError:
+            choices = picker()
+    else:
+        choices = picker()
+    choices_dict = choices if isinstance(choices, dict) else {}
+    raw_options = choices_dict.get("options") or []
+    available_profiles = {
+        str(name): str(name) for name in raw_options if isinstance(name, str) and name
+    }
+    if browser_cfg is not None and "profile_name" in browser_cfg:
+        saved_profile = browser_cfg.get("profile_name")
+    elif "browser_profile" in params:
+        saved_profile = params.get("browser_profile")
+    else:
+        saved_profile = choices_dict.get("current")
+
+    warnings = [str(w) for w in (choices_dict.get("warnings") or []) if w]
+    if not browser_allowed:
+        return {
+            "browser_allowed": False,
+            "profiles": {},
+            "available_profiles": available_profiles,
+            "selected": None,
+            "saved_profile": saved_profile,
+            "valid": not warnings,
+            "warnings": warnings,
+            "message": "当前仅使用公开来源或已关闭受控浏览器，本次不会使用任何浏览器会话。",
+            "current": choices_dict.get("current"),
+        }
+
+    profile_valid = (
+        isinstance(saved_profile, str)
+        and saved_profile in available_profiles
+        and not warnings
+    )
+    if profile_valid and choices_fn is None:
+        try:
+            validate_browser_profile_policy(
+                saved_profile,
+                profile_root=browser_cfg.get("profile_root") if browser_cfg else None,
+            )
+        except ValueError as exc:
+            profile_valid = False
+            warnings.append(str(exc))
+
+    if not profile_valid:
+        if not warnings:
+            warnings.append(
+                "当前配置的浏览器会话无效或不可用，不会静默回退到其他会话，请检查或重新选择。"
+            )
+        return {
+            "browser_allowed": True,
+            "profiles": available_profiles,
+            "available_profiles": available_profiles,
+            "selected": None,
+            "saved_profile": saved_profile,
+            "valid": False,
+            "warnings": warnings,
+            "message": str(choices_dict.get("message") or ""),
+            "current": choices_dict.get("current"),
+        }
+
+    return {
+        "browser_allowed": True,
+        "profiles": available_profiles,
+        "available_profiles": available_profiles,
+        "selected": saved_profile,
+        "saved_profile": saved_profile,
+        "valid": True,
+        "warnings": warnings,
+        "message": str(choices_dict.get("message") or ""),
+        "current": choices_dict.get("current"),
+    }
 
 
 def ui_workflow_defaults():
@@ -142,6 +259,83 @@ def bootstrap_ui_defaults(settings):
     return {"initialized": initialized, "preserved": preserved}
 
 
+_BROWSER_READINESS_ACTIONS = (
+    "① 直接复用本机已安装的 Microsoft Edge 或 Google Chrome（≥155 安全版本），无需额外下载；",
+    "② 若自动识别未命中，可在下方“论文获取习惯 → 自定义本地浏览器程序路径”手动指定 msedge.exe / chrome.exe；",
+    "③ 校园网或内网环境需要部署独立便携浏览器时，可执行：aletheia-nexus browser-install --proxy <代理地址> 或 --mirror-base-url <镜像地址>。",
+)
+
+
+def validate_custom_browser_executable(raw_path: str | Path | None) -> str | None:
+    """Validate optional browser.executable_path is an existing regular non-linked file."""
+    if raw_path is None:
+        return None
+    text = str(raw_path).strip()
+    if not text:
+        return None
+    candidate = Path(text).expanduser()
+    for part in (candidate, *candidate.parents):
+        if is_reparse_point(part):
+            raise ValueError("自定义浏览器路径不能包含符号链接或 Windows 目录联接。")
+    abs_candidate = Path(os.path.abspath(candidate))
+    for part in (abs_candidate, *abs_candidate.parents):
+        if is_reparse_point(part):
+            raise ValueError("自定义浏览器路径不能包含符号链接或 Windows 目录联接。")
+    if not abs_candidate.exists() or not abs_candidate.is_file():
+        raise ValueError(
+            "指定的浏览器程序路径不存在或不是常规文件，请检查后重试，或留空以恢复自动检测。"
+        )
+    if os.name == "nt":
+        if abs_candidate.suffix.lower() != ".exe" or not windows_browser_version(
+            abs_candidate, require_browser=True
+        ):
+            raise ValueError(
+                "无法确认这是 Edge 或 Chrome 浏览器程序，请选择浏览器的可执行文件。"
+            )
+    elif not os.access(abs_candidate, os.X_OK) or abs_candidate.name.casefold() not in {
+        "chrome",
+        "chromium",
+        "chromium-browser",
+        "google-chrome",
+        "google-chrome-stable",
+        "microsoft-edge",
+        "microsoft-edge-stable",
+        "msedge",
+        "google chrome",
+        "google chrome for testing",
+        "microsoft edge",
+    }:
+        raise ValueError("请选择可执行的 Edge、Chrome 或 Chromium 浏览器程序。")
+    return str(abs_candidate)
+
+
+def _detect_read_only_browser(executable: str | None = None) -> tuple[str | None, bool]:
+    """Read-only check of configured executable or fixed system/portable browser."""
+    if executable:
+        try:
+            validated = validate_custom_browser_executable(executable)
+        except ValueError:
+            return None, False
+        if validated is not None:
+            return str(redact_sensitive(validated)), True
+        return None, False
+    try:
+        installed = fixed_installed_browser()
+        if isinstance(installed, tuple) and len(installed) >= 2 and installed[1]:
+            return str(redact_sensitive(str(installed[1]))), True
+        if installed is not None and not isinstance(installed, tuple):
+            return str(redact_sensitive(str(installed))), True
+    except OSError:
+        pass
+    try:
+        portable = fixed_portable_browser()
+        if portable is not None:
+            return str(redact_sensitive(str(portable))), True
+    except OSError:
+        pass
+    return None, False
+
+
 def browser_readiness(parameters=None):
     """Read-only prerequisites, never launch/connect/login or infer entitlement.
 
@@ -152,22 +346,33 @@ def browser_readiness(parameters=None):
     """
     values = ui_acquisition_defaults() if parameters is None else parameters
     enabled = bool(values.get("browser_enabled") and not values.get("public_only"))
+    browser = values.get("browser") or {}
+    executable = browser.get("executable_path")
+    actions = list(_BROWSER_READINESS_ACTIONS)
     result = {
         "enabled": enabled,
         "runtime_checked": False,
         "institutional_access_verified": False,
+        "actions": actions,
     }
     if not enabled:
         return {
             **result,
             "status": "DISABLED",
+            "status_label": "仅公开来源（浏览器未启用）",
+            "tone": "neutral",
+            "detected_executable": None,
             "dependency_installed": None,
             "message": "当前仅使用公开来源；需要机构回退时可选择公开与机构浏览器。",
         }
     if find_spec("playwright") is None:
+        detected_exe, _ = _detect_read_only_browser(executable)
         return {
             **result,
             "status": "DEPENDENCY_MISSING",
+            "status_label": "缺少 Playwright 依赖",
+            "tone": "warn",
+            "detected_executable": detected_exe,
             "dependency_installed": False,
             "message": (
                 "机构浏览器缺少 Playwright 依赖；公开来源仍可先行。"
@@ -175,28 +380,52 @@ def browser_readiness(parameters=None):
             ),
             "install_command": 'python -m pip install -e ".[ui]"',
         }
-    browser = values.get("browser") or {}
-    executable = browser.get("executable_path")
-    if executable and not Path(executable).expanduser().is_file():
-        return {
-            **result,
-            "status": "EXECUTABLE_MISSING",
-            "dependency_installed": True,
-            "message": "指定的浏览器程序不存在。请修正程序路径，或清空该覆盖以恢复自动选择本机浏览器。",
-        }
+    if executable:
+        problem = "请指定有效的浏览器程序。"
+        try:
+            validated_exe = validate_custom_browser_executable(executable)
+        except ValueError as exc:
+            problem = str(exc)
+            validated_exe = None
+        if validated_exe is None:
+            return {
+                **result,
+                "status": "EXECUTABLE_MISSING",
+                "status_label": "指定浏览器路径无效或缺失",
+                "tone": "danger",
+                "detected_executable": None,
+                "dependency_installed": True,
+                "message": problem + "也可清空路径恢复自动选择。",
+            }
+    detected_exe, has_runtime = _detect_read_only_browser(executable)
     if browser.get("headless") or not browser.get("interactive", True):
         return {
             **result,
             "status": "MANUAL_LOGIN_NOT_VISIBLE",
+            "status_label": "非可见窗口模式（无法人工登录）",
+            "tone": "warn",
+            "detected_executable": detected_exe,
             "dependency_installed": True,
             "message": (
                 "当前配置不能在可见窗口完成新的人工登录。已有会话仍需核验；"
                 "需要登录或验证码时，请启用可见、可交互的浏览器。"
             ),
         }
+    if executable:
+        status_label = "已识别自定义浏览器，尚未启动验证"
+        tone = "warn"
+    elif has_runtime:
+        status_label = "已检测到浏览器，运行状态与访问权限待核验"
+        tone = "ok"
+    else:
+        status_label = "未检测到本机/便携安全浏览器"
+        tone = "warn"
     return {
         **result,
         "status": "READY_TO_ATTEMPT",
+        "status_label": status_label,
+        "tone": tone,
+        "detected_executable": detected_exe,
         "dependency_installed": True,
         "message": (
             "公开来源先行；必要时尝试打开 AN 独立浏览器，自动选择本机 Chrome/Edge 或已配置运行时。"

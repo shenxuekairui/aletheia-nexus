@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "aletheia-nexus"
-version = "0.8.3.dev0"
+version = "0.9.0"
 description = "溯光 (Aletheia Nexus): local-first literature acquisition, source-linked parsing, and opt-in research extraction."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -32,7 +32,7 @@ dependencies = [
 Homepage = "https://github.com/shenxuekairui/aletheia-nexus"
 Documentation = "https://github.com/shenxuekairui/aletheia-nexus/blob/main/docs/USER_MANUAL.md"
 Issues = "https://github.com/shenxuekairui/aletheia-nexus/issues"
-Changelog = "https://github.com/shenxuekairui/aletheia-nexus/blob/main/docs/RELEASE_HISTORY.md"
+Changelog = "https://github.com/shenxuekairui/aletheia-nexus/blob/main/CHANGELOG.md"
 Source = "https://github.com/shenxuekairui/aletheia-nexus"
 
 [project.scripts]
@@ -76,7 +76,7 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["tests"]
+pythonpath = [".", "tests"]
 addopts = "--strict-markers"
 markers = [
     "slow: deterministic but slow (>3s); excluded from the local fast loop, always run in CI",

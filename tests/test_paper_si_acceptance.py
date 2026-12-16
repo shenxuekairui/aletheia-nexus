@@ -8,7 +8,7 @@ import pytest
 
 @pytest.fixture
 def harness(monkeypatch):
-    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "benchmarks"))
     import benchmark_paper_si_acceptance
 
     return benchmark_paper_si_acceptance

@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+from aletheia_nexus.workbench.task_view import task_cost_text
 from aletheia_nexus.workbench.web.components.action_guard import action_guard, json_view
 from aletheia_nexus.workbench.web.components.browser_diagnostic_card import (
     render_browser_diagnostic_cards,
@@ -19,7 +20,10 @@ from aletheia_nexus.workbench.web.components.si_inventory_panel import (
     render_si_inventory_panel,
 )
 from aletheia_nexus.workbench.web.components.stage_progress import render_stage_progress
-from aletheia_nexus.workbench.web.components.status_chip import status_chip
+from aletheia_nexus.workbench.web.components.status_chip import (
+    job_status_chip,
+    status_chip,
+)
 from aletheia_nexus.workbench.web.presenters.acquire_presenter import AcquirePresenter
 from aletheia_nexus.workbench.web.presenters.tasks_presenter import (
     ATTENTION_STATUSES,
@@ -68,6 +72,16 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
         "att_show_all": False,
     }
 
+    def download_materials(job_id: str) -> None:
+        url = presenter.prepared_report_url(job_id, app_ctx.files)
+        if url:
+            ui.download.from_url(url, f"本地原文材料-{job_id[:8]}.md")
+        else:
+            ui.notify(
+                "无法核对这次任务的材料报告。请检查研究工作区中的文件，或重新整理原文材料。",
+                type="warning",
+            )
+
     def open_row_detail_dialog(row: dict[str, Any], job_obj: dict[str, Any]) -> None:
         diag = presenter.summarize_item_diagnostics(row)
         cov = diag["coverage"]
@@ -87,7 +101,8 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                         "text-base font-bold leading-snug break-words"
                     )
                     with ui.row().classes("items-center gap-1.5 flex-wrap"):
-                        status_chip(
+                        job_status_chip(
+                            job_obj,
                             row.get("status_dimension") or "acquisition",
                             row.get("display_status") or row.get("status"),
                         )
@@ -136,7 +151,7 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                     if cov["manual_review_required"] and row.get("status") == "PARSED":
                         ui.label(
                             "状态说明：已完成全部物理页解析，局部内容待核对（覆盖率不代表全文内容绝对完整）。"
-                        ).classes("text-[var(--an-warn-fg,#9a6700)] font-medium")
+                        ).classes("text-[var(--an-accent-amber)] font-medium")
                     if cov["artifact_path"]:
                         ui.label(f"解析工件：{cov['artifact_path']}").classes(
                             "an-muted break-all an-mono text-[11px]"
@@ -167,7 +182,7 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                         ui.label(
                             ti["detail"]
                             or "模型返回结果未包含有效中文译名，已拒绝写入有效缓存；若为纯化学式/编号标题建议人工核对填写。"
-                        ).classes("text-[var(--an-warn-fg,#9a6700)] font-medium")
+                        ).classes("text-[var(--an-accent-amber)] font-medium")
                 else:
                     if row.get("reason"):
                         ui.label(row["reason"]).classes("font-medium")
@@ -478,7 +493,8 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                                         ui.label(kind_lbl).classes(
                                             "an-queue-kind-pill shrink-0"
                                         )
-                                        status_chip(
+                                        job_status_chip(
+                                            j,
                                             card["status_spec"].dimension,
                                             card["status_spec"].code,
                                         )
@@ -557,14 +573,27 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                                             )
                                             ui.label(f"#{jid[:8]}")
                                         ui.label(
-                                            f"进度 {details['progress']['text']}（{details['progress']['pct']}%）"
+                                            details["progress"].get("summary_label")
+                                            or f"进度 {details['progress']['text']}（{details['progress']['pct']}%）"
                                         ).classes("an-count-pill an-tabular")
                                         ui.label(details["stage_text"]).classes(
                                             "an-muted text-xs"
                                         )
-                                status_chip(
+                                job_status_chip(
+                                    job_obj,
                                     details["status_spec"].dimension,
                                     details["status_spec"].code,
+                                )
+
+                            if details["status_spec"].code == "PREPARED":
+                                ui.button(
+                                    "下载原文材料（Markdown）",
+                                    icon="download",
+                                    on_click=action_guard(
+                                        lambda task_id=jid: download_materials(task_id)
+                                    ),
+                                ).props("outline dense").tooltip(
+                                    "报告包含原文片段和本机 PDF 路径，请谨慎分享。"
                                 )
 
                             lineage = details["lineage"]
@@ -659,6 +688,11 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                                         with ui.row().classes("gap-1 flex-wrap pl-6"):
                                             for code in live_ev["issue_codes"][:5]:
                                                 status_chip("supplement", code)
+
+                            elif details.get("coverage_update"):
+                                ui.label(details["coverage_update"]).classes(
+                                    "an-info-banner w-full text-xs"
+                                )
 
                             if job_obj.get("kind") == "si_acquisition" and (
                                 details.get("inventory_rebuilt")
@@ -890,7 +924,8 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                                                         "recycling", size="12px"
                                                     ).props("aria-hidden=true")
                                                     ui.label(str(row["reused_label"]))
-                                            status_chip(
+                                            job_status_chip(
+                                                job_obj,
                                                 row.get("status_dimension")
                                                 or "acquisition",
                                                 row.get("display_status")
@@ -1082,8 +1117,10 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                                 ui.label("模型与调用费用记录").classes(
                                     "font-bold text-sm"
                                 )
-                                for c in details["costs"]:
-                                    ui.label(str(c)).classes("text-xs an-muted")
+                                for cost in details["costs"]:
+                                    ui.label(task_cost_text(cost)).classes(
+                                        "text-xs an-muted"
+                                    )
 
                         json_view(job_obj, label="原始任务回执（专家）")
 

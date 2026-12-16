@@ -455,8 +455,14 @@ def test_cli_explains_saved_document_and_comparison_errors_locally(
     ) == (1 if status == "FAILED" else 0)
     output = capsys.readouterr().out
     assert "自编方法论文 · input_budget_exceeded" in output
-    assert "超出字符预算" in output and "请求未发送" in output
-    assert "跨文献综合 · cost_budget_exhausted" in output and "费用上限" in output
+    assert (
+        "exceeded the character budget" in output
+        and "model request was not sent" in output
+    )
+    assert (
+        "Cross-document synthesis · cost_budget_exhausted" in output
+        and "authorized cost limit" in output
+    )
     assert "--max-input-characters" in output
 
 

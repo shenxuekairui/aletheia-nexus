@@ -37,6 +37,7 @@ from aletheia_nexus.core.artifact_paths import (
     find_json_path,
     json_output_path,
 )
+from aletheia_nexus.core.logging_utils import is_reparse_point
 from aletheia_nexus.library import scan_library, update_tags
 from aletheia_nexus.processing.contracts import digest, validate_task
 from aletheia_nexus.processing.engine import (
@@ -49,11 +50,14 @@ from aletheia_nexus.processing.native_table import (
     NATIVE_TABLE_VERSION,
     NativeTableLimitError,
     native_table_notes,
+    read_native_delimited,
     read_native_xlsx,
 )
 from aletheia_nexus.processing.provider import ProcessingError
 from aletheia_nexus.processing.readings import readings_identity
 from aletheia_nexus.processing.results import (
+    _check_tabular_disk_file,
+    _document_tabular_sources,
     export_results,
     revise_result,
     verify_result,
@@ -64,6 +68,7 @@ NETWORK_AUTH_SCOPES = frozenset({"acquire", "discover"})
 NATIVE_TABLE_LIMITS = {
     "max_cells": 10000,
     "max_uncompressed_bytes": 64 * 1024 * 1024,
+    "max_bytes": 16 * 1024 * 1024,
     "max_chars": 200000,
 }
 
@@ -108,6 +113,93 @@ def _lock_job_owner(path: Path, *, create=False):
     return handle
 
 
+_WINDOWS_SAFE_THRESHOLD = 240
+_WINDOWS_MAX_PATH = 260
+_WINDOWS_SHORT_SNAPSHOT_TAIL = 114
+_WINDOWS_STANDARD_SNAPSHOT_TAIL = 162
+_WINDOWS_PREP_SHORT_TAIL = 79
+
+
+def workspace_path_precheck(
+    workspace: str | Path,
+    *,
+    windows: bool | None = None,
+    required_tail: int = _WINDOWS_SHORT_SNAPSHOT_TAIL,
+) -> dict:
+    """Measure workspace path headroom against Windows legacy MAX_PATH limits."""
+    ws_path = Path(workspace)
+    ws_str = str(ws_path)
+    ws_len = len(ws_str)
+    is_win = (os.name == "nt") if windows is None else bool(windows)
+    max_workspace_len = (_WINDOWS_MAX_PATH - 1) - required_tail
+    headroom_chars = max_workspace_len - ws_len
+    projected_len = ws_len + required_tail
+    drive = ws_path.drive or "C:"
+    recommended = f"{drive}\\an-ws"
+    too_long = bool(
+        is_win
+        and (projected_len >= _WINDOWS_MAX_PATH or ws_len >= _WINDOWS_SAFE_THRESHOLD)
+    )
+    approaching = bool(
+        is_win
+        and (
+            too_long
+            or ws_len + _WINDOWS_STANDARD_SNAPSHOT_TAIL >= _WINDOWS_SAFE_THRESHOLD
+            or headroom_chars < 20
+        )
+    )
+    rem = max(0, headroom_chars)
+    message_zh = (
+        f"工作区路径过长（当前 {ws_len} 字符，展开材料后预计 {projected_len} 字符，"
+        f"接近/超过 Windows {_WINDOWS_MAX_PATH} 字符上限；可用余量 {rem} 字符，"
+        f"建议工作区路径不超过 {max_workspace_len} 字符）。"
+        f"请改用更短路径（例如 {recommended}）后重试。"
+    )
+    message_en = (
+        f"Workspace path too long ({ws_len} chars; projected materials path "
+        f"{projected_len} >= Windows MAX_PATH {_WINDOWS_MAX_PATH}; remaining headroom "
+        f"{rem} chars, max recommended workspace length {max_workspace_len} chars). "
+        f"Use a shorter workspace path such as {recommended}."
+    )
+    return {
+        "ok": not too_long,
+        "approaching": approaching,
+        "windows": is_win,
+        "workspace": ws_str,
+        "workspace_length": ws_len,
+        "projected_path_length": projected_len,
+        "max_path_limit": _WINDOWS_MAX_PATH,
+        "safe_threshold": _WINDOWS_SAFE_THRESHOLD,
+        "max_workspace_length": max_workspace_len,
+        "headroom_chars": headroom_chars,
+        "available_headroom_chars": rem,
+        "recommended_short_path": recommended,
+        "message_zh": message_zh,
+        "message_en": message_en,
+    }
+
+
+def _raise_workspace_path_too_long(
+    workspace: str | Path,
+    *,
+    target_path: Path | None = None,
+    windows: bool | None = None,
+    required_tail: int = _WINDOWS_SHORT_SNAPSHOT_TAIL,
+) -> None:
+    info = workspace_path_precheck(
+        workspace, windows=windows, required_tail=required_tail
+    )
+    if target_path is not None:
+        target_len = len(str(target_path))
+        info["target_path"] = str(target_path)
+        info["target_length"] = target_len
+        info["available_headroom_chars"] = max(0, (_WINDOWS_MAX_PATH - 1) - target_len)
+    detail = f"workspace_path_too_long: {info['message_zh']} | {info['message_en']}"
+    err = ProcessingError("workspace_path_too_long", diagnostics=info)
+    err.args = (detail,)
+    raise err
+
+
 def _snapshot_paths(workspace, pdf_hash, sidecar_hash, *, windows):
     """Keep new Windows material copies below legacy path limits.
 
@@ -117,11 +209,11 @@ def _snapshot_paths(workspace, pdf_hash, sidecar_hash, *, windows):
     """
     directory = workspace / "materials" / pdf_hash
     sidecar = directory / "json" / (sidecar_hash + ".acquisition.json")
-    if windows and len(str(sidecar)) >= 240:
+    if windows and len(str(sidecar)) >= _WINDOWS_SAFE_THRESHOLD:
         directory = workspace / "m" / pdf_hash[:24]
         sidecar = directory / "json" / (sidecar_hash + ".acquisition.json")
-        if len(str(sidecar)) >= 260:
-            raise ProcessingError("workspace_path_too_long")
+        if len(str(sidecar)) >= _WINDOWS_MAX_PATH:
+            _raise_workspace_path_too_long(workspace, target_path=sidecar, windows=True)
     return directory / "paper.pdf", sidecar
 
 
@@ -147,6 +239,9 @@ class ResearchApplication:
         if not self.roots or any(not p.is_dir() for p in self.roots):
             raise ValueError("at least one existing document directory is required")
         self.workspace = Path(workspace).resolve()
+        if os.name == "nt" and len(str(self.workspace)) >= _WINDOWS_SAFE_THRESHOLD:
+            _raise_workspace_path_too_long(self.workspace, windows=True)
+        self.workspace_path_budget = workspace_path_precheck(self.workspace)
         self.workspace.mkdir(parents=True, exist_ok=True)
         self.private = self.workspace / ".authorizations"
         self.remote = remote
@@ -235,9 +330,20 @@ class ResearchApplication:
                 original
             ):
                 raise ValueError("the parent must be a distinct main article")
-        destination = self.path(
-            self.workspace / "materials" / ("import-" + uuid4().hex), write=True
-        )
+        raw_dest = self.workspace / "materials" / ("import-" + uuid4().hex)
+        if (
+            os.name == "nt"
+            and len(str(raw_dest / "paper.pdf")) >= _WINDOWS_SAFE_THRESHOLD
+        ):
+            raw_dest = self.workspace / "m" / ("i-" + uuid4().hex[:22])
+            if len(str(raw_dest / "paper.pdf")) >= _WINDOWS_MAX_PATH:
+                _raise_workspace_path_too_long(
+                    self.workspace,
+                    target_path=raw_dest / "paper.pdf",
+                    windows=True,
+                    required_tail=36,
+                )
+        destination = self.path(raw_dest, write=True)
         copied = self._copy_source_file(original, destination / "paper.pdf")
         registered = register_local_pdf(
             copied,
@@ -569,6 +675,10 @@ class ResearchApplication:
             self.path(path)
         return source
 
+    def check_workspace_path_budget(self) -> dict:
+        """Return Windows MAX_PATH headroom and actionable guidance for this workspace."""
+        return workspace_path_precheck(self.workspace)
+
     def _preparation_paths(self, paths: list[str]) -> list[Path]:
         if not paths:
             raise ValueError("select unique PDF paths")
@@ -577,6 +687,10 @@ class ResearchApplication:
             raise ValueError("select unique PDF paths")
         for original in selected:
             self.path(acquisition_sidecar_path(original))
+        if os.name == "nt":
+            budget = workspace_path_precheck(self.workspace, windows=True)
+            if not budget["ok"]:
+                _raise_workspace_path_too_long(self.workspace, windows=True)
         return selected
 
     def prepare_documents(self, paths: list[str], *, progress=None) -> dict:
@@ -595,9 +709,26 @@ class ResearchApplication:
                 if original.suffix.lower() != ".pdf":
                     raise ValueError("PDF required")
                 fingerprint = sha256_file(original)
-                destination = self.path(
-                    self.workspace / "materials" / fingerprint, write=True
+                raw_destination = self.workspace / "materials" / fingerprint
+                sample_artifact = raw_destination / (
+                    "parsed-" + ("0" * 32) + ".parsed.json"
                 )
+                if (
+                    os.name == "nt"
+                    and len(str(sample_artifact)) >= _WINDOWS_SAFE_THRESHOLD
+                ):
+                    raw_destination = self.workspace / "m" / fingerprint[:24]
+                    sample_artifact = raw_destination / (
+                        "parsed-" + ("0" * 32) + ".parsed.json"
+                    )
+                    if len(str(sample_artifact)) >= _WINDOWS_MAX_PATH:
+                        _raise_workspace_path_too_long(
+                            self.workspace,
+                            target_path=sample_artifact,
+                            windows=True,
+                            required_tail=_WINDOWS_PREP_SHORT_TAIL,
+                        )
+                destination = self.path(raw_destination, write=True)
                 destination.mkdir(parents=True, exist_ok=True)
                 # Poppler on Windows may reject long PDF paths even though Python
                 # can parse them. Preserve the original name in metadata, and use
@@ -1051,6 +1182,33 @@ class ResearchApplication:
 
         return self._start_job(receipt, execute, background=background)
 
+    def list_standalone_supplements(
+        self, *, pending_only: bool = False, doi: str | None = None
+    ) -> dict:
+        """Inspect standalone DOI-only SI files pooled in the configured library."""
+        from .research_acquisition import list_standalone_supplements
+
+        return list_standalone_supplements(self, pending_only=pending_only, doi=doi)
+
+    def attach_standalone_supplement(
+        self,
+        main_pdf: str | Path,
+        attachment_ids: list[str],
+        *,
+        confirm_attach: bool = False,
+        expected_receipt_sha256: dict[str, str] | None = None,
+    ) -> dict:
+        """Bind explicitly selected standalone SI attachments to a registered main paper."""
+        from .research_acquisition import attach_standalone_supplement
+
+        return attach_standalone_supplement(
+            self,
+            main_pdf,
+            attachment_ids,
+            confirm_attach=confirm_attach,
+            expected_receipt_sha256=expected_receipt_sha256,
+        )
+
     def _start_job(self, receipt: dict, execute, *, background: bool) -> dict:
         """Use one process-ownership and status mechanism for both application jobs."""
         self._save_job(receipt)
@@ -1160,6 +1318,10 @@ class ResearchApplication:
                 for locator in document.get("locators", {}).values():
                     if locator is not None:
                         self.path(locator)
+                for ts in _document_tabular_sources(document):
+                    for tkey in ("path", "receipt_path"):
+                        if ts.get(tkey):
+                            self.path(ts[tkey])
             verify_result(value)
         task = deepcopy(values[0]["task"])
         keys = ("type", "objective", "fields", "rules")
@@ -1250,17 +1412,63 @@ class ResearchApplication:
         }
 
     def read_native_table(self, path: str, sheets: list[str] | None = None) -> dict:
-        """Read selected native XLSX cells locally; never assert an SI identity."""
+        """Read selected native XLSX/CSV/TSV cells locally; never assert an SI identity."""
+        from aletheia_nexus.storage_paths import relocate_path
+
+        raw_input = Path(path)
+        raw_candidate = relocate_path(
+            raw_input if raw_input.is_absolute() else self.workspace / raw_input,
+            self.relocations,
+        )
+        allowed_roots = (*self.roots, self.workspace)
+
+        def _is_allowed_root(candidate_part: Path) -> bool:
+            if os.name == "nt":
+                folded = str(candidate_part).casefold()
+                return any(folded == str(root).casefold() for root in allowed_roots)
+            return any(candidate_part == root for root in allowed_roots)
+
+        for probe in (raw_candidate, Path(os.path.abspath(raw_candidate))):
+            for part in (probe, *probe.parents):
+                if is_reparse_point(part):
+                    raise ProcessingError("path_outside_allowed_directories")
+                if _is_allowed_root(part):
+                    break
         source = self.path(path)
-        if source.suffix.lower() != ".xlsx":
+        suffix = source.suffix.lower()
+        if suffix not in {".xlsx", ".csv", ".tsv"}:
             raise ProcessingError("native_table_format_unsupported")
         try:
-            view = read_native_xlsx(
-                source,
-                sheets=sheets,
-                max_cells=NATIVE_TABLE_LIMITS["max_cells"],
-                max_uncompressed_bytes=NATIVE_TABLE_LIMITS["max_uncompressed_bytes"],
-            )
+            if suffix == ".xlsx":
+                view = read_native_xlsx(
+                    source,
+                    sheets=sheets,
+                    max_cells=NATIVE_TABLE_LIMITS["max_cells"],
+                    max_uncompressed_bytes=NATIVE_TABLE_LIMITS[
+                        "max_uncompressed_bytes"
+                    ],
+                )
+            else:
+                view = read_native_delimited(
+                    source,
+                    max_cells=NATIVE_TABLE_LIMITS["max_cells"],
+                    max_bytes=NATIVE_TABLE_LIMITS["max_bytes"],
+                )
+                if sheets is not None:
+                    if (
+                        isinstance(sheets, str)
+                        or not sheets
+                        or len(set(sheets)) != len(sheets)
+                    ):
+                        raise ValueError(
+                            "sheets must be a nonempty sequence of unique exact sheet names"
+                        )
+                    known = {s["sheet"] for s in view["sheets"]}
+                    if not set(sheets) <= known:
+                        raise ValueError(
+                            "Unknown delimited table sheets: "
+                            + ", ".join(sorted(set(sheets) - known))
+                        )
             notes = native_table_notes(view, max_chars=NATIVE_TABLE_LIMITS["max_chars"])
         except ValueError as exc:
             failure = {
@@ -1283,7 +1491,7 @@ class ResearchApplication:
             "source": {
                 "path": str(source),
                 "sha256": view["source_workbook_sha256"],
-                "format": "xlsx",
+                "format": suffix.lstrip("."),
                 "identity_verified": False,
                 "parent_document_assigned": False,
             },
@@ -1487,6 +1695,10 @@ class ResearchApplication:
             for locator in document.get("locators", {}).values():
                 if locator is not None:
                     self.path(locator)
+            for ts in _document_tabular_sources(document):
+                for tkey in ("path", "receipt_path"):
+                    if ts.get(tkey):
+                        self.path(ts[tkey])
         verify_result(parent)
         for document in documents:
             config = {"id": document["id"], **document["locators"]}
@@ -1503,6 +1715,26 @@ class ResearchApplication:
                 != document.get("parsed_artifact_id")
             ):
                 raise ProcessingError("source_identity_mismatch")
+            for ts in _document_tabular_sources(document):
+                ok, err = _check_tabular_disk_file(ts)
+                if (
+                    not ok
+                    and err == "missing"
+                    and hasattr(self, "library")
+                    and ts.get("attachment_sha256")
+                ):
+                    ok = self._verify_renamed_tabular_source(
+                        ts, str((document.get("source") or {}).get("pdf_sha256") or "")
+                    )
+                if not ok:
+                    raise ProcessingError(
+                        "tabular_source_verification_failed",
+                        {
+                            "source_id": document["id"],
+                            "attachment_id": ts.get("attachment_id"),
+                            "status": err or "mismatch",
+                        },
+                    )
         child = revise_result(
             parent,
             {
@@ -1531,12 +1763,115 @@ class ResearchApplication:
             "network_access": False,
         }
 
+    def _verify_renamed_tabular_source(self, ts: dict, parent_pdf_sha256: str) -> bool:
+        att_sha = str(ts.get("attachment_sha256") or "").casefold()
+        receipt_sha = (
+            str(ts["receipt_sha256"]).casefold() if ts.get("receipt_sha256") else None
+        )
+        if not att_sha:
+            return False
+        try:
+            papers = self.library.scan()["items"]
+        except (OSError, ValueError, RuntimeError):
+            return False
+        for paper in papers:
+            if (
+                parent_pdf_sha256
+                and str(paper.get("pdf_sha256") or "").casefold()
+                != parent_pdf_sha256.casefold()
+            ):
+                continue
+            for att in paper.get("attachments") or []:
+                if str(att.get("sha256") or "").casefold() != att_sha:
+                    continue
+                cand_raw = att.get("path") or att.get("pdf_path")
+                if not cand_raw:
+                    continue
+                try:
+                    cand_att = self.path(cand_raw)
+                    cand_rec = self.path(att["source"]) if att.get("source") else None
+                except (OSError, ValueError, ProcessingError):
+                    continue
+                ok, _ = _check_tabular_disk_file(
+                    {
+                        **ts,
+                        "path": str(cand_att),
+                        "receipt_path": str(cand_rec) if cand_rec else None,
+                        "receipt_sha256": receipt_sha,
+                    }
+                )
+                if ok:
+                    return True
+        return False
+
     def read_research_result(self, result: str) -> dict:
         value = read_json(self.path(result))
         # Historical records remain readable after PDFs move or leave the
         # allowed roots. Do not dereference any stored source path here.
         # Re-export and actual document reads apply their own path boundary.
         verify_result(value)
+        sources_out = []
+        for d in value["package"]["documents"]:
+            item: dict = {
+                "id": d["id"],
+                "identity": d["source"],
+                "parsed_artifact_id": d["parsed_artifact_id"],
+            }
+            tab_srcs = _document_tabular_sources(d)
+            if tab_srcs:
+                item["tabular_sources"] = [
+                    {
+                        "paper_id": ts.get("paper_id"),
+                        "source_id": ts.get("source_id"),
+                        "attachment_id": ts.get("attachment_id"),
+                        "attachment_filename": ts.get("attachment_filename"),
+                        "attachment_sha256": ts.get("attachment_sha256"),
+                        "receipt_sha256": ts.get("receipt_sha256"),
+                        "role": ts.get("role"),
+                        "source_format": ts.get("source_format"),
+                        "populated_cells": ts.get("populated_cells"),
+                        "sheets": [
+                            {
+                                "sheet": s.get("sheet"),
+                                "state": s.get("state"),
+                                "dimension": s.get("dimension"),
+                                "populated_cells": s.get("populated_cells"),
+                            }
+                            for s in (ts.get("sheets") or [])
+                        ],
+                        "unselected_sheets": list(ts.get("unselected_sheets") or []),
+                        "table_notices": list(ts.get("table_notices") or []),
+                        "warnings": list(ts.get("warnings") or []),
+                    }
+                    for ts in tab_srcs
+                ]
+            if d.get("table_notices"):
+                item["table_notices"] = list(d["table_notices"])
+            sources_out.append(item)
+
+        tabular_citations = [
+            {
+                "source_id": cit.get("source_id"),
+                "parent_paper_id": cit.get("parent_paper_id"),
+                "attachment_id": cit.get("attachment_id"),
+                "attachment_filename": cit.get("attachment_filename"),
+                "attachment_sha256": cit.get("attachment_sha256"),
+                "receipt_sha256": cit.get("receipt_sha256"),
+                "sheet": cit.get("sheet"),
+                "cell": cit.get("cell"),
+                "cell_ref": cit.get("cell_ref"),
+                "literal_value": cit.get("literal_value"),
+                "formula": cit.get("formula"),
+                "cached_value": cit.get("cached_value"),
+                "cache_state": cit.get("cache_state"),
+                "reading": cit.get("reading"),
+                "scientific_support": cit.get("scientific_support", "not-verified"),
+                "table_notice": cit.get("table_notice"),
+                "quote": cit.get("quote"),
+            }
+            for cit in (value.get("validation") or {}).get("citations", [])
+            if cit.get("source_kind") == "tabular_cell"
+        ]
         return {
             "artifact_id": value["artifact_id"],
             "comparison": value["comparison"],
@@ -1545,14 +1880,11 @@ class ResearchApplication:
             "validation": value["validation"],
             "history": value["history"],
             "provider": value["provider"],
-            "sources": [
-                {
-                    "id": d["id"],
-                    "identity": d["source"],
-                    "parsed_artifact_id": d["parsed_artifact_id"],
-                }
-                for d in value["package"]["documents"]
-            ],
+            "sources": sources_out,
+            "tabular_citations": tabular_citations,
+            "scientific_support": (value.get("validation") or {}).get(
+                "scientific_support", "not-verified"
+            ),
             "source_byte_verification": "historical; use document source checks for current bytes",
             "network_access": False,
         }

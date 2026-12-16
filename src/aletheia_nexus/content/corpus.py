@@ -57,6 +57,19 @@ class Corpus:
         }
 
 
+def _is_ignored_corpus_path(path: Path, root: Path) -> bool:
+    try:
+        rel_parts = tuple(part.casefold() for part in path.relative_to(root).parts[:-1])
+    except ValueError:
+        return False
+    if any(part in {".an-workbench", ".aletheia-nexus"} for part in rel_parts):
+        return True
+    return any(
+        rel_parts[index] == "si" and rel_parts[index + 1] == "independent"
+        for index in range(len(rel_parts) - 1)
+    )
+
+
 def load_corpus(root: str | Path) -> Corpus:
     directory = Path(root).resolve()
     if not directory.is_dir():
@@ -64,6 +77,8 @@ def load_corpus(root: str | Path) -> Corpus:
     pdfs: dict[str, list[Path]] = {}
     unsearched: list[dict[str, object]] = []
     for pdf in sorted(directory.rglob("*.pdf")):
+        if _is_ignored_corpus_path(pdf, directory):
+            continue
         if not pdf.resolve().is_relative_to(directory):
             unsearched.append(
                 {
@@ -81,6 +96,8 @@ def load_corpus(root: str | Path) -> Corpus:
     candidates: dict[str, list[CorpusDocument]] = {}
     seen: set[str] = set()
     for path in sorted(directory.rglob("*.parsed.json")):
+        if _is_ignored_corpus_path(path, directory):
+            continue
         if not path.resolve().is_relative_to(directory):
             continue
         try:
@@ -378,12 +395,12 @@ def search_corpus(
     *,
     mode: str = "and",
     exact: bool = False,
-    limit: int = 20,
+    limit: int | None = 20,
     role: str | None = None,
     section_type: str | None = None,
 ) -> dict[str, object]:
     terms = query_terms(query, exact=exact)
-    if limit < 1 or mode not in {"and", "or"}:
+    if (limit is not None and limit < 1) or mode not in {"and", "or"}:
         raise ValueError("limit must be positive; mode must be and or or")
     if role not in {None, "ARTICLE", "SUPPLEMENT"}:
         raise ValueError("role must be ARTICLE or SUPPLEMENT")
@@ -539,7 +556,17 @@ def search_corpus(
         )
     )
     total = len(hits)
-    hits = [{"number": n, **hit} for n, hit in enumerate(hits[:limit], 1)]
+    # A mixed search needs the *entire* ranked list before slicing. Defer
+    # expensive review boxes until its caller has selected the visible PDF hits.
+    if limit is not None:
+        del hits[limit:]
+    for n, hit in enumerate(hits, 1):
+        hit["number"] = n
+        hit["reading_role"] = (
+            "alternative" if hit["id"] in alternative_ids else "primary"
+        )
+        if limit is None:
+            hit["deferred"] = hit["id"] in repeated_readings
     report = {
         "schema": "aletheia-nexus/search-results/v1",
         "query": {
@@ -562,6 +589,14 @@ def search_corpus(
         "hits": hits,
         "interpretation": "No hit means no literal match in the searched content; incomplete coverage is not evidence of absence.",
     }
+    if limit is not None:
+        attach_review_locations(loaded, report)
+    return report
+
+
+def attach_review_locations(loaded: Corpus, report: dict) -> None:
+    """Resolve review boxes only for the selected page of PDF hits."""
+    hits = report["hits"]
     if hits:
         # Reuse the export's source grouping after ranking. This neither changes
         # matching/ranking nor turns adjacent text into an experimental answer.
@@ -576,15 +611,11 @@ def search_corpus(
         )
         entries = {e["parsed_artifact_id"]: e for e in pack["included"]}
         for hit in hits:
-            hit["reading_role"] = (
-                "alternative" if hit["id"] in alternative_ids else "primary"
-            )
             hit["review_locations"] = [
                 group
                 for group in entries[hit["parsed_artifact_id"]]["review_locations"]
                 if set(group["block_ids"]).intersection(hit["block_ids"])
             ]
-    return report
 
 
 def _contains_reading(primary: list | None, alternative: list | None) -> bool:

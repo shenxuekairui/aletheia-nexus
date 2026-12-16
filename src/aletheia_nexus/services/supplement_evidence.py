@@ -2237,10 +2237,32 @@ def verify_bound_supplements(
             "inventory_reconstructible": False,
         }
 
+    if (
+        (not inv_checked_ok or raw_si_status == "PARTIAL")
+        and not truncated
+        and not inventory_issue
+        and not library_binding_missing
+        and valid_item_count > 0
+        and valid_item_count == len(unified)
+        and inv_delivery.get("status") == "COMPLETED"
+        and inv_delivery.get("all_selected_candidates_delivered") is True
+        and not inv_disc.get("truncated")
+        and only_discovery_pending(inv_payload, supp)
+    ):
+        return {
+            **_discovery_gap(inv_payload, valid_item_count),
+            "resolved_inventory_path": resolved_inventory_path,
+            "resolved_items": resolved_items,
+            "library_binding_missing": False,
+            "inventory_reconstructible": False,
+        }
+
     # Fallback: SI incomplete
     effective_si = (
         raw_si_status
-        if isinstance(raw_si_status, str) and raw_si_status
+        if isinstance(raw_si_status, str)
+        and raw_si_status
+        and raw_si_status != "COMPLETED"
         else ("PARTIAL" if valid_item_count > 0 else "NOT_ATTEMPTED")
     )
     return {
@@ -2264,6 +2286,328 @@ _CLEAR_SOURCE_STATUSES = frozenset({"DISCOVERED", "NOT_FOUND", "COMPLETED", "CLE
 _BOUNDED_EXCLUSION_REASONS = frozenset(
     {"ROLE_EXCLUDED", "PEER_REVIEW_EXCLUDED", "EXPLICITLY_EXCLUDED"}
 )
+
+
+_OPTIONAL_DISCOVERY_ISSUES = frozenset(
+    {
+        "INTERACTION_REQUIRED",
+        "SOURCE_ERRORS",
+        "UNRESOLVED_LINKS",
+        "BROWSER_PAGE_UNAVAILABLE",
+        "PAGE_FAILED",
+    }
+)
+_DISCOVERY_ERRORS = frozenset(
+    {
+        "PAGE_FAILED",
+        "INTERACTION_REQUIRED",
+        "BROWSER_PAGE_UNAVAILABLE",
+        "UNHANDLED_ATTACHMENT",
+        "DISCOVERY_INCOMPLETE",
+    }
+)
+
+
+def _unconfirmed_alternate(inventory: Mapping, result: Mapping | None) -> bool:
+    """An earlier rejected page supplied no file. A later official article must
+    independently list every delivered candidate, with no outstanding error.
+    """
+    if result is None or result.get("status") != "PARTIAL":
+        return False
+    errors = result.get("errors")
+    entries = inventory.get("entries")
+    sources = inventory.get("sources")
+    if not (
+        isinstance(errors, list)
+        and errors
+        and isinstance(entries, list)
+        and entries
+        and isinstance(sources, list)
+    ):
+        return False
+    for source in sources:
+        if not isinstance(source, Mapping) or source.get("kind") != "official_article":
+            continue
+        attempts = source.get("attempts")
+        if not isinstance(attempts, list) or len(attempts) < 2:
+            continue
+        last = attempts[-1]
+        if not (
+            isinstance(last, Mapping)
+            and last.get("status") == "DISCOVERED"
+            and not last.get("truncated")
+            and not last.get("errors")
+            and isinstance(last.get("page"), str)
+            and last["page"]
+            and isinstance(last.get("candidate_ids"), list)
+            and all(
+                isinstance(e, Mapping)
+                and isinstance(e.get("id"), str)
+                and e["id"] in last["candidate_ids"]
+                for e in entries
+            )
+        ):
+            continue
+        rejected = {
+            a["page"]
+            for a in attempts[:-1]
+            if isinstance(a, Mapping)
+            and a.get("status") == "IDENTITY_NOT_CONFIRMED"
+            and not a.get("candidate_ids")
+            and isinstance(a.get("page"), str)
+            and a["page"]
+            and a["page"] != last["page"]
+        }
+        if all(
+            isinstance(err, Mapping)
+            and err.get("status") == "IDENTITY_NOT_CONFIRMED"
+            and isinstance(err.get("page"), str)
+            and err["page"] in rejected
+            for err in errors
+        ):
+            return True
+    return False
+
+
+def only_discovery_pending(inventory: object, result: Mapping | None = None) -> bool:
+    """Check coverage only. Callers must independently verify the files and receipts."""
+    if not isinstance(inventory, Mapping):
+        return False
+    delivery = inventory.get("delivery")
+    disc = inventory.get("discovery")
+    if not (
+        isinstance(delivery, Mapping)
+        and delivery.get("status") == "COMPLETED"
+        and delivery.get("all_selected_candidates_delivered") is True
+        and delivery.get("persisted") is not False
+        and delivery.get("stop_reason") is None
+        and not delivery.get("file_limit")
+        and isinstance(disc, Mapping)
+        and disc.get("status") in ("INCOMPLETE", "CHECKED")
+        and not disc.get("truncated")
+    ):
+        return False
+    # A declared file missing from a publisher manifest is a real gap,
+    # even if every candidate discovered so far was saved.
+    manifests = inventory.get("manifests", [])
+    if not isinstance(manifests, list) or any(
+        not isinstance(manifest, Mapping)
+        or manifest.get("status") not in ("MATCHED", "MATCHED_ALL_EXCLUDED")
+        or manifest.get("unresolved_declared_count")
+        for manifest in manifests
+    ):
+        return False
+    issues = disc.get("issues")
+    entries = inventory.get("entries")
+    if not isinstance(issues, list) or not isinstance(entries, list):
+        return False
+    if disc.get("status") == "CHECKED":
+        if issues or not _unconfirmed_alternate(inventory, result):
+            return False
+    elif not issues:
+        return False
+    if not all(
+        isinstance(issue, Mapping)
+        and isinstance(issue.get("reason"), str)
+        and issue["reason"] in _OPTIONAL_DISCOVERY_ISSUES
+        for issue in issues
+    ):
+        return False
+    if any(issue["reason"] == "UNRESOLVED_LINKS" for issue in issues):
+        # A second link on the article page can be a real missing target.
+        # With no independent completed listing, keep it in recovery.
+        if not any(
+            m.get("status") == "MATCHED"
+            and m.get("listing_complete") is True
+            and type(m.get("delivered_count")) is int
+            and m["delivered_count"] > 0
+            and type(m.get("expected_count")) is int
+            and m["expected_count"] == m["delivered_count"]
+            for m in manifests
+        ):
+            return False
+    delivered = False
+    for entry in entries:
+        item = entry.get("delivery") if isinstance(entry, Mapping) else None
+        if not isinstance(item, Mapping):
+            return False
+        state = item.get("status")
+        if not isinstance(state, str):
+            return False
+        if state in _DELIVERED_STATUSES:
+            delivered = True
+        elif state not in _NON_MATERIAL_STATUSES:
+            return False
+    return delivered
+
+
+def _selection_valid(result: Mapping[str, Any]) -> bool:
+    if (
+        result.get("status") not in ("PARTIAL", "COMPLETED")
+        or result.get("needs_review")
+        or result.get("conflict_count")
+        or result.get("interaction_skipped")
+        or result.get("truncated")
+        or result.get("inventory_persisted") is not True
+        or result.get("inventory_error")
+        or not only_discovery_pending(result.get("inventory"), result)
+    ):
+        return False
+    items = result.get("items")
+    errors = result.get("errors", [])
+    if (
+        not isinstance(items, list)
+        or not items
+        or not all(
+            isinstance(x, dict)
+            and x.get("status") in ("SAVED", "REUSED", "REFERENCE_ONLY", "EXCLUDED")
+            for x in items
+        )
+        or not any(x["status"] in ("SAVED", "REUSED") for x in items)
+        or not isinstance(errors, list)
+        or not all(
+            isinstance(e, dict)
+            and isinstance(e.get("status"), str)
+            and (
+                e["status"] in _DISCOVERY_ERRORS
+                or (
+                    e["status"] == "IDENTITY_NOT_CONFIRMED"
+                    and result["inventory"]["discovery"]["status"] == "CHECKED"
+                )
+            )
+            for e in errors
+        )
+    ):
+        return False
+    return True
+
+
+def has_verified_selection(result: object) -> bool:
+    """Project a verified selection, retaining strict per-source status."""
+    return (
+        isinstance(result, dict)
+        and result.get("status") == "PARTIAL"
+        and result.get("task_status") == "COMPLETED"
+        and result.get("delivery_status") == "VERIFIED"
+        and result.get("discovery_status") == "INCOMPLETE"
+        and isinstance(result.get("coverage_notice"), str)
+        and bool(result["coverage_notice"])
+        and _selection_valid(result)
+    )
+
+
+def clear_delivery_summary(result: dict) -> None:
+    for key in (
+        "task_status",
+        "delivery_status",
+        "coverage_notice",
+        "discovery_reasons",
+        "discovery_status",
+    ):
+        result.pop(key, None)
+
+
+def verified_delivery_fields(evidence: dict | None, result: dict) -> dict[str, Any]:
+    """Only derive completion after the on-disk receipt and file checks."""
+    if (
+        not evidence
+        or evidence.get("task_status") != "COMPLETED"
+        or evidence.get("delivery_status") != "VERIFIED"
+        or evidence.get("reason_code") != "si_discovery_incomplete"
+    ):
+        return {}
+    # Legacy jobs did not record the write flag. Require the live verifier
+    # to have reopened their on-disk inventory, never infer a write from
+    # the cached task status or override an explicit failed write.
+    if (
+        "inventory_persisted" not in result
+        and result.get("status") == "COMPLETED"
+        and evidence.get("resolved_inventory_path")
+    ):
+        result = {**result, "inventory_persisted": True}
+    if not _selection_valid(result):
+        return {}
+    return {
+        "task_status": "COMPLETED",
+        "delivery_status": "VERIFIED",
+        "discovery_status": "INCOMPLETE",
+        "discovery_reasons": evidence["discovery_reasons"],
+        "coverage_notice": evidence["reason"],
+    }
+
+
+def with_delivery_summary(batch: dict) -> dict:
+    """Keep strict coverage and the outcome of the requested selection separate."""
+    rows = batch["items"]
+    delivered = [r for r in rows if has_verified_selection(r)]
+    if delivered:
+        batch["strict_status"] = batch["status"]
+        batch["si_coverage_warning_count"] = len(delivered)
+        batch["warnings"] = [
+            *batch.get("warnings", []),
+            f"{len(delivered)} 篇已取得并核验所选附件，部分来源未核完。可按需继续查找。",
+        ]
+        if (
+            batch["status"] == "PARTIAL"
+            and not batch["persistence_incomplete"]
+            and not batch["needs_review"]
+            and len(delivered)
+            + sum(
+                r["status"] in {"COMPLETED", "SI_NOT_FOUND"}
+                and not r.get("discovery_incomplete")
+                for r in rows
+            )
+            == len(rows)
+        ):
+            batch["status"] = "COMPLETED"
+    return batch
+
+
+def _discovery_gap(inventory: Mapping[str, Any], count: int) -> dict[str, Any]:
+    """The chosen attachments are verified. Further source discovery is opt-in."""
+    discovery = inventory["discovery"]
+    reasons = sorted(
+        {
+            issue["reason"]
+            for issue in discovery.get("issues") or ()
+            if isinstance(issue, dict)
+            and isinstance(issue.get("reason"), str)
+            and issue["reason"] not in _BOUNDED_EXCLUSION_REASONS
+            and issue.get("status") != "EXPLICITLY_EXCLUDED"
+        }
+    )
+    descriptions = {
+        "INTERACTION_REQUIRED": "部分来源需要人工验证",
+        "SOURCE_ERRORS": "部分来源访问失败",
+        "UNRESOLVED_LINKS": "仍有链接未解析",
+        "BROWSER_PAGE_UNAVAILABLE": "部分论文页面未能读取",
+        "PAGE_FAILED": "部分网页访问失败",
+    }
+    if discovery["status"] == "CHECKED":
+        reasons = ["ALTERNATE_PAGE_UNCONFIRMED"]
+        descriptions[reasons[0]] = (
+            "附件已由正式论文页列出，另一个未确认身份的页面未用于交付"
+        )
+    detail = (
+        "、".join(descriptions[k] for k in reasons if k in descriptions)
+        or "其他来源尚未查完"
+    )
+    return {
+        "category": "SI_INCOMPLETE",
+        "si_status": "PARTIAL",
+        "selected": False,
+        "can_retry": True,
+        "needs_network": True,
+        "reason_code": "si_discovery_incomplete",
+        "task_status": "COMPLETED",
+        "evidence_issue": "DISCOVERY_INCOMPLETE",
+        "evidence_status": "PARTIAL",
+        "delivery_status": "VERIFIED",
+        "verified_local_count": count,
+        "discovery_status": "INCOMPLETE",
+        "discovery_reasons": reasons,
+        "reason": f"清单已选的 {count} 份附件及来源回执均已核验。{detail}。如需查找更多附件，请勾选后继续联网。",
+    }
 
 
 def discovery_allows_completion(
@@ -2588,6 +2932,74 @@ def _standalone_entry_matches_conflict(
     return False
 
 
+def _standalone_relocations(
+    entries: list[dict[str, Any]],
+    si_dir: Path,
+    doi: str,
+    root: Path,
+    moves: dict,
+) -> dict[str, dict]:
+    """Use recorded library moves only. Never open an old root to locate evidence."""
+    from aletheia_nexus.storage_paths import relocate_path
+
+    if not moves:
+        return {}
+    aliases: dict[str, dict] = {}
+    invalid: set[str] = set()
+    for entry in entries:
+        delivery = entry["delivery"]
+        sr, fp = delivery.get("source_record"), delivery.get("path")
+        if not _is_nonempty_str(sr) or not _is_nonempty_str(fp):
+            continue
+        old = Path(sr)
+        if old.parent == si_dir:
+            continue
+        key = _path_key(old)
+        try:
+            local = relocate_path(old, moves)
+        except ValueError:
+            invalid.add(key)
+            continue
+        if (
+            not old.is_absolute()
+            or ".." in old.parts
+            or local.parent != si_dir
+            or local.name != old.name
+            or Path(fp).parent != old.parent
+            or not all(
+                _is_nonempty_str(v)
+                for v in (
+                    entry.get("role"),
+                    delivery.get("sha256"),
+                    entry.get("source_url_sha256"),
+                )
+            )
+        ):
+            invalid.add(key)
+            continue
+        check = verify_attachment_receipt_file(
+            local,
+            expected_doi=doi,
+            expected_role=entry["role"],
+            expected_sha256=delivery["sha256"],
+            roots=(root,),
+            standalone=True,
+        )
+        data = check.get("data") or {}
+        if (
+            not check["valid"]
+            or data.get("file_name") != Path(fp).name
+            or local.name != f"{data.get('id')}.standalone.json"
+            or check.get("source_url_sha256") != entry["source_url_sha256"]
+            or (entry.get("id") and entry["id"] != data.get("candidate_id"))
+            or (key in aliases and aliases[key] != data)
+        ):
+            invalid.add(key)
+            continue
+        aliases[key] = data
+    return {key: value for key, value in aliases.items() if key not in invalid}
+
+
 def verify_standalone_supplements(
     doi: str,
     *,
@@ -2816,6 +3228,13 @@ def verify_standalone_supplements(
     disk_receipts: list[Path] = (
         sorted(si_dir.glob("*.standalone.json")) if si_dir_exists else []
     )
+    relocations = _standalone_relocations(
+        inv_delivered_entries,
+        si_dir,
+        norm_doi,
+        library_root,
+        getattr(library, "relocations", {}),
+    )
     expected_records: dict[str, dict[str, Any]] = {}
 
     def _add_expected_rec(
@@ -2830,6 +3249,17 @@ def verify_standalone_supplements(
             if source_record
             else f"missing:{file_path}:{role}:{sha256}"
         )
+        if key in relocations:
+            data = relocations[key]
+            if (
+                (sha256 and sha256 != data["sha256"])
+                or (role and role != data["role"])
+                or (file_path and Path(file_path).name != data["file_name"])
+            ):
+                source_record = None
+            else:
+                # The local record is already queued for the full byte check.
+                return
         if key not in expected_records:
             expected_records[key] = {
                 "source_record": source_record,
@@ -3408,7 +3838,33 @@ def verify_standalone_supplements(
             "needs_manual_review": False,
         }
 
+    if (
+        inv_payload is not None
+        and not inventory_issue
+        and not truncated
+        and not inv_disc.get("truncated")
+        and verified_count > 0
+        and verified_count == len(resolved_items)
+        and inv_delivery.get("status") == "COMPLETED"
+        and inv_delivery.get("all_selected_candidates_delivered") is True
+        and only_discovery_pending(inv_payload, supp)
+    ):
+        return {
+            **_discovery_gap(inv_payload, verified_count),
+            "resolved_inventory_path": resolved_inventory_path,
+            "resolved_items": resolved_items,
+            "conflict_items": conflict_items,
+            "conflict_count": 0,
+            "saved_count": 0,
+            "reused_count": verified_count,
+            "inventory_exists": inventory_exists,
+            "inventory_reconstructible": False,
+            "local_repair_only": False,
+            "needs_manual_review": False,
+        }
     eff_si = raw_si_status or ("PARTIAL" if verified_count > 0 else "NOT_ATTEMPTED")
+    if eff_si == "COMPLETED":
+        eff_si = "PARTIAL"
     return {
         "category": "SI_INCOMPLETE",
         "si_status": eff_si,
@@ -3570,8 +4026,10 @@ def inspect_job_evidence(
     )
     raw_items = result_dict.get("items")
     if isinstance(raw_items, list):
-        items_stream: list[Mapping[str, Any]] = [
-            it for it in raw_items if isinstance(it, Mapping)
+        # Preserve the original one-based position through filtering and DOI
+        # deduplication. UI rows must not inherit another paper's issue.
+        items_stream: list[tuple[int | None, Mapping[str, Any]]] = [
+            (pos, it) for pos, it in enumerate(raw_items, 1) if isinstance(it, Mapping)
         ]
     else:
         latest: dict[object, dict[str, Any]] = {}
@@ -3586,7 +4044,7 @@ def inspect_job_evidence(
             }
             key = rec.get("item_id", f"__idx_{idx}")
             latest[key] = merged
-        items_stream = list(latest.values())
+        items_stream = [(None, it) for it in latest.values()]
 
     job_top_items = job.get("items")
     has_bound_stream_hint = any(
@@ -3601,7 +4059,7 @@ def inspect_job_evidence(
                 and it["item_id"].startswith("paper_")
             )
         )
-        for it in items_stream
+        for _, it in items_stream
     ) or (
         isinstance(job_top_items, list)
         and any(
@@ -3635,6 +4093,8 @@ def inspect_job_evidence(
     any_can_retry = False
     any_needs_network = False
 
+    coverage_notices: list[str] = []
+
     def _add_code(code: str | None) -> None:
         if isinstance(code, str) and code and code not in issue_codes:
             issue_codes.append(code)
@@ -3664,9 +4124,9 @@ def inspect_job_evidence(
             if getattr(effective_library, "root", None) is not None
             else SimpleNamespace(root=effective_root)
         )
-        entries_to_check: list[tuple[str, dict[str, Any]]] = []
+        entries_to_check: list[tuple[int | None, str, dict[str, Any]]] = []
         seen_dois: set[str] = set()
-        for entry in items_stream:
+        for position, entry in items_stream:
             raw_d = entry.get("doi") or (
                 entry.get("request", {}).get("doi")
                 if isinstance(entry.get("request"), Mapping)
@@ -3691,7 +4151,7 @@ def inspect_job_evidence(
                 if not (effective_root / "SI" / "independent" / d_hash).exists():
                     continue
             seen_dois.add(norm_d)
-            entries_to_check.append((norm_d, dict(entry)))
+            entries_to_check.append((position, norm_d, dict(entry)))
         if not entries_to_check and isinstance(raw_reqs, list):
             for req in raw_reqs:
                 raw_d = (
@@ -3708,12 +4168,12 @@ def inspect_job_evidence(
                 if norm_d in seen_dois:
                     continue
                 seen_dois.add(norm_d)
-                entries_to_check.append((norm_d, {}))
+                entries_to_check.append((None, norm_d, {}))
 
         if not entries_to_check:
             return {**empty, "status": "NOT_CHECKED"}
 
-        for norm_d, entry_dict in entries_to_check:
+        for position, norm_d, entry_dict in entries_to_check:
             prior_inv = (
                 entry_dict.get("inventory")
                 if isinstance(entry_dict.get("inventory"), dict)
@@ -3737,7 +4197,10 @@ def inspect_job_evidence(
                 and not discovery_allows_completion(prior_inv)
             ):
                 disc_incomplete = True
-            if cat != "COMPLETE" or disc_incomplete:
+            coverage = verified_delivery_fields(ev, entry_dict)
+            if coverage:
+                coverage_notices.append(coverage["coverage_notice"])
+            elif cat != "COMPLETE" or disc_incomplete:
                 eff_issue = str(
                     ev_issue
                     or ("DISCOVERY_INCOMPLETE" if disc_incomplete else "SI_INCOMPLETE")
@@ -3753,6 +4216,7 @@ def inspect_job_evidence(
                 any_needs_network |= item_needs_net
                 issues.append(
                     {
+                        "receipt_index": position,
                         "doi": norm_d,
                         "category": cat,
                         "evidence_issue": eff_issue,
@@ -3765,6 +4229,7 @@ def inspect_job_evidence(
             item_summaries.append(
                 {
                     "doi": norm_d,
+                    **coverage,
                     "category": cat,
                     "evidence_issue": ev_issue,
                     "si_status": ev.get("si_status"),
@@ -3773,7 +4238,7 @@ def inspect_job_evidence(
                 }
             )
     else:
-        bound_entries: list[Mapping[str, Any]] = list(items_stream)
+        bound_entries = list(items_stream)
         if (
             not bound_entries
             and is_bound_paper_ids
@@ -3787,19 +4252,22 @@ def inspect_job_evidence(
                         p_row = None
                     if isinstance(p_row, Mapping):
                         bound_entries.append(
-                            {
-                                "paper_id": pid,
-                                "request": {
-                                    "doi": p_row.get("doi"),
-                                    "title": p_row.get("title"),
+                            (
+                                None,
+                                {
+                                    "paper_id": pid,
+                                    "request": {
+                                        "doi": p_row.get("doi"),
+                                        "title": p_row.get("title"),
+                                    },
+                                    "status": "VERIFIED",
+                                    "main_status": "VERIFIED",
+                                    "pdf": p_row.get("pdf_path"),
                                 },
-                                "status": "VERIFIED",
-                                "main_status": "VERIFIED",
-                                "pdf": p_row.get("pdf_path"),
-                            }
+                            )
                         )
 
-        for entry in bound_entries:
+        for position, entry in bound_entries:
             pdf_raw = (
                 entry.get("new_path")
                 or entry.get("pdf")
@@ -3873,6 +4341,7 @@ def inspect_job_evidence(
                 any_needs_network = True
                 issues.append(
                     {
+                        "receipt_index": position,
                         "paper_id": entry_pid,
                         "doi": entry_doi,
                         "category": "NEEDS_REVIEW",
@@ -3908,6 +4377,7 @@ def inspect_job_evidence(
                 any_needs_network = True
                 issues.append(
                     {
+                        "receipt_index": position,
                         "paper_id": entry_pid,
                         "doi": main.doi or entry_doi,
                         "category": "NEEDS_REVIEW",
@@ -3976,7 +4446,10 @@ def inspect_job_evidence(
                 and supp_inv is not None
                 and not discovery_allows_completion(supp_inv)
             )
-            if cat != "COMPLETE" or disc_incomplete:
+            coverage = verified_delivery_fields(ev, supp_data)
+            if coverage:
+                coverage_notices.append(coverage["coverage_notice"])
+            elif cat != "COMPLETE" or disc_incomplete:
                 eff_issue = str(
                     ev_issue
                     or ("DISCOVERY_INCOMPLETE" if disc_incomplete else "SI_INCOMPLETE")
@@ -3992,6 +4465,7 @@ def inspect_job_evidence(
                 any_needs_network |= item_needs_net
                 issues.append(
                     {
+                        "receipt_index": position,
                         "paper_id": entry_pid,
                         "doi": main.doi or entry_doi,
                         "category": cat,
@@ -4005,6 +4479,7 @@ def inspect_job_evidence(
                 {
                     "paper_id": entry_pid,
                     "doi": main.doi or entry_doi,
+                    **coverage,
                     "category": cat,
                     "evidence_issue": ev_issue,
                     "si_status": ev.get("si_status"),
@@ -4027,7 +4502,10 @@ def inspect_job_evidence(
             "issues": [],
             "issue_codes": [],
             "affected_count": 0,
-            "guidance": None,
+            "coverage_warning_count": len(coverage_notices),
+            "guidance": f"{len(coverage_notices)} 篇所选附件均已核验，部分来源未核完。可按需继续查找。"
+            if coverage_notices
+            else None,
             "resolved_items_by_path": resolved_items_by_path,
             "items": item_summaries,
         }

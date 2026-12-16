@@ -3,17 +3,24 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import zipfile
 from copy import deepcopy
 from pathlib import Path
 
 from aletheia_nexus.acquire.access.batch import acquire_full_text_batch_maximized
-from aletheia_nexus.content.gate import sha256_file
+from aletheia_nexus.content.errors import ParserInputError
+from aletheia_nexus.content.gate import sha256_file, validate_parser_input
 from aletheia_nexus.core.artifact_paths import acquisition_sidecar_path
 from aletheia_nexus.core.identifiers.doi import normalize_doi
+from aletheia_nexus.core.logging_utils import is_reparse_point
 from aletheia_nexus.core.paper_request import PaperRequest
 from aletheia_nexus.processing.engine import write_json
 from aletheia_nexus.processing.provider import ProcessingError
+
+_STANDALONE_ID_RE = re.compile(r"^si_[0-9a-f]{24}$")
+_SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 
 POLICY = {
     "public_only": True,
@@ -46,7 +53,7 @@ def public_acquisition_plan(app, payload: dict) -> dict:
         raise ValueError("acquisition accepts papers and optional resume_job_id")
     papers = payload.get("papers")
     if not isinstance(papers, list) or not 1 <= len(papers) <= 10:
-        raise ValueError("select between1 and10 DOI requests")
+        raise ValueError("select between 1 and 10 DOI requests")
     selected = []
     for paper in papers:
         if not isinstance(paper, dict) or paper.keys() - {"doi", "title"}:
@@ -123,33 +130,42 @@ def public_acquisition_plan(app, payload: dict) -> dict:
         "policy": SI_POLICY if si_only else POLICY,
         "resume_checkpoint_sha256": resume["sha256"] if resume else None,
     }
+    target_library = getattr(app, "library", None)
     lines = [
-        f"公共全文获取：{len(selected)}篇（只接受DOI，可附题名身份约束）",
-        *[f"  {p['doi']} · {p.get('title', '按DOI核对身份')}" for p in selected],
-        f"新文件仅保存至：{app.workspace / 'jobs'} 下的新任务目录。",
-        "将向公共元数据/出版社服务发送上述DOI及可选题名；不发送本地论文内容。",
-        "每篇最多4条来源路线、4个文件候选；单次网络超时30秒，各路径/文件最多尝试1次。",
-        "不打开浏览器、不使用机构/官方凭据、不调用AI模型；失败不会自动升级访问权限。",
+        f"Public full-text acquisition: {len(selected)} article(s) (DOI only, optional title identity constraint)",
+        *[
+            f"  {p['doi']} · {p.get('title', 'verify identity by DOI')}"
+            for p in selected
+        ],
+        f"New files are written only to a new job directory under {app.workspace / 'jobs'}.",
+        "The DOIs and optional titles above will be sent to public metadata/publisher services; no local paper content is sent.",
+        "Up to 4 source routes and 4 file candidates per article; 30s per-request timeout and 1 attempt per route/file.",
+        "No browser, institutional/official credentials, or AI models are used; failures never escalate access.",
     ]
     if resume:
         lines.append(
-            "恢复原任务：只复制并复核所选文献的有效文件，原断点和历史不改；失败项重新获取。"
+            "Resume existing job: only copy and re-verify valid files for the selected scope without altering old checkpoints/history; retry failed items."
         )
         if resume["sha256"] is None:
             lines.append(
-                "原任务未留下断点文件；本次重新获取所选范围，不自动信任或复用遗留文件。"
+                "No checkpoint file was left by the original job; re-acquiring the selected scope without trusting legacy files."
             )
     if si_only:
+        si_destination = (
+            f"the library standalone SI pool ({target_library.root / 'SI' / 'independent'})"
+            if target_library is not None
+            else f"a new job directory under {app.workspace / 'jobs'}"
+        )
         lines = [
-            f"独立公开 SI 获取：{len(selected)}篇（无需先取得正文）",
+            f"Independent public SI acquisition: {len(selected)} article(s) (main PDF not required)",
             *[
-                f"  {p['doi']} · {p.get('title', '按DOI核对附件来源')}"
+                f"  {p['doi']} · {p.get('title', 'verify attachment source by DOI')}"
                 for p in selected
             ],
-            f"附件仅保存至：{app.workspace / 'jobs'} 下的新任务目录。",
-            "将向公共元数据/出版社服务发送上述DOI及可选题名；不发送本地论文内容。",
-            "每篇最多20份附件、每份100 MiB；只按DOI保存，不生成或声称已验证正文。",
-            "不打开浏览器、不使用机构/官方凭据、不调用AI模型；审稿材料默认排除。",
+            f"Attachments are saved only to {si_destination}.",
+            "The DOIs and optional titles above will be sent to public metadata/publisher services; no local paper content is sent.",
+            "Up to 20 attachments per article, 100 MiB per file; saved by DOI only without fabricating a verified main article.",
+            "No browser, institutional/official credentials, or AI models are used; peer-review materials are excluded by default.",
         ]
     return {
         "payload": normalized,
@@ -209,13 +225,402 @@ def _resume_checkpoint(app, plan: dict, directory: Path) -> Path:
     return target
 
 
+def _check_no_reparse_within(candidate: Path, stop_roots: tuple[Path, ...]) -> None:
+    def _is_stop(part: Path) -> bool:
+        if os.name == "nt":
+            folded = str(part).casefold()
+            return any(folded == str(root).casefold() for root in stop_roots)
+        return any(part == root for root in stop_roots)
+
+    for probe in (candidate, Path(os.path.abspath(candidate))):
+        for part in (probe, *probe.parents):
+            if is_reparse_point(part):
+                raise ProcessingError(
+                    "path_outside_allowed_directories",
+                    {"detail": "Symbolic links and reparse points are not permitted."},
+                )
+            if _is_stop(part):
+                break
+
+
+def _checked_library_and_roots(app, library=None):
+    target_library = library if library is not None else getattr(app, "library", None)
+    if target_library is None:
+        raise ProcessingError(
+            "library_not_configured",
+            {
+                "detail": "A configured library is required for standalone SI operations."
+            },
+        )
+    if app is not None and hasattr(app, "path"):
+        app.path(target_library.root)
+    allowed_roots = (
+        tuple(getattr(app, "roots", ()))
+        + ((app.workspace,) if getattr(app, "workspace", None) is not None else ())
+        + (target_library.root.resolve(),)
+    )
+    _check_no_reparse_within(target_library.root, allowed_roots)
+    return target_library, allowed_roots
+
+
+def _checked_controlled_file(
+    app,
+    target_library,
+    allowed_roots: tuple[Path, ...],
+    raw_value: str | Path,
+    *,
+    existing: bool = True,
+    missing_code: str = "path_not_found",
+) -> Path:
+    if not isinstance(raw_value, (str, Path)):
+        raise ProcessingError(
+            "path_outside_allowed_directories",
+            {"detail": "Path must be a nonempty string or Path."},
+        )
+    text = str(raw_value)
+    if not text.strip() or "\x00" in text:
+        raise ProcessingError(
+            "path_outside_allowed_directories",
+            {"detail": "Path must not be empty or contain null bytes."},
+        )
+    raw = Path(text)
+    if ".." in raw.parts:
+        raise ProcessingError(
+            "path_outside_allowed_directories",
+            {"detail": "Parent-directory traversal ('..') is not permitted."},
+        )
+    candidate = raw if raw.is_absolute() else target_library.root / raw
+    _check_no_reparse_within(candidate, allowed_roots)
+    resolved_app = (
+        app.path(candidate)
+        if app is not None and hasattr(app, "path")
+        else candidate.resolve()
+    )
+    try:
+        resolved_lib = target_library.path(resolved_app, existing=False)
+    except (ValueError, OSError) as exc:
+        raise ProcessingError(
+            "path_outside_allowed_directories",
+            {"detail": str(exc)},
+        ) from None
+    _check_no_reparse_within(resolved_lib, allowed_roots)
+    if existing and not resolved_lib.is_file():
+        raise ProcessingError(
+            missing_code,
+            {"detail": "Selected file does not exist in the configured library."},
+        )
+    return resolved_lib
+
+
+def list_standalone_supplements(
+    app,
+    *,
+    pending_only: bool = False,
+    doi: str | None = None,
+    library=None,
+) -> dict:
+    """List standalone DOI-only attachments pooled in the configured library."""
+    from .services.standalone_supplements import StandaloneSupplementService
+
+    if type(pending_only) is not bool:
+        raise ValueError("pending_only must be boolean")
+    wanted_doi = None
+    if doi is not None:
+        if not isinstance(doi, str) or not doi.strip():
+            raise ValueError("doi must be a nonempty string")
+        wanted_doi = normalize_doi(doi)
+    target_library, _ = _checked_library_and_roots(app, library=library)
+    result = StandaloneSupplementService(target_library).list(pending_only=pending_only)
+    items = result["items"]
+    if wanted_doi is not None:
+        items = [item for item in items if item.get("doi") == wanted_doi]
+    return {
+        "items": items,
+        "warnings": result["warnings"],
+        "pending": sum(not item["bound_paper_ids"] for item in items),
+        "library_root": str(target_library.root),
+        "network_access": False,
+    }
+
+
+def attach_standalone_supplement(
+    app,
+    main_pdf: str | Path,
+    attachment_ids: list[str],
+    *,
+    confirm_attach: bool = False,
+    expected_receipt_sha256: dict[str, str] | None = None,
+    library=None,
+) -> dict:
+    """Validate and bind user-selected standalone SI attachments to a main paper.
+
+    All authorization, path, parent-paper, receipt, DOI, title, role, and SHA-256
+    checks run before calling StandaloneSupplementService.bind() so rejected
+    requests leave zero file side effects.
+    """
+    from .services.standalone_supplements import ROOT as STANDALONE_ROOT
+    from .services.standalone_supplements import StandaloneSupplementService
+
+    if app is not None and not getattr(app, "network", False):
+        raise ProcessingError(
+            "network_disabled",
+            {
+                "detail": (
+                    "Server must be started with --enable-acquisition to attach "
+                    "standalone supplements."
+                )
+            },
+        )
+    if type(confirm_attach) is not bool:
+        raise ProcessingError(
+            "invalid_confirm_attach",
+            {"detail": "confirm_attach must be a boolean."},
+        )
+    if not confirm_attach:
+        raise ProcessingError(
+            "attach_confirmation_required",
+            {
+                "detail": (
+                    "Explicit user confirmation is required: inspect the target "
+                    "paper and selected standalone attachment IDs, then pass "
+                    "confirm_attach=true."
+                )
+            },
+        )
+    if not isinstance(attachment_ids, list) or not attachment_ids:
+        raise ProcessingError(
+            "standalone_attachment_selection_required",
+            {
+                "detail": (
+                    "attachment_ids must be a nonempty list of explicitly "
+                    "selected standalone attachment IDs (si_<24-hex>)."
+                )
+            },
+        )
+    selected_ids: list[str] = []
+    seen_ids: set[str] = set()
+    for raw_id in attachment_ids:
+        if not isinstance(raw_id, str) or not _STANDALONE_ID_RE.fullmatch(raw_id):
+            raise ProcessingError(
+                "invalid_standalone_attachment_id",
+                {
+                    "detail": (
+                        "Each attachment ID must be a valid standalone pool ID "
+                        "(si_<24-hex>); raw file paths and non-standalone files "
+                        "cannot be attached with this tool."
+                    )
+                },
+            )
+        if raw_id in seen_ids:
+            raise ProcessingError(
+                "ambiguous_standalone_attachment_selection",
+                {"detail": "Duplicate standalone attachment IDs are not permitted."},
+            )
+        seen_ids.add(raw_id)
+        selected_ids.append(raw_id)
+
+    pinned_receipts: dict[str, str] = {}
+    if expected_receipt_sha256 is not None:
+        if not isinstance(expected_receipt_sha256, dict):
+            raise ProcessingError(
+                "invalid_expected_receipt_sha256",
+                {"detail": "expected_receipt_sha256 must map attachment_id -> sha256."},
+            )
+        for key, digest_value in expected_receipt_sha256.items():
+            if (
+                key not in seen_ids
+                or not isinstance(digest_value, str)
+                or not _SHA256_HEX_RE.fullmatch(digest_value)
+            ):
+                raise ProcessingError(
+                    "invalid_expected_receipt_sha256",
+                    {
+                        "detail": (
+                            "expected_receipt_sha256 keys must match selected "
+                            "attachment_ids and values must be 64-hex SHA-256 digests."
+                        )
+                    },
+                )
+            pinned_receipts[key] = digest_value.casefold()
+
+    target_library, allowed_roots = _checked_library_and_roots(app, library=library)
+    main_path = _checked_controlled_file(
+        app,
+        target_library,
+        allowed_roots,
+        main_pdf,
+        existing=True,
+        missing_code="main_paper_not_found",
+    )
+    standalone_base = target_library.path(STANDALONE_ROOT, existing=False)
+    if main_path.is_relative_to(standalone_base):
+        raise ProcessingError(
+            "main_paper_not_verified",
+            {"detail": "A standalone SI file cannot be used as the parent main paper."},
+        )
+    sidecar_path = acquisition_sidecar_path(main_path)
+    _checked_controlled_file(
+        app,
+        target_library,
+        allowed_roots,
+        sidecar_path,
+        existing=True,
+        missing_code="main_paper_not_verified",
+    )
+    try:
+        main = validate_parser_input(main_path, sidecar_path=sidecar_path)
+    except (ParserInputError, ValueError, OSError) as exc:
+        raise ProcessingError(
+            "main_paper_not_verified",
+            {"detail": f"Parent main paper failed verification: {type(exc).__name__}."},
+        ) from None
+    if main.document_role != "ARTICLE" or not main.doi:
+        raise ProcessingError(
+            "main_paper_not_verified",
+            {
+                "detail": (
+                    "Parent paper must be a verified/registered ARTICLE with a "
+                    "valid DOI."
+                )
+            },
+        )
+
+    service = StandaloneSupplementService(target_library)
+    _check_no_reparse_within(standalone_base, allowed_roots)
+    if app is not None and hasattr(app, "path"):
+        app.path(standalone_base)
+
+    for identifier in selected_ids:
+        records = (
+            list(standalone_base.glob("*/" + identifier + ".standalone.json"))
+            if standalone_base.is_dir()
+            else []
+        )
+        if not records:
+            raise ProcessingError(
+                "standalone_attachment_not_found",
+                {"detail": f"Standalone attachment {identifier} was not found."},
+            )
+        if len(records) > 1:
+            raise ProcessingError(
+                "ambiguous_standalone_attachment_selection",
+                {
+                    "detail": (
+                        f"Standalone attachment {identifier} matches multiple "
+                        "receipts; resolve ambiguity before attaching."
+                    )
+                },
+            )
+        record_path = _checked_controlled_file(
+            app,
+            target_library,
+            allowed_roots,
+            records[0],
+            existing=True,
+            missing_code="standalone_attachment_not_found",
+        )
+        try:
+            entry = service._entry(record_path)
+        except (OSError, ValueError, KeyError, TypeError, zipfile.BadZipFile) as exc:
+            raise ProcessingError(
+                "standalone_integrity_mismatch",
+                {
+                    "detail": (
+                        f"Standalone attachment {identifier} failed receipt/hash/"
+                        f"format verification: {exc}"
+                    )
+                },
+            ) from None
+        _checked_controlled_file(
+            app,
+            target_library,
+            allowed_roots,
+            entry["path"],
+            existing=True,
+            missing_code="standalone_integrity_mismatch",
+        )
+        if identifier in pinned_receipts and (
+            entry["source_record_sha256"].casefold() != pinned_receipts[identifier]
+        ):
+            raise ProcessingError(
+                "standalone_integrity_mismatch",
+                {
+                    "detail": (
+                        f"Standalone receipt SHA-256 for {identifier} changed "
+                        "since inspection."
+                    )
+                },
+            )
+        try:
+            service.validate_parent(entry, main)
+        except ValueError as exc:
+            raise ProcessingError(
+                "standalone_parent_mismatch",
+                {"detail": str(exc)},
+            ) from None
+
+    bound = service.bind(main_path, list(selected_ids))
+    if hasattr(target_library, "_invalidate_cache"):
+        target_library._invalidate_cache()
+    paper = next(
+        (
+            row
+            for row in target_library.scan()["items"]
+            if row["pdf_path"] == str(main_path)
+        ),
+        None,
+    )
+    items = bound.get("items") or []
+    return {
+        **bound,
+        "parent": {
+            "paper_id": paper["id"] if paper else None,
+            "pdf": str(main_path),
+            "sidecar": str(main.sidecar_path),
+            "doi": main.doi,
+            "title": main.title,
+            "identity_basis": main.identity_basis,
+            "identity_verified": main.identity_basis == "acquisition_verified",
+        },
+        "attached_standalone_ids": list(selected_ids),
+        "idempotent_reuse": bool(items)
+        and all(item.get("import_status") == "ALREADY_PRESENT" for item in items),
+        "network_access": False,
+        "model_calls": 0,
+    }
+
+
+def bind_standalone_supplements(
+    app,
+    main_pdf: str | Path,
+    attachment_ids: list[str] | None = None,
+    *,
+    library=None,
+) -> dict:
+    """Bind standalone DOI-only attachments from the library pool to a registered main PDF."""
+    from .services.standalone_supplements import StandaloneSupplementService
+
+    target_library = library if library is not None else getattr(app, "library", None)
+    if target_library is None:
+        raise ValueError("library is not configured")
+    main_path = (
+        app.path(main_pdf)
+        if app is not None and hasattr(app, "path")
+        else Path(main_pdf)
+    )
+    return StandaloneSupplementService(target_library).bind(main_path, attachment_ids)
+
+
 def acquire_public_documents(app, plan: dict, directory: Path, progress) -> dict:
     if plan["payload"].get("si_only"):
         from .services.library import LibraryService
         from .services.standalone_supplements import StandaloneSupplementService
 
+        target_library = getattr(app, "library", None)
         service = StandaloneSupplementService(
-            LibraryService(app.path(directory / "downloads", write=True))
+            target_library
+            if target_library is not None
+            else LibraryService(app.path(directory / "downloads", write=True))
         )
 
         class SIContext:

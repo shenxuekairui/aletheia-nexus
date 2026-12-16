@@ -2,7 +2,7 @@
 
 [English](USER_MANUAL.en.md) · 中文为主文档，英文逐节对照。
 
-本手册对应 **v0.8.2 源码版本**，包含图形工作台、自然语言 CLI 和本地 stdio MCP。
+本手册对应 **v0.9.0**，包含图形工作台、自然语言 CLI 和本地 stdio MCP。
 正式发行身份以 [GitHub Releases](https://github.com/shenxuekairui/aletheia-nexus/releases)及
 [PyPI 项目页](https://pypi.org/project/aletheia-nexus/)为准；源码中的版本号不代表包已上传。
 
@@ -10,36 +10,50 @@
 [自然语言与 MCP 指南](V08_ENTRYPOINTS.md)及 [v0.8 科研任务指南](V08_USER_GUIDE.md)。
 `research run/export/revise`、DeepSeek 配置、自定义字段、原页核对、结果复用和修订均走同一科研引擎。
 新建自然语言任务和工作台任务默认先读后组装；既有任务省略策略时保持原直接提取行为。
-质量与发布状态分别见 [科研验收记录](V08_ACCEPTANCE.md)、
-[十篇论文对照](V08_TEN_PAPER_COMPARISON.md)、[整合发布检查](V08_RELEASE_ACCEPTANCE.md)和
-[v0.8 发布说明](RELEASE_NOTES_v0.8.1.md)。工程测试通过不代表科研内容已获确认。
+v0.8 的历史资料包括[科研验收记录](archive/V08_ACCEPTANCE.md)、
+[十篇论文对照](V08_TEN_PAPER_COMPARISON.md)、[整合发布检查](archive/V08_RELEASE_ACCEPTANCE.md)和
+[发布说明](archive/RELEASE_NOTES_v0.8.1.md)。科研结论仍需回到原文核对。
 
-安装与首次启动推荐使用以下 Windows PowerShell 命令（源码安装使用 `python -m pip install -e ".[ui,mcp]"`）：
+### Windows 安装包首次使用
+
+安装前核对 [GitHub Releases](https://github.com/shenxuekairui/aletheia-nexus/releases) 中同版本安装包的 SHA-256。首次安装选空目录，文库、索引和工作区保存在程序目录之外。安装后从开始菜单打开“溯光（Aletheia Nexus）”。工作台可使用本机兼容的 Edge 或 Chrome，无需另装 Python。登录或验证由本人在专用浏览器中完成。
+
+在“获取论文 → 本地 PDF 导入”选择文件，提交后到“任务中心”查看逐份结果。导入成功后，在“文献库”打开论文并解析，再到“科研检索”查找一个词并跳回原页。
+已有正文时，在“文献库”选中论文，点击“联网补抓 SI”。只需要附件时，在“获取论文 → 独立 SI 获取池”输入 DOI。
+重试前在“任务中心”查看缺件与来源提示。
+
+在“研究任务”选择本地模式，程序会整理原文材料，供你核对。任务显示“材料已准备”时，可在任务详情下载 Markdown 报告。报告可能含有原文片段和本机路径，分享前请检查。本地备料不提取字段，也不产生模型调用费用。需要 AI 分析时，请另选相应模式，核对发送范围和费用后再授权。
+
+若要使用随包命令行，在安装目录打开 PowerShell 并运行 `.\aletheia-nexus.cmd doctor`。MCP 需单独安装 Python 版。
+
+### Python 工作台启动
+
+已安装带 `ui` 的 Python 包后运行以下命令。从源码使用时，先在项目根目录执行 `python -m pip install -e ".[ui,mcp]"`。
 
 ```powershell
-aletheia-nexus ui --library "$env:USERPROFILE\AN-Library" --workspace "$env:USERPROFILE\AN-Workspace"
+aletheia-nexus ui
 ```
 
 访问 `http://127.0.0.1:8080`；关闭服务后重新运行启动命令，无需重新安装。
 省略工作区或文库参数时，优先读取用户保存位置，否则使用用户主目录中的 `.aletheia-nexus/workbench` 和 `.aletheia-nexus/library`，不依赖启动目录、不要求管理员权限。
 索引仍为 JSON，默认在文库的 `.an-workbench`，可用 `--library-state-dir` 单独指定。
-在“设置 → 数据存储管理”中可打开目录、选择新位置、保留原数据迁移或使用空目录；路径配置独立于工作区保存。
-升级用户首次应从原启动目录启动，或指定原 `--workspace`，再通过界面迁移。详细步骤见[数据存储管理](WORKBENCH_USER_GUIDE.md#数据存储管理)。MCP 省略路径时使用相同配置。
+在“设置 → 三类目录与迁移”中可打开目录、选择新位置、保留原数据迁移或使用空目录；路径配置独立于工作区保存。
+升级后先检查三个目录。若原有数据未显示，可用 `--library`、`--library-state-dir` 或 `--workspace` 指定原位置。只有需要搬移数据时才选择空目录作为迁移目标。详细步骤见[数据存储管理](WORKBENCH_USER_GUIDE.md#数据存储管理)。MCP 省略路径时使用相同配置。
 
 下文保留从 **v0.7.2** 延续的获取、核验、解析和本地文库 CLI，面向需要获取、核验、整理和解析文献的研究人员。
 AN 提供从 DOI/书目输入，到本地 PDF 与来源记录，再到可检索、可导出的结构化内容的工作流。
 支持无 DOI 文献、本地登记、PDF 补充材料、跨文献检索及按结果导出。
-科研日常操作见 [0.7.2 工作流程](V072_RESEARCH_WORKFLOW.md)，首次使用建议先看
-[README](../README.md#快速开始)。[v0.7.2 发布说明](RELEASE_NOTES_v0.7.2.md)和第 10 节保留历史版本语境，
-不作为 v0.8 当前发布门槛。
+首次使用请先看 [README](../README.md#快速开始)，日常操作见[工作台手册](WORKBENCH_USER_GUIDE.md)。
+[0.7.2 工作流程](archive/V072_RESEARCH_WORKFLOW.md)、[v0.7.2 发布说明](archive/RELEASE_NOTES_v0.7.2.md)和第 10 节保留当时的操作及验收记录。
 
 AN 尽可能使用公开路径、已授权的官方 API 和用户自己的浏览器会话获取文件；只有 PDF 结构、论文身份和正文角色通过检查，才标记为 `VERIFIED`。AN 不提供订阅权限，也不会代替用户输入密码、MFA 或验证码。
 
-当前解析能力与量化边界见[实际科研验收说明](V072_PRACTICAL_ACCEPTANCE.md)。使用重点是数值、单位、指标和条件对应、检索与原页回查，完整图形重建不作为硬性要求。图内细小化学式仍需核对；原文真实冲突分别保留。`PARSED` 表示解析状态，不表示所有实验数据已核实。
+解析后请核对数值、单位、指标与实验条件，尤其要回到原页查看图内的小字和化学式。
+`PARSED` 表示解析已完成，科研数据仍需逐项核实。v0.7.2 的样本与量化结果见[历史科研验收说明](archive/V072_PRACTICAL_ACCEPTANCE.md)。
 
 ## 1. 环境与安装
 
-要求 Python 3.11 或更高版本。Windows PowerShell 示例：
+使用 Windows 安装包可跳过本节。单独安装 Python 版需要 Python 3.11 或更高版本。以下示例在 Windows PowerShell 中创建独立环境。
 
 ```powershell
 python -m venv .venv
@@ -49,7 +63,9 @@ aletheia-nexus doctor
 aletheia-nexus acquire 10.1371/journal.pone.0310216 --public-only --output-dir downloads/first-paper
 ```
 
-公开 HTTP 路径无需浏览器依赖，单 DOI 的 `--public-only` 可以用于首次体验；外部来源不能提供可信正文时会如实返回非成功状态。需要交互式浏览器时，再执行 `python -m pip install "aletheia-nexus[browser]"` 和 `python -m playwright install chromium`。开发者从仓库根目录执行 `python -m pip install -e ".[dev,browser]"`。如果 PyPI 项目页尚未显示目标版本，不要误以为仅有 GitHub Release 就代表上传成功。正式使用时可将输出目录放在仓库外，以便代码与下载文件分开管理。需要联网访问 DOI、元数据服务和出版社；机构授权仍由出版社和当前账号决定。浏览器使用独立的持久配置目录，可能包含登录状态，应像账号资料一样保护，不要提交或分享。
+`--public-only` 仅使用公开渠道，可输入单篇 DOI 或每篇均含 DOI 的清单，无需浏览器依赖。请查看每篇的核验状态。脚本需要在任一篇未核验时返回非零退出码，可加 `--fail-on-unverified`。
+
+只安装基础 CLI 后若需交互式获取，运行 `python -m pip install "aletheia-nexus[browser]"`，再用 `aletheia-nexus doctor` 检查本机浏览器是否可用。开发者从仓库根目录执行 `python -m pip install -e ".[dev,browser]"`。如果 PyPI 项目页尚未显示目标版本，不要误以为仅有 GitHub Release 就代表上传成功。正式使用时可将输出目录放在仓库外，以便代码与下载文件分开管理。需要联网访问 DOI、元数据服务和出版社；机构授权仍由出版社和当前账号决定。浏览器使用独立的持久配置目录，可能包含登录状态，应像账号资料一样保护，不要提交或分享。
 
 ## 2. 准备文献清单
 
@@ -74,7 +90,7 @@ aletheia-nexus acquire 10.1371/journal.pone.0310216 --public-only --output-dir d
 
 ## 3. 最常用的批量运行方式
 
-以下命令在可见浏览器中顺序处理论文。若登录、MFA 或 CAPTCHA 被识别，AN 会暂停在页面上；用户完成后自动续跑。不传 `--interaction-timeout` 时没有预设等待上限。
+批量获取按顺序处理论文。公开渠道或已获授权的 API 可以直接交付正文时，无需操作浏览器。需要机构登录、MFA 或验证码时，请在溯光专用窗口中完成操作，并保留目标论文页供程序复查。未传 `--interaction-timeout` 时，人工等待没有预设时限。
 
 通常无需配置调试端口：直接执行 `aletheia-nexus acquire dois.json --output-dir downloads/my-batch` 即可。默认普通启动模式使用 AN 独立配置、跟随系统代理设置，并在客户端结束后保留窗口与认证；需要绕过浏览器代理时显式使用 `--direct-connection`。任务结束后可手动关闭该 AN 窗口；下次运行复用同一配置。需要程序托管窗口生命周期时使用 `--browser-launch-mode managed`。以下 CDP 示例保留给明确需要接管本地端口的用户。
 
@@ -131,7 +147,7 @@ aletheia-nexus acquire dois.txt `
 | `--interaction-timeout N` | 最多等待人工登录/验证 N 秒；省略则持续等待。 |
 | `--stop-on-interaction` | 当前 DOI 仍需交互时停止整批；默认继续后续 DOI。 |
 | `--non-interactive` | 无人值守，不等待人工登录或验证码。 |
-| `--no-resume` | 不复用检查点，重新尝试所有输入。 |
+| `--no-resume` | 重新尝试本次输入，保留检查点中其他论文的记录。 |
 | `--local-pdf DOI=PATH` | 导入已有 PDF，并重新执行完整验证。可重复传入。 |
 | `--manual-ieee-fallback` | 交互式终端中 IEEE 自动获取失败时，才提示输入用户自行保存的本地 PDF 路径。 |
 | `--keep-unverified` | 保留未通过正文身份验证的 PDF，便于诊断。 |
@@ -146,7 +162,7 @@ aletheia-nexus acquire dois.txt `
 
 续传同时核对 PDF 和获取 sidecar 的哈希。旧检查点若没有 sidecar 哈希会重新获取，不冒充已验证完成；重复获得相同且已验证的 PDF 时保留首次获取记录，避免破坏既有解析证据。记录损坏或身份冲突时不会悄悄覆盖。
 
-所有参数可运行 `aletheia-nexus acquire --help` 查看；旧 `scripts/batch_v06_download.py` 保留兼容入口。遇到慢站点可以适度增大 `--base-timeout`、`--request-timeout`、`--max-source-routes` 和 `--max-pdf-candidates`；预算增加会延长批次运行时间，不能创造未获得的订阅权限。
+所有参数可运行 `aletheia-nexus acquire --help` 查看；旧 `benchmarks/batch_v06_download.py` 保留兼容入口。遇到慢站点可以适度增大 `--base-timeout`、`--request-timeout`、`--max-source-routes` 和 `--max-pdf-candidates`；预算增加会延长批次运行时间，不能创造未获得的订阅权限。
 
 ## 4. 登录与机构选择
 
@@ -156,7 +172,9 @@ aletheia-nexus acquire dois.txt `
 
 Elsevier 等站点可能按网络 IP 自动推荐机构。即使 AN 复用同一浏览器配置，出版社仍可能重新选择机构。若自动选中的机构没有该期刊权限，请在网站提供的入口切换至有权限的机构；AN 不修改系统代理或伪造机构身份。切换成功后的 cookie 可能被复用，但不保证永久有效。
 
-如果确认没有订阅权限，可以关闭当前挑战页面，或设置有限的 `--interaction-timeout N`；当前 DOI 可结束为 `INTERACTION_REQUIRED`，默认继续后续 DOI。这与“已确认无权限”的人工判断应分别记录，不要把没有完成的登录自动解释成 `ENTITLEMENT_REQUIRED`。`Ctrl+C` 会中断整个命令：之前已写入检查点的论文仍可在下次复用，但本次完整 `batch-report.json` 不保证更新。若出版社明确显示购买或无权限页面，AN 才可能自动归类 `ENTITLEMENT_REQUIRED`。
+若没有订阅，可关闭当前验证页，或在启动时设置 `--interaction-timeout N`。当前条目可能保留 `INTERACTION_REQUIRED`，默认继续后续条目。尚未完成登录时，不能仅据此认定 `ENTITLEMENT_REQUIRED`。
+
+`Ctrl+C` 会中断整个命令。批量获取会逐篇更新 `batch-report.json`。中断后请先核对报告中已记录的条目，再用原输出目录与检查点续跑。当前正在处理的条目可能还没有写入。
 
 IEEE DOI 也进入同一浏览器流程。出现已记住的 “Access Through …” 机构按钮时，AN 会尝试点击、等待约 5 秒并重试 PDF；账号密码、MFA 和其他人工验证仍由用户完成。所有文件都受同样的正文验证规则约束。
 
@@ -176,7 +194,7 @@ BrowserAccessConfig(
 
 若出现知网滑块或验证码，AN 不代答、不模拟拖动；可见浏览器会等待用户操作，并通过 `interaction_callback` 报告 `CAPTCHA`。超时或禁用交互时结果为 `INTERACTION_REQUIRED`。是否能够下载 PDF 仍取决于当前校园网、机构 VPN、登录会话与订阅范围；只有 CAJ 或无 PDF 权限时不会伪装成成功。
 
-也可通过 `python scripts/download_cnki.py --doi "10.16560/j.cnki.gzhx.20230412"` 直接运行 CNKI，或用 `--title "论文标题" --author "作者"` 按标题获取。标题模式会从详情页或 PDF 首页解析真实 DOI；缺少唯一 DOI 时不生成假标识符。默认在可见浏览器中等待人工认证完成，再自动继续。API、批量参数、错误状态和离线验证说明见 [CNKI 自动化获取](CNKI_AUTOMATION.md)。
+也可通过 `python benchmarks/download_cnki.py --doi "10.16560/j.cnki.gzhx.20230412"` 直接运行 CNKI，或用 `--title "论文标题" --author "作者"` 按标题获取。标题模式会从详情页或 PDF 首页解析真实 DOI；缺少唯一 DOI 时不生成假标识符。默认在可见浏览器中等待人工认证完成，再自动继续。API、批量参数、错误状态和离线验证说明见 [CNKI 自动化获取](CNKI_AUTOMATION.md)。
 
 CNKI 默认在修复版浏览器中原生点击真实 PDF 控件，捕获附件或 PDF 响应，保留页面脚本、网络栈与机构状态。`--cnki-context-request` 可显式选择同 Cookie 的 HTTP 请求；它不等同于浏览器原生网络栈，也不用于绕过认证。机构 IP 自动登录过渡页不会仅因标题而要求个人登录。直接 CNKI CLI 可重复 `--doi` 批量获取，共用一个会话；整批结果返回后交互模式默认保持窗口，关闭窗口或 Ctrl+C 后退出，其间不会重新下载。`--no-keep-browser-open` 恢复自动清理。非交互模式和临时 Python API 正常清理自己持有的资源。
 
@@ -249,7 +267,7 @@ aletheia-nexus parse downloads\paper.pdf --doi 10.1234/example
 
 新输出 schema 为 `aletheia-nexus/parsed-document/v3`，旧 v2 继续可读；v3 增加可空 DOI、题名、身份依据、文档角色和 SI 父文档。未发布的 v1 草案不作为兼容承诺。规范工件包含路径无关的 source/parsed `artifact_id`、来源 DOI 与哈希、流水线/后端版本、配置与执行指纹、页面 MediaBox/CropBox/旋转、质量覆盖率、章节、合并段落、结构化引用、图表证据及表格单元。每个文本块使用统一的 `pdf-cropbox-display-bottom-left-normalized/v1` 页码/bbox 和文本 span；本机绝对路径不进入工件，安全的相对 locator 只用于重新核验且不参与身份计算。默认后端按 PDF 字形实际位置组织行，合并后的块框仍保守标为 `bbox_precision: estimated`。状态始终显式为 `PARSED`、`PARTIAL` 或 `FAILED`。
 
-默认后端读取 PDF 原生文本与页面图像资源，不做隐式 OCR；扫描页或文本极少页面会明确输出 `PARTIAL` 与 `PAGE_WITHOUT_TEXT`/`SPARSE_TEXT`，不会伪造坐标。需要扫描页支持时安装 `aletheia-nexus[ocr]`、安装 Poppler/Tesseract，并使用 `--ocr`。可用 `--ocr-languages` 和 `--ocr-max-raster-pixels` 控制语言与单页内存预算；预算会在渲染前考虑 PDF `/UserUnit`，并在渲染后按实际像素再次检查。OCR 只在原生字符过少、乱码、图像主导或图像区域缺少文本锚点时触发；重叠读法一致时记录印证；符号、数字或乱码读法不一致时保留原生文本及独立的 `ocr-alternative`，两者均标为不确定，不把高文本相似度当成数字一致。引擎置信度和多引擎一致性分开记录；失败、超时或无资源会保留 native evidence，并给出稳定的机器可读降级原因。完整配置见[v0.7 OCR](V07_OCR.md)。
+默认后端读取 PDF 原生文本与页面图像资源，不做隐式 OCR；扫描页或文本极少页面会明确输出 `PARTIAL` 与 `PAGE_WITHOUT_TEXT`/`SPARSE_TEXT`，不会伪造坐标。需要扫描页支持时安装 `aletheia-nexus[ocr]`、安装 Poppler/Tesseract，并使用 `--ocr`。可用 `--ocr-languages` 和 `--ocr-max-raster-pixels` 控制语言与单页内存预算；预算会在渲染前考虑 PDF `/UserUnit`，并在渲染后按实际像素再次检查。OCR 只在原生字符过少、乱码、图像主导或图像区域缺少文本锚点时触发；重叠读法一致时记录印证；符号、数字或乱码读法不一致时保留原生文本及独立的 `ocr-alternative`，两者均标为不确定，不把高文本相似度当成数字一致。引擎置信度和多引擎一致性分开记录；失败、超时或无资源会保留 native evidence，并给出稳定的机器可读降级原因。完整配置见[v0.7 OCR](archive/V07_OCR.md)。
 
 解析流水线会合并同栏连续文本行、恢复章节语义与显式未解析引用；图表字段只陈述 `caption-observed`、`caption-and-region-observed` 或 `caption-and-cell-evidence-observed`，并始终写明 `interpretation_status: not-interpreted`。通用 OCR 不等于表格、公式或图表理解，专用解析器须通过区域接口接入。解析成功也不等于论文结论为真。
 
@@ -260,7 +278,7 @@ aletheia-nexus search downloads\paper.parsed.json "experimental condition" `
   --section-type methods --verify-sources
 ```
 
-每个命中包含章节、PDF 页、归一化 bbox 和原文；`--verify-sources` 会重新核对 PDF 与 acquisition sidecar 的 SHA-256。Python 调用方可使用 `ParsedArtifact.search()`、`section_text()`、`locate()` 和 `verify_local_sources()`。模块边界与自定义后端约束见[v0.7 架构](V07_ARCHITECTURE.md)。
+每个命中包含章节、PDF 页、归一化 bbox 和原文；`--verify-sources` 会重新核对 PDF 与 acquisition sidecar 的 SHA-256。Python 调用方可使用 `ParsedArtifact.search()`、`section_text()`、`locate()` 和 `verify_local_sources()`。模块边界与自定义后端约束见[v0.7 架构](archive/V07_ARCHITECTURE.md)。
 
 下游不需要重新解析 PDF。可从规范工件导出三种确定性派生视图：
 
@@ -275,12 +293,12 @@ aletheia-nexus export downloads\paper.parsed.json --format chunks `
 
 每个 chunk 都可独立追溯，显式带 source/parsed artifact ID、block/anchor/page 标识及 `block → anchor → page/bbox` 证据链。分块优先保留 section 与 table object 边界，并隔离 heading、caption、equation 和 reference。导出文件默认拒绝覆盖；即使显式使用 `--overwrite`，也只能替换已有派生输出，不能覆盖 canonical parsed artifact、原 PDF 或 acquisition sidecar。
 
-公开回归使用 `benchmarks/v07_fixtures/` 中项目自编、Apache-2.0 可再分发的小型 PDF；运行 `python scripts/evaluate_v07_parser.py` 可复核输入门、逐页 gold 文本、锚点、章节、双栏顺序和图表证据。`benchmarks/v07_public_oa/` 另定义三篇按哈希冻结、按需下载的 OA 资格集。二者都不代表对所有出版社版式或科学语义的泛化质量。
+公开回归使用 `benchmarks/v07_fixtures/` 中项目自编、Apache-2.0 可再分发的小型 PDF；运行 `python benchmarks/evaluate_v07_parser.py` 可复核输入门、逐页 gold 文本、锚点、章节、双栏顺序和图表证据。`benchmarks/v07_public_oa/` 另定义三篇按哈希冻结、按需下载的 OA 资格集。二者都不代表对所有出版社版式或科学语义的泛化质量。
 
 ## 8. 故障排查
 
-- **浏览器连接超时：** 先确认 `http://127.0.0.1:9222/json/version` 可访问。即使端点响应，浏览器内部调试连接也可能卡住；关闭仅用于 AN 的浏览器后重跑，持久配置目录中的登录状态通常仍在。不要关闭日常浏览器或删除整个用户配置目录。
-- **`TargetClosedError` 且配置目录有锁：** 通常表示同一 AN 浏览器配置已被另一个 Edge/Chrome 进程占用。连接现有进程时传入它的 `--cdp-endpoint`；否则只关闭专用 AN 浏览器，或为新运行指定不同的 `--profile`。不要让两个浏览器进程同时写同一配置目录。
+- **浏览器连接超时**。普通启动请先在“设置 → 默认参数与环境诊断”检查浏览器，或运行 `aletheia-nexus doctor`。仅在显式指定 `--cdp-endpoint` 时检查所配置的本地调试端点。例如，使用端口 9222 时可查看 `http://127.0.0.1:9222/json/version`。
+- **`TargetClosedError` 或配置目录被占用**。请先确认其他任务是否仍在使用同一专用窗口。任务结束后只关闭溯光专用窗口再试，或为新任务指定不同的 `--profile`。保留日常浏览器和原有配置目录。
 - **Linux 普通启动未能建立连接：** 除配置占用外，还需检查是否有图形会话、浏览器依赖以及系统沙箱支持。Ubuntu 的 AppArmor 策略可能限制单独下载的浏览器；优先选择系统安装且版本受支持的 Chrome（`--channel chrome`），或由管理员按 [Chromium 官方说明](https://chromium.googlesource.com/chromium/src/+/main/docs/security/apparmor-userns-restrictions.md) 配置沙箱支持。不要用关闭沙箱的方式访问出版社或机构账户。
 - **登录完成却未继续：** 确认返回到同一 AN 浏览器会话；若站点在新标签完成认证，AN 会检查新旧出版社标签和仍留空白的身份验证标签。若仍卡住，可安全中断并从检查点重跑，保留现场与报告用于复现。
 - **ScienceDirect / RSC 验证页反复出现：** 等待期间 AN 不主动刷新网页；站点自身可能重定向或重建验证组件。检查页面是否仍显示验证码、是否已返回目标论文，以及当前机构是否有授权。AN 不会把短暂空白当作验证成功；重复验证或超时应记为需人工处理，避免连续对同一 PDF 地址发请求。不要通过增大重试次数来应对站点风控。
@@ -294,13 +312,13 @@ aletheia-nexus export downloads\paper.parsed.json --format chunks `
 ```powershell
 python -m pip install -e ".[dev,browser,ocr]"
 python -m pip check
-python -m ruff format --check src tests scripts
-python -m ruff check src tests scripts
-python -m compileall -q src scripts
-python scripts/verify_frozen_benchmark.py
-python scripts/evaluate_v07_parser.py
+python -m ruff format --check src tests benchmarks
+python -m ruff check src tests benchmarks
+python -m compileall -q src benchmarks
+python benchmarks/verify_frozen_benchmark.py
+python benchmarks/evaluate_v07_parser.py
 python -m pytest -q
-python scripts/verify_v07_rc.py --browser-smoke --visible-browser-smoke --ocr-smoke --public-oa `
+python benchmarks/verify_v07_rc.py --browser-smoke --visible-browser-smoke --ocr-smoke --public-oa `
   --report qualification-report.json
 ```
 
@@ -308,13 +326,12 @@ python scripts/verify_v07_rc.py --browser-smoke --visible-browser-smoke --ocr-sm
 
 v0.7 检查脚本会优先导入当前仓库的 `src`，避免复用环境时测到其他 checkout。`--browser-smoke` 需要 browser extra 和 Chromium；`--ocr-smoke` 需要 ocr extra、Poppler 与 Tesseract。缺少组件时应补齐环境后重跑，不能把跳过或 `PARTIAL` 写成通过。私有语料资格脚本要求非空输入且每篇都完成 `PARSED`；缺文件、哈希改变或部分解析会使检查失败。
 
-当前工作区的 CNKI 书目核验采用 `cnki_bibliographic/v5`。完整的 PDF 题名、作者和出版信息匹配即可通过，输入带 DOI 时也不额外要求确认 DOI；明确的 DOI 或书目冲突仍拒绝。支持刊名结构匹配、前 3 页页边出版信息，以及受约束知网记录与 PDF 的 DOI/文章编号/连续页码交叉核验；不使用论文或刊名白名单。详见 [通用核验规则](CNKI_AUTOMATION.md#通用书目核验规则v5)。原有接入设计与历史结果见 [CNKI 接入设计](CNKI_INTEGRATION_DESIGN.md) 和 [v3 验收报告](CNKI_V3_INTEGRATION_REPORT.md)。原 DOI 路径兼容；无 DOI 使用 CNKI ID/书目身份，候选歧义不自动选第一条。未验证 PDF 默认隔离保存，不计为成功；后续搜索超时不会抹去已取得文件的事实。可通过 `--no-cnki-keep-unverified` 关闭保留。
+当前工作区的 CNKI 书目核验采用 `cnki_bibliographic/v5`。完整的 PDF 题名、作者和出版信息匹配即可通过，输入带 DOI 时也不额外要求确认 DOI；明确的 DOI 或书目冲突仍拒绝。支持刊名结构匹配、前 3 页页边出版信息，以及受约束知网记录与 PDF 的 DOI/文章编号/连续页码交叉核验；不使用论文或刊名白名单。详见 [通用核验规则](CNKI_AUTOMATION.md#通用书目核验规则v5)。原有接入设计与历史结果见 [CNKI 接入设计](archive/CNKI_INTEGRATION_DESIGN.md) 和 [v3 验收报告](archive/CNKI_V3_INTEGRATION_REPORT.md)。原 DOI 路径兼容；无 DOI 使用 CNKI ID/书目身份，候选歧义不自动选第一条。未验证 PDF 默认隔离保存，不计为成功；后续搜索超时不会抹去已取得文件的事实。可通过 `--no-cnki-keep-unverified` 关闭保留。
 
 ## 10. 历史：v0.7.3 合并 main 前的发布检查
 
-本节封存 v0.7.3 的原发布要求和历史数字，不要求把 v0.8 版本改回 0.7.3。
-当前版本的检查与发行状态见 [v0.8 整合发布检查](V08_RELEASE_ACCEPTANCE.md)；
-准备记录、正式发布和公开安装验证应分别记录。
+本节保留 v0.7.3 的原始检查要求和历史数字。v0.8 的结果见[整合发布检查](archive/V08_RELEASE_ACCEPTANCE.md)。
+核对 v0.9.0 时，请分别查看 [GitHub Releases](https://github.com/shenxuekairui/aletheia-nexus/releases) 的发布文件和 [PyPI](https://pypi.org/project/aletheia-nexus/) 的包版本。准备记录、正式发布和公开安装验证应分别记录。
 
 v0.7.3 的最终 PR 必须直接面向 `main`；不要把功能分支直接推送到
 `main`，也不要把受版权保护的真实论文、机构配置、Cookie、令牌或带
@@ -324,9 +341,9 @@ v0.7.3 的最终 PR 必须直接面向 `main`；不要把功能分支直接推�
 1. 在最终代码上运行第 9 节的 Ruff、编译、冻结基准、解析评测和完整
    测试。Python 3.11–3.14 都须通过；专用 job 还须运行真实 Chromium、
    Poppler + Tesseract 和 clean-wheel 安装验证。
-2. 按已冻结的 [v0.7.3 科研门槛](V073_FINAL_PLAN.md)完成原 75 项当前评分、
+2. 按已冻结的 [v0.7.3 科研门槛](archive/V073_FINAL_PLAN.md)完成原 75 项当前评分、
    原 52 项及 H/I/J/K 和最新 16 项保留、任务复核量、固定检索、证据导出
-   和新封存集配对评测，逐项结论写入 [验收记录](V073_ACCEPTANCE.md)。
+   和新封存集配对评测，逐项结论写入 [验收记录](archive/V073_ACCEPTANCE.md)。
    v0.7.2 的 24 篇回归、14 篇获取验证及首次成绩保留为历史证据，不能
    替代本版验收。输入哈希、逐篇状态和来源关系仍须核对；CropBox 外隐藏
    文本等变化须结合可见页解释。私有 PDF 与输出留在 Git 忽略目录；解析
@@ -348,5 +365,5 @@ v0.7.3 的最终 PR 必须直接面向 `main`；不要把功能分支直接推�
 0.7 系列。非阻塞限制如实归档，不安排常规 0.7.4 功能版本。
 
 旧版本的机构授权与发布证据继续按[版本与验收记录](RELEASE_HISTORY.md)
-和[v0.7 前准备记录](PRE_V07_READINESS.md)解释；不能把历史累计单篇复测、
+和[v0.7 前准备记录](archive/PRE_V07_READINESS.md)解释；不能把历史累计单篇复测、
 单机构结果或本轮公开 PMC 烟测倒填成跨机构资格证明。

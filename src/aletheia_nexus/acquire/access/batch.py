@@ -389,12 +389,24 @@ def acquire_full_text_batch_maximized(
         seen.add(key)
         prepared.append((value, doi, key, None))
 
+    browser_enabled_opt = acquisition_options.pop("browser_enabled", True)
+    if not isinstance(browser_enabled_opt, bool):
+        raise TypeError("browser_enabled must be a boolean")
+    public_only_opt = acquisition_options.get("public_only", False)
+    if not isinstance(public_only_opt, bool):
+        raise TypeError("public_only must be a boolean")
+    use_browser = bool(browser_enabled_opt and not public_only_opt)
+
     started_at = time.perf_counter()
     items: list[BatchAcquisitionItem] = []
     halted = False
-    owned_session = browser_session is None
-    session = browser_session or BrowserSession(browser_config)
-    session_scope = session if owned_session else nullcontext(session)
+    if not use_browser:
+        session = None
+        session_scope = nullcontext(None)
+    else:
+        owned_session = browser_session is None
+        session = browser_session or BrowserSession(browser_config)
+        session_scope = session if owned_session else nullcontext(session)
 
     with session_scope:
         for index, (input_value, doi, key, input_error) in enumerate(prepared, start=1):
@@ -580,7 +592,7 @@ def acquire_full_text_batch_maximized(
         # A login for an earlier paper may have completed while later papers
         # ran. Revisit only retained challenges that visibly cleared; never
         # blindly repeat an unchanged login or entitlement boundary.
-        if not halted and session.config.interactive:
+        if not halted and session is not None and session.config.interactive:
             for index, item in enumerate(items):
                 if (
                     item.status != BatchItemStatus.INTERACTION_REQUIRED

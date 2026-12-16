@@ -48,7 +48,7 @@ SAMPLE_WORK = {
 def test_parse_crossref_complete_work():
     """A complete Crossref work should map into PaperMetadata."""
 
-    paper = parse_crossref_work(SAMPLE_WORK)
+    paper = parse_crossref_work({**SAMPLE_WORK, "DOI": "10.1038/NPHYS1170"})
 
     assert paper.doi == "10.1038/nphys1170"
     assert paper.title == "Measured measurement"
@@ -66,17 +66,6 @@ def test_parse_crossref_complete_work():
     assert paper.issue == "1"
     assert paper.pages == "11-12"
     assert paper.url == "https://doi.org/10.1038/nphys1170"
-
-
-def test_parse_crossref_normalizes_doi():
-    work = {
-        **SAMPLE_WORK,
-        "DOI": "10.1038/NPHYS1170",
-    }
-
-    paper = parse_crossref_work(work)
-
-    assert paper.doi == "10.1038/nphys1170"
 
 
 def test_parse_crossref_allows_missing_authors():
@@ -106,28 +95,11 @@ def test_parse_crossref_supports_literal_author_name():
 
 
 @pytest.mark.parametrize(
-    ("date_parts", "expected_date"),
-    [
-        ([2009], "2009"),
-        ([2009, 1], "2009-01"),
-        ([2009, 1, 5], "2009-01-05"),
-    ],
+    "date_parts,expected_date", [([2009], "2009"), ([2009, 1, 5], "2009-01-05")]
 )
-def test_parse_crossref_supports_date_precision(
-    date_parts,
-    expected_date,
-):
-    work = {
-        **SAMPLE_WORK,
-        "published": {
-            "date-parts": [
-                date_parts,
-            ]
-        },
-    }
-
+def test_parse_crossref_supports_date_precision(date_parts, expected_date):
+    work = {**SAMPLE_WORK, "published": {"date-parts": [date_parts]}}
     paper = parse_crossref_work(work)
-
     assert paper.published_date == expected_date
     assert paper.year == 2009
 

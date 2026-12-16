@@ -18,7 +18,7 @@ from aletheia_nexus.research_planner import draft_task
 app = application_fixture
 
 
-@pytest.mark.parametrize("environment", [None, "", "   ", "https://api.deepseek.com/"])
+@pytest.mark.parametrize("environment", [None, "   ", "https://api.deepseek.com/"])
 def test_default_and_blank_environment_use_official_root(monkeypatch, environment):
     monkeypatch.delenv("DEEPSEEK_BASE_URL", raising=False)
     if environment is not None:

@@ -300,7 +300,6 @@ class AppShell:
     def _on_route_changed(self, new_path: str) -> None:
         from nicegui import ui
 
-        self.app_ctx.hub.clear_page_subscribers()
         ui.run_javascript(
             "document.querySelectorAll('.q-notification').forEach((el) => el.remove());"
         )
@@ -465,6 +464,15 @@ def render_storage_lock_page(context) -> None:
                     ui.label(BRAND_SHORT).classes("text-xl font-bold")
                     ui.label(BRAND_EN).classes("text-xs an-muted")
             ui.label(STORAGE_LOCK_MESSAGE).classes("an-warn-banner w-full")
-            ui.label(f"当前数据目录：{context.storage.current_data_dir()}").classes(
-                "text-xs an-muted break-all an-mono"
-            )
+            ui.label(
+                "请退出工作台服务并重新启动。仅刷新浏览器不会应用新路径。"
+            ).classes("text-sm")
+            paths = context.storage.paths
+            for label, directory in (
+                ("文库", paths.library),
+                ("文库状态", paths.library_state_dir),
+                ("工作区", paths.workspace),
+            ):
+                ui.label(f"{label} · {directory}").classes(
+                    "text-xs an-muted break-all an-mono"
+                )

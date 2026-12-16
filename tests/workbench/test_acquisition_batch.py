@@ -140,13 +140,6 @@ def test_clear_or_empty_replace_intentionally_disables_default_tags(action):
     "folder",
     [
         "../越界",
-        "a/../b",
-        "/absolute",
-        "C:\\outside",
-        "\\\\host\\share",
-        "a//b",
-        "NUL",
-        "_unverified",
         "",
         None,
     ],

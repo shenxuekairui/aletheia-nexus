@@ -729,6 +729,7 @@ _BOT_URL_MARKERS = (
     "__cf_chl_",
     "/cdn-cgi/challenge-platform/",
 )
+INSTITUTIONAL_ACCESS_OFFER = "Institutional access option on a subscription page"
 _SSO_TERMS = (
     "single sign-on",
     "single sign on",
@@ -1043,6 +1044,21 @@ def classify_access_challenge(
             )
         if title_is_access_surface:
             evidence.append("Page title is an institutional authentication surface")
+        # Keep the main-text SSO decision. SI discovery can independently
+        # verify a public file link on a DOI-confirmed abstract.
+        if (
+            entitlement_hits
+            and len(sso_hits) == 1
+            and sso_hits[0]
+            in {
+                "access through your institution",
+                "access through your organization",
+                "access through your organisation",
+            }
+            and not (login_url or consent_hits or consent_action_hits)
+            and not (title_is_access_surface or visible_is_access_surface)
+        ):
+            evidence.append(INSTITUTIONAL_ACCESS_OFFER)
         return ChallengeReport(
             kind=ChallengeKind.SSO,
             evidence=tuple(evidence),

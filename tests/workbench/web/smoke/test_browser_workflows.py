@@ -944,6 +944,10 @@ ui.run(host="127.0.0.1", port={port}, reload=False, show=False, storage_secret="
 
                     # Navigates to /tasks and completes parsing of BOTH s2 main PDF and s2 SI PDF
                     page.wait_for_url("**/tasks*", timeout=15000)
+                    # Reopening the current tab must not disconnect live progress.
+                    page.locator(
+                        "aside.an-sidebar button.an-nav-item", has_text="任务中心"
+                    ).click()
                     expected_s2 = (
                         (ws / "expected_s2.txt").read_text(encoding="utf-8").strip()
                     )
@@ -966,6 +970,9 @@ ui.run(host="127.0.0.1", port={port}, reload=False, show=False, storage_secret="
                     assert parse_job is not None, "Expected completed parse job receipt"
                     assert parse_job["status"] == "COMPLETED"
                     assert parse_job["parameters"]["ids"] == [expected_s2]
+                    page.locator(".an-queue-card", has_text="本地解析").first.locator(
+                        ".an-queue-mini-bar.is-done"
+                    ).wait_for(state="attached", timeout=10000)
                     parsed_items = (parse_job.get("result") or {}).get("items") or []
                     assert len(parsed_items) == 2
                     roles = {it.get("document_role") for it in parsed_items}

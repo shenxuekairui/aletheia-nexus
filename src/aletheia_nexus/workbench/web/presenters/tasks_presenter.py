@@ -2,13 +2,23 @@
 
 from __future__ import annotations
 
+import json
 import os
+import re
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
 from aletheia_nexus.services import supplement_evidence as _supplement_evidence
+from aletheia_nexus.storage_paths import relocate_path
+from aletheia_nexus.workbench.file_delivery import FileRegistry, is_reparse_point
 from aletheia_nexus.workbench.jobs import TERMINAL
+from aletheia_nexus.workbench.si_progress import (
+    is_bound_paper_ids_si_job as is_bound_paper_ids_si_job,
+)
+from aletheia_nexus.workbench.si_progress import (
+    sanitize_bound_si_text as _sanitize_bound_si_text,
+)
 from aletheia_nexus.workbench.task_view import (
     UNRECORDED_PAGE_LABEL,
     attachment_rows,
@@ -25,7 +35,7 @@ from aletheia_nexus.workbench.task_view import (
 )
 from aletheia_nexus.workbench.web.components.stage_progress import compute_task_stages
 from aletheia_nexus.workbench.web.status_registry import (
-    job_status_dimension,
+    job_status_summary,
     status_spec,
 )
 
@@ -81,11 +91,34 @@ def compute_job_progress(job: dict[str, Any]) -> dict[str, Any]:
         pct = 100
     else:
         pct = max(0, min(100, round(100 * current / total)))
+
+    summary_label = f"进度 {current}/{total}（{pct}%）"
+    if status in {"FAILED", "PARTIAL", "CANCELLED", "INTERRUPTED"} and total > 0:
+        res = job.get("result")
+        res_items = res.get("items") if isinstance(res, dict) else None
+        if isinstance(res_items, list) and res_items:
+            ok_statuses = {
+                "VERIFIED",
+                "COMPLETED",
+                "PARSED",
+                "REGISTERED",
+                "TRANSLATED",
+                "CACHED",
+                "SI_NOT_FOUND",
+            }
+            succeeded = sum(
+                1
+                for item in res_items
+                if isinstance(item, dict)
+                and str(item.get("status") or "") in ok_statuses
+            )
+            summary_label = f"已处理 {current}/{total}（成功 {succeeded}/{total}）"
     return {
         "current": current,
         "total": total,
         "pct": pct,
         "text": f"{current}/{total}",
+        "summary_label": summary_label,
     }
 
 
@@ -196,68 +229,6 @@ _TEMP_DIAG_STATUSES = frozenset(
         "TEMP_CLEANUP_DEFERRED",
     }
 )
-
-
-def _sanitize_bound_si_text(text: str) -> str:
-    return (
-        text.replace("独立 SI 获取", "库内关联 SI 核对 / 补取")
-        .replace("独立 SI", "库内关联 SI")
-        .replace("正文保持未请求（NOT_REQUESTED）", "未重下已验证正文")
-        .replace("正文未请求（NOT_REQUESTED）", "未重下已验证正文")
-        .replace("正文保持未请求", "未重下已验证正文")
-        .replace("正文未请求", "未重下已验证正文")
-    )
-
-
-def is_bound_paper_ids_si_job(job: dict[str, Any]) -> bool:
-    """Return True for bound-library paper_ids si_acquisition jobs (distinct from standalone DOI_ONLY)."""
-    if not isinstance(job, dict) or str(job.get("kind") or "") != "si_acquisition":
-        return False
-    params = job.get("parameters")
-    params_dict = params if isinstance(params, dict) else {}
-    raw_reqs = params_dict.get("requests")
-    if isinstance(raw_reqs, (list, tuple)) and bool(raw_reqs):
-        return False
-    raw_pids = params_dict.get("paper_ids")
-    if isinstance(raw_pids, (list, tuple)) and bool(raw_pids):
-        return True
-    if str(params_dict.get("binding_mode") or "") == "library_paper_id":
-        return True
-    result = job.get("result")
-    result_dict = result if isinstance(result, dict) else {}
-    if str(result_dict.get("binding_mode") or "") == "library_paper_id":
-        return True
-    items_stream: list[Any] = []
-    if isinstance(result_dict.get("items"), list):
-        items_stream.extend(result_dict["items"])
-    if isinstance(job.get("records"), list):
-        items_stream.extend(job["records"])
-    if any(
-        isinstance(it, dict)
-        and (
-            isinstance(it.get("pdf_path"), str)
-            or isinstance(it.get("pdf"), str)
-            or isinstance(it.get("new_path"), str)
-            or (isinstance(it.get("paper_id"), str) and bool(it["paper_id"].strip()))
-            or (
-                isinstance(it.get("item_id"), str)
-                and it["item_id"].startswith("paper_")
-            )
-        )
-        for it in items_stream
-    ):
-        return True
-    top_items = job.get("items")
-    if isinstance(top_items, list) and any(
-        isinstance(it, dict)
-        and (
-            (isinstance(it.get("paper_id"), str) and bool(it["paper_id"].strip()))
-            or (isinstance(it.get("id"), str) and it["id"].startswith("paper_"))
-        )
-        for it in top_items
-    ):
-        return True
-    return False
 
 
 def _collect_temp_diagnostics(
@@ -493,11 +464,130 @@ def extract_job_inventories(job: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
+def _mark_changed_deliveries(
+    rows: list[dict], attachments: list[dict], issues: list[dict]
+) -> None:
+    """Project a failed live check only onto its own original receipt row."""
+    changed = {
+        str(att.get("id", "")).partition(":")[0]: "ATTACHMENT"
+        for att in attachments
+        if att.get("evidence_issue")
+        and not str(att.get("id", "")).endswith(":coverage")
+    }
+    # A missing parent or inventory may fail before any individual file is checked.
+    for issue in issues:
+        if isinstance(issue, dict) and type(issue.get("receipt_index")) is int:
+            changed[str(issue["receipt_index"])] = str(issue.get("evidence_issue"))
+    notices = {}
+    for row in rows:
+        key = str(row.get("receipt_index"))
+        if key not in changed:
+            continue
+        code = changed[key]
+        main_changed = code in {"MAIN_EVIDENCE_MISSING", "MAIN_EVIDENCE_CORRUPT"}
+        if row.get("si_status") != "COMPLETED" and not (
+            main_changed and row.get("status") == "VERIFIED"
+        ):
+            continue
+        if main_changed:
+            notice = "正文文件或来源回执未通过当前核验，请先核对正文及其归属。"
+        elif "INVENTORY" in code:
+            notice = "附件清单缺失或未通过核验，请检查已保存的文件和回执后恢复清单。"
+        else:
+            notice = "当前附件文件或来源回执未通过核验，请查看附件详情并按需恢复。"
+        notices[key] = notice
+        row.update(
+            coverage_notice="",
+            needs_review=True,
+            phase="正文需重新核对" if main_changed else "附件需重新核对",
+            reason=notice,
+        )
+        if row.get("si_status") == "COMPLETED":
+            row["si_status"] = "NEEDS_REVIEW"
+        if row.get("job_kind") == "si_acquisition" or main_changed:
+            row.update(
+                status="NEEDS_REVIEW",
+                display_status="NEEDS_REVIEW",
+                reused=False,
+                reused_label="",
+                reused_tooltip="",
+            )
+    for att in attachments:
+        key, _, suffix = str(att.get("id", "")).partition(":")
+        if (
+            key in notices
+            and suffix == "coverage"
+            and att.get("status") == "DISCOVERY_INCOMPLETE"
+        ):
+            att.update(status="NEEDS_REVIEW", reason=notices[key])
+
+
 class TasksPresenter:
     """Computes /tasks lists, detail projections, file transactions, and native CLI runs."""
 
     def __init__(self, ctx):
         self.ctx = ctx
+
+    def prepared_report_url(self, job_id: str, files: FileRegistry) -> str | None:
+        """Register only the local report bound to this task and its native receipt."""
+        try:
+            job = self.ctx.jobs.get(job_id)
+            if not (
+                job.get("id") == job_id
+                and job.get("kind") == "research"
+                and job.get("status") == "COMPLETED"
+                and job_status_summary(job)[0].code == "PREPARED"
+            ):
+                return None
+            result = job["result"]
+            native_id = job["native_job_id"]
+            fingerprint = job["parameters"]["task_digest"]
+            if not (
+                re.fullmatch(r"[0-9a-f]{32}", native_id)
+                and re.fullmatch(r"[0-9a-f]{64}", fingerprint)
+                and job["task_fingerprint"] == fingerprint
+                and job["parameters"]["mode"] == "local"
+            ):
+                return None
+
+            research = self.ctx.research
+            root = research.workspace
+            run_id = Path(result["run_directory"]).name
+            if not re.fullmatch(r"[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}", run_id):
+                return None
+            run = root / "research" / "runs" / run_id
+            receipt = root / "jobs" / native_id / "status.json"
+            manifest = run / "manifest.json"
+            report = run / "report.md"
+            for path in (receipt, manifest, report):
+                if (
+                    any(is_reparse_point(part) for part in (path, *path.parents))
+                    or not path.is_file()
+                ):
+                    return None
+            status = json.loads(receipt.read_text("utf-8-sig"))
+            record = json.loads(manifest.read_text("utf-8-sig"))
+            for entry in (result, status, record):
+                if not (
+                    isinstance(entry, dict)
+                    and entry.get("status") == "PREPARED"
+                    and entry.get("task_fingerprint") == fingerprint
+                    and isinstance(entry.get("outputs"), list)
+                    and "report.md" in entry["outputs"]
+                    and relocate_path(entry["run_directory"], research.app.relocations)
+                    == run
+                ):
+                    return None
+            if not (
+                status["job_id"] == result["job_id"] == native_id
+                and record["schema"] == "aletheia-nexus/research-run/v1"
+                and record["mode"] == "local"
+                and record["run_id"] == run_id
+            ):
+                return None
+            return files.register(report) + "?download=true"
+        except (OSError, ValueError, TypeError, KeyError, RecursionError):
+            return None
 
     def filter_jobs(
         self,
@@ -550,10 +640,9 @@ class TasksPresenter:
 
     def job_summary_card(self, job: dict[str, Any]) -> dict[str, Any]:
         st = str(job.get("status") or "QUEUED")
-        dim = job_status_dimension(job.get("kind"), st)
-        spec = status_spec(dim, st)
+        spec, notice = job_status_summary(job)
         lineage = task_lineage(job)
-        stage_txt = str(task_stage_text(job) or "")
+        stage_txt = notice or str(task_stage_text(job) or "")
         if is_bound_paper_ids_si_job(job):
             stage_txt = _sanitize_bound_si_text(stage_txt)
         return {
@@ -805,12 +894,11 @@ class TasksPresenter:
             if "unexpected keyword argument 'library'" not in str(exc):
                 raise
             att_rows = attachment_rows(job)
-        counts = task_counts(rows)
         costs = task_costs(job)
         controls = allowed_job_controls(job)
         lineage = task_lineage(job)
         st = str(job.get("status") or "QUEUED")
-        dim = job_status_dimension(job.get("kind"), st)
+        spec, notice = job_status_summary(job)
         raw_result = job.get("result")
         result_dict: dict[str, Any] = raw_result if isinstance(raw_result, dict) else {}
         inventories = extract_job_inventories(job)
@@ -860,6 +948,10 @@ class TasksPresenter:
         si_needs_network = bool(result_dict.get("needs_network")) or any(
             bool(r.get("needs_network")) for r in rows
         )
+        if st == "COMPLETED" and any(r.get("coverage_notice") for r in rows):
+            # Network access is optional for further source discovery. Current
+            # disk damage detected below still requires an explicit recovery.
+            si_needs_network = any(bool(r.get("needs_network")) for r in rows)
         si_reused_count = (
             int(result_dict["reused_count"])
             if type(result_dict.get("reused_count")) is int
@@ -877,6 +969,7 @@ class TasksPresenter:
         )
 
         kind = str(job.get("kind") or "")
+        coverage_update = None
         live_evidence: dict[str, Any] = {
             "checked": False,
             "degraded": False,
@@ -930,7 +1023,12 @@ class TasksPresenter:
                 safe_issues: list[dict[str, Any]] = []
                 for iss in ev_report.get("issues") or ():
                     if isinstance(iss, dict):
-                        code = str(iss.get("code") or iss.get("issue") or "DEGRADED")
+                        code = str(
+                            iss.get("code")
+                            or iss.get("issue")
+                            or iss.get("evidence_issue")
+                            or "DEGRADED"
+                        )
                         raw_msg = iss.get("message") or iss.get("reason") or ""
                         msg = sanitize_ordinary_text(
                             raw_msg,
@@ -987,6 +1085,20 @@ class TasksPresenter:
                     "guidance": safe_guidance or None,
                 }
 
+                # Older receipts have no delivery summary. Show the current
+                # read-only check separately from the original task outcome.
+                if (
+                    ev_status == "VERIFIED"
+                    and not ev_degraded
+                    and not has_needs_review
+                    and not has_persistence_incomplete
+                    and ev_report.get("coverage_warning_count")
+                    and safe_guidance
+                    and not any(r.get("coverage_notice") for r in rows)
+                ):
+                    coverage_update = (
+                        f"本次复核显示，{safe_guidance}下方保留原任务记录。"
+                    )
                 preserve_prior_notice = already_needs_review and st != "COMPLETED"
                 if ev_degraded:
                     has_needs_review = True
@@ -1095,6 +1207,11 @@ class TasksPresenter:
                         else:
                             att["validation_status"] = "UNKNOWN"
 
+                if ev_degraded:
+                    _mark_changed_deliveries(
+                        rows, att_rows, ev_report.get("issues") or []
+                    )
+
         discovery_incomplete = bool(result_dict.get("discovery_incomplete")) or (
             live_evidence.get("checked")
             and "DISCOVERY_INCOMPLETE" in (live_evidence.get("issue_codes") or ())
@@ -1128,7 +1245,7 @@ class TasksPresenter:
                 or needs_review_notice
                 or persistence_incomplete_notice
             )
-        stage_txt = str(task_stage_text(job) or "")
+        stage_txt = notice or str(task_stage_text(job) or "")
         if is_bound_paper_ids:
             stage_txt = _sanitize_bound_si_text(stage_txt)
             if isinstance(needs_review_notice, str):
@@ -1174,7 +1291,7 @@ class TasksPresenter:
             rows = sanitized_rows
         return {
             "job": job,
-            "status_spec": status_spec(dim, st),
+            "status_spec": spec,
             "stage_text": stage_txt,
             "stages": compute_task_stages(job),
             "progress": compute_job_progress(job),
@@ -1183,7 +1300,7 @@ class TasksPresenter:
             "rows": rows,
             "reused_summary": self.reused_summary(job.get("kind"), rows),
             "attachment_rows": att_rows,
-            "counts": counts,
+            "counts": task_counts(rows),
             "costs": costs,
             "browser_cards": browser_connection_summaries(job),
             "inventories": inventories,
@@ -1198,6 +1315,7 @@ class TasksPresenter:
             "conflict_count": si_conflict_count,
             "discovery_incomplete": discovery_incomplete,
             "live_evidence": live_evidence,
+            "coverage_update": coverage_update,
             "guidance": guidance,
             "is_bound_paper_ids": is_bound_paper_ids,
             "is_standalone_si": is_standalone_si,

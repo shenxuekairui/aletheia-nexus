@@ -230,6 +230,7 @@ def reconcile_delivery(
     stop_reason=None,
     historical_inventory=None,
     verified_historical_deliveries=(),
+    diagnose_unverified=None,
 ):
     if not isinstance(inventory, dict):
         raise ValueError("inventory must be a dictionary")
@@ -409,6 +410,14 @@ def reconcile_delivery(
                             "status": "NOT_ATTEMPTED",
                             "reason": stop_reason or "HISTORICAL_FILE_INVALID",
                         }
+                        if diagnose_unverified is not None:
+                            diagnosis = diagnose_unverified(hist_entry)
+                            # A digest alone cannot establish a receipt's ownership.
+                            if diagnosis.get("status") in {
+                                "MISSING_ON_DISK",
+                                "TAMPERED_ON_DISK",
+                            }:
+                                merged_entry["delivery"] = diagnosis
                     entries[hid] = merged_entry
                     if h_url_role:
                         current_url_roles.add(h_url_role)
@@ -509,6 +518,8 @@ def reconcile_delivery(
                     in {
                         "FAILED",
                         "CANCELLED",
+                        "MISSING_ON_DISK",
+                        "TAMPERED_ON_DISK",
                         "INTERACTION_REQUIRED",
                         "SKIPPED_TOO_LARGE",
                         "REFERENCE_ONLY",
@@ -618,12 +629,25 @@ def reconcile_delivery(
         )
     delivery_payload: dict[str, Any] = {
         "status": delivery_status,
+        "attempt_status": stop_reason or delivery_status,
         "all_selected_candidates_delivered": all_selected_delivered,
     }
     if stop_reason is not None:
         delivery_payload["stop_reason"] = stop_reason
+        if not current_entry_ids and delivered:
+            delivery_payload["preserved_previous_deliveries"] = True
+            delivery_payload["verified_history_status"] = (
+                "COMPLETED" if all_processed else "PARTIAL"
+            )
     if is_cancelled:
         delivery_payload["cancelled"] = True
+    if over_limit and max_files is not None:
+        delivery_payload["file_limit"] = {
+            "max_files": max_files,
+            "blocked_count": len(over_limit),
+            "limit_scope": "per_paper_total",
+            "suggested_min_max_files": min(len(selected), 100),
+        }
     return {
         "schema": SCHEMA,
         "doi": inventory.get("doi"),
@@ -632,6 +656,167 @@ def reconcile_delivery(
         "discovery": {
             "status": "INCOMPLETE" if issues else "CHECKED",
             "issues": issues,
+        },
+        "delivery": delivery_payload,
+        "counts": {
+            "discovered_candidates": len(entries),
+            "selected_candidates": len(material),
+            "non_material_candidates": counts["REFERENCE_ONLY"],
+            "delivered_candidates": len(delivered),
+            "unique_delivered_files": len(unique),
+            "by_status": dict(counts),
+        },
+        "sources": sources,
+        "manifests": manifests,
+        "entries": list(entries.values()),
+    }
+
+
+def preserve_verified_inventory_on_cancel(
+    previous_inventory: dict[str, Any],
+    *,
+    verify_entry,
+    excluded_roles=(),
+    stop_reason: str = "CANCELLED",
+    cancel_source_id: str = "article",
+    cancel_source_kind: str = "official_article",
+) -> dict[str, Any]:
+    """Re-verify on-disk deliveries from an existing inventory before persisting a cancel snapshot.
+
+    Never erases valid on-disk deliveries with an empty discovery snapshot, and never
+    counts missing or tampered files as delivered.
+    """
+    inventory = deepcopy(previous_inventory)
+    raw_entries = list(inventory.get("entries") or [])
+    entries: dict[str, dict[str, Any]] = {}
+    for entry in raw_entries:
+        if not isinstance(entry, dict) or not entry.get("id"):
+            continue
+        prev_delivery = entry.get("delivery")
+        prev_delivery = dict(prev_delivery) if isinstance(prev_delivery, dict) else {}
+        if prev_delivery.get("status") in DELIVERED:
+            verified = verify_entry(entry)
+            if isinstance(verified, dict) and verified:
+                entry["delivery"] = _safe(verified)
+            else:
+                entry["delivery"] = {
+                    "status": "MISSING_ON_DISK",
+                    "reason": "DELIVERED_FILE_MISSING",
+                    "previous_status": prev_delivery.get("status"),
+                }
+        elif not prev_delivery:
+            entry["delivery"] = {
+                "status": "NOT_ATTEMPTED",
+                "reason": stop_reason,
+            }
+        entries[str(entry["id"])] = entry
+
+    sources = list(inventory.get("sources") or [])
+    record_source(
+        sources,
+        cancel_source_id,
+        cancel_source_kind,
+        {"status": stop_reason, "reason": stop_reason},
+    )
+    manifests = list(inventory.get("manifests") or [])
+    for manifest in manifests:
+        ids = list(dict.fromkeys(manifest.get("candidate_ids", [])))
+        delivered_count = sum(
+            entries.get(key, {}).get("delivery", {}).get("status") in DELIVERED
+            for key in ids
+        )
+        expected = manifest.get("expected_count")
+        complete = bool(manifest.get("listing_complete"))
+        excluded = sum(
+            entries.get(key, {}).get("delivery", {}).get("status") == "EXCLUDED"
+            for key in ids
+        )
+        manifest.update(
+            discovered_count=len(ids),
+            delivered_count=delivered_count,
+            excluded_count=excluded,
+            unresolved_declared_count=max(0, expected - len(ids))
+            if expected is not None
+            else None,
+            missing_candidate_ids=[
+                key
+                for key in ids
+                if entries.get(key, {}).get("delivery", {}).get("status")
+                not in DELIVERED
+            ],
+        )
+        manifest["status"] = (
+            "UNCONFIRMED"
+            if not complete or expected is None
+            else "CONFLICT"
+            if any(entries.get(key, {}).get("conflicts") for key in ids)
+            else "MISMATCH"
+            if expected != len(ids)
+            else "MATCHED_ALL_EXCLUDED"
+            if expected > 0 and delivered_count == 0 and excluded == expected
+            else "MATCHED"
+            if delivered_count + excluded == expected
+            else "INCOMPLETE"
+        )
+
+    counts = Counter(
+        (entry.get("delivery") or {}).get("status", "NOT_ATTEMPTED")
+        for entry in entries.values()
+    )
+    delivered = [
+        e
+        for e in entries.values()
+        if (e.get("delivery") or {}).get("status") in DELIVERED
+    ]
+    unique = {
+        (e.get("role"), (e.get("delivery") or {}).get("sha256") or e["id"])
+        for e in delivered
+    }
+    selected = [e for e in entries.values() if e.get("role") not in excluded_roles]
+    material = [
+        e
+        for e in selected
+        if (e.get("delivery") or {}).get("status") not in {"REFERENCE_ONLY", "EXCLUDED"}
+    ]
+    all_verified_delivered = bool(material) and all(
+        (e.get("delivery") or {}).get("status") in DELIVERED for e in material
+    )
+    is_cancelled = stop_reason == "CANCELLED"
+    if all_verified_delivered:
+        delivery_status = "COMPLETED"
+    elif delivered:
+        delivery_status = "PARTIAL"
+    else:
+        delivery_status = "CANCELLED" if is_cancelled else "NOT_DELIVERED"
+
+    delivery_payload: dict[str, Any] = {
+        "status": delivery_status,
+        "attempt_status": "CANCELLED" if is_cancelled else stop_reason,
+        "all_selected_candidates_delivered": all_verified_delivered,
+        "stop_reason": stop_reason,
+        "preserved_previous_deliveries": bool(delivered),
+    }
+    if is_cancelled:
+        delivery_payload["cancelled"] = True
+
+    prev_discovery = inventory.get("discovery")
+    prev_issues = (
+        list(prev_discovery.get("issues") or [])
+        if isinstance(prev_discovery, dict)
+        else []
+    )
+    cancel_issue = {"source": cancel_source_id, "reason": stop_reason}
+    if cancel_issue not in prev_issues:
+        prev_issues.append(cancel_issue)
+
+    return {
+        "schema": SCHEMA,
+        "doi": inventory.get("doi"),
+        "article_completeness": "UNCONFIRMED",
+        "completeness_reason": "CHECKED_ROUTES_ARE_NOT_AN_EXHAUSTIVE_ARTICLE_MANIFEST",
+        "discovery": {
+            "status": "INCOMPLETE",
+            "issues": prev_issues,
         },
         "delivery": delivery_payload,
         "counts": {
@@ -658,4 +843,58 @@ __all__ = [
     "incomplete_discovery_errors",
     "reconcile_inventory",
     "reconcile_delivery",
+    "preserve_verified_inventory_on_cancel",
 ]
+
+
+def inventory_result_fields(inventory, persisted, diagnostics):
+    """Project persistence and per-paper limit diagnostics for both SI routes."""
+    failed = not persisted
+    prior_failures = sum(
+        d.get("status") == "SI_INVENTORY_WRITE_FAILED" for d in diagnostics
+    )
+    recovered = bool(prior_failures and persisted)
+    if recovered:
+        diagnostics.append(
+            {"status": "SI_INVENTORY_WRITE_RECOVERED", "prior_failures": prior_failures}
+        )
+    delivery = inventory["delivery"]
+    limit = delivery.get("file_limit")
+    if limit and limit.get("blocked_count"):
+        maximum = limit["max_files"]
+        suggested = limit["suggested_min_max_files"]
+        blocked = limit["blocked_count"]
+        reused = sum(
+            e.get("delivery", {}).get("status") == "REUSED"
+            for e in inventory["entries"]
+        )
+        hint = (
+            f"当前单篇 SI 总量上限为 {maximum} 份（含已复用附件），"
+            f"另有 {blocked} 份候选因 FILE_LIMIT 未下载。"
+        )
+        if suggested > maximum:
+            hint += f"请将单篇 SI 上限提高至 {suggested} 后重试。"
+        diagnostics.append(
+            {
+                "status": "SI_FILE_LIMIT_REACHED",
+                "max_files": maximum,
+                "discovered_candidates": maximum + blocked,
+                "blocked_candidates": blocked,
+                "reused_within_limit": reused,
+                "limit_scope": "per_paper_total",
+                "suggested_min_max_files": suggested,
+                "hint": hint,
+            }
+        )
+    result: dict[str, Any] = {
+        "inventory_reconciled": not failed,
+        "inventory_write_failed": failed,
+        "inventory_write_recovered": recovered,
+    }
+    if failed:
+        delivery.update(result)
+        result.update(
+            reason_code="si_inventory_write_failed",
+            reason="附件清单未能写入，请检查磁盘权限，核对已保存的文件和回执后重建清单。",
+        )
+    return result

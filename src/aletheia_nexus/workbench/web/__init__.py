@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from pypdf import PdfReader
-
 from aletheia_nexus import DISPLAY_NAME
 from aletheia_nexus.processing.materials import render_page
 from aletheia_nexus.workbench.file_delivery import FileRegistry
@@ -45,12 +43,13 @@ def build_ui(context) -> None:
     @app.get("/an-page/{token}/{page}")
     def serve_pdf_page(token: str, page: int):
         try:
-            path = files.resolve(token)
-            page_count = len(PdfReader(path).pages)
+            meta = files.resolve_with_meta(token)
+            path = meta["path"]
+            page_count = files.pdf_page_count(token)
             if page < 1 or page > page_count:
                 raise HTTPException(status_code=404, detail="Page not found")
             png = render_page(path, page)
-            files.resolve(token)
+            files.resolve_with_meta(token)
         except HTTPException:
             raise
         except RuntimeError as exc:

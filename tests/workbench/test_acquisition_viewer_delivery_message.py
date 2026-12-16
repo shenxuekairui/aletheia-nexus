@@ -13,7 +13,11 @@ SHELL_ERROR = "NativePdfViewerPlaceholder: browser returned its HTML viewer shel
 
 
 def outcome(
-    status=BatchItemStatus.EXHAUSTED, *, shell_error=SHELL_ERROR, later_error=None
+    status=BatchItemStatus.EXHAUSTED,
+    *,
+    shell_error=SHELL_ERROR,
+    later_error=None,
+    base_status=None,
 ):
     candidate = SimpleNamespace(url="https://pubs.acs.org/doi/epdf/10.1000/fixture")
     files = [
@@ -34,6 +38,7 @@ def outcome(
             )
         )
     result = SimpleNamespace(
+        base_result=SimpleNamespace(status=base_status),
         browser_attempts=[
             SimpleNamespace(
                 source_candidate=candidate,
@@ -99,8 +104,21 @@ def test_shell_diagnostic_is_not_hidden_by_a_later_generic_transport_failure():
     "status", [BatchItemStatus.VERIFIED, BatchItemStatus.RETRIEVED_UNVERIFIED]
 )
 def test_an_earlier_shell_does_not_hide_a_later_delivered_file(status):
-    result = outcome(status)
+    result = outcome(status, base_status="LIMIT_REACHED")
     assert result["main_status"] == status.value
+    if status == BatchItemStatus.RETRIEVED_UNVERIFIED:
+        assert result["reason_code"] == "RETRIEVED_UNVERIFIED"
+        assert "未通过正文身份核验" in result["reason"] and "上限" in result["reason"]
+        old = {
+            **result,
+            "reason_code": "ACCESS_RESTRICTED_403",
+            "reason": "上限",
+            "phase": "获取正文结束",
+        }
+        row = task_rows({"kind": "acquisition", "result": {"items": [old]}})[0]
+        assert row["reason"] == result["reason"]
+        assert row["phase"] == result["phase"] == "候选 PDF 身份待核对"
+        assert old["phase"] == "获取正文结束" and old["reason"] == "上限"
     assert "尚未交付" not in result["reason"]
     assert result["diagnostics"][1]["reason_code"] == SHELL_ERROR
 
