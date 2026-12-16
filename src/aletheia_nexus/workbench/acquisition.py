@@ -55,6 +55,12 @@ from aletheia_nexus.services.supplement_evidence import (
 )
 from aletheia_nexus.services.supplement_interaction import _browser_session_label
 
+from .acquisition_labels import (
+    BROWSER_RECOVERY_REASON,
+    browser_recovery_exception,
+    unverified_main_reason,
+)
+
 
 def _call_checkpoint(context, pump=None):
     fn = context.checkpoint
@@ -152,7 +158,6 @@ _MAIN_REASONS = {
     "ERROR": "获取过程发生错误，已保留来源诊断；请核对原因后重试。",
     "RUNNER_ERROR": "获取引擎未能完成当前论文，已保留错误类型；请检查诊断后重试。",
     "AMBIGUOUS": "论文或文件身份仍有歧义，需要人工核对候选，不能自动选择第一项。",
-    "RETRIEVED_UNVERIFIED": "已取得文件，但未通过正文身份核验；未将其登记为已验证正文。",
     "INVALID_DOI": "DOI 无效，请修正输入后重新预览。",
     "DEFERRED": "当前论文尚未调度，等待后续恢复。",
     "SKIPPED": "已按用户决定跳过当前论文，不会自动重新进入此论文。",
@@ -258,13 +263,8 @@ def _outcome(item) -> dict:
             )
             details[-1]["method"] = _diagnostic_text(file.method)
     # Recovery can fail before any browser attempts are returned.
-    recovery_error = (
-        re.fullmatch(
-            r"Browser recovery failed unexpectedly: ([a-zA-Z_]\w{0,79})",
-            str(getattr(result, "message", "") or ""),
-        )
-        if status == "ERROR"
-        else None
+    recovery_error = browser_recovery_exception(
+        status, getattr(result, "message", None)
     )
     if recovery_error:
         append(
@@ -272,7 +272,7 @@ def _outcome(item) -> dict:
             SimpleNamespace(
                 status="ERROR",
                 error="BROWSER_RECOVERY_ERROR",
-                message=recovery_error.group(1),
+                message=recovery_error,
             ),
             source_kind="浏览器来源",
         )
@@ -286,7 +286,7 @@ def _outcome(item) -> dict:
             (row["reason_code"] for row in reversed(details) if row["reason_code"]),
             None,
         )
-        if status != "VERIFIED"
+        if status not in {"VERIFIED", "RETRIEVED_UNVERIFIED"}
         else None
     )
     if status == "ACCESS_DENIED" and (
@@ -297,13 +297,15 @@ def _outcome(item) -> dict:
         code = "ACCESS_RESTRICTED_403"
     base_status = _value(getattr(base, "status", None))
     reason = _MAIN_REASONS.get(status, "当前获取结果需要核对，请查看逐条来源诊断。")
-    if base_status == "LIMIT_REACHED" and status != "VERIFIED":
+    if status == "RETRIEVED_UNVERIFIED":
+        reason = unverified_main_reason(base_status)
+    elif base_status == "LIMIT_REACHED" and status != "VERIFIED":
         reason = (
             "本次公共来源路线或文件候选预算已用尽；尚不能判断所有可用来源都已尝试。"
         )
     if recovery_error:
         code = "BROWSER_RECOVERY_ERROR"
-        reason = "浏览器恢复时发生异常，未能核验正文。请检查专用浏览器是否仍可用，稍后只重试这一篇。"
+        reason = BROWSER_RECOVERY_REASON
     if code:
         translated = error_record({"code": code, "message": code})
         if translated["known"]:
@@ -324,6 +326,8 @@ def _outcome(item) -> dict:
         "main_status": status,
         "phase": "正文核验完成"
         if status == "VERIFIED"
+        else "候选 PDF 身份待核对"
+        if status == "RETRIEVED_UNVERIFIED"
         else "阅读器已响应，PDF 尚未交付"
         if viewer_not_delivered
         else "获取正文结束",

@@ -272,6 +272,12 @@ def test_workbench_acquisition_surfaces_not_found_and_access_restricted_403(
     )
     assert row["reason_code"] == "BROWSER_RECOVERY_ERROR"
     assert row["diagnostics"][-1]["message"] == "RuntimeError"
+    from aletheia_nexus.workbench.task_view import task_rows
+
+    legacy = {**row, "reason": "公共来源访问受阻"}
+    display = task_rows({"kind": "acquisition", "result": {"items": [legacy]}})[0]
+    assert display["reason"] == row["reason"] and "浏览器恢复" in display["reason"]
+    assert legacy["reason"] == "公共来源访问受阻"
 
 
 def test_same_domain_deferred_gate_is_revisited_once_at_end_of_batch(

@@ -14,6 +14,11 @@ from aletheia_nexus.content.schema import classify_parse_warning
 from aletheia_nexus.core.paper_request import normalize_doi
 from aletheia_nexus.services.supplement_evidence import has_verified_selection
 
+from .acquisition_labels import (
+    BROWSER_RECOVERY_REASON,
+    browser_recovery_exception,
+    unverified_main_reason,
+)
 from .labels import status_label, value_label
 from .messages import error_record, user_message
 from .scientific_text import scientific_filename_text
@@ -1327,6 +1332,15 @@ def task_rows(job: dict) -> list[dict]:
             reason = _parse_item_reason(item, state, reused)
         elif kind in {"translation", "translate"}:
             reason = _translation_item_reason(item, state)
+        elif kind in {"acquisition", "acquire"} and state == "RETRIEVED_UNVERIFIED":
+            # Historical receipts can name an earlier 403 or an exhausted
+            # public route even though a candidate later failed identity checks.
+            reason = unverified_main_reason(item.get("base_status"))
+            item = {**item, "phase": "候选 PDF 身份待核对"}
+        elif kind in {"acquisition", "acquire"} and browser_recovery_exception(
+            state, item.get("message")
+        ):
+            reason = BROWSER_RECOVERY_REASON
         elif state == "NEEDS_REVIEW" and not reason:
             reason = "正文来源、文件字节、哈希或位置已发生变化，需要重新核对；未自动重新下载正文。"
         elif state == "VERIFIED":

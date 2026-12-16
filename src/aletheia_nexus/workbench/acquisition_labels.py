@@ -5,6 +5,30 @@ CHOICES 的键保留后端原始类型；不要把 None/布尔值转换成字符
 默认值由 get_acquisition_defaults() 提供，本模块不重复保存默认值。
 """
 
+import re
+
+BROWSER_RECOVERY_REASON = (
+    "浏览器恢复时发生异常，未能核验正文。请检查专用浏览器是否仍可用，稍后只重试这一篇。"
+)
+
+
+def browser_recovery_exception(status: object, message: object) -> str | None:
+    """Only accept the engine's typed failure, never display raw exception text."""
+    if status != "ERROR" or not isinstance(message, str):
+        return None
+    match = re.fullmatch(
+        r"Browser recovery failed unexpectedly: ([a-zA-Z_]\w{0,79})", message
+    )
+    return match.group(1) if match else None
+
+
+def unverified_main_reason(base_status: object) -> str:
+    reason = "来源返回了候选 PDF，但未通过正文身份核验。请核对论文题名和 DOI，确认来源后只重试这一篇。"
+    if base_status == "LIMIT_REACHED":
+        reason += " 本轮公共来源尝试次数已达上限，可能还有其他来源。"
+    return reason
+
+
 PARAMETER_LABELS = {
     "auto_official_api": "启用已授权的官方 API",
     "public_only": "仅通过公开来源获取",
