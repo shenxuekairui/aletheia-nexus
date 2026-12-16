@@ -292,8 +292,10 @@ jobs:
             tests/processing/test_engine_budget_and_repair.py::test_page_tiles_have_real_overlapping_crops_and_enforce_image_budget \
             tests/processing/test_engine_local_and_direct.py::test_direct_page_images_need_no_parsed_artifact
 
-  windows:
-    name: windows (3.11 + Chromium)
+  # Give browser integration its own runner and profile. The two suites
+  # together can approach the Windows job's time limit on a busy host.
+  windows-core:
+    name: windows (3.11 core)
     needs: test
     if: >-
       (github.event_name != 'pull_request' ||
@@ -319,6 +321,27 @@ jobs:
           aletheia-nexus doctor
       - name: Run deterministic suite on Windows
         run: python -m pytest -q
+
+  windows:
+    name: windows (3.11 + Chromium)
+    needs: test
+    if: >-
+      (github.event_name != 'pull_request' ||
+       !github.event.pull_request.draft ||
+       (github.event.action == 'labeled' && github.event.label.name == 'ci:full')) &&
+      (github.event_name != 'workflow_dispatch' || inputs.tier == 'full')
+    runs-on: windows-latest
+    timeout-minutes: 25
+
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install project and browser extra
+        run: python -m pip install -e ".[dev,browser,ui]"
       - name: Install Chromium runtime
         run: python -m playwright install chromium
       # Chrome for Testing on Windows can be unsigned. Use a verified

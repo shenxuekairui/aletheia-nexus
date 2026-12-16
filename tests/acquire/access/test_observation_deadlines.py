@@ -762,7 +762,12 @@ def test_real_browser_observation_ordinary_challenge_cleared_and_css_visibility(
                 assert cnki_runtime._resume_ready(page) is True
                 assert threading.get_ident() == caller_thread
 
-                page.goto(f"{base}/dormant-css", wait_until="domcontentloaded")
+                # DOMContentLoaded can precede the external stylesheet. Verify
+                # the fixture loaded before checking the rendered frame.
+                with page.expect_response(f"{base}/site.css") as stylesheet:
+                    page.goto(f"{base}/dormant-css", wait_until="load")
+                assert stylesheet.value.ok
+                assert page.locator("iframe").count() == 3
                 assert page.locator("iframe").first.is_visible() is False
                 assert browser_route._report_for_page(page).kind == ChallengeKind.NONE
 
