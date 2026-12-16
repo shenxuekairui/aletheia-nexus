@@ -214,6 +214,7 @@ _MODAL_DISMISS_SELECTOR = ", ".join(
 _OBSERVATION_TIMEOUT = 2.0
 _FRAME_SCAN_TIMEOUT = 3.0
 _OBSERVATION_UNAVAILABLE = "Browser access-state observation unavailable"
+_BROWSER_ERROR_DOCUMENT = "Browser network error document"
 _NATIVE_PDF = "Browser reports a native PDF document"
 _HANDOFF_NOT_STARTED = "Institution control did not open an authentication flow"
 _PURCHASE_LOGIN_OPTION = "Visible login option at a purchase boundary"
@@ -422,6 +423,19 @@ def _report_for_page(page) -> ChallengeReport:
             evidence=(
                 _OBSERVATION_UNAVAILABLE,
                 f"Main document read failed: {type(exc).__name__}",
+            ),
+        )
+    # The address bar can still show HTTPS, but location.href belongs to
+    # Chromium. Its privacy warning mentions passwords and login and must
+    # never trigger a credential handoff. Preserve only the network code.
+    if url.startswith(("chrome-error://", "edge-error://")):
+        match = re.search(r"\bERR_[A-Z0-9_]{1,64}\b", visible_text)
+        return ChallengeReport(
+            ChallengeKind.UNKNOWN,
+            (
+                _OBSERVATION_UNAVAILABLE,
+                _BROWSER_ERROR_DOCUMENT,
+                match.group() if match else "BROWSER_NETWORK_ERROR",
             ),
         )
     report = classify_access_challenge(
@@ -668,6 +682,9 @@ def _observe_challenge_changes(
             # with a generic TargetClosedError at the DOI level.
             return last_challenge if report.kind == ChallengeKind.NONE else report
 
+        if _BROWSER_ERROR_DOCUMENT in report.evidence:
+            _append_report(history, report)
+            return report
         if (
             report.kind == ChallengeKind.UNKNOWN
             and _OBSERVATION_UNAVAILABLE in report.evidence
@@ -803,6 +820,9 @@ def _resolve_page_challenge(
         return report, tuple(history), False
 
     if report.kind in {ChallengeKind.ENTITLEMENT, ChallengeKind.ACCESS_DENIED}:
+        return report, tuple(history), False
+
+    if _BROWSER_ERROR_DOCUMENT in report.evidence:
         return report, tuple(history), False
 
     # Browser-native challenges frequently disappear after JavaScript/cookies run.
@@ -2234,11 +2254,17 @@ def _observe_external_auth_page(
     _append_report(history, report)
     # Retry technical observation failures without presenting them as login.
     for _ in range(2):
-        if completed or _OBSERVATION_UNAVAILABLE not in report.evidence:
+        if (
+            completed
+            or _BROWSER_ERROR_DOCUMENT in report.evidence
+            or _OBSERVATION_UNAVAILABLE not in report.evidence
+        ):
             break
         page.wait_for_timeout(config.poll_interval * 1000)
         report, completed = observe()
         _append_report(history, report)
+    if _BROWSER_ERROR_DOCUMENT in report.evidence:
+        return report, tuple(history), False
     if _OBSERVATION_UNAVAILABLE in report.evidence:
         if not config.interactive or (
             not config.wait_for_interaction and config.interaction_timeout <= 0
@@ -2257,6 +2283,8 @@ def _observe_external_auth_page(
             return fallback, tuple(history), False
         report, completed = observe()
         _append_report(history, report)
+    if _BROWSER_ERROR_DOCUMENT in report.evidence:
+        return report, tuple(history), False
     if completed or report.kind in {
         ChallengeKind.ENTITLEMENT,
         ChallengeKind.ACCESS_DENIED,
@@ -2322,6 +2350,8 @@ def _observe_external_auth_page(
 
         report, completed = observe()
         _append_report(history, report)
+        if _BROWSER_ERROR_DOCUMENT in report.evidence:
+            return report, tuple(history), True
         if _OBSERVATION_UNAVAILABLE in report.evidence:
             failed_observations += 1
             report = last_report
@@ -2347,7 +2377,10 @@ def _run_institution_handoff_core(
     """Use one explicit institution-access control, then observe legitimate auth."""
 
     boundary = _report_for_page(page)
-    if boundary.kind in {ChallengeKind.ENTITLEMENT, ChallengeKind.ACCESS_DENIED}:
+    if (
+        boundary.kind in {ChallengeKind.ENTITLEMENT, ChallengeKind.ACCESS_DENIED}
+        or _BROWSER_ERROR_DOCUMENT in boundary.evidence
+    ):
         return False, (boundary,), False, boundary
     if _OBSERVATION_UNAVAILABLE in boundary.evidence:
         return False, (), False, ChallengeReport(kind=ChallengeKind.NONE)
@@ -3995,6 +4028,8 @@ def _attempt_browser_route(
             and (nav_status == 403 or "ACCESS_RESTRICTED_403" in final_report.evidence)
             else None
         )
+        if _BROWSER_ERROR_DOCUMENT in final_report.evidence:
+            final_error = final_report.evidence[-1]
         return finish_route(
             _status_from_challenge(final_report),
             final_url=page.url,

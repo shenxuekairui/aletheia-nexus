@@ -81,6 +81,49 @@ def test_unreadable_page_never_requests_human_login(monkeypatch):
         def wait_for_timeout(self, ms):
             time.sleep(ms / 1000)
 
+    # A browser error document can mention login and keep the HTTPS address
+    # in the address bar. Its own location is authoritative for this check.
+    notices = []
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            browser_route,
+            "_page_snapshot",
+            lambda _: (
+                "隐私错误",
+                "chrome-error://chromewebdata/",
+                "登录  NET::ERR_CERT_COMMON_NAME_INVALID",
+                "",
+            ),
+        )
+        config = BrowserAccessConfig(
+            interactive=True,
+            wait_for_interaction=True,
+            auto_challenge_grace=0,
+            interaction_callback=lambda *args: notices.append(args),
+        )
+        error = browser_route._report_for_page(Page())
+        assert error.kind == ChallengeKind.UNKNOWN
+        assert "ERR_CERT_COMMON_NAME_INVALID" in error.evidence
+        assert (
+            browser_route._status_from_challenge(error)
+            == BrowserAttemptStatus.RETRIEVAL_FAILED
+        )
+        report, _, used = browser_route._resolve_page_challenge(Page(), config=config)
+        assert report == error and not used and not notices
+        history = [ChallengeReport(ChallengeKind.CAPTCHA)]
+        assert (
+            browser_route._wait_until_challenge_changes(
+                Page(),
+                initial=history[0],
+                history=history,
+                seconds=0.3,
+                poll_interval=0.01,
+                interaction_callback=lambda *args: notices.append(args),
+            )
+            == error
+        )
+        assert history[-1] == error and not notices
+
     unavailable = ChallengeReport(
         ChallengeKind.UNKNOWN, (browser_route._OBSERVATION_UNAVAILABLE,)
     )

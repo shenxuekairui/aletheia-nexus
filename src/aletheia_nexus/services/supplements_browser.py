@@ -42,6 +42,7 @@ from aletheia_nexus.acquire.access.browser_engine.viewer import (
     trigger_pdf_viewer_save,
 )
 from aletheia_nexus.acquire.access.browser_route import (
+    _BROWSER_ERROR_DOCUMENT,
     _OBSERVATION_UNAVAILABLE,
     _SAFE_INTERNAL_SCHEMES,
     _report_for_page,
@@ -750,6 +751,12 @@ class SupplementBrowserTransport:
                             "challenge": report.kind.value,
                         }
                     )
+                    if _BROWSER_ERROR_DOCUMENT in report.evidence:
+                        self.diagnostics[-1].update(
+                            reason="BROWSER_NETWORK_ERROR",
+                            error_code=report.evidence[-1],
+                        )
+                        continue
                     if report.kind != ChallengeKind.NONE:
                         raise SupplementBrowserError(
                             "attachment_access_denied"
@@ -1286,6 +1293,12 @@ class SupplementBrowserTransport:
                             "page_retained": False,
                         }
                         self.diagnostics.append(gate)
+                        if _BROWSER_ERROR_DOCUMENT in report.evidence:
+                            gate.update(
+                                reason="BROWSER_NETWORK_ERROR",
+                                error_code=report.evidence[-1],
+                            )
+                            break
                         if report.kind in {
                             ChallengeKind.BOT_CHALLENGE,
                             ChallengeKind.CAPTCHA,
@@ -1338,6 +1351,7 @@ class SupplementBrowserTransport:
                         if (
                             html is not None
                             or human_wait
+                            or attempt > 0
                             or error_type == "TimeoutError"
                         ):
                             html = self._settled_article_html(
@@ -2708,6 +2722,11 @@ class SupplementBrowserTransport:
                         "page_retained": False,
                     }
                     self.diagnostics.append(gate)
+                    if _BROWSER_ERROR_DOCUMENT in report.evidence:
+                        gate.update(
+                            reason="BROWSER_NETWORK_ERROR",
+                            error_code=report.evidence[-1],
+                        )
                     if report.kind in {
                         ChallengeKind.BOT_CHALLENGE,
                         ChallengeKind.CAPTCHA,
