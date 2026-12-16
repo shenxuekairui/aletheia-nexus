@@ -295,6 +295,8 @@ def _task_status_dimension(kind: str | None, status: str | None = None) -> str:
     if status in {"INTERACTION_REQUIRED", "AUTH_REQUIRED"}:
         return "human"
     normalized_kind = str(kind or "").strip().lower()
+    if normalized_kind == "import" and status == "REGISTERED":
+        return "source"
     if normalized_kind in {"parse", "translation", "translate"}:
         return "parse"
     if normalized_kind == "si_acquisition":
@@ -1083,6 +1085,18 @@ def _is_bound_paper_ids_si_job(job: dict, item: dict | None = None) -> bool:
     return False
 
 
+def is_existing_import(item: object) -> bool:
+    """The worker records a successful registration even for an existing paper."""
+    if not isinstance(item, dict):
+        return False
+    paper = item.get("paper")
+    return item.get("status") == "ALREADY_PRESENT" or (
+        item.get("status") == "REGISTERED"
+        and isinstance(paper, dict)
+        and paper.get("import_status") == "ALREADY_PRESENT"
+    )
+
+
 def task_rows(job: dict) -> list[dict]:
     raw_params = job.get("parameters")
     if isinstance(raw_params, dict) and "planning_max_cost" in raw_params:
@@ -1405,6 +1419,9 @@ def task_rows(job: dict) -> list[dict]:
             if kind == "parse" and state == "PARSED" and manual_review_required
             else state
         )
+        if kind == "import" and is_existing_import(item):
+            display_status = "ALREADY_PRESENT"
+            reason = "文库已有这份文件，未新增副本。"
         raw_warnings = item.get("warnings")
         warnings_list = (
             deepcopy(raw_warnings)
@@ -1454,7 +1471,7 @@ def task_rows(job: dict) -> list[dict]:
                 or identity.get("document_role", "ARTICLE"),
                 "status": state,
                 "display_status": display_status,
-                "status_dimension": _task_status_dimension(kind, state),
+                "status_dimension": _task_status_dimension(kind, display_status),
                 "si_status": raw_si_status,
                 "coverage_notice": coverage_note,
                 "phase": item.get("phase") or value_label(job.get("kind")),
@@ -1462,8 +1479,10 @@ def task_rows(job: dict) -> list[dict]:
                 if isinstance(source, str)
                 else item.get("source_kind", ""),
                 "attempts": item.get("attempts"),
-                "folder": item.get("folder")
-                or (str(Path(path).parent) if path else ""),
+                # An unsuccessful upload has no destination in the library.
+                "folder": ""
+                if kind == "import" and state == "FAILED"
+                else item.get("folder") or (str(Path(path).parent) if path else ""),
                 "reason": reason,
                 "resumed": bool(item.get("resumed")),
                 "reused": reused,
@@ -2041,6 +2060,26 @@ def task_costs(job: dict) -> list[dict]:
     return summaries
 
 
+def task_cost_text(cost: dict) -> str:
+    """Keep cost estimates, unknown charges and reservations distinct."""
+    calls = cost["calls"]
+    currency = cost["currency"]
+    known = cost["known_cost"]
+    parts = [cost["label"], f"调用 {calls} 次"]
+    if isinstance(known, (int, float)) and math.isfinite(known):
+        label = "已知部分预计费用" if cost["unknown_calls"] else "预计费用"
+        parts.append(f"{label} {known:g} {currency}")
+    else:
+        known = None
+    if cost["unknown_calls"]:
+        parts.append(f"其中 {cost['unknown_calls']} 次费用待核对")
+    elif known is None and calls:
+        parts.append("费用待核对")
+    if cost["reserved_cost"]:
+        parts.append(f"预留 {cost['reserved_cost']:g} {currency}")
+    return " · ".join(parts)
+
+
 def task_counts(rows: list[dict]) -> dict:
     success = {
         "COMPLETED",
@@ -2118,8 +2157,15 @@ def task_state_text(job):
 
 
 def task_stage_text(job):
-    """Describe cancellation from actual task scope, including old receipts."""
+    """Describe recorded import outcomes and the scope of pending cancellation."""
     st = str(job.get("status") or "")
+    if job.get("kind") == "import" and st in {"COMPLETED", "PARTIAL"}:
+        result = job.get("result")
+        items = result.get("items") if isinstance(result, dict) else None
+        if isinstance(items, list):
+            existing = sum(is_existing_import(item) for item in items)
+            if existing:
+                return f"文库已有 {existing} 份，未重复入库。"
     if st != "CANCEL_REQUESTED":
         stage = job.get("stage")
         if stage:

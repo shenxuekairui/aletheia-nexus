@@ -8,6 +8,7 @@ from aletheia_nexus.workbench.si_progress import (
     is_bound_paper_ids_si_job,
     sanitize_bound_si_text,
 )
+from aletheia_nexus.workbench.task_view import is_existing_import
 from aletheia_nexus.workbench.web.status_registry import job_status_summary
 
 _TERMINAL_WARN_STATES = {
@@ -193,8 +194,13 @@ def compute_task_stages(job: dict[str, Any]) -> list[dict[str, Any]]:
         ]
 
     if kind == "import":
+        already_present = bool(items) and all(map(is_existing_import, items))
         imp_pct, imp_state, imp_tone = _single_stage_state(
-            status, base_pct, stage_text, done_label="已导入", tone="primary"
+            status,
+            base_pct,
+            stage_text,
+            done_label="文库已有" if already_present else "已导入",
+            tone="primary",
         )
         trans_res = _dict(result.get("translation"))
         parse_res = _dict(result.get("parsing"))

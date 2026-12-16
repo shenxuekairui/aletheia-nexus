@@ -288,13 +288,34 @@ def test_tasks_presenter_legacy_reason_sanitization_and_historical_vs_coexisting
     old_import = {
         "kind": "import",
         "status": "PARTIAL",
-        "result": {"items": [{"status": "FAILED"}]},
+        "result": {"items": [{"status": "FAILED", "path": "uploads/stale/bad.pdf"}]},
     }
     assert "没有文件导入成功" in p.job_summary_card(old_import)["stage_text"]
     assert "没有文件导入成功" in p.job_details(old_import)["stage_text"]
     assert old_import["status"] == "PARTIAL"
     old_import["result"]["items"].append({"status": "REGISTERED"})
-    assert "没有文件导入成功" not in p.job_details(old_import)["stage_text"]
+    mixed = p.job_details(old_import)
+    assert "没有文件导入成功" not in mixed["stage_text"]
+    failed, saved = mixed["rows"]
+    assert not failed["folder"] and failed["title"] == "bad.pdf"
+    assert failed["raw_item"]["path"] == "uploads/stale/bad.pdf"
+    assert saved["status_dimension"] == "source"
+
+    existing = {
+        "status": "REGISTERED",
+        "paper": {"id": "paper_a", "import_status": "ALREADY_PRESENT"},
+    }
+    duplicate = {
+        "kind": "import",
+        "status": "COMPLETED",
+        "result": {"items": [existing]},
+    }
+    details = p.job_details(duplicate)
+    assert "文库已有 1 份" in p.job_summary_card(duplicate)["stage_text"]
+    assert details["stages"][0]["state"] == "文库已有"
+    row = details["rows"][0]
+    assert row["display_status"] == "ALREADY_PRESENT" and row["paper_id"] == "paper_a"
+    assert row["raw_item"]["status"] == existing["status"] == "REGISTERED"
 
     conn_diag = {
         "schema": "aletheia-nexus/browser-connection-diagnostic/v1",

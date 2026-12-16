@@ -412,6 +412,8 @@ def test_windows_installer_packaging_invariants():
         assert forbidden not in uninstall_section.lower()
 
     for cmd_text in (launch_cmd, cli_cmd):
+        # Untracked bytecode survives uninstall and blocks a clean reinstall.
+        assert 'python.exe" -B -m aletheia_nexus.' in cmd_text
         assert 'set "PYTHONPATH="' in cmd_text
         assert 'set "PYTHONHOME="' in cmd_text
         assert 'set "VIRTUAL_ENV="' in cmd_text

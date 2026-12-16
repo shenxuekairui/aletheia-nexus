@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+from aletheia_nexus.workbench.task_view import task_cost_text
 from aletheia_nexus.workbench.web.components.action_guard import action_guard, json_view
 from aletheia_nexus.workbench.web.components.browser_diagnostic_card import (
     render_browser_diagnostic_cards,
@@ -1109,8 +1110,10 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                                 ui.label("模型与调用费用记录").classes(
                                     "font-bold text-sm"
                                 )
-                                for c in details["costs"]:
-                                    ui.label(str(c)).classes("text-xs an-muted")
+                                for cost in details["costs"]:
+                                    ui.label(task_cost_text(cost)).classes(
+                                        "text-xs an-muted"
+                                    )
 
                         json_view(job_obj, label="原始任务回执（专家）")
 

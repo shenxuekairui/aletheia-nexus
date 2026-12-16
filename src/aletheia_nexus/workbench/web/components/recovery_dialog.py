@@ -265,7 +265,7 @@ def open_recovery_dialog(
         if not chosen_rows:
             if dlg_state["has_needs_review"]:
                 return "needs_review"
-            if cur_rows and all(r.get("category") == "COMPLETE" for r in cur_rows):
+            if not retryable_rows:
                 return "none"
             return "selected_subset"
         if dlg_state["is_standalone_si"]:
@@ -346,7 +346,7 @@ def open_recovery_dialog(
             scope_label = ui.label("").classes("text-xs font-semibold")
 
         banner_box = ui.column().classes("w-full gap-1")
-        submit_btn = None
+        refresh_btn = None
 
         def update_scope_label() -> None:
             cur_rows = dlg_state["rows"]
@@ -361,6 +361,8 @@ def open_recovery_dialog(
             scope_label.set_text(
                 f"当前恢复范围：{scope_txt}（已选 {len(selected)} / {len(cur_rows)} {unit}）"
             )
+            if refresh_btn is not None:
+                refresh_btn.set_visibility(cur_has_needs_review)
             banner_box.clear()
             with banner_box:
                 if _needs_si_override():
@@ -374,9 +376,17 @@ def open_recovery_dialog(
                                 "存在需要人工核对的独立 SI 条目，已禁止覆盖既有文件；正文未请求。请先核对磁盘回执或提交记录后再重新打开预览。"
                             ).classes("an-warn-banner w-full text-xs")
                         else:
-                            ui.label(
-                                "存在需要重新核对的条目，已禁止自动重下正文。请先恢复原文件后重新打开预览；如确需放弃旧文件并从来源重新下载正文，请点击下方“强制重新获取（忽略缓存）”。"
-                            ).classes("an-warn-banner w-full text-xs")
+                            guidance = "已禁止自动重下正文。请先恢复原文件，再点击“重新核对磁盘证据”。"
+                            if refresh_btn is not None:
+                                guidance += "如需重新下载，请点击“强制重新获取正文（忽略缓存）”。"
+                            ui.label(guidance).classes("an-warn-banner w-full text-xs")
+                    elif mode == "none":
+                        if cur_rows and all(
+                            r.get("category") == "COMPLETE" for r in cur_rows
+                        ):
+                            ui.label("所有条目已核验，无需提交恢复任务。").classes(
+                                "an-muted w-full text-xs"
+                            )
                     elif any(_coverage_only(r) for r in cur_rows) and all(
                         _coverage_only(r) or r.get("category") == "COMPLETE"
                         for r in cur_rows
@@ -388,13 +398,7 @@ def open_recovery_dialog(
                         ui.label(
                             "当前未选择任何可重试条目；请至少勾选一条后再提交恢复任务。"
                         ).classes("an-warn-banner w-full text-xs")
-            if submit_btn is not None:
-                if selected:
-                    submit_btn.enable()
-                else:
-                    submit_btn.disable()
-
-        update_scope_label()
+            submit_btn.set_enabled(bool(selected))
 
         warnings_col = ui.column().classes("w-full gap-1")
 
@@ -430,6 +434,8 @@ def open_recovery_dialog(
                     coverage_only = _coverage_only(r)
                     if coverage_only:
                         label_txt, tone = "已核验所选附件，可继续查找", "neutral"
+                    elif cat == "COMPLETE" and r.get("can_retry"):
+                        label_txt = "已完整核验（可重新核对 SI）"
                     item_diags = format_resolved_item_diagnostics(r)
                     with ui.row().classes(
                         "w-full items-center justify-between gap-2 py-1.5 px-2 border-b border-[var(--an-border-subtle)] text-xs"
@@ -880,13 +886,11 @@ def open_recovery_dialog(
             presenter._lookup_job(job_id) if hasattr(presenter, "_lookup_job") else None
         )
         with ui.row().classes("w-full justify-end gap-2 mt-2"):
-            if (
-                dlg_state["has_needs_review"]
-                and not is_standalone_si
-                and isinstance(source_job_obj, dict)
-            ):
+            if not is_standalone_si and isinstance(source_job_obj, dict):
 
                 def _open_refresh() -> None:
+                    if not dlg_state["has_needs_review"]:
+                        return
                     dialog.close()
                     open_refresh_dialog(
                         presenter,
@@ -894,7 +898,7 @@ def open_recovery_dialog(
                         on_submitted=on_submitted,
                     )
 
-                ui.button(
+                refresh_btn = ui.button(
                     "强制重新获取正文（忽略缓存）",
                     icon="refresh",
                     on_click=action_guard(_open_refresh),
@@ -905,8 +909,7 @@ def open_recovery_dialog(
                 icon="replay",
                 on_click=action_guard(submit),
             ).props("color=primary")
-            if not selected:
-                submit_btn.disable()
+            update_scope_label()
 
     dialog.open()
 

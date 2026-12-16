@@ -334,6 +334,7 @@ supplements.acquire_supplements = offline_acquire_si
 Path(r"{state_json}").write_text(
     json.dumps({{
         "mixed_parent_id": mixed_parent["id"],
+        "verified_pdf": str(pdf_si),
         "cancelled_parent_id": cancelled_parent["id"],
         "needs_review_child_id": needs_review_child["id"],
         "workspace": str(ctx.workspace),
@@ -392,6 +393,21 @@ ui.run(host="127.0.0.1", port={port}, reload=False, show=False, storage_secret="
                     dialog = page.get_by_role("dialog")
                     dialog.wait_for(timeout=15000)
                     assert "部分失败重试" in dialog.inner_text()
+
+                    # The same preview must track a verified paper moved away and back.
+                    verified = Path(seed["verified_pdf"])
+                    moved = tmp_path / "moved.pdf"
+                    recheck = dialog.get_by_role("button", name="重新核对磁盘证据")
+                    force = dialog.get_by_role(
+                        "button", name="强制重新获取正文（忽略缓存）"
+                    )
+                    assert not force.is_visible()
+                    verified.rename(moved)
+                    recheck.click()
+                    force.wait_for(state="visible")
+                    moved.rename(verified)
+                    recheck.click()
+                    force.wait_for(state="hidden")
 
                     # Switch to "仅选正文失败" -> include_si=False is compatible, NO SI override banner!
                     dialog.get_by_role(
@@ -1090,6 +1106,8 @@ ui.run(host="127.0.0.1", port={port}, reload=False, show=False, storage_secret="
                     hdlg = page.get_by_role("dialog")
                     hdlg.wait_for(timeout=15000)
                     assert "强制重新联网核对 SI" in hdlg.inner_text()
+                    assert "无需提交恢复任务" in hdlg.inner_text()
+                    assert "请至少勾选一条" not in hdlg.inner_text()
                     hdlg.locator(".q-checkbox", has_text="强制重新联网核对 SI").click()
                     page.wait_for_timeout(300)
                     assert not hdlg.get_by_role(

@@ -3,9 +3,12 @@
 All notable engineering and product changes to **溯光 (Aletheia Nexus)** are documented in this file.
 Historical release snapshots and scientific evaluation boundary records remain in [`docs/RELEASE_HISTORY.md`](docs/RELEASE_HISTORY.md) ([English](docs/RELEASE_HISTORY.en.md)).
 
-## [0.9.0] - Unreleased
+## [0.9.0] - 2026-12-17
 
 ### Fixed
+- Local imports distinguish new papers from existing copies. Task details report readable costs and omit discarded upload locations.
+- Refresh the recovery options after a file is moved or restored while the dialog is open.
+- Keep Python bytecode out of the Windows installation directory when starting the workbench or CLI so a clean uninstall leaves the folder reusable.
 - Keep completed PDF downloads when the browser takes over. Report network or certificate errors separately from sign-in requests and stop prompting after the verification tab closes.
 - Recheck saved files before retrying a task. Preserve cleared selections and require an explicit choice before repeating an online lookup after local recovery.
 - Include Poppler character maps for Chinese documents. Check application-owned files before upgrading an existing Windows installation.

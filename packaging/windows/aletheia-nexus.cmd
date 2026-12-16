@@ -9,5 +9,5 @@ set "PYTHONUSERBASE="
 set "PYTHONUTF8=1"
 set "TESSDATA_PREFIX=%APP_DIR%\tesseract\tessdata"
 set "PATH=%APP_DIR%\python;%APP_DIR%\poppler\Library\bin;%APP_DIR%\tesseract;%PATH%"
-"%APP_DIR%\python\python.exe" -m aletheia_nexus.cli %*
+"%APP_DIR%\python\python.exe" -B -m aletheia_nexus.cli %*
 endlocal & exit /b %ERRORLEVEL%

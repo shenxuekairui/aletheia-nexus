@@ -3,6 +3,7 @@ from pathlib import Path
 
 from aletheia_nexus.workbench.task_view import (
     attachment_rows,
+    task_cost_text,
     task_costs,
     task_counts,
     task_lineage,
@@ -297,6 +298,7 @@ def test_cancelled_research_keeps_delivered_results_pending_items_and_usage():
     assert task_counts(task_rows(job))["pending"] == 1
     assert task_costs(job)[0]["calls"] == 1
     assert task_costs(job)[0]["known_cost"] == 0.01
+    assert "预计费用 0.01 CNY" in task_cost_text(task_costs(job)[0])
 
 
 def test_unknown_billing_retains_reservation_and_does_not_report_zero_as_known():
@@ -314,6 +316,9 @@ def test_unknown_billing_retains_reservation_and_does_not_report_zero_as_known()
     cost = task_costs(job)[0]
     assert cost["unknown_calls"] == 1 and cost["reserved_cost"] == 0.2
     assert cost["known_cost"] is None
+    display = task_cost_text(cost)
+    assert "费用待核对" in display and "预留 0.2 CNY" in display
+    assert "预计费用 0" not in display
 
 
 def test_planning_ledger_survives_failure_and_observed_zero_is_explicit():
