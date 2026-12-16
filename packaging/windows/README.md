@@ -12,6 +12,8 @@
 - 构建后端固定为 PyPI 的 [setuptools 84.2.1](https://pypi.org/project/setuptools/84.2.1/)。在 `<AssetCacheDir>\build-tools` 中只放 `setuptools-84.2.1-py3-none-any.whl`。脚本在使用前核对 SHA-256，缓存缺失时在线模式下载指定版本，离线模式停止。摘要不符或混有其他文件时请改用仅含正确文件的独立缓存。构建不回退到宿主 setuptools。
 - **不捆绑浏览器内核**：默认复用本机兼容的 Edge/Chrome（`>=155`），或由用户按需执行 `aletheia-nexus.cmd browser-install [--proxy URL] [--mirror-base-url URL]`。
 
+部分中文 PDF 依赖 `poppler\share\poppler` 中的字符映射。缺少映射时渲染程序可能返回成功并显示空白页。`third-party/pdftoppm.txt` 保留渲染程序输出的版本和署名，`third-party/poppler-files.sha256` 逐项列出随包的程序、DLL 和字符映射。
+
 安装目录中的 `third-party/SOURCES.txt` 列出上游项目、版本和摘要。`third-party/tesseract_manifest.json` 保留 OCR 来源与再分发说明。`third-party/poppler-data/COPYING*` 原样保留压缩包中数据文件的说明。发布前仍需单独核对 Poppler 二进制及随附 DLL 的再分发条件。
 
 ## 构建命令
@@ -37,5 +39,5 @@ powershell -ExecutionPolicy Bypass -File packaging\windows\build_installer.ps1 -
 1. **非管理员默认安装**：`PrivilegesRequired=lowest`，支持 `/CURRENTUSER /VERYSILENT /DIR=<isolated_path>`。
 2. **环境隔离**：`launch_workbench.cmd` 与 `aletheia-nexus.cmd` 清空宿主 `PYTHONPATH`、`PYTHONHOME`、`VIRTUAL_ENV`、`PYTHONUSERBASE`，仅将打包内置 `python`、`poppler\Library\bin` 与 `tesseract` 前置到 `PATH`。
    构建时从本地轮包目录按版本安装应用，剔除依赖构建机解释器的控制台启动器及其 RECORD 条目，并检查应用元数据没有残留本地轮包路径。
-3. **用户数据不变性**：`[InstallDelete]` 与 `[UninstallDelete]` 在覆盖升级和卸载时仅清理 `{app}` 内的应用自有目录（`python\__pycache__`、`python\Lib\site-packages`、`poppler`、`tesseract`），绝不触碰用户 `library`、`library_state_dir`、`workspace` 或 `%USERPROFILE%\.aletheia-nexus`。
+3. 首次安装选择空文件夹。覆盖前检查注册位置、启动器和应用文件名清单 `an-owned-files.txt`。检测到非本应用目录、运行时目录中未知文件或目录联接时，请保留原目录并选择独立的空目录。卸载由安装日志逐项移除已安装文件，保留无关文件和运行时生成的缓存。不要把文库、索引或工作区放在程序的运行时目录下。从 R3 或 R4 的 Build A 覆盖升级时，安装程序按路径和 SHA-256 识别旧启动器及其安装来源记录。这两个旧文件不参与新版启动，卸载后可能仍保留。
 4. **全链路摘要校验**：嵌入式 Python、Poppler、Tesseract 主程序/DLL/语言包、wheelhouse 均在暂存与打包前逐项校验 SHA-256。

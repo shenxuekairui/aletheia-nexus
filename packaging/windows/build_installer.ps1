@@ -153,14 +153,53 @@ function Assert-BuildBackend {
     }
 }
 
+function Copy-PopplerData {
+    param([string]$PopplerRootDir, [string]$RuntimeDir)
+    # This Windows build resolves the data root relative to Library/bin.
+    # Without it an Adobe-GB1 page can render white with exit code zero.
+    $maps = Join-Path $RuntimeDir "share\poppler"
+    New-Item -ItemType Directory -Force -Path $maps | Out-Null
+    foreach ($dir in "cMap", "cidToUnicode", "nameToUnicode", "unicodeMap") {
+        $src = Join-Path $PopplerRootDir "share\poppler\$dir"
+        Copy-Item -LiteralPath $src -Destination $maps -Recurse -Force
+    }
+}
+
 function Copy-ThirdPartyNotices {
     param([string]$PopplerRootDir, [string]$Stage)
     $noticeDir = Join-Path $Stage "third-party"
     $dataDir = Join-Path $noticeDir "poppler-data"
     New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
-    foreach ($file in "COPYING", "COPYING.adobe", "COPYING.gpl2") {
+    foreach ($file in "COPYING", "COPYING.adobe", "COPYING.gpl2", "README") {
         Copy-Item -LiteralPath (Join-Path $PopplerRootDir "share\poppler\$file") -Destination $dataDir
     }
+    # The official archive includes separate notices for the data package.
+    # Retain the renderer's actual version and credits alongside the file list.
+    $runtime = Join-Path $Stage "poppler"
+    $renderer = Join-Path $runtime "Library\bin\pdftoppm.exe"
+    $processInfo = New-Object System.Diagnostics.ProcessStartInfo
+    $processInfo.FileName = $renderer
+    $processInfo.Arguments = "-v"
+    $processInfo.WorkingDirectory = Split-Path -Parent $renderer
+    $processInfo.UseShellExecute = $false
+    $processInfo.CreateNoWindow = $true
+    $processInfo.RedirectStandardError = $true
+    $proc = [System.Diagnostics.Process]::Start($processInfo)
+    try {
+        $credits = $proc.StandardError.ReadToEnd().Trim()
+        $proc.WaitForExit()
+        if ($proc.ExitCode -ne 0 -or $credits -notmatch "pdftoppm version") {
+            throw "Could not read the packaged pdftoppm version and credits"
+        }
+    } finally {
+        $proc.Dispose()
+    }
+    $credits | Set-Content -LiteralPath (Join-Path $noticeDir "pdftoppm.txt") -Encoding UTF8
+    Get-ChildItem -LiteralPath $runtime -Recurse -File | Sort-Object FullName | ForEach-Object {
+        $hash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+        $rel = $_.FullName.Substring($Stage.Length + 1).Replace("\", "/")
+        "$hash  $rel"
+    } | Set-Content -LiteralPath (Join-Path $noticeDir "poppler-files.sha256") -Encoding UTF8
     Copy-Item -LiteralPath $TesseractManifestPath -Destination $noticeDir
     $locked = Get-Content -LiteralPath $WheelhouseLockJson -Raw -Encoding UTF8 | ConvertFrom-Json
     # Do not export arbitrary mirror URLs or query parameters from future locks.
@@ -168,6 +207,7 @@ function Copy-ThirdPartyNotices {
         "Embedded Python $PythonEmbedVersion  $PythonEmbedUrl  SHA256 $PythonEmbedSha256"
         "See python/LICENSE.txt."
         "Poppler $PopplerTag  $PopplerUrl  SHA256 $PopplerSha256"
+        "See pdftoppm.txt for renderer credits and poppler-files.sha256 for all shipped binaries and mappings."
         "poppler-data/COPYING* are the archive's data notices only."
         "They do not cover all Poppler binaries or bundled DLLs."
         "Tesseract and chi_sim sources, hashes and redistribution notes are in tesseract_manifest.json."
@@ -432,6 +472,7 @@ if (-not $PopplerRoot -or -not (Test-Path -LiteralPath (Join-Path $PopplerRoot.F
 $PopplerStage = Join-Path $StagingDir "poppler"
 New-Item -ItemType Directory -Force -Path (Join-Path $PopplerStage "Library\bin") | Out-Null
 Copy-Item -Path (Join-Path $PopplerRoot.FullName "Library\bin\*") -Destination (Join-Path $PopplerStage "Library\bin") -Recurse -Force
+Copy-PopplerData -PopplerRootDir $PopplerRoot.FullName -RuntimeDir $PopplerStage
 Copy-ThirdPartyNotices -PopplerRootDir $PopplerRoot.FullName -Stage $StagingDir
 Remove-Item -LiteralPath $PopplerExtract -Recurse -Force
 
@@ -501,6 +542,17 @@ try {
 }
 
 Get-ChildItem -LiteralPath $StagingDir -Recurse -Directory -Filter "__pycache__" -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force
+
+# The index contains relative names only. It authorizes no deletion.
+$OwnerIndexName = "an-owned-files.txt"
+$OwnedFiles = @(Get-ChildItem -LiteralPath $StagingDir -Recurse -File -Force | ForEach-Object {
+    $_.FullName.Substring($StagingDir.Length + 1)
+}) + @($OwnerIndexName)
+[System.IO.File]::WriteAllLines(
+    (Join-Path $StagingDir $OwnerIndexName),
+    [string[]]($OwnedFiles | Sort-Object -Unique),
+    [System.Text.UTF8Encoding]::new($true)
+)
 
 # 7. Emit normalized staging-manifest.json in $OutDir
 $StagingManifestPath = Join-Path $OutDir "staging-manifest.json"

@@ -798,14 +798,14 @@ def emit_staging_manifest(
                 }
             )
 
-    poppler_bin = staging_dir / "poppler" / "Library" / "bin"
+    poppler_root = staging_dir / "poppler"
     poppler_files = [
         {
             "path": p.relative_to(staging_dir).as_posix(),
             "size": p.stat().st_size,
             "sha256": sha256_file(p),
         }
-        for p in sorted(poppler_bin.rglob("*"))
+        for p in sorted(poppler_root.rglob("*"))
         if p.is_file()
     ]
 
