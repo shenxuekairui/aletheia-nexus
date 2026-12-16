@@ -182,6 +182,20 @@ def test_browser_install_cli_passes_proxy_mirror_and_sha256(monkeypatch, capsys)
     )
     err = capsys.readouterr().err
     assert "Browser provisioning failed: ValueError" in err
+    assert "bad mirror" not in err
+    for reason, hint in (
+        ("Browser binary Authenticode signature is missing", "publisher"),
+        ("Refusing non-public network address:", "DNS and proxy"),
+    ):
+
+        def fail_install(message=reason):
+            raise ValueError(message + " https://private.example/?token=SECRET")
+
+        monkeypatch.setattr(installer, "main", fail_install)
+        assert cli.entrypoint(["browser-install"]) == 2
+        message = capsys.readouterr().err
+        assert hint in message and "installed" in message
+        assert "private.example" not in message and "SECRET" not in message
 
     captured.clear()
     monkeypatch.setattr(

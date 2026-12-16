@@ -1445,10 +1445,7 @@ class StandaloneSupplementService:
                         )
                     if not candidate_inv.is_file() or candidate_inv.stat().st_size <= 0:
                         raise OSError("inventory_file_missing_after_write")
-                    reloaded_inv = json.loads(
-                        candidate_inv.read_text(encoding="utf-8"),
-                        parse_constant=_reject_json_constant,
-                    )
+                    reloaded_inv = _read_journal_json(candidate_inv)
                     validated_inv, inv_errs = validate_inventory_payload(
                         reloaded_inv, expected_doi=doi
                     )
@@ -3258,10 +3255,7 @@ class StandaloneSupplementService:
                         )
                     if not candidate_inv.is_file() or candidate_inv.stat().st_size <= 0:
                         raise OSError("inventory_file_missing_after_write")
-                    reloaded_inv = json.loads(
-                        candidate_inv.read_text(encoding="utf-8"),
-                        parse_constant=_reject_json_constant,
-                    )
+                    reloaded_inv = _read_journal_json(candidate_inv)
                     validated_inv, inv_errs = validate_inventory_payload(
                         reloaded_inv, expected_doi=doi
                     )

@@ -971,8 +971,17 @@ def _journal_lock(
 
 
 def _read_journal_json(path: Path) -> Any:
+    """Read strict JSON, retrying only transient file access failures.
+
+    On Windows a newly replaced inventory can briefly be held by another
+    process. A retry must not rewrite the file or accept an unsafe new path.
+    """
+    from aletheia_nexus.core.logging_utils import is_reparse_point
+
     for attempt in range(12):
         try:
+            if attempt and (is_reparse_point(path) or is_reparse_point(path.parent)):
+                raise ValueError("journal path changed to a link during retry")
             return json.loads(
                 path.read_text(encoding="utf-8"),
                 parse_constant=_reject_json_constant,
@@ -1134,10 +1143,7 @@ def _write_verified_atomic_json(
             handle.write("\n")
             handle.flush()
             _fsync_handle(handle, diagnostics=diagnostics)
-        parsed = json.loads(
-            temporary.read_text(encoding="utf-8"),
-            parse_constant=_reject_json_constant,
-        )
+        parsed = _read_journal_json(temporary)
         if not isinstance(parsed, dict):
             raise ValueError("atomic_json_payload_must_be_object")
         if validator is not None:
@@ -1158,10 +1164,7 @@ def _write_verified_atomic_json(
                 time.sleep(min(0.05, 0.005 * (attempt + 1)))
         if _is_symlink_or_junction(path) or not path.is_file():
             raise OSError(f"verified_json_missing_after_replace:{path}")
-        reloaded = json.loads(
-            path.read_text(encoding="utf-8"),
-            parse_constant=_reject_json_constant,
-        )
+        reloaded = _read_journal_json(path)
         if not isinstance(reloaded, dict):
             raise ValueError("verified_json_reloaded_not_object")
         if validator is not None:
@@ -4409,10 +4412,7 @@ def _acquire_supplements(
                     atomic_json(candidate_inv, reconciled)
                 if not candidate_inv.is_file() or candidate_inv.stat().st_size <= 0:
                     raise OSError("inventory_file_missing_after_write")
-                reloaded_inv = json.loads(
-                    candidate_inv.read_text(encoding="utf-8"),
-                    parse_constant=_reject_json_constant,
-                )
+                reloaded_inv = _read_journal_json(candidate_inv)
                 validated_inv, inv_errs = validate_inventory_payload(
                     reloaded_inv, expected_doi=main.doi
                 )

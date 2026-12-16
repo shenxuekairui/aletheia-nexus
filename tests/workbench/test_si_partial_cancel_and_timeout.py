@@ -1618,6 +1618,21 @@ def test_r4_bound_inventory_write_failure_reports_persistence_incomplete_and_rec
 
     # Restore write permission -> recovers COMPLETED with 0 re-downloads
     monkeypatch.setattr(supplements, "atomic_json", orig_atomic)
+    # A scanner can briefly hold a newly replaced inventory on Windows.
+    # Both the atomic writer and the caller must read back the actual bytes.
+    read_text = Path.read_text
+    blocked = []
+
+    def transient_inventory_read(path, *args, **kwargs):
+        if path.name.endswith(".si-inventory.json") and path.is_file():
+            identity = (path.stat().st_ino, path.stat().st_mtime_ns)
+            if identity in blocked:
+                return read_text(path, *args, **kwargs)
+            blocked.append(identity)
+            raise PermissionError("inventory temporarily busy after replace")
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", transient_inventory_read)
     dl_calls.clear()
     res_ok = acquire_supplements(
         main_pdf,
@@ -1626,6 +1641,7 @@ def test_r4_bound_inventory_write_failure_reports_persistence_incomplete_and_rec
         page_fetch=page_fetch,
         file_fetch=file_fetch,
     )
+    assert blocked
     assert res_ok["status"] == "COMPLETED"
     assert res_ok["inventory_persisted"] is True
     assert res_ok["inventory_path"] is not None
@@ -2113,7 +2129,10 @@ def test_r5_concurrent_bound_tasks_isolate_staging_dirs_and_number_uniquely(
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
         results = list(pool.map(run_one, pdfs))
 
-    assert all(r["status"] == "COMPLETED" for r in results)
+    assert all(r["status"] == "COMPLETED" for r in results), [
+        (r["status"], r.get("inventory_error"), r.get("evidence_issue"))
+        for r in results
+    ]
     assert (folder / "SI" / "paper1__SI-01.csv").is_file()
     assert (folder / "SI" / "paper2__SI-01.csv").is_file()
     assert not list((folder / "SI").rglob("*.part"))

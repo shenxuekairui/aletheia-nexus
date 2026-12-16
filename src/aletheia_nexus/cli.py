@@ -1372,6 +1372,22 @@ def entrypoint(argv: list[str] | None = None) -> int:
             httpx.HTTPError,
         ) as exc:
             print(f"Browser provisioning failed: {type(exc).__name__}", file=sys.stderr)
+            # Only emit fixed guidance. Network exceptions can contain proxy
+            # credentials, signed URLs or paths to private user profiles.
+            if isinstance(exc, ValueError):
+                if str(exc).startswith("Browser binary Authenticode"):
+                    print(
+                        "Windows could not verify the expected browser publisher. "
+                        "Use an installed Edge or Chrome, or obtain a verified build "
+                        "from a trusted source.",
+                        file=sys.stderr,
+                    )
+                elif str(exc).startswith("Refusing non-public network address:"):
+                    print(
+                        "The download host resolved to a non-public address. "
+                        "Check your DNS and proxy settings or use an installed browser.",
+                        file=sys.stderr,
+                    )
             return 2
     if args[0] == "ui":
         from aletheia_nexus.ui_cli import main as ui_main
