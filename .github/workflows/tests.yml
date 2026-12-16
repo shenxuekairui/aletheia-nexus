@@ -321,8 +321,19 @@ jobs:
         run: python -m pytest -q
       - name: Install Chromium runtime
         run: python -m playwright install chromium
-      - name: Provision fixed persistent-download browser
-        run: python benchmarks/install_an_browser.py
+      # Chrome for Testing on Windows can be unsigned. Use a verified
+      # system installation for the persistent download scenarios.
+      - name: Verify the installed Windows browser for persistent downloads
+        shell: pwsh
+        run: |
+          $browser = python -c "from aletheia_nexus.acquire.access.browser_engine.runtime import fixed_installed_browser; b = fixed_installed_browser(); assert b, 'Installed Chrome or Edge 155+ required'; print(b[1].resolve(strict=True))"
+          if ($LASTEXITCODE -ne 0) { throw 'No supported installed browser' }
+          $signature = Get-AuthenticodeSignature -LiteralPath $browser
+          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '(?:^|,\s*)O=(?:Google LLC|Microsoft Corporation)(?:,|$)') {
+              throw 'Installed browser signature or publisher could not be verified'
+          }
+          Write-Host "Using $browser ($((Get-Item -LiteralPath $browser).VersionInfo.ProductVersion))"
+          "AN_TEST_BROWSER_EXECUTABLE=$browser" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Run real-Chromium integration tests on Windows
         env:
           AN_RUN_BROWSER_SMOKE: "1"
