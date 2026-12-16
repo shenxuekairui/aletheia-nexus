@@ -960,9 +960,17 @@ def _standalone_si_recovery_preview(
                 except (OSError, UnicodeError, json.JSONDecodeError):
                     pass
 
-            remaining_count = 0
+            # SAVED/REUSED records can outlive the files. The live check already
+            # deduplicates receipts and excludes conflicts requiring review.
+            remaining_count = sum(
+                1
+                for item in ev.get("resolved_items") or ()
+                if isinstance(item, dict)
+                and item.get("can_retry")
+                and item.get("file_issue") in {"MISSING_FILE", "CORRUPT_FILE"}
+            )
             if isinstance(inv_obj, dict) and isinstance(inv_obj.get("entries"), list):
-                remaining_count = sum(
+                remaining_count += sum(
                     1
                     for e in inv_obj["entries"]
                     if isinstance(e, dict)
@@ -971,7 +979,8 @@ def _standalone_si_recovery_preview(
                     not in {"SAVED", "REUSED", "REFERENCE_ONLY", "EXCLUDED"}
                 )
             elif (
-                ev["category"] == "SI_INCOMPLETE"
+                not remaining_count
+                and ev["category"] == "SI_INCOMPLETE"
                 and ev.get("verified_local_count", 0) == 0
             ):
                 remaining_count = 1

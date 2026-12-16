@@ -1401,6 +1401,15 @@ class AcquirePresenter:
                     f"独立 SI（{norm_d}）在预览后证据发生变化或存在冲突（{ev_recheck.get('reason') or ev_recheck.get('evidence_issue')}），"
                     "已停止提交；请重新打开恢复预览。"
                 )
+            if (
+                not local_repair_only
+                and ev_recheck.get("reason_code") == "si_discovery_incomplete"
+                and row.get("reason_code") != "si_discovery_incomplete"
+            ):
+                raise ValueError(
+                    f"独立 SI（{norm_d}）所选附件已恢复并核验。请点击“重新核对磁盘证据”，"
+                    "如需继续联网查找其他来源，请重新勾选该项。"
+                )
             preview_valid_items = [
                 it
                 for it in row_resolved

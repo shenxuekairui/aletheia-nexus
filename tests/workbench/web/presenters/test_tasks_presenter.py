@@ -1154,6 +1154,8 @@ def test_tasks_presenter_job_details_live_evidence_on_completed_jobs_and_minimal
         selected = tp.job_details(covered)
         optional = recovery_preview(covered, service)["rows"][0]
         assert optional["can_retry"] and not optional["selected"]
+        assert optional["remaining_count"] == 0
+        assert optional["reused_count"] == 1
         assert selected["rows"][0]["coverage_notice"]
         assert not selected["needs_review"]
         assert not selected["needs_network"]
@@ -1175,6 +1177,8 @@ def test_tasks_presenter_job_details_live_evidence_on_completed_jobs_and_minimal
         assert failed_selection["live_evidence"]["degraded"]
         missing = recovery_preview(covered, service)["rows"][0]
         assert missing["can_retry"] and missing["selected"]
+        assert missing["remaining_count"] == 1
+        assert missing["reused_count"] == 0
         assert failed_selection["rows"][0]["si_status"] == "NEEDS_REVIEW"
         assert not failed_selection["rows"][0]["coverage_notice"]
         assert failed_selection["attachment_rows"][-1]["status"] == "NEEDS_REVIEW"

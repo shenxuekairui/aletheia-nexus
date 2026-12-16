@@ -505,7 +505,7 @@ def open_recovery_dialog(
                                     )
                                 )
                                 ui.label(
-                                    f"磁盘已保存 {saved_c} · 可复用 {reused_c} · 清单重建：{rebuilt_txt} · "
+                                    f"上次保存 {saved_c} · 磁盘已保存且可复用 {reused_c} · 清单重建：{rebuilt_txt} · "
                                     f"仍需获取 {rem_c} · {net_txt}{review_txt} · 恢复范围：{row_scope_txt}"
                                 ).classes("an-muted text-[11px] pl-6")
                             if int(r.get("file_limit_count") or 0) > 0:
@@ -588,6 +588,9 @@ def open_recovery_dialog(
                 force_recheck_si=bool(si_state["force_recheck_si"]),
             )
             new_rows = list(new_prev.get("rows") or [])
+            previous_optional = {
+                r["id"] for r in dlg_state["rows"] if _coverage_only(r)
+            }
             dlg_state["preview"] = new_prev
             dlg_state["rows"] = new_rows
             dlg_state["is_standalone_si"] = (
@@ -596,25 +599,24 @@ def open_recovery_dialog(
             dlg_state["has_needs_review"] = any(
                 r.get("category") == "NEEDS_REVIEW" for r in new_rows
             )
-            retryable_ids = {r["id"] for r in new_rows if r.get("can_retry")}
-            preserved = selected & retryable_ids
-            if preserved:
-                selected.clear()
-                selected.update(preserved)
-            else:
-                selected.clear()
+            # Restoring a missing file can turn a repair into an optional
+            # network search. Preserve only an explicit opt-in for that search.
+            preserved = {
+                r["id"]
+                for r in new_rows
+                if r.get("can_retry")
+                and r["id"] in selected
+                and (not _coverage_only(r) or r["id"] in previous_optional)
+            }
+            # Refreshing evidence must preserve an empty selection as well.
+            # Only the explicit force toggle can opt completed tasks back in.
+            selected.clear()
+            selected.update(preserved)
+            if force_recheck is True and not selected:
                 selected.update(
                     r["id"]
                     for r in new_rows
-                    if r.get("can_retry")
-                    and not _coverage_only(r)
-                    and (
-                        r.get("selected")
-                        or (
-                            bool(si_state["force_recheck_si"])
-                            and r.get("category") == "COMPLETE"
-                        )
-                    )
+                    if r.get("can_retry") and r.get("category") == "COMPLETE"
                 )
             new_can_offer_force_recheck = not dlg_state["has_needs_review"] and any(
                 r.get("category") == "COMPLETE" for r in new_rows
