@@ -134,11 +134,40 @@ def test_doctor_explains_optional_browser_setup(monkeypatch, capsys):
     assert "aletheia-nexus browser-install" not in output
 
 
-def test_entrypoint_dispatches_acquire(monkeypatch):
+@pytest.mark.parametrize(
+    "command, handler, args, code",
+    [
+        pytest.param("acquire", "main", ["10.1000/example"], 7, id="acquire"),
+        pytest.param(
+            "parse",
+            "parse_main",
+            ["paper.pdf", "--doi", "10.1000/example"],
+            8,
+            id="parse",
+        ),
+        pytest.param(
+            "search", "search_main", ["paper.parsed.json", "method"], 9, id="search"
+        ),
+        pytest.param(
+            "export",
+            "export_main",
+            [
+                "paper.parsed.json",
+                "--format",
+                "chunks",
+                "--output",
+                "paper.chunks.json",
+            ],
+            10,
+            id="export",
+        ),
+    ],
+)
+def test_entrypoint_dispatches_command(monkeypatch, command, handler, args, code):
     seen = []
-    monkeypatch.setattr(cli, "main", lambda argv: seen.append(argv) or 7)
-    assert cli.entrypoint(["acquire", "10.1000/example"]) == 7
-    assert seen == [["10.1000/example"]]
+    monkeypatch.setattr(cli, handler, lambda argv: seen.append(argv) or code)
+    assert cli.entrypoint([command, *args]) == code
+    assert seen == [args]
 
 
 def test_installed_browser_provisioner_dispatch_without_source_checkout(monkeypatch):
@@ -239,28 +268,47 @@ def test_browser_install_cli_passes_proxy_mirror_and_sha256(monkeypatch, capsys)
     assert not any("\u4e00" <= ch <= "\u9fff" for ch in help_out)
 
 
+def _title_case(
+    name,
+    *flags,
+    cdp=False,
+    cnki=True,
+    context=False,
+    interval=5.0,
+    mode="auto",
+    proxy=True,
+):
+    return pytest.param(cdp, flags, cnki, context, interval, mode, proxy, id=name)
+
+
 @pytest.mark.parametrize(
-    "cdp,flags",
+    "cdp, flags, cnki, context, interval, mode, proxy",
     [
-        (False, []),
-        (False, ["--cnki"]),
-        (False, ["--no-cnki"]),
-        (False, ["--no-cnki-context-request"]),
-        (False, ["--cnki-context-request"]),
-        (False, ["--browser-launch-mode", "normal"]),
-        (False, ["--browser-launch-mode", "managed"]),
-        (False, ["--cnki-paper-interval", "8.5"]),
-        (False, ["--cnki-paper-interval", "0"]),
-        (False, ["--browser-use-system-proxy"]),
-        (False, ["--direct-connection"]),
-        (False, ["--browser-direct-connection"]),
-        (True, []),
-        (True, ["--browser-use-system-proxy"]),
-        (True, ["--direct-connection"]),
+        _title_case("defaults"),
+        _title_case("no-cnki", "--no-cnki", cnki=False),
+        _title_case("context", "--cnki-context-request", context=True),
+        _title_case("custom-interval", "--cnki-paper-interval", "8.5", interval=8.5),
+        _title_case("zero-interval", "--cnki-paper-interval", "0", interval=0.0),
+        _title_case(
+            "normal", "--browser-launch-mode", "normal", "--cnki", mode="normal"
+        ),
+        _title_case(
+            "managed",
+            "--browser-launch-mode",
+            "managed",
+            "--no-cnki-context-request",
+            "--browser-use-system-proxy",
+            mode="managed",
+        ),
+        _title_case("direct", "--direct-connection", proxy=False),
+        _title_case("browser-direct", "--browser-direct-connection", proxy=False),
+        _title_case("cdp-defaults", cdp=True),
+        _title_case("cdp-proxy", "--browser-use-system-proxy", cdp=True),
+        _title_case("cdp-direct", "--direct-connection", cdp=True, proxy=False),
     ],
 )
 def test_installed_cli_title_only_request_honors_noninteractive_and_exit_status(
-    monkeypatch, tmp_path, cdp, flags
+    monkeypatch, tmp_path, cdp, flags, cnki, context, interval, mode, proxy
 ):
     from aletheia_nexus.acquire.access import (
         BatchAcquisitionItem,
@@ -272,24 +320,13 @@ def test_installed_cli_title_only_request_honors_noninteractive_and_exit_status(
     def acquire(values, **kwargs):
         assert values == [PaperRequest(title="明确的中文题名", authors=("张三",))]
         config = kwargs["browser_config"]
-        assert config.resolved_use_system_proxy is not any(
-            flag in flags
-            for flag in ("--direct-connection", "--browser-direct-connection")
-        )
-        assert config.launch_mode == (
-            flags[flags.index("--browser-launch-mode") + 1]
-            if "--browser-launch-mode" in flags
-            else "auto"
-        )
+        assert config.resolved_use_system_proxy is proxy
+        assert config.launch_mode == mode
         assert config.interactive is False and config.wait_for_interaction is False
         assert config.interaction_callback is None
-        assert config.cnki_enabled == ("--no-cnki" not in flags)
-        assert config.cnki_context_request == ("--cnki-context-request" in flags)
-        assert config.cnki_paper_interval == (
-            float(flags[flags.index("--cnki-paper-interval") + 1])
-            if "--cnki-paper-interval" in flags
-            else 5.0
-        )
+        assert config.cnki_enabled is cnki
+        assert config.cnki_context_request is context
+        assert config.cnki_paper_interval == interval
         assert kwargs["stop_on_interaction"] is False
         return BatchAcquisitionResult(
             items=(
@@ -329,56 +366,12 @@ def test_installed_cli_title_only_request_honors_noninteractive_and_exit_status(
     )
     assert len(launches) == int(cdp)
     if cdp:
-        assert launches[0]["use_system_proxy"] is not any(
-            flag in flags
-            for flag in ("--direct-connection", "--browser-direct-connection")
-        )
+        assert launches[0]["use_system_proxy"] is proxy
     report = json.loads(
         (tmp_path / "json" / "batch-report.json").read_text(encoding="utf-8")
     )
     assert report["items"][0]["doi"] is None
     assert report["items"][0]["input"]["authors"] == ["张三"]
-
-
-def test_entrypoint_dispatches_parse(monkeypatch):
-    seen = []
-    monkeypatch.setattr(cli, "parse_main", lambda argv: seen.append(argv) or 8)
-    assert cli.entrypoint(["parse", "paper.pdf", "--doi", "10.1000/example"]) == 8
-    assert seen == [["paper.pdf", "--doi", "10.1000/example"]]
-
-
-def test_entrypoint_dispatches_search(monkeypatch):
-    seen = []
-    monkeypatch.setattr(cli, "search_main", lambda argv: seen.append(argv) or 9)
-    assert cli.entrypoint(["search", "paper.parsed.json", "method"]) == 9
-    assert seen == [["paper.parsed.json", "method"]]
-
-
-def test_entrypoint_dispatches_export(monkeypatch):
-    seen = []
-    monkeypatch.setattr(cli, "export_main", lambda argv: seen.append(argv) or 10)
-    assert (
-        cli.entrypoint(
-            [
-                "export",
-                "paper.parsed.json",
-                "--format",
-                "chunks",
-                "--output",
-                "paper.chunks.json",
-            ]
-        )
-        == 10
-    )
-    assert seen == [
-        [
-            "paper.parsed.json",
-            "--format",
-            "chunks",
-            "--output",
-            "paper.chunks.json",
-        ]
-    ]
 
 
 def test_parse_cli_reports_typed_gate_error(monkeypatch, capsys):

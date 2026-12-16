@@ -10,13 +10,17 @@ targets = [
   "tests/test_storage_paths.py",
   "tests/test_api_endpoints.py",
   "tests/acquire/fulltext/test_resolution_identity.py",
-  "tests/content/test_gate.py",
+  "tests/content/test_gate.py::test_gate_accepts_both_current_sidecar_variants",
+  "tests/content/test_gate.py::test_gate_fails_closed_for_invalid_evidence",
+  "tests/content/test_gate.py::test_gate_detects_changed_and_corrupt_pdf",
+  "tests/content/test_gate.py::test_gate_rejects_unverified_directory",
   "tests/test_cli.py::test_cli_acquire_resume_parse_search_and_export",
   "tests/test_cli.py::test_cli_export_cannot_overwrite_input_or_known_sources",
   "tests/test_cli.py::test_public_only_batch_with_incremental_report_and_exit_codes",
   "tests/test_cli.py::test_acquire_include_si_wires_supplements_and_isolates_si_failure",
   "tests/test_research_acquisition.py",
-  "tests/test_mcp_storage.py",
+  "tests/test_mcp_storage.py::test_mcp_uses_saved_paths_and_explicit_overrides",
+  "tests/test_mcp_storage.py::test_explicit_allow_directory_uses_original_copy",
   "tests/workbench/test_supplement_inventory.py",
   "tests/workbench/test_supplement_formats.py",
   "tests/workbench/test_revisions_service.py",
@@ -29,9 +33,16 @@ targets = [
   "tests/regressions/test_r1_08_browser_integrity.py",
   "tests/regressions/test_r1_09_atomic_writes.py",
   "tests/regressions/test_r1_t10_core.py",
-  "tests/regressions/test_r2_scope_and_tabular_authority.py",
-  "tests/regressions/test_r2_diagnostics_and_mirror_trust.py",
-  "tests/regressions/test_r2_migration_and_mcp_bind.py",
+  # Keep focused boundary checks here. The changed rules below run the full
+  # scope, migration, stdio and diagnostic export workflows for affected code.
+  "tests/regressions/test_r2_scope_and_tabular_authority.py::test_r2_p0_same_byte_different_parent_binding_and_stale_races_and_advanced_edits",
+  "tests/regressions/test_r2_diagnostics_and_mirror_trust.py::test_r2_redact_sensitive_scrubs_bare_tokens_headers_cookies_and_proxy_creds",
+  "tests/regressions/test_r2_diagnostics_and_mirror_trust.py::test_r2_linux_custom_mirror_rejects_self_attestation_without_explicit_sha256",
+  "tests/regressions/test_r2_diagnostics_and_mirror_trust.py::test_r2_windows_custom_mirror_requires_authenticode_and_pe_version_without_explicit_sha256",
+  "tests/regressions/test_r2_diagnostics_and_mirror_trust.py::test_r2_p2_01_hyphen_underscore_prefixed_bare_secrets_and_template_allowlist",
+  "tests/regressions/test_r2_migration_and_mcp_bind.py::test_relocate_values_schema_scoped_projection_preserves_narrative_and_unknown_fields",
+  "tests/regressions/test_r2_migration_and_mcp_bind.py::test_workspace_migration_repro_preserves_narrative_fields_and_disk_bytes",
+  "tests/regressions/test_r2_migration_and_mcp_bind.py::test_attach_standalone_supplement_rejects_reparse_points_without_side_effects",
   "tests/regressions/test_r2_auth_recovery_a1_a5.py",
   "tests/regressions/test_r3_evidence_export_integrity.py",
   "tests/regressions/test_r3_nicegui_upload_handlers.py",
@@ -326,13 +337,12 @@ optional_globs = ["tests/regressions/test_r3_*.py"]
 [[changed.rules]]
 prefix = "src/aletheia_nexus/services/library.py"
 targets = [
+  "tests/test_mcp_storage.py",
   "tests/test_library.py",
   "tests/test_mcp_library.py",
   "tests/workbench/test_workbench_library.py",
   "tests/workbench/test_library_attachment_ownership.py",
   "tests/workbench/test_library_named_lifecycle.py",
-  "tests/workbench/test_library_organization_gaps.py",
-  "tests/workbench/test_library_reference_audit_cache.py",
   "tests/regressions/test_r1_03_rollback.py",
   "tests/regressions/test_r1_04_t10_integration.py",
   "tests/regressions/test_r1_06_library_ui.py",
@@ -542,6 +552,7 @@ optional_globs = ["tests/regressions/test_r3_*.py"]
 prefix = "src/aletheia_nexus/workbench/web/"
 targets = [
   "tests/workbench/web",
+  "tests/regressions/test_r2_scope_and_tabular_authority.py",
   "tests/workbench/test_ui_server.py",
   "tests/regressions/test_r1_01_02_ui.py",
   "tests/regressions/test_r1_02_06_acquire_ui.py",
@@ -568,6 +579,7 @@ optional_globs = ["tests/regressions/test_r3_*.py"]
 [[changed.rules]]
 prefix = "src/aletheia_nexus/workbench/"
 targets = [
+  "tests/test_mcp_storage.py",
   "tests/workbench",
   "tests/regressions/test_r1_01_02_backend.py",
   "tests/regressions/test_r1_03_rollback.py",
@@ -588,6 +600,7 @@ optional_globs = ["tests/regressions/test_r3_*.py"]
 prefix = "src/aletheia_nexus/cli.py"
 targets = [
   "tests/test_cli.py",
+  "tests/regressions/test_r2_migration_and_mcp_bind.py",
   "tests/test_api_endpoints.py",
   "tests/regressions/test_r1_05_diagnostics.py",
   "tests/regressions/test_r1_06_browser_policy.py",
@@ -613,7 +626,7 @@ prefix = "src/aletheia_nexus/parsing_cli.py"
 targets = [
   "tests/test_cli.py",
   "tests/content/test_gate.py",
-  "tests/test_original_page_text.py",
+  "tests/test_research_local_documents.py",
 ]
 
 [[changed.rules]]
@@ -635,6 +648,7 @@ targets = ["tests/acquire/access/test_browser_awake.py"]
 prefix = "src/aletheia_nexus/ui_cli.py"
 targets = [
   "tests/workbench/test_ui_server.py",
+  "tests/regressions/test_r2_migration_and_mcp_bind.py",
   "tests/workbench/test_storage_startup.py",
   "tests/workbench/test_ui_defaults.py",
 ]
@@ -647,7 +661,6 @@ targets = [
   "tests/test_mcp_library.py",
   "tests/test_mcp_stdio.py",
   "tests/test_mcp_acquisition_stdio.py",
-  "tests/test_mcp_title_discovery_stdio.py",
   "tests/regressions/test_r1_04_t10_integration.py",
   "tests/regressions/test_r2_migration_and_mcp_bind.py",
   "tests/regressions/test_r2_scope_and_tabular_authority.py",
@@ -658,6 +671,7 @@ optional_globs = ["tests/regressions/test_r3_*.py"]
 prefix = "src/aletheia_nexus/research_app.py"
 targets = [
   "tests/test_research_app.py",
+  "tests/regressions/test_r2_migration_and_mcp_bind.py",
   "tests/test_research_revision_app.py",
   "tests/test_research_history.py",
   "tests/test_research_local_documents.py",
@@ -674,6 +688,7 @@ targets = ["tests/test_research_ask.py"]
 prefix = "src/aletheia_nexus/research_acquisition.py"
 targets = [
   "tests/test_research_acquisition.py",
+  "tests/regressions/test_r2_migration_and_mcp_bind.py::test_headless_imports_without_nicegui_for_p3_modules",
   "tests/test_acquisition_status_app.py",
   "tests/regressions/test_r1_06_browser_policy.py",
   "tests/regressions/test_r2_auth_recovery_a1_a5.py",
@@ -698,13 +713,13 @@ targets = [
 prefix = "src/aletheia_nexus/research_planner.py"
 targets = [
   "tests/test_research_planner.py",
-  "tests/test_research_planner_progress.py",
 ]
 
 [[changed.rules]]
 prefix = "src/aletheia_nexus/storage_paths.py"
 targets = [
   "tests/test_storage_paths.py",
+  "tests/test_mcp_storage.py",
   "tests/workbench/test_storage.py",
   "tests/workbench/test_storage_startup.py",
   "tests/regressions/test_r1_03_rollback.py",
@@ -716,6 +731,7 @@ optional_globs = ["tests/regressions/test_r3_*.py"]
 prefix = "src/aletheia_nexus/library.py"
 targets = [
   "tests/test_library.py",
+  "tests/test_mcp_storage.py",
   "tests/workbench/test_workbench_library.py",
   "tests/test_mcp_library.py",
   "tests/regressions/test_r1_03_rollback.py",

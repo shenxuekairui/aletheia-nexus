@@ -15,6 +15,7 @@ from aletheia_nexus.content.parser import ParserConfig
 from aletheia_nexus.content.service import parse_document
 from aletheia_nexus.processing.engine import write_json
 from aletheia_nexus.processing.provider import ProcessingError
+from aletheia_nexus.research_app import _snapshot_paths
 from aletheia_nexus.workbench.library import LibraryService
 from aletheia_nexus.workbench.research import WorkbenchResearch
 
@@ -44,6 +45,24 @@ def _build_workspace(tmp_path: Path, count: int):
     return service, ids, parsed
 
 
+@pytest.fixture(scope="module")
+def parsed_search_files(tmp_path_factory):
+    """Only read-only search cases can share these parsed files."""
+    root = tmp_path_factory.mktemp("parsed-search")
+    service, ids, _ = _build_workspace(root, 4)
+    service.close()
+    return root, tuple(ids)
+
+
+@pytest.fixture
+def readonly_workspace(parsed_search_files):
+    root, ids = parsed_search_files
+    # A new service per case keeps search caches and query state independent.
+    service = WorkbenchResearch(LibraryService(root / "library"), root / "workspace")
+    yield service, list(ids)
+    service.close()
+
+
 @pytest.fixture
 def workspace(tmp_path):
     service, ids, parsed = _build_workspace(tmp_path, 4)
@@ -59,11 +78,11 @@ def workspace_single(tmp_path):
 
 
 def test_full_metadata_indexes_read_once_per_search_and_scope_is_unchanged(
-    workspace, monkeypatch
+    readonly_workspace, monkeypatch
 ):
     from aletheia_nexus.workbench import library as library_module
 
-    service, ids, _ = workspace
+    service, ids = readonly_workspace
     baseline = service.search("needle", ids, limit=4)
     calls, registry_reads = Counter(), []
     read, registry_read = Path.read_bytes, library_module._read
@@ -193,9 +212,9 @@ def test_concurrent_source_or_artifact_mutation_still_fails_final_verification(
 
 
 def test_parsed_source_checked_once_per_document_per_query_without_public_objects(
-    workspace, monkeypatch
+    readonly_workspace, monkeypatch
 ):
-    service, ids, _ = workspace
+    service, ids = readonly_workspace
     json.dumps(service.prepare(ids))
     original = service.app.check_document
     calls = Counter()
@@ -213,9 +232,9 @@ def test_parsed_source_checked_once_per_document_per_query_without_public_object
 
 
 def test_reply_mutation_does_not_alias_retained_corpus_and_new_keywords_reuse_it(
-    workspace, monkeypatch
+    readonly_workspace, monkeypatch
 ):
-    service, ids, _ = workspace
+    service, ids = readonly_workspace
     first = service.search("needle", ids, limit=4)
     assert service._search_session is not None
     first["hits"][0]["source"]["title"] = "Caller changed title"
@@ -269,8 +288,10 @@ def test_cached_page_hashes_all_original_and_snapshot_files_even_if_stat_is_unch
     assert service._search_session is None
 
 
-def test_cache_is_one_scope_and_memory_limit_prevents_retention(workspace, monkeypatch):
-    service, ids, _ = workspace
+def test_cache_is_one_scope_and_memory_limit_prevents_retention(
+    readonly_workspace, monkeypatch
+):
+    service, ids = readonly_workspace
     service.search("needle", ids)
     assert service._search_session is not None
     first = service._search_session
@@ -560,3 +581,33 @@ def test_parallel_boundaries_recheck_every_file_and_reject_same_stat_changes(
             service._validate_search_session(session)
     finally:
         service.close()
+
+
+def test_long_windows_snapshot_uses_short_locator_and_keeps_full_sidecar_hash():
+    workspace = Path("C:/") / ("project" * 11) / "workbench-state/research-workspace"
+    pdf_hash, sidecar_hash = "a" * 64, "b" * 64
+    original = (
+        workspace
+        / "materials"
+        / pdf_hash
+        / "json"
+        / (sidecar_hash + ".acquisition.json")
+    )
+    assert len(str(original)) >= 240
+    pdf, sidecar = _snapshot_paths(workspace, pdf_hash, sidecar_hash, windows=True)
+    assert len(str(sidecar)) < 240
+    assert sidecar.name == sidecar_hash + ".acquisition.json"
+    assert pdf.parent == sidecar.parent.parent
+
+
+def test_short_or_non_windows_snapshot_preserves_existing_layout():
+    workspace = Path("root")
+    for windows in (True, False):
+        pdf, sidecar = _snapshot_paths(workspace, "a" * 64, "b" * 64, windows=windows)
+        assert pdf == workspace / "materials" / ("a" * 64) / "paper.pdf"
+        assert sidecar.parent == pdf.parent / "json"
+
+
+def test_excessively_long_workspace_has_specific_error_before_copy():
+    with pytest.raises(ProcessingError, match="workspace_path_too_long"):
+        _snapshot_paths(Path("root") / ("x" * 200), "a" * 64, "b" * 64, windows=True)
