@@ -326,9 +326,9 @@ print(json.dumps({
 }))
 """
     result = subprocess.run(
-        [sys.executable, "-c", script, str(tmp_path)],
+        [sys.executable, "-X", "utf8", "-c", script, str(tmp_path)],
         capture_output=True,
-        text=True,
+        encoding="utf-8",
         timeout=30,
     )
     assert result.returncode == 0, result.stderr
@@ -396,9 +396,9 @@ assert "fastapi" not in sys.modules
 assert attempts == [], f"Unexpected lazy import attempts: {attempts}"
 """
     result = subprocess.run(
-        [sys.executable, "-c", script],
+        [sys.executable, "-X", "utf8", "-c", script],
         capture_output=True,
-        text=True,
+        encoding="utf-8",
         timeout=30,
     )
     assert result.returncode == 0, result.stderr

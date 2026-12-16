@@ -9,6 +9,8 @@ _TERMINAL_WARN_STATES = {
     "FAILED": "失败",
     "CANCELLED": "已取消",
     "INTERRUPTED": "已中断",
+    "NEEDS_REVIEW": "需要重新核对",
+    "PERSISTENCE_INCOMPLETE": "已交付但持久化未完成",
 }
 
 _CONTROL_STAGE_STATES = {
@@ -72,13 +74,33 @@ def compute_task_stages(job: dict[str, Any]) -> list[dict[str, Any]]:
     base_pct = 100 if status == "COMPLETED" else int((idx / total) * 100)
 
     if kind == "si_acquisition":
-        si_pct, si_state, si_tone = _single_stage_state(
-            status,
-            base_pct or (35 if status == "RUNNING" else 0),
-            stage_text,
-            done_label="已完成",
-            tone="primary",
+        has_persistence_incomplete = (
+            status == "PERSISTENCE_INCOMPLETE"
+            or bool(result.get("persistence_incomplete"))
+            or any(
+                it.get("status") == "PERSISTENCE_INCOMPLETE"
+                or it.get("inventory_persisted") is False
+                or (
+                    (_dict(_dict(it.get("inventory")).get("delivery")).get("persisted"))
+                    is False
+                )
+                for it in items
+            )
         )
+        if has_persistence_incomplete:
+            si_pct, si_state, si_tone = (
+                max(base_pct, 80),
+                "已交付但持久化未完成",
+                "warn",
+            )
+        else:
+            si_pct, si_state, si_tone = _single_stage_state(
+                status,
+                base_pct or (35 if status == "RUNNING" else 0),
+                stage_text,
+                done_label="已完成",
+                tone="primary",
+            )
         return [
             {"name": "正文", "pct": 0, "state": "未请求", "tone": "neutral"},
             {"name": "SI", "pct": si_pct, "state": si_state, "tone": si_tone},
@@ -239,7 +261,34 @@ def compute_task_stages(job: dict[str, Any]) -> list[dict[str, Any]]:
     main_si_pct = int((done_main_si / total) * 100)
 
     # 1. 正文 stage
-    if status == "COMPLETED":
+    has_main_needs_review = (
+        status == "NEEDS_REVIEW"
+        or bool(result.get("needs_review"))
+        or any(
+            (it.get("main_status") or it.get("status")) == "NEEDS_REVIEW"
+            for it in items
+        )
+    )
+    if has_main_needs_review:
+        verified_count = sum(
+            1
+            for it in items
+            if (it.get("main_status") or it.get("status")) == "VERIFIED"
+        )
+        pct_val = int((verified_count / len(items)) * 100) if items else base_pct
+        all_needs_review = bool(items) and all(
+            (it.get("main_status") or it.get("status")) == "NEEDS_REVIEW"
+            for it in items
+        )
+        main_stage = {
+            "name": "正文",
+            "pct": pct_val,
+            "state": "需要重新核对"
+            if (all_needs_review or not items)
+            else "部分需重新核对",
+            "tone": "warn",
+        }
+    elif status == "COMPLETED":
         main_stage = {"name": "正文", "pct": 100, "state": "已完成", "tone": "primary"}
     elif status == "PARTIAL":
         if items and all(
@@ -312,23 +361,55 @@ def compute_task_stages(job: dict[str, Any]) -> list[dict[str, Any]]:
         }
 
     # 2. SI stage
+    has_si_persistence_incomplete = (
+        status == "PERSISTENCE_INCOMPLETE"
+        or bool(result.get("persistence_incomplete"))
+        or any(
+            it.get("si_status") == "PERSISTENCE_INCOMPLETE"
+            or _dict(it.get("supplements")).get("inventory_persisted") is False
+            for it in items
+        )
+    )
     if not si_requested:
         si_stage = {"name": "SI", "pct": 0, "state": "未请求", "tone": "neutral"}
     elif is_terminal:
         si_statuses = [
             str(it.get("si_status") or "") for it in items if it.get("si_status")
         ]
-        if any(
-            s in {"FAILED", "PARTIAL", "SKIPPED_TOO_LARGE", "INTERACTION_REQUIRED"}
+        if has_si_persistence_incomplete:
+            si_stage = {
+                "name": "SI",
+                "pct": 80,
+                "state": "已交付但持久化未完成",
+                "tone": "warn",
+            }
+        elif any(
+            s
+            in {
+                "FAILED",
+                "PARTIAL",
+                "SKIPPED_TOO_LARGE",
+                "INTERACTION_REQUIRED",
+                "NEEDS_REVIEW",
+            }
             for s in si_statuses
         ):
             has_partial = any(
                 s in {"PARTIAL", "SKIPPED_TOO_LARGE"} for s in si_statuses
             )
+            all_review = bool(si_statuses) and all(
+                s == "NEEDS_REVIEW" for s in si_statuses
+            )
             si_stage = {
                 "name": "SI",
                 "pct": 60,
-                "state": "部分完成" if has_partial else "存在未完成项",
+                "state": (
+                    "需要重新核对"
+                    if all_review
+                    else "部分完成"
+                    if has_partial
+                    else "存在未完成项"
+                ),
                 "tone": "warn",
             }
         elif si_statuses and all(s == "SI_NOT_FOUND" for s in si_statuses):

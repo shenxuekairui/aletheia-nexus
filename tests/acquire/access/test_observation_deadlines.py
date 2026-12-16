@@ -741,3 +741,45 @@ def test_real_browser_observation_ordinary_challenge_cleared_and_css_visibility(
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_with_deadline_drains_task_exceptions_and_propagates_outer_cancellation():
+    import contextlib
+    import gc
+    import io
+
+    async def scenario():
+        # 1. Task raising after timeout must not emit "Task exception was never retrieved"
+        async def failing_after_cancel():
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                raise RuntimeError("cleanup_boom")
+
+        with pytest.raises(TimeoutError):
+            await _with_deadline(failing_after_cancel(), 0.01)
+        await asyncio.sleep(0.02)
+
+        # 2. Outer cancellation cancels child task, drains exception, and re-raises CancelledError
+        child_cancelled = asyncio.Event()
+
+        async def slow_op():
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                child_cancelled.set()
+                raise
+
+        outer = asyncio.create_task(_with_deadline(slow_op(), 5.0))
+        await asyncio.sleep(0.01)
+        outer.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await outer
+        assert child_cancelled.is_set()
+        await asyncio.sleep(0.01)
+
+    stderr_buf = io.StringIO()
+    with contextlib.redirect_stderr(stderr_buf):
+        asyncio.run(scenario())
+        gc.collect()
+    assert "Task exception was never retrieved" not in stderr_buf.getvalue()

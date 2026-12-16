@@ -5,7 +5,9 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import threading
 import time
+import zlib
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import nullcontext
@@ -13,6 +15,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import StrEnum
 from pathlib import Path
+from uuid import uuid4
 
 from aletheia_nexus.acquire.access.browser import BrowserSession
 from aletheia_nexus.acquire.access.cache import VerifiedArticleCache
@@ -112,9 +115,27 @@ def _sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+_CHECKPOINT_STRIPES = tuple(threading.RLock() for _ in range(256))
+
+
+def _is_symlink_or_junction(path: Path) -> bool:
+    return bool(
+        path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction())
+    )
+
+
+def _checkpoint_lock(path: Path) -> threading.RLock:
+    key = os.path.normcase(str(path.resolve())).encode("utf-8", errors="surrogatepass")
+    return _CHECKPOINT_STRIPES[zlib.crc32(key) % len(_CHECKPOINT_STRIPES)]
+
+
 def _load_checkpoint(path: Path) -> dict[str, dict[str, object]]:
+    if _is_symlink_or_junction(path):
+        raise ValueError("Batch checkpoint cannot be a symlink or junction")
     if not path.exists():
         return {}
+    if not path.is_file():
+        raise ValueError("Batch checkpoint must be a regular file")
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, json.JSONDecodeError) as exc:
@@ -135,21 +156,35 @@ def _write_checkpoint(
     path: Path,
     records: Mapping[str, Mapping[str, object]],
 ) -> None:
+    if _is_symlink_or_junction(path):
+        raise ValueError("Batch checkpoint cannot be a symlink or junction")
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(path.suffix + ".part")
-    payload = {
-        "schema": _CHECKPOINT_SCHEMA,
-        "updated_at": datetime.now(timezone.utc).isoformat(),
-        "records": records,
-    }
-    try:
-        with temporary.open("w", encoding="utf-8", newline="\n") as handle:
-            json.dump(payload, handle, ensure_ascii=False, indent=2, sort_keys=True)
-            handle.write("\n")
-        os.replace(temporary, path)
-    except Exception:
-        temporary.unlink(missing_ok=True)
-        raise
+    with _checkpoint_lock(path):
+        merged: dict[str, dict[str, object]] = {}
+        if path.exists():
+            if not path.is_file():
+                raise ValueError("Batch checkpoint must be a regular file")
+            if path.stat().st_size > 0:
+                merged.update(_load_checkpoint(path))
+        for key, value in records.items():
+            if isinstance(key, str) and isinstance(value, Mapping):
+                merged[key] = dict(value)
+        temporary = path.with_name(f"{path.name}.{uuid4().hex}.part")
+        payload = {
+            "schema": _CHECKPOINT_SCHEMA,
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+            "records": merged,
+        }
+        try:
+            with temporary.open("w", encoding="utf-8", newline="\n") as handle:
+                json.dump(payload, handle, ensure_ascii=False, indent=2, sort_keys=True)
+                handle.write("\n")
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temporary, path)
+        except Exception:
+            temporary.unlink(missing_ok=True)
+            raise
 
 
 def _verified_checkpoint_item(
@@ -451,11 +486,12 @@ def acquire_full_text_batch_maximized(
                     elapsed_seconds=time.perf_counter() - item_started_at,
                 )
                 items.append(item)
-                checkpoint_records[key] = _checkpoint_record(
-                    item, checkpoint_records.get(key)
-                )
-                if checkpoint is not None:
-                    _write_checkpoint(checkpoint, checkpoint_records)
+                if isinstance(key, str):
+                    checkpoint_records[key] = _checkpoint_record(
+                        item, checkpoint_records.get(key)
+                    )
+                    if checkpoint is not None:
+                        _write_checkpoint(checkpoint, {key: checkpoint_records[key]})
                 if progress_callback is not None:
                     progress_callback(item, index, len(prepared))
                 continue
@@ -538,11 +574,12 @@ def acquire_full_text_batch_maximized(
             ):
                 cache.remember(item.verified_path)
             items.append(item)
-            checkpoint_records[key] = _checkpoint_record(
-                item, checkpoint_records.get(key)
-            )
-            if checkpoint is not None:
-                _write_checkpoint(checkpoint, checkpoint_records)
+            if isinstance(key, str):
+                checkpoint_records[key] = _checkpoint_record(
+                    item, checkpoint_records.get(key)
+                )
+                if checkpoint is not None:
+                    _write_checkpoint(checkpoint, {key: checkpoint_records[key]})
             if progress_callback is not None:
                 progress_callback(item, index, len(prepared))
 
@@ -595,7 +632,7 @@ def acquire_full_text_batch_maximized(
                     fresh, checkpoint_records.get(key)
                 )
                 if checkpoint is not None:
-                    _write_checkpoint(checkpoint, checkpoint_records)
+                    _write_checkpoint(checkpoint, {key: checkpoint_records[key]})
                 if progress_callback is not None:
                     progress_callback(fresh, index + 1, len(prepared))
 

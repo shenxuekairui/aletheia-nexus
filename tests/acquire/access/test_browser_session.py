@@ -885,3 +885,245 @@ def test_cdp_attach_avoids_expired_signed_pdf_tab(monkeypatch, tmp_path):
         )
 
     assert observed["page"] is article
+
+
+def test_unregister_controlled_page_and_external_cdp_teardown_skip_dead_targets(
+    monkeypatch, tmp_path
+):
+
+    calls: list[tuple[str, object]] = []
+
+    class FakeCdp:
+        def send(self, method, params=None):
+            calls.append(("cdp.send", method))
+            if method == "Fetch.disable":
+                raise AssertionError("Must not send Fetch.disable on closed target")
+            return {}
+
+        def detach(self):
+            calls.append(("cdp.detach", None))
+
+    class FakePage(_AttachedPage):
+        def __init__(self, url, *, closed=False):
+            super().__init__(url)
+            self._closed = closed
+            self._listeners = {}
+
+        def is_closed(self):
+            return self._closed
+
+        def on(self, name, handler):
+            self._listeners[name] = handler
+
+        def remove_listener(self, name, handler):
+            calls.append(("page.remove_listener", name))
+            self._listeners.pop(name, None)
+
+        def unroute(self, pattern, handler):
+            calls.append(("page.unroute", pattern))
+
+        def close(self):
+            self._closed = True
+            cb = self._listeners.get("close")
+            if cb is not None:
+                cb()
+
+    # 1. Dead page / on_close never calls Fetch.disable or unroute
+    dead_page = FakePage("https://publisher.example/dead", closed=True)
+    session = browser.BrowserSession(_managed_config(profile_root=tmp_path / "p1"))
+    pid = id(dead_page)
+    session._controlled_pages.add(pid)
+    session._controlled_page_refs[pid] = dead_page
+    session._page_fetch_sessions[pid] = FakeCdp()
+    session._page_route_handlers[pid] = (dead_page, object())
+    session._page_listeners[pid] = (dead_page, [("close", lambda: None)])
+
+    session._unregister_controlled_page(dead_page, target_closed=True)
+    assert ("cdp.send", "Fetch.disable") not in calls
+    assert ("cdp.detach", None) not in calls
+    assert not any(c[0] == "page.unroute" for c in calls)
+    assert pid not in session._page_fetch_sessions
+    assert pid not in session._controlled_pages
+
+    # 2. Alive page unregisters cleanly with Fetch.disable + Network.disable + detach
+    alive_calls: list[str] = []
+
+    class AliveCdp:
+        def send(self, method, params=None):
+            alive_calls.append(method)
+            return {}
+
+        def detach(self):
+            alive_calls.append("detach")
+
+    alive_page = FakePage("https://publisher.example/alive", closed=False)
+    apid = id(alive_page)
+    session._controlled_pages.add(apid)
+    session._controlled_page_refs[apid] = alive_page
+    session._page_fetch_sessions[apid] = AliveCdp()
+    session._page_route_handlers[apid] = (alive_page, object())
+    session._page_listeners[apid] = (alive_page, [("close", lambda: None)])
+    session._unregister_controlled_page(alive_page, target_closed=False)
+    assert "Fetch.disable" in alive_calls
+    assert "Network.disable" in alive_calls
+    assert "detach" in alive_calls
+
+    # 3. External CDP _ensure_started mounts close/disconnected handlers & _teardown_external_guards skips closed pages
+    ext_page_closed = FakePage("https://publisher.example/ext-closed", closed=True)
+    ext_context = _AttachedContext(ext_page_closed)
+    ext_context._listeners = {}
+    ext_context.on = lambda ev, cb: ext_context._listeners.__setitem__(ev, cb)
+    ext_context.remove_listener = lambda ev, cb: ext_context._listeners.pop(ev, None)
+    ext_manager = _AttachedManager(ext_context)
+    ext_manager.playwright.chromium.browser._listeners = {}
+    ext_manager.playwright.chromium.browser.on = lambda ev, cb: (
+        ext_manager.playwright.chromium.browser._listeners.__setitem__(ev, cb)
+    )
+    ext_manager.playwright.chromium.browser.remove_listener = lambda ev, cb: (
+        ext_manager.playwright.chromium.browser._listeners.pop(ev, None)
+    )
+    ext_manager.playwright.chromium.browser.is_connected = lambda: True
+
+    monkeypatch.setattr(browser, "_load_playwright", lambda: lambda: ext_manager)
+    with browser.BrowserSession(
+        _managed_config(
+            profile_root=tmp_path / "p2", cdp_endpoint="http://127.0.0.1:9222"
+        )
+    ) as ext_sess:
+        ext_sess._context_closed = True
+        ext_sess._ensure_started()
+        assert ext_sess._context_closed is False
+        assert "close" in ext_context._listeners
+        assert "disconnected" in ext_manager.playwright.chromium.browser._listeners
+        epid = id(ext_page_closed)
+        ext_sess._controlled_pages.add(epid)
+        ext_sess._controlled_page_refs[epid] = ext_page_closed
+        ext_sess._page_fetch_sessions[epid] = FakeCdp()
+        # Simulate external context close callback before teardown
+        ext_context._listeners["close"]()
+        assert ext_sess._context_closed is True
+
+
+def test_browser_session_close_unregisters_before_context_close_and_supports_repeated_cycles(
+    monkeypatch, tmp_path
+):
+    order: list[str] = []
+
+    class OrderContext(_Context):
+        def close(self):
+            order.append("context.close")
+            super().close()
+
+    for cycle in range(3):
+        order.clear()
+        ctx = OrderContext()
+        mgr = _Manager(ctx)
+        monkeypatch.setattr(browser, "_load_playwright", lambda m=mgr: lambda: m)
+        with browser.BrowserSession(
+            _managed_config(profile_root=tmp_path / f"prof_{cycle}")
+        ) as session:
+            session._ensure_started()
+            page = session.new_background_page()
+            orig_unreg = session._unregister_controlled_page
+
+            def tracked_unreg(p, *, target_closed=False):
+                order.append("unregister")
+                return orig_unreg(p, target_closed=target_closed)
+
+            monkeypatch.setattr(session, "_unregister_controlled_page", tracked_unreg)
+            session._controlled_pages.add(id(page))
+            session._controlled_page_refs[id(page)] = page
+            session._page_listeners[id(page)] = (page, [])
+        assert order.index("unregister") < order.index("context.close")
+
+
+@pytest.mark.browser_live
+@pytest.mark.slow
+def test_live_chromium_immediate_close_user_close_and_coexisting_tabs_emit_zero_callback_errors(
+    tmp_path, capsys
+):
+    import gc
+    import socket
+    import subprocess
+    import time
+    import urllib.request
+    from pathlib import Path
+
+    from aletheia_nexus.services.supplements_browser import SupplementBrowserTransport
+
+    chrome = (
+        Path.home()
+        / "AppData/Local/ms-playwright/chromium-1255/chrome-win64/chrome.exe"
+    )
+    if not chrome.is_file():
+        pytest.skip("Portable Chromium 1255 not installed")
+
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    endpoint = f"http://127.0.0.1:{port}"
+    proc = subprocess.Popen(
+        [
+            str(chrome),
+            "--headless=new",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-background-networking",
+            f"--user-data-dir={tmp_path / 'chrome-profile'}",
+            f"--remote-debugging-port={port}",
+            "about:blank",
+        ],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        for _ in range(120):
+            try:
+                with opener.open(endpoint + "/json/version", timeout=1) as h:
+                    h.read()
+                break
+            except OSError:
+                time.sleep(0.1)
+
+        capsys.readouterr()
+        for scenario in (
+            "immediate_close",
+            "immediate_close_repeat",
+            "user_closed_page",
+        ):
+            with browser.BrowserSession(
+                BrowserAccessConfig(
+                    profile_root=tmp_path / "an-profiles",
+                    cdp_endpoint=endpoint,
+                    navigation_timeout=5,
+                )
+            ) as session:
+                ctx = session._ensure_started()
+                assert ctx.pages
+                coexisting = ctx.pages[0]
+                page = session.new_background_page()
+                transport = SupplementBrowserTransport(
+                    session, doi="10.1000/live-close"
+                )
+                transport._owned_pages.append(page)
+                if scenario == "user_closed_page":
+                    page.close()
+                transport.close()
+                assert page.is_closed()
+                assert not coexisting.is_closed()
+            gc.collect()
+            time.sleep(0.05)
+            gc.collect()
+        captured = capsys.readouterr()
+        combined = captured.err + captured.out
+        for bad in (
+            "Exception in callback",
+            "TargetClosedError",
+            "Task exception was never retrieved",
+        ):
+            assert bad not in combined, combined
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            proc.wait(timeout=10)

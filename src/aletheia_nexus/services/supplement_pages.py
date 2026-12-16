@@ -41,6 +41,7 @@ def expand_supplement_pages(
             if item.get("role") and item["reason"] in {
                 "attachment_extension_not_supported",
                 "publisher_attachment_identity_mismatch",
+                "attachment_host_not_covered",
             }:
                 errors.append({"status": "UNHANDLED_ATTACHMENT", **item})
 

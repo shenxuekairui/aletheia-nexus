@@ -532,7 +532,8 @@ def test_manual_si_import_uses_shared_category_and_explicit_parent(library, tmp_
     csv.write_text("condition,value\na,1\n", encoding="utf-8")
     data = library.import_attachment(row["id"], csv)
     assert Path(data["path"]).name == "main__SI-02.csv"
-    receipt = json.loads(Path(data["source"]).read_text(encoding="utf-8"))
+    original_receipt = Path(data["source"]).read_bytes()
+    receipt = json.loads(original_receipt)
     assert receipt["association_basis"] == "explicit_user_selected_parent"
     assert receipt["validation"]["parseable"] is False
     assert receipt["parent"]["paper_id"] == row["id"]
@@ -545,9 +546,9 @@ def test_manual_si_import_uses_shared_category_and_explicit_parent(library, tmp_
     assert all(
         Path(a["path"]).parent == library.root / "new/SI" for a in moved["attachments"]
     )
-    assert not Path(data["source"]).exists()
+    assert Path(data["source"]).read_bytes() == original_receipt
     moved_csv = next(a for a in moved["attachments"] if a["path"].endswith(".csv"))
-    assert Path(moved_csv["source"]).is_file()
+    assert Path(moved_csv["source"]).read_bytes() == original_receipt
     assert Path(moved_csv["source"]).parent == library.root / "new/SI/json"
     assert moved_csv["source_status"] == "PRESENT"
 
@@ -797,7 +798,10 @@ def test_attachment_source_relative_storage_legacy_compat_and_rename_rollback(
         assert new_rec.parent == reopened.root / "目标分类/SI/json"
         assert new_rec.name == Path(att["path"]).name + ".attachment.json"
         assert new_rec.read_bytes() == before_sources[att["id"]]
-    assert not flat_json.exists()
+    assert flat_json.read_bytes() == before_sources[last_att["id"]]
+    for move in att_record_moves:
+        assert move["preserve_source"] is True
+        assert Path(move["source"]).read_bytes() == Path(move["target"]).read_bytes()
 
     # Rollback must symmetrically restore files and attachment["source"] in library.json
     rb = reopened.rollback(executed["id"])

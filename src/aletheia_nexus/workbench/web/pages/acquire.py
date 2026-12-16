@@ -15,7 +15,6 @@ from aletheia_nexus.workbench.defaults import (
 )
 from aletheia_nexus.workbench.file_delivery import split_tags
 from aletheia_nexus.workbench.standalone_supplements import StandaloneSupplementService
-from aletheia_nexus.workbench.task_view import task_rows
 from aletheia_nexus.workbench.web.components.action_guard import (
     action_guard,
     json_view,
@@ -49,8 +48,7 @@ from aletheia_nexus.workbench.web.presenters.acquire_presenter import (
     cleanup_staged_uploads,
 )
 from aletheia_nexus.workbench.web.presenters.tasks_presenter import (
-    allowed_job_controls,
-    extract_job_inventories,
+    TasksPresenter,
 )
 
 MAX_LIST_UPLOAD_BYTES = 5 * 1024 * 1024
@@ -1660,10 +1658,12 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
         with live_panel:
             if not relevant:
                 return
+            tasks_presenter = TasksPresenter(ctx)
             ui.label("实时获取 / 后处理进度与续取控制台").classes("text-base font-bold")
             for job in relevant:
                 jid = str(job.get("id") or "")
-                controls = allowed_job_controls(job)
+                details = tasks_presenter.job_details(job)
+                controls = details["controls"]
                 with ui.element("div").classes(
                     "an-inset-panel w-full flex flex-col gap-3"
                 ):
@@ -1675,11 +1675,15 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                                 job.get("label") or job.get("kind") or jid
                             ).classes("font-bold text-sm")
                             ui.label(job.get("stage") or "").classes("an-muted text-xs")
-                        with ui.row().classes("items-center gap-2"):
+                        with ui.row().classes("items-center gap-2 flex-wrap"):
                             status_chip(
                                 "human"
                                 if job.get("status") == "INTERACTION_REQUIRED"
-                                else "acquisition",
+                                else (
+                                    "supplement"
+                                    if job.get("kind") == "si_acquisition"
+                                    else "acquisition"
+                                ),
                                 job.get("status"),
                             )
                             if controls["pause"]:
@@ -1735,6 +1739,29 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                                         )
                                     ),
                                 ).props("outline dense size=sm color=primary")
+                            if (
+                                job.get("kind")
+                                in {"acquisition", "acquire", "si_acquisition"}
+                                and job.get("status") == "COMPLETED"
+                            ):
+                                ui.button(
+                                    "核对证据 / 检查 SI",
+                                    icon="fact_check",
+                                    on_click=action_guard(
+                                        lambda id_=jid: open_recovery_dialog(
+                                            presenter,
+                                            id_,
+                                            parameters=state["params"],
+                                            workflow=state["workflow"],
+                                            on_submitted=lambda _: (
+                                                state.update(jobs=ctx.jobs.list()),
+                                                render_live_panel(),
+                                            ),
+                                        )
+                                    ),
+                                ).props("outline dense size=sm").tooltip(
+                                    "重新核对磁盘文件、来源回执与清单；仅补齐缺失或重查 SI，不重下已验证正文"
+                                )
                             if controls.get("refresh_acq"):
                                 ui.button(
                                     "重新获取",
@@ -1751,18 +1778,46 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                                     ),
                                 ).props("outline dense size=sm")
 
-                    live_rows = task_rows(job)
+                    live_rows = details["rows"]
+                    is_bound_si_job = bool(details.get("is_bound_paper_ids"))
+                    is_standalone_job = bool(details.get("is_standalone_si"))
                     reused_cnt = sum(1 for r in live_rows if r.get("reused"))
-                    if reused_cnt:
+                    reused_si_files = int(details.get("reused_count") or 0) or sum(
+                        int(r.get("reused_count") or 0) for r in live_rows
+                    )
+                    if is_standalone_job and (reused_cnt or reused_si_files):
+                        ui.label(
+                            f"本次任务已复用 {reused_si_files or reused_cnt} 份本地已核验独立 SI 附件与来源回执（未重复下载）；正文保持未请求。"
+                        ).classes("an-info-banner w-full text-xs")
+                    elif is_bound_si_job and (reused_cnt or reused_si_files):
+                        ui.label(
+                            f"库内关联 SI 核对 / 补取（未重下正文）：本次任务已复用 {reused_si_files or reused_cnt} 份本地已核验附件与来源回执。"
+                        ).classes("an-info-banner w-full text-xs")
+                    elif reused_cnt:
                         ui.label(
                             f"本次任务有 {reused_cnt} 篇论文复用已验证正文（未重复下载）；如需忽略缓存重新从来源下载，可点击“重新获取”。"
                         ).classes("an-info-banner w-full text-xs")
-                    if (
-                        isinstance(job.get("result"), dict)
-                        and job["result"].get("needs_review")
-                    ) or any(r.get("status") == "NEEDS_REVIEW" for r in live_rows):
+                    live_ev = details.get("live_evidence")
+                    if details.get("needs_review") or (
+                        isinstance(live_ev, dict) and live_ev.get("degraded")
+                    ):
                         ui.label(
-                            "正文依据在排队或执行前发生变化，需要重新核对；请刷新文库或重新打开恢复预览。"
+                            details.get("guidance")
+                            or details.get("needs_review_notice")
+                            or (
+                                "独立 SI 附件来源回执、提交冲突或归属证据需要人工核对；未修改既有附件，正文保持未请求。请重新打开恢复预览核查。"
+                                if is_standalone_job
+                                else (
+                                    "库内关联 SI 核对 / 补取（未重下正文）发现附件、来源回执或正文绑定证据需要人工核对；请刷新文库或点击“核对证据 / 检查 SI”打开恢复预览。"
+                                    if is_bound_si_job
+                                    else "正文或 SI 依据已发生变化，需要重新核对；请刷新文库或点击“核对证据 / 检查 SI”打开恢复预览。"
+                                )
+                            )
+                        ).classes("an-warn-banner w-full text-xs")
+                    if details.get("persistence_incomplete"):
+                        ui.label(
+                            details.get("persistence_incomplete_notice")
+                            or "已交付 SI 附件与单件回执，但批次清单（.si-inventory.json）持久化未完成；恢复目录写入权限后可点击“部分失败重试 / 补 SI”重建清单，无需重复下载。"
                         ).classes("an-warn-banner w-full text-xs")
 
                     render_stage_progress(job)
@@ -1786,7 +1841,7 @@ def render_acquire_page(app_ctx, query_params=None) -> None:
                             )
                         ),
                     )
-                    for inv in extract_job_inventories(job):
+                    for inv in details["inventories"]:
                         render_si_inventory_panel(inv)
 
     app_ctx.hub.subscribe_page(

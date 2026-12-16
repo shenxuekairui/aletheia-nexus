@@ -479,6 +479,7 @@ class CdpDownloadCapture:
         self._popup_download_listeners: list[object] = []
         self._context_page_handler: Any = None
         self._popup_watcher_close: Callable[[], None] | None = None
+        self._popup_watcher_ready: Callable[[], bool] | None = None
         self._pending_page_downloads: list[object] = []
         self._page_download_handler = None
         self._fetch_paused_handler = None
@@ -707,6 +708,7 @@ class CdpDownloadCapture:
         work_queue: queue.Queue[tuple[str, dict] | None] = queue.Queue()
         ws_holder: list[Any] = []
         main_armed = main_target_id is None
+        popup_armed = threading.Event()
 
         def send_fire_and_forget(payload: dict) -> None:
             with send_lock:
@@ -881,6 +883,8 @@ class CdpDownloadCapture:
                                     ready.set()
                                 continue
                             if msg_id == auto_attach_id:
+                                if "error" not in msg:
+                                    popup_armed.set()
                                 auto_attach_ready = True
                                 if main_ready_flag and auto_attach_ready:
                                     ready.set()
@@ -1079,7 +1083,16 @@ class CdpDownloadCapture:
             close_watcher()
             return False
         self._popup_watcher_close = close_watcher
+        self._popup_watcher_ready = lambda: (
+            popup_armed.is_set() and reader_thread.is_alive() and not stop.is_set()
+        )
         return True
+
+    @property
+    def popup_capture_ready(self) -> bool:
+        """A page listener alone is too late for an attachment-only popup."""
+        ready = getattr(self, "_popup_watcher_ready", None)
+        return bool(self.active and ready is not None and ready())
 
     def _start_popup_watcher(self, context) -> None:
         self._start_ws_fetch_worker(context)

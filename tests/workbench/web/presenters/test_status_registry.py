@@ -121,8 +121,107 @@ def test_supplement_reconciliation_status_badges_are_explicit_and_registered():
         "SI_NOT_FOUND": "SI · 已查路线未见",
         "MAIN_LINKED": "SI · 已关联正文",
         "NOT_ATTEMPTED": "SI · 尚未尝试",
+        "PERSISTENCE_INCOMPLETE": "SI · 已交付但持久化未完成",
+        "NEEDS_REVIEW": "SI · 需要重新核对",
     }
     for code, expected_badge in expected.items():
         assert is_registered("supplement", code), f"Missing supplement status: {code}"
         spec = status_spec("supplement", code)
         assert spec.badge_text == expected_badge
+
+
+def test_ten_core_semantic_statuses_and_persistence_incomplete_across_dimensions():
+    from aletheia_nexus.workbench.web.status_registry import is_registered
+
+    core_codes = (
+        "NOT_REQUESTED",
+        "NOT_ATTEMPTED",
+        "INTERACTION_REQUIRED",
+        "CANCELLED",
+        "FAILED",
+        "PARTIAL",
+        "COMPLETED",
+        "NEEDS_REVIEW",
+        "PERSISTENCE_INCOMPLETE",
+        "SI_NOT_FOUND",
+    )
+    for code in core_codes:
+        assert find_dimensions_for_code(code), f"Unregistered core code: {code}"
+
+    for dim in ("acquisition", "supplement"):
+        assert is_registered(dim, "PERSISTENCE_INCOMPLETE")
+        p_spec = status_spec(dim, "PERSISTENCE_INCOMPLETE")
+        assert p_spec.tone == "warn"
+        assert "持久化未完成" in p_spec.label
+
+        assert is_registered(dim, "NEEDS_REVIEW")
+        nr_spec = status_spec(dim, "NEEDS_REVIEW")
+        assert nr_spec.tone == "warn"
+        assert "需要重新核对" in nr_spec.label
+
+
+def test_r4_newly_surfaced_evidence_conflict_discovery_and_temp_codes_are_registered():
+    from aletheia_nexus.workbench.web.status_registry import is_registered
+
+    supplement_codes = (
+        "FILE_CONFLICT",
+        "FOREIGN_PART_RETAINED",
+        "UNKNOWN_TEMP_ARTIFACT",
+        "TEMP_CLEANUP_DEFERRED",
+        "NO_SUCCESSFUL_CHECK",
+        "NO_CHECKED_SOURCES",
+        "SOURCE_ERRORS",
+        "UNRESOLVED_LINKS",
+        "DISCOVERY_LIMIT",
+        "PAGE_FAILED",
+        "BROWSER_PAGE_UNAVAILABLE",
+        "PUBLISHER_NOT_COVERED",
+        "IDENTITY_NOT_CONFIRMED",
+        "FILE_LIMIT",
+        "ROLE_EXCLUDED",
+        "EXPLICIT_PAGE_SCOPE",
+        "MISSING_FILE",
+        "CORRUPT_FILE",
+        "MISSING_RECEIPT",
+        "INVALID_RECEIPT",
+        "TAMPERED_RECEIPT",
+        "WRONG_PARENT",
+        "PARENT_MISMATCH",
+        "RECEIPT_MISMATCH",
+        "LIBRARY_CONFLICT",
+        "INVENTORY_MISMATCH",
+        "UNSAFE_PATH",
+        "MISSING_INVENTORY",
+        "INVALID_INVENTORY",
+        "INCOMPLETE_INVENTORY",
+        "PENDING_COMMIT",
+        "UNPROVEN_COMMIT_ARTIFACT",
+        "MAIN_EVIDENCE_MISSING",
+        "MAIN_EVIDENCE_CORRUPT",
+        "INVALID_SI_TARGET",
+        "SI_INCOMPLETE",
+        "DEGRADED",
+        "DISCOVERY_INCOMPLETE",
+    )
+    for code in supplement_codes:
+        assert is_registered("supplement", code), f"Missing supplement code: {code}"
+        spec = status_spec("supplement", code)
+        assert "未在注册表显式定义" not in spec.explanation
+        assert spec.label != code
+
+    acq_codes = (
+        "DISCOVERY_INCOMPLETE",
+        "FILE_CONFLICT",
+        "FOREIGN_PART_RETAINED",
+        "UNKNOWN_TEMP_ARTIFACT",
+        "TEMP_CLEANUP_DEFERRED",
+        "INVALID_SI_TARGET",
+        "SI_INCOMPLETE",
+        "MAIN_EVIDENCE_MISSING",
+        "MAIN_EVIDENCE_CORRUPT",
+    )
+    for code in acq_codes:
+        assert is_registered("acquisition", code), f"Missing acquisition code: {code}"
+        spec = status_spec("acquisition", code)
+        assert "未在注册表显式定义" not in spec.explanation
+        assert spec.label != code

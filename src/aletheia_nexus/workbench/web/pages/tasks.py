@@ -49,11 +49,19 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
     }:
         init_filter = "all"
 
+    req_job_id = str(qp.get("job") or "")
+    initial_jobs = list(app_ctx.hub.latest_snapshot().get("jobs") or [])
+    if not initial_jobs or (
+        req_job_id
+        and not any(str(j.get("id") or "") == req_job_id for j in initial_jobs)
+    ):
+        initial_jobs = list(ctx.jobs.list())
+
     state: dict[str, Any] = {
         "filter": init_filter,
         "query": str(qp.get("q") or ""),
-        "selected_id": str(qp.get("job") or "") or None,
-        "jobs": list(app_ctx.hub.latest_snapshot().get("jobs") or ctx.jobs.list()),
+        "selected_id": req_job_id or None,
+        "jobs": initial_jobs,
         "rows_page": 1,
         "rows_show_all": False,
         "att_page": 1,
@@ -164,6 +172,13 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                     if row.get("reason"):
                         ui.label(row["reason"]).classes("font-medium")
                     meta_bits = []
+                    if kind == "si_acquisition":
+                        if row.get("reused_count"):
+                            meta_bits.append(f"已复用 {row['reused_count']} 份")
+                        if row.get("inventory_rebuilt"):
+                            meta_bits.append("已重建本地 SI 清单")
+                        if row.get("needs_network"):
+                            meta_bits.append("仍需联网核对")
                     if row.get("source"):
                         meta_bits.append(f"来源：{row['source']}")
                     if row.get("attempts") is not None:
@@ -612,16 +627,99 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
 
                             render_stage_progress(job_obj)
 
-                            if details.get("needs_review"):
+                            if details.get("needs_review") or (
+                                isinstance(details.get("live_evidence"), dict)
+                                and details["live_evidence"].get("degraded")
+                            ):
+                                with ui.element("div").classes(
+                                    "an-warn-banner w-full flex flex-col gap-1.5 text-xs"
+                                ):
+                                    with ui.row().classes(
+                                        "items-center gap-2 flex-wrap"
+                                    ):
+                                        ui.icon("rate_review", size="18px").props(
+                                            "aria-hidden=true"
+                                        )
+                                        ui.label(
+                                            details.get("guidance")
+                                            or details.get("needs_review_notice")
+                                            or (
+                                                "独立 SI 附件来源回执、提交冲突或归属证据需要人工核对；正文保持未请求。"
+                                                if details.get("is_standalone_si")
+                                                else (
+                                                    "库内关联 SI 核对 / 补取（未重下正文）发现附件、来源回执或正文绑定证据需要人工核对；请核对文件或打开恢复预览。"
+                                                    if details.get("is_bound_paper_ids")
+                                                    else "正文或 SI 证据已发生变化，需要重新核对；请核对文件或打开恢复预览。"
+                                                )
+                                            )
+                                        ).classes("font-medium")
+                                    live_ev = details.get("live_evidence")
+                                    if isinstance(live_ev, dict) and live_ev.get(
+                                        "issue_codes"
+                                    ):
+                                        with ui.row().classes("gap-1 flex-wrap pl-6"):
+                                            for code in live_ev["issue_codes"][:5]:
+                                                status_chip("supplement", code)
+
+                            if job_obj.get("kind") == "si_acquisition" and (
+                                details.get("inventory_rebuilt")
+                                or details.get("needs_network")
+                                or details.get("reused_count")
+                                or details.get("saved_count")
+                                or details.get("conflict_count")
+                            ):
+                                si_bits: list[str] = []
+                                if details.get("is_bound_paper_ids"):
+                                    si_bits.append(
+                                        "库内关联 SI 核对 / 补取（未重下正文）"
+                                    )
+                                if details.get("saved_count"):
+                                    si_bits.append(
+                                        f"新保存 {details['saved_count']} 份"
+                                    )
+                                if details.get("reused_count"):
+                                    si_bits.append(
+                                        f"已复用 {details['reused_count']} 份"
+                                    )
+                                if details.get("conflict_count"):
+                                    si_bits.append(
+                                        f"文件冲突 {details['conflict_count']} 项（已保留原件）"
+                                    )
+                                if details.get("inventory_rebuilt"):
+                                    si_bits.append("已重建本地 SI 清单")
+                                if details.get("needs_network"):
+                                    si_bits.append(
+                                        "存量已恢复、仍需联网核对"
+                                        if (
+                                            details.get("reused_count")
+                                            or details.get("inventory_rebuilt")
+                                        )
+                                        else "仍需联网核对"
+                                    )
+                                if not details.get("is_bound_paper_ids"):
+                                    si_bits.append("正文未请求（NOT_REQUESTED）")
+                                ui.label(" · ".join(si_bits)).classes(
+                                    (
+                                        "an-warn-banner"
+                                        if (
+                                            details.get("needs_network")
+                                            or details.get("conflict_count")
+                                        )
+                                        else "an-info-banner"
+                                    )
+                                    + " w-full text-xs"
+                                )
+
+                            if details.get("persistence_incomplete"):
                                 with ui.element("div").classes(
                                     "an-warn-banner w-full flex items-center gap-2 text-xs"
                                 ):
-                                    ui.icon("rate_review", size="18px").props(
+                                    ui.icon("save_as", size="18px").props(
                                         "aria-hidden=true"
                                     )
                                     ui.label(
-                                        details.get("needs_review_notice")
-                                        or "正文依据在排队或执行前发生变化，需要重新核对；请刷新文库或重新打开恢复预览。"
+                                        details.get("persistence_incomplete_notice")
+                                        or "已交付 SI 附件与单件回执，但批次清单持久化未完成；恢复权限后可从恢复入口重建清单，无需重复下载。"
                                     ).classes("font-medium")
 
                             # Safe control actions
@@ -665,6 +763,20 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                                             f"/acquire?retry={r}"
                                         ),
                                     ).props("outline dense")
+                                if (
+                                    job_obj.get("kind")
+                                    in {"acquisition", "acquire", "si_acquisition"}
+                                    and job_obj.get("status") == "COMPLETED"
+                                ):
+                                    ui.button(
+                                        "核对证据 / 检查 SI",
+                                        icon="fact_check",
+                                        on_click=lambda r=jid: ui.navigate.to(
+                                            f"/acquire?retry={r}"
+                                        ),
+                                    ).props("outline dense").tooltip(
+                                        "重新核对当前磁盘文件、来源回执与清单；仅补齐缺失或重查 SI，不重新下载已验证正文"
+                                    )
                                 if controls.get("refresh_acq"):
                                     ui.button(
                                         "重新获取（忽略缓存）",
@@ -883,6 +995,29 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                                             if att.get("reason"):
                                                 ui.label(att["reason"]).classes(
                                                     "an-muted text-[11px]"
+                                                )
+                                            if att.get("resolved_path"):
+                                                ui.label(
+                                                    f"当前路径：{att['resolved_path']}"
+                                                ).classes(
+                                                    "an-muted text-[11px] break-all"
+                                                )
+                                            elif att.get("historical_path"):
+                                                ui.label(
+                                                    f"历史路径（当前位置未找到文件）：{att['historical_path']}"
+                                                ).classes(
+                                                    "an-muted text-[11px] break-all"
+                                                )
+                                            if (
+                                                att.get("resolved_path")
+                                                and att.get("historical_path")
+                                                and att["historical_path"]
+                                                != att["resolved_path"]
+                                            ):
+                                                ui.label(
+                                                    f"历史路径：{att['historical_path']}"
+                                                ).classes(
+                                                    "an-muted text-[10px] break-all"
                                                 )
                                         status_chip("supplement", att["status"])
                                 if att_paged["total"] > att_paged["page_size"]:

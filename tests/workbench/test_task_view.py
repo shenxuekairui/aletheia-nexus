@@ -720,3 +720,764 @@ def test_task_lineage_and_non_terminal_stage_text():
     plain = task_lineage({"id": "plain-1", "kind": "acquisition", "status": "RUNNING"})
     assert plain["has_lineage"] is False
     assert plain["resume_of"] is None
+
+
+def test_attachment_rows_never_label_zero_delivery_failure_as_partial_and_surface_persistence_incomplete():
+    # 1. Zero-delivery FAILED / CANCELLED / INTERACTION_REQUIRED with errors/truncated MUST NOT become PARTIAL
+    for si_status in ("FAILED", "CANCELLED", "INTERACTION_REQUIRED"):
+        job = {
+            "kind": "acquisition",
+            "status": si_status,
+            "result": {
+                "items": [
+                    {
+                        "id": "p0",
+                        "request": {
+                            "doi": "10.1000/zero-del",
+                            "title": "Zero Delivery",
+                        },
+                        "status": "VERIFIED",
+                        "main_status": "VERIFIED",
+                        "si_status": si_status,
+                        "supplements": {
+                            "status": si_status,
+                            "items": [],
+                            "truncated": True,
+                            "errors": [{"status": si_status}],
+                        },
+                    }
+                ]
+            },
+        }
+        atts = attachment_rows(job)
+        assert len(atts) == 1
+        assert atts[0]["status"] == si_status
+        assert atts[0]["status"] != "PARTIAL"
+
+    # 2. PERSISTENCE_INCOMPLETE projects clear coverage status and reason
+    pers_job = {
+        "kind": "acquisition",
+        "status": "PARTIAL",
+        "result": {
+            "items": [
+                {
+                    "id": "p-pers",
+                    "request": {
+                        "doi": "10.1000/pers-inc",
+                        "title": "Persistence Incomplete",
+                    },
+                    "status": "VERIFIED",
+                    "main_status": "VERIFIED",
+                    "si_status": "PERSISTENCE_INCOMPLETE",
+                    "supplements": {
+                        "status": "PERSISTENCE_INCOMPLETE",
+                        "inventory_persisted": False,
+                        "items": [
+                            {
+                                "status": "SAVED",
+                                "label": "SI-01.csv",
+                                "role": "SUPPLEMENT",
+                                "path": "SI-01.csv",
+                            }
+                        ],
+                        "inventory": {
+                            "counts": {"unique_delivered_files": 1},
+                            "delivery": {"status": "COMPLETED", "persisted": False},
+                            "entries": [],
+                        },
+                    },
+                }
+            ]
+        },
+    }
+    pers_atts = attachment_rows(pers_job)
+    cov = pers_atts[-1]
+    assert cov["status"] == "PERSISTENCE_INCOMPLETE"
+    assert "持久化未完成" in cov["reason"]
+    assert "1 份" in cov["reason"]
+
+    # 3. Real partial delivery (1 saved + FILE_LIMIT) projects PARTIAL coverage
+    partial_job = {
+        "kind": "acquisition",
+        "status": "PARTIAL",
+        "result": {
+            "items": [
+                {
+                    "id": "p-part",
+                    "request": {"doi": "10.1000/real-part", "title": "Real Partial"},
+                    "status": "VERIFIED",
+                    "main_status": "VERIFIED",
+                    "si_status": "PARTIAL",
+                    "supplements": {
+                        "status": "PARTIAL",
+                        "truncated": True,
+                        "items": [
+                            {
+                                "status": "SAVED",
+                                "label": "SI-01.csv",
+                                "role": "SUPPLEMENT",
+                                "path": "SI-01.csv",
+                            }
+                        ],
+                        "inventory": {
+                            "counts": {"unique_delivered_files": 1},
+                            "delivery": {"status": "PARTIAL"},
+                            "entries": [
+                                {"id": "e1", "delivery": {"status": "SAVED"}},
+                                {
+                                    "id": "e2",
+                                    "delivery": {
+                                        "status": "NOT_ATTEMPTED",
+                                        "reason": "FILE_LIMIT",
+                                    },
+                                },
+                            ],
+                        },
+                    },
+                }
+            ]
+        },
+    }
+    part_atts = attachment_rows(partial_job)
+    assert part_atts[-1]["status"] == "PARTIAL"
+
+    # task_rows & task_counts never count PERSISTENCE_INCOMPLETE or NEEDS_REVIEW as success
+    rows = task_rows(
+        {
+            "kind": "si_acquisition",
+            "status": "PARTIAL",
+            "result": {
+                "items": [
+                    {"id": "a", "doi": "10.1000/a", "status": "PERSISTENCE_INCOMPLETE"},
+                    {"id": "b", "doi": "10.1000/b", "status": "NEEDS_REVIEW"},
+                ]
+            },
+        }
+    )
+    assert [r["status"] for r in rows] == ["PERSISTENCE_INCOMPLETE", "NEEDS_REVIEW"]
+    counts = task_counts(rows)
+    assert counts["success"] == 0
+
+
+def test_jobs_run_never_coerces_persistence_incomplete_or_needs_review_to_completed(
+    tmp_path,
+):
+    from an_testkit.workbench import wait_job, workbench_app_context
+
+    with workbench_app_context(tmp_path) as app_ctx:
+        jobs = app_ctx.raw_context.jobs
+        j1 = jobs.submit(
+            "si_acquisition",
+            "Single persistence incomplete",
+            [{"doi": "10.1000/p"}],
+            lambda _t: {"status": "PERSISTENCE_INCOMPLETE", "items": []},
+        )
+        r1 = wait_job(jobs, j1["id"])
+        assert r1["status"] == "PARTIAL"
+
+        j2 = jobs.submit(
+            "acquisition",
+            "Single needs review",
+            [{"doi": "10.1000/nr"}],
+            lambda _t: {"status": "NEEDS_REVIEW", "items": []},
+        )
+        r2 = wait_job(jobs, j2["id"])
+        assert r2["status"] == "FAILED"
+
+        j3 = jobs.submit(
+            "acquisition",
+            "Record persistence incomplete",
+            [{"doi": "10.1000/rec-pi"}],
+            lambda task: (
+                task.record("10.1000/rec-pi", "PERSISTENCE_INCOMPLETE"),
+                {"status": "COMPLETED", "items": []},
+            )[1],
+        )
+        r3 = wait_job(jobs, j3["id"])
+        assert r3["status"] == "PARTIAL"
+
+
+def test_m2_task_view_resolved_vs_historical_paths_scope_label_and_si_acquisition(
+    tmp_path,
+):
+    import json
+    from pathlib import Path
+
+    from aletheia_nexus.workbench.task_view import (
+        _RECOVERY_SCOPE_LABELS,
+        attachment_rows,
+        browser_connection_summaries,
+        task_rows,
+    )
+
+    assert _RECOVERY_SCOPE_LABELS["inventory_repair"] == "仅重建本地 SI 清单"
+
+    # 1. Relocated/resolved attachment path vs historical_path & missing resolved_path=None
+    hist_moved = tmp_path / "old_dir" / "Moved__SI-01.csv"
+    resolved_file = tmp_path / "new_dir" / "Moved__SI-01.csv"
+    resolved_file.parent.mkdir(parents=True, exist_ok=True)
+    resolved_file.write_text("k,v\nok,1\n", encoding="utf-8")
+    receipt_file = tmp_path / "Moved__SI-01.csv.attachment.json"
+    receipt_orig = {
+        "schema": "aletheia-nexus/attachment-record/v1",
+        "path": str(hist_moved),
+        "role": "SUPPLEMENT",
+    }
+    receipt_file.write_text(json.dumps(receipt_orig), encoding="utf-8")
+
+    missing_hist = tmp_path / "gone_dir" / "Missing__SI-02.csv"
+
+    job = {
+        "kind": "si_acquisition",
+        "status": "PARTIAL",
+        "result": {
+            "items": [
+                {
+                    "id": "10.1000/path-proj",
+                    "doi": "10.1000/path-proj",
+                    "status": "COMPLETED",
+                    "items": [
+                        {
+                            "status": "SAVED",
+                            "label": "Moved SI",
+                            "role": "SUPPLEMENT",
+                            "path": str(hist_moved),
+                            "resolved_path": str(resolved_file),
+                            "historical_path": str(hist_moved),
+                            "source_record": str(receipt_file),
+                        },
+                        {
+                            "status": "SAVED",
+                            "label": "Missing SI",
+                            "role": "SUPPLEMENT",
+                            "path": str(missing_hist),
+                        },
+                    ],
+                },
+                {
+                    "id": "10.1000/si-nr",
+                    "doi": "10.1000/si-nr",
+                    "status": "NEEDS_REVIEW",
+                    "inventory_rebuilt": True,
+                    "needs_network": False,
+                    "reused_count": 2,
+                },
+                {
+                    "id": "10.1000/si-conn",
+                    "doi": "10.1000/si-conn",
+                    "status": "BROWSER_UNAVAILABLE",
+                    "browser_connection": {
+                        "schema": "aletheia-nexus/browser-connection-diagnostic/v1",
+                        "code": "browser_cdp_attach_timeout",
+                        "timeout_seconds": 5,
+                    },
+                },
+            ]
+        },
+    }
+
+    atts = attachment_rows(job)
+    moved_row = next(a for a in atts if a["filename"] == "Moved SI")
+    assert moved_row["resolved_path"] == str(resolved_file)
+    assert moved_row["historical_path"] == str(hist_moved)
+    assert moved_row["path"] == str(resolved_file)
+    # Receipt file on disk must never be mutated by task_view projection
+    assert json.loads(Path(receipt_file).read_text(encoding="utf-8")) == receipt_orig
+
+    missing_row = next(a for a in atts if a["filename"] == "Missing SI")
+    assert missing_row["resolved_path"] is None
+    assert missing_row["historical_path"] == str(missing_hist)
+
+    # 2. si_acquisition NEEDS_REVIEW wording & recovery metrics in task_rows
+    rows = task_rows(job)
+    nr_row = next(r for r in rows if r["id"] == "10.1000/si-nr")
+    assert "正文依据发生变化" not in nr_row["reason"]
+    assert nr_row["inventory_rebuilt"] is True
+    assert nr_row["needs_network"] is False
+    assert nr_row["reused_count"] == 2
+
+    # 3. browser_connection_summaries includes si_acquisition jobs
+    summaries = browser_connection_summaries(job)
+    assert len(summaries) == 1
+    assert summaries[0]["code"] == "browser_cdp_attach_timeout"
+
+
+def test_m2_task_view_standalone_rebuilt_completed_and_malformed_task_rows(tmp_path):
+    from aletheia_nexus.workbench.task_view import attachment_rows, task_rows
+
+    # 1. Standalone SI locally rebuilt COMPLETED (needs_network=False) must NOT fabricate a PARTIAL coverage row
+    si_file = tmp_path / "rebuilt.csv"
+    si_file.write_text("a,b\n1,2\n", encoding="utf-8")
+    rebuilt_ok_job = {
+        "kind": "si_acquisition",
+        "status": "COMPLETED",
+        "result": {
+            "items": [
+                {
+                    "id": "10.1000/rebuilt-ok",
+                    "doi": "10.1000/rebuilt-ok",
+                    "status": "COMPLETED",
+                    "inventory_rebuilt": True,
+                    "needs_network": False,
+                    "reused_count": 1,
+                    "saved_count": 0,
+                    "items": [
+                        {
+                            "status": "REUSED",
+                            "label": "SI-01",
+                            "role": "SUPPLEMENT",
+                            "path": str(si_file),
+                            "resolved_path": str(si_file),
+                            "historical_path": str(si_file),
+                        }
+                    ],
+                }
+            ]
+        },
+    }
+    atts = attachment_rows(rebuilt_ok_job)
+    assert len(atts) == 1
+    assert atts[0]["status"] == "REUSED"
+
+    # 2. Malformed types across records / native / items / request / document never crash task_rows
+    malformed_jobs = [
+        {
+            "kind": "acquisition",
+            "status": "FAILED",
+            "parameters": "bad-params",
+            "records": "bad-records",
+            "result": "bad-result",
+        },
+        {
+            "kind": "acquisition",
+            "status": "PARTIAL",
+            "records": [{"item_id": "k1", "native": "bad-native"}, "bad-event"],
+            "result": None,
+        },
+        {
+            "kind": "si_acquisition",
+            "status": "PARTIAL",
+            "result": {
+                "items": [
+                    "bad-item",
+                    {
+                        "id": "10.1000/malformed-si",
+                        "doi": "10.1000/malformed-si",
+                        "status": "FAILED",
+                        "result": "bad-nested",
+                        "request": "bad-request",
+                        "document": "bad-document",
+                        "items": "bad-items-list",
+                    },
+                ]
+            },
+        },
+    ]
+    for bad_job in malformed_jobs:
+        rows = task_rows(bad_job)
+        assert isinstance(rows, list)
+
+
+def test_m2_attachment_rows_resolves_across_library_rename_and_safe_without_library(
+    tmp_path, monkeypatch
+):
+    import json
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from an_testkit.workbench import acquisition_sidecar_path, write_pdf
+
+    from aletheia_nexus.core.paper_request import PaperRequest
+    from aletheia_nexus.services import supplement_figshare, supplement_repositories
+    from aletheia_nexus.services.library import LibraryService, sha256_file
+    from aletheia_nexus.services.supplements import acquire_supplements
+    from aletheia_nexus.workbench.task_view import attachment_rows
+
+    monkeypatch.setattr(
+        supplement_repositories,
+        "discover_pmc_attachments",
+        lambda *_a, **_k: {"status": "NOT_SUPPORTED", "items": []},
+    )
+    monkeypatch.setattr(
+        supplement_figshare,
+        "discover_publisher_attachments",
+        lambda **_k: {
+            "status": "NOT_FOUND",
+            "items": [],
+            "errors": [],
+            "diagnostics": [],
+        },
+    )
+
+    lib = LibraryService(tmp_path / "library")
+    req = PaperRequest(
+        doi="10.1000/flow9-rename", title="Flow Nine Title", folder="旧分类"
+    )
+    pdf_dir = lib.root / "旧分类"
+    pdf_dir.mkdir(parents=True, exist_ok=True)
+    main_pdf = pdf_dir / "flow9_main.pdf"
+    write_pdf(main_pdf, "Flow 9 main article content")
+    sc = acquisition_sidecar_path(main_pdf)
+    sc.parent.mkdir(parents=True, exist_ok=True)
+    sc.write_text(
+        json.dumps(
+            {
+                "schema": "aletheia-nexus/acquisition-record/v1",
+                "status": "VERIFIED",
+                "target": {
+                    "title": req.title,
+                    "doi": req.doi,
+                    "article_id": f"doi:{req.doi}",
+                    "year": "2024",
+                },
+                "retrieval": {
+                    "sha256": sha256_file(main_pdf),
+                    "final_url": "https://www.nature.com/articles/flow9",
+                },
+                "pdf_validation": {"valid_pdf": True, "page_count": 1},
+                "identity_validation": {"status": "MATCH", "document_role": "ARTICLE"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    lib.scan()
+
+    html = (
+        f'<meta name="citation_doi" content="{req.doi}">'
+        '<a href="/files/si_flow9.csv">Supplementary Data 1</a>'
+    )
+
+    def page_fetch(*_a, **_k):
+        return SimpleNamespace(
+            text=html,
+            final_url="https://www.nature.com/articles/flow9",
+            redirects=(),
+            body_truncated=False,
+        )
+
+    def file_fetch(url, output_dir, **_k):
+        part = Path(output_dir) / ".si_flow9.csv.part"
+        part.write_text("col,val\nflow9,1\n", encoding="utf-8")
+        return SimpleNamespace(
+            local_path=part,
+            sha256=sha256_file(part),
+            final_url=url,
+            content_type="text/csv",
+        )
+
+    si_res = acquire_supplements(
+        main_pdf,
+        library=lib,
+        page_urls=["https://www.nature.com/articles/flow9"],
+        page_fetch=page_fetch,
+        file_fetch=file_fetch,
+    )
+    assert si_res["status"] == "COMPLETED"
+    old_si_path = str(si_res["items"][0]["path"])
+    old_inv_snapshot = json.loads(
+        Path(si_res["inventory_path"]).read_text(encoding="utf-8")
+    )
+
+    # Historical job snapshot retaining pre-rename paths
+    job = {
+        "kind": "acquisition",
+        "status": "COMPLETED",
+        "result": {
+            "items": [
+                {
+                    "id": req.batch_key,
+                    "request": {"doi": req.doi, "title": req.title, "folder": "旧分类"},
+                    "status": "VERIFIED",
+                    "main_status": "VERIFIED",
+                    "si_status": "COMPLETED",
+                    "pdf": str(main_pdf),
+                    "supplements": {
+                        "status": "COMPLETED",
+                        "inventory": old_inv_snapshot,
+                        "items": [],
+                    },
+                }
+            ]
+        },
+    }
+
+    # Execute legitimate rename moving main PDF & SI attachments to 新分类
+    paper_id = lib.scan()["items"][0]["id"]
+    rename_preview = lib.preview_rename(
+        [paper_id], "{year}_{title_original}", folder="新分类"
+    )
+    lib.execute_rename(rename_preview)
+    assert not Path(old_si_path).exists()
+
+    # 1. Backward compatible without library: resolved_path is None, historical_path preserved
+    atts_no_lib = attachment_rows(job)
+    assert len(atts_no_lib) == 1
+    assert atts_no_lib[0]["resolved_path"] is None
+    assert atts_no_lib[0]["historical_path"] == old_si_path
+
+    # 2. With library: resolved_path & path point to relocated file while historical_path keeps old path
+    atts_with_lib = attachment_rows(job, library=lib)
+    assert len(atts_with_lib) == 1
+    row = atts_with_lib[0]
+    assert row["resolved_path"] is not None
+    assert row["resolved_path"] != old_si_path
+    assert Path(row["resolved_path"]).is_file()
+    assert row["path"] == row["resolved_path"]
+    assert row["historical_path"] == old_si_path
+    assert old_inv_snapshot["entries"][0]["delivery"]["path"] == old_si_path
+
+    # 3. Broken library.scan() never crashes attachment_rows
+    class BrokenLibrary:
+        def scan(self):
+            raise RuntimeError("corrupt index")
+
+    atts_broken = attachment_rows(job, library=BrokenLibrary())
+    assert len(atts_broken) == 1
+    assert atts_broken[0]["resolved_path"] is None
+    assert atts_broken[0]["historical_path"] == old_si_path
+
+
+def test_r4_task_rows_and_attachment_rows_conflict_saved_reused_projection(tmp_path):
+    si_dir = tmp_path / "SI" / "independent" / "abc"
+    si_dir.mkdir(parents=True, exist_ok=True)
+    f_saved = si_dir / "saved.csv"
+    f_reused = si_dir / "reused.csv"
+    f_conf = si_dir / "conflict.csv"
+    f_saved.write_text("a,1\n", encoding="utf-8")
+    f_reused.write_text("b,2\n", encoding="utf-8")
+    f_conf.write_text("user_modified\n", encoding="utf-8")
+
+    job = {
+        "id": "job-r4-tv-conflict",
+        "kind": "si_acquisition",
+        "status": "PARTIAL",
+        "needs_review": True,
+        "parameters": {
+            "library": str(tmp_path),
+            "requests": [{"doi": "10.1000/r4-tv"}],
+        },
+        "result": {
+            "status": "PARTIAL",
+            "needs_review": True,
+            "items": [
+                {
+                    "doi": "10.1000/r4-tv",
+                    "status": "PARTIAL",
+                    "needs_review": True,
+                    "saved_count": 1,
+                    "reused_count": 1,
+                    "conflict_count": 1,
+                    "items": [
+                        {
+                            "status": "SAVED",
+                            "role": "SUPPLEMENT",
+                            "path": str(f_saved),
+                            "filename": "saved.csv",
+                        },
+                        {
+                            "status": "REUSED",
+                            "role": "SUPPLEMENT",
+                            "path": str(f_reused),
+                            "filename": "reused.csv",
+                        },
+                        {
+                            "status": "NEEDS_REVIEW",
+                            "reason": "FILE_CONFLICT",
+                            "role": "SUPPLEMENT",
+                            "path": str(f_conf),
+                            "filename": "conflict.csv",
+                            "needs_review": True,
+                        },
+                    ],
+                }
+            ],
+        },
+        "records": [],
+    }
+    rows = task_rows(job)
+    assert len(rows) == 1
+    assert rows[0]["saved_count"] == 1
+    assert rows[0]["reused_count"] == 1
+    assert rows[0]["conflict_count"] == 1
+    assert rows[0]["needs_review"] is True
+
+    atts = attachment_rows(job)
+    by_name = {a["filename"]: a for a in atts}
+    assert by_name["conflict.csv"]["status"] == "NEEDS_REVIEW"
+    assert by_name["conflict.csv"]["exists"] is True
+    assert by_name["conflict.csv"]["file_issue"] == "FILE_CONFLICT"
+    assert "文件冲突" in by_name["conflict.csv"]["reason"]
+
+
+def test_r4_jobs_terminal_gating_incomplete_discovery_and_needs_review(tmp_path):
+    from an_testkit.workbench import wait_job, workbench_app_context
+
+    with workbench_app_context(tmp_path) as app_ctx:
+        mgr = app_ctx.raw_context.jobs
+        # 1. Incomplete discovery SI_NOT_FOUND must NEVER finalize as COMPLETED
+        j_inc_zero = mgr.submit(
+            "si_acquisition",
+            "inc-zero",
+            [{"doi": "10.1000/inc-zero"}],
+            lambda _ctx: {
+                "status": "SI_NOT_FOUND",
+                "discovery_incomplete": True,
+                "items": [],
+            },
+            parameters={"requests": [{"doi": "10.1000/inc-zero"}]},
+        )
+        s_inc_zero = wait_job(mgr, j_inc_zero["id"])
+        assert s_inc_zero["status"] == "FAILED"
+
+        # 2. Clean complete discovery SI_NOT_FOUND maps -> COMPLETED
+        j_clean_zero = mgr.submit(
+            "si_acquisition",
+            "clean-zero",
+            [{"doi": "10.1000/clean-zero"}],
+            lambda _ctx: {
+                "status": "SI_NOT_FOUND",
+                "items": [],
+                "inventory": {
+                    "discovery": {"status": "CHECKED", "issues": []},
+                    "sources": [{"id": "article", "status": "NOT_FOUND"}],
+                },
+            },
+            parameters={"requests": [{"doi": "10.1000/clean-zero"}]},
+        )
+        s_clean_zero = wait_job(mgr, j_clean_zero["id"])
+        assert s_clean_zero["status"] == "COMPLETED"
+
+        # 3. SI_INCOMPLETE / FILE_LIMIT / DISCOVERY_INCOMPLETE / FILE_CONFLICT never become COMPLETED
+        for bad_state in (
+            "SI_INCOMPLETE",
+            "FILE_LIMIT",
+            "DISCOVERY_INCOMPLETE",
+            "FILE_CONFLICT",
+        ):
+            j_bad = mgr.submit(
+                "si_acquisition",
+                bad_state,
+                [{"doi": f"10.1000/{bad_state.lower()}"}],
+                lambda _ctx, st=bad_state: {
+                    "status": st,
+                    "items": [{"status": "SAVED", "role": "SUPPLEMENT"}]
+                    if st in {"SI_INCOMPLETE", "FILE_LIMIT"}
+                    else [],
+                },
+                parameters={"requests": [{"doi": f"10.1000/{bad_state.lower()}"}]},
+            )
+            s_bad = wait_job(mgr, j_bad["id"])
+            assert s_bad["status"] != "COMPLETED"
+
+        # 4. needs_review=True preserved on both job receipt & result
+        j_nr = mgr.submit(
+            "si_acquisition",
+            "nr-gate",
+            [{"doi": "10.1000/nr-gate"}],
+            lambda _ctx: {
+                "status": "PARTIAL",
+                "saved_count": 1,
+                "items": [
+                    {"status": "SAVED", "role": "SUPPLEMENT"},
+                    {
+                        "status": "NEEDS_REVIEW",
+                        "reason": "FILE_CONFLICT",
+                        "needs_review": True,
+                    },
+                ],
+            },
+            parameters={"requests": [{"doi": "10.1000/nr-gate"}]},
+        )
+        s_nr = wait_job(mgr, j_nr["id"])
+        assert s_nr["status"] == "PARTIAL"
+        assert s_nr["needs_review"] is True
+        assert s_nr["result"]["needs_review"] is True
+
+
+def test_r4_gate2_task_view_receipt_issue_distinct_from_file_conflict(tmp_path):
+    si_dir = tmp_path / "SI" / "independent" / "r3"
+    si_dir.mkdir(parents=True, exist_ok=True)
+    f_rc = si_dir / "bad_receipt.csv"
+    f_rc.write_text("a,1\n", encoding="utf-8")
+
+    job = {
+        "id": "job-r4-tv-receipt",
+        "kind": "si_acquisition",
+        "status": "NEEDS_REVIEW",
+        "needs_review": True,
+        "parameters": {
+            "library": str(tmp_path),
+            "requests": [{"doi": "10.1000/r4-rc"}],
+        },
+        "result": {
+            "status": "NEEDS_REVIEW",
+            "needs_review": True,
+            "items": [
+                {
+                    "doi": "10.1000/r4-rc",
+                    "status": "NEEDS_REVIEW",
+                    "needs_review": True,
+                    "items": [
+                        {
+                            "status": "NEEDS_REVIEW",
+                            "reason": "MISSING_RECEIPT",
+                            "role": "SUPPLEMENT",
+                            "path": str(f_rc),
+                            "filename": "bad_receipt.csv",
+                            "needs_review": True,
+                        }
+                    ],
+                }
+            ],
+        },
+        "records": [],
+    }
+    atts = attachment_rows(job)
+    assert len(atts) == 1
+    assert atts[0]["status"] == "NEEDS_REVIEW"
+    assert atts[0]["receipt_issue"] == "MISSING_RECEIPT"
+    assert "file_issue" not in atts[0]
+    assert "来源回执" in atts[0]["reason"]
+
+
+def test_r4_challenger2_task_rows_bound_paper_ids_no_standalone_phrasing(tmp_path):
+    job = {
+        "id": "job-r4-bound-pids-tv",
+        "kind": "si_acquisition",
+        "status": "COMPLETED",
+        "parameters": {
+            "library": str(tmp_path),
+            "requests": [],
+            "paper_ids": ["paper_abc123"],
+        },
+        "result": {
+            "status": "COMPLETED",
+            "items": [
+                {
+                    "paper_id": "paper_abc123",
+                    "doi": "10.1000/r4-pids-tv",
+                    "title": "Bound Paper Title",
+                    "pdf_path": str(tmp_path / "A" / "Bound Paper Title.pdf"),
+                    "status": "COMPLETED",
+                    "main_status_unchanged": True,
+                    "items": [
+                        {
+                            "status": "SAVED",
+                            "role": "SUPPLEMENT",
+                            "path": str(
+                                tmp_path / "A" / "SI" / "Bound Paper Title__SI-01.csv"
+                            ),
+                        }
+                    ],
+                }
+            ],
+        },
+        "records": [],
+    }
+    rows = task_rows(job)
+    assert len(rows) == 1
+    assert rows[0]["phase"] == "库内关联 SI 核对 / 补取"
+    assert "独立 SI" not in rows[0]["phase"]
+    assert "正文未请求" not in rows[0]["reason"]
+    assert "未重下正文" in rows[0]["reason"]
+    assert rows[0]["saved_count"] == 1

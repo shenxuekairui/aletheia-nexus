@@ -78,7 +78,7 @@ def test_translation_ids_cache_confirmation_and_remote_scope(tmp_path, monkeypat
     assert library.items["a"]["title_zh"] == "人工确认的译名"
     assert len(calls) == 1
     assert "fake-test-key" not in "".join(
-        p.read_text() for p in tmp_path.rglob("*.json")
+        p.read_text(encoding="utf-8") for p in tmp_path.rglob("*.json")
     )
 
 
@@ -109,9 +109,12 @@ def test_unknown_billing_stops_remainder_and_durable_reservation_exists(
         run = [
             p
             for p in (tmp_path / "translations").glob("*.json")
-            if json.loads(p.read_text()).get("calls")
+            if json.loads(p.read_text(encoding="utf-8")).get("calls")
         ][-1]
-        assert json.loads(run.read_text())["calls"][0]["status"] == "started"
+        assert (
+            json.loads(run.read_text(encoding="utf-8"))["calls"][0]["status"]
+            == "started"
+        )
         raise httpx.ReadTimeout("unknown billing")
 
     service = TranslationService(

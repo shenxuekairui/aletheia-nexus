@@ -2,19 +2,17 @@
 
 from types import SimpleNamespace
 
-import nicegui
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
-
-from aletheia_nexus.workbench.file_delivery import FileRegistry
-from aletheia_nexus.workbench.security import LoopbackGuard
-from aletheia_nexus.workbench.web import build_ui
-
 
 def test_file_attachment_preserves_preview_token_hash_and_origin_guards(
     tmp_path, monkeypatch
 ):
+    import nicegui
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
     import aletheia_nexus.workbench.web as web
+    from aletheia_nexus.workbench.file_delivery import FileRegistry
+    from aletheia_nexus.workbench.security import LoopbackGuard
 
     report = tmp_path / "report.html"
     report.write_text("<p>合成报告</p>", encoding="utf-8")
@@ -26,7 +24,7 @@ def test_file_attachment_preserves_preview_token_hash_and_origin_guards(
     monkeypatch.setattr(nicegui.ui, "page", lambda *a, **kw: lambda handler: handler)
     monkeypatch.setattr(web, "FileRegistry", lambda roots: files)
     monkeypatch.setattr(web, "install_normalization_api", lambda *a, **kw: None)
-    build_ui(
+    web.build_ui(
         SimpleNamespace(library=SimpleNamespace(root=tmp_path), workspace=tmp_path)
     )
 
@@ -77,7 +75,7 @@ def test_serve_pdf_page_reuses_file_registry_cached_page_count(tmp_path, monkeyp
     monkeypatch.setattr(web, "FileRegistry", lambda roots: files)
     monkeypatch.setattr(web, "install_normalization_api", lambda *a, **kw: None)
     monkeypatch.setattr(web, "render_page", lambda path, page: f"png-{page}".encode())
-    build_ui(
+    web.build_ui(
         SimpleNamespace(library=SimpleNamespace(root=tmp_path), workspace=tmp_path)
     )
 

@@ -465,3 +465,39 @@ def test_no_resume_preserves_existing_verified_checkpoint_entries(
     assert persisted["10.1000/a"]["sha256"] == digest_a
     assert persisted["10.1000/a"]["sidecar_sha256"] == sidecar_digest_a
     assert persisted["10.1000/b"]["status"] == "NOT_FOUND"
+
+
+def test_concurrent_write_checkpoint_preserves_sibling_records_and_leaves_no_part_files(
+    tmp_path,
+):
+    import concurrent.futures
+
+    checkpoint = tmp_path / "concurrent.checkpoint.json"
+    batch_module._write_checkpoint(
+        checkpoint,
+        {
+            "10.1000/seed": {
+                "doi": "10.1000/seed",
+                "status": "VERIFIED",
+                "sha256": "0" * 64,
+            }
+        },
+    )
+
+    def write_one(index: int) -> None:
+        key = f"10.1000/worker-{index}"
+        batch_module._write_checkpoint(
+            checkpoint,
+            {key: {"doi": key, "status": "VERIFIED", "sha256": f"{index:064x}"}},
+        )
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+        futures = [pool.submit(write_one, idx) for idx in range(24)]
+        for fut in futures:
+            fut.result()
+
+    payload = json.loads(checkpoint.read_text(encoding="utf-8"))
+    assert payload["schema"] == "aletheia-nexus/access-batch-checkpoint/v1"
+    expected_keys = {"10.1000/seed"} | {f"10.1000/worker-{idx}" for idx in range(24)}
+    assert set(payload["records"]) == expected_keys
+    assert not list(tmp_path.glob("*.part"))

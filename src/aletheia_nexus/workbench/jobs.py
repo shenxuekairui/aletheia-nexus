@@ -493,7 +493,7 @@ class TaskManager:
                     continue
                 receipt = json.loads(path.read_text(encoding="utf-8"))
                 if relocations:
-                    receipt = relocate_values(receipt, relocations)
+                    receipt = safe_data(relocate_values(receipt, relocations))
                 if receipt.get("schema") != "aletheia-nexus/workbench-task/v1":
                     continue
                 if receipt["id"] + ".json" != path.name:
@@ -537,6 +537,7 @@ class TaskManager:
                     )
                     receipt.update(_archive_interaction(receipt, "interrupted"))
                     receipt["events"].append({"at": now(), "status": "INTERRUPTED"})
+                    receipt = safe_data(receipt)
                     self._save(receipt)
                 self._receipts[receipt["id"]] = receipt
             except (ValueError, KeyError, OSError):
@@ -590,7 +591,7 @@ class TaskManager:
 
     def _save(self, receipt):
         receipt["updated_at"] = now()
-        atomic_json(self.directory / (receipt["id"] + ".json"), safe_data(receipt))
+        atomic_json(self.directory / (receipt["id"] + ".json"), receipt)
 
     def _apply_update(self, job_id, **values):
         with self._condition:
@@ -652,7 +653,7 @@ class TaskManager:
                 "schema": "aletheia-nexus/workbench-task/v1",
                 "id": job_id,
                 "kind": kind,
-                "label": label,
+                "label": safe_data(label),
                 "items": safe_data(items),
                 "parameters": safe_data(parameters or {}),
                 "resume_of": resume_of,
@@ -739,6 +740,125 @@ class TaskManager:
             with self._condition:
                 statuses = {r["status"] for r in self._receipts[job_id]["records"]}
             state = result.get("status") if isinstance(result, dict) else None
+            _incomplete_si_tokens = {
+                "SI_INCOMPLETE",
+                "FILE_LIMIT",
+                "DISCOVERY_INCOMPLETE",
+                "FILE_CONFLICT",
+            }
+            _progress_tokens = {
+                "VERIFIED",
+                "COMPLETED",
+                "PARTIAL",
+                "PERSISTENCE_INCOMPLETE",
+                "REGISTERED",
+                "SAVED",
+                "REUSED",
+            }
+
+            def _has_result_progress(res_obj: object) -> bool:
+                if statuses & _progress_tokens:
+                    return True
+                if not isinstance(res_obj, dict):
+                    return False
+                if (
+                    int(res_obj.get("saved_count") or 0) > 0
+                    or int(res_obj.get("reused_count") or 0) > 0
+                ):
+                    return True
+                for it in res_obj.get("items") or ():
+                    if not isinstance(it, dict):
+                        continue
+                    if it.get("status") in _progress_tokens:
+                        return True
+                    if any(
+                        isinstance(att, dict)
+                        and att.get("status") in {"SAVED", "REUSED"}
+                        for att in (it.get("items") or ())
+                    ):
+                        return True
+                    supp_it = it.get("supplements")
+                    if isinstance(supp_it, dict) and any(
+                        isinstance(att, dict)
+                        and att.get("status") in {"SAVED", "REUSED"}
+                        for att in (supp_it.get("items") or ())
+                    ):
+                        return True
+                return False
+
+            def _result_discovery_complete(res_obj: object) -> bool:
+                if not isinstance(res_obj, dict):
+                    return True
+                if res_obj.get("discovery_incomplete"):
+                    return False
+                from aletheia_nexus.services.supplement_evidence import (
+                    discovery_allows_completion,
+                )
+
+                top_inv = res_obj.get("inventory")
+                if isinstance(top_inv, dict) and isinstance(
+                    top_inv.get("discovery"), dict
+                ):
+                    if not discovery_allows_completion(top_inv):
+                        return False
+                for it in res_obj.get("items") or ():
+                    if not isinstance(it, dict):
+                        continue
+                    if it.get("discovery_incomplete"):
+                        return False
+                    it_inv = it.get("inventory")
+                    if isinstance(it_inv, dict) and isinstance(
+                        it_inv.get("discovery"), dict
+                    ):
+                        if not discovery_allows_completion(it_inv):
+                            return False
+                    it_supp = it.get("supplements")
+                    if isinstance(it_supp, dict):
+                        if it_supp.get("discovery_incomplete"):
+                            return False
+                        supp_inv = it_supp.get("inventory")
+                        if isinstance(supp_inv, dict) and isinstance(
+                            supp_inv.get("discovery"), dict
+                        ):
+                            if not discovery_allows_completion(supp_inv):
+                                return False
+                return True
+
+            def _result_has_needs_review(res_obj: object) -> bool:
+                if state == "NEEDS_REVIEW" or bool(
+                    statuses & {"NEEDS_REVIEW", "FILE_CONFLICT"}
+                ):
+                    return True
+                if not isinstance(res_obj, dict):
+                    return False
+                if res_obj.get("needs_review"):
+                    return True
+                for it in res_obj.get("items") or ():
+                    if not isinstance(it, dict):
+                        continue
+                    if (
+                        it.get("needs_review")
+                        or it.get("status") in {"NEEDS_REVIEW", "FILE_CONFLICT"}
+                        or it.get("si_status") in {"NEEDS_REVIEW", "FILE_CONFLICT"}
+                    ):
+                        return True
+                    supp_it = it.get("supplements")
+                    if isinstance(supp_it, dict) and (
+                        supp_it.get("needs_review")
+                        or supp_it.get("status") in {"NEEDS_REVIEW", "FILE_CONFLICT"}
+                    ):
+                        return True
+                return False
+
+            needs_review = _result_has_needs_review(result)
+            if (
+                needs_review
+                and isinstance(result, dict)
+                and not result.get("needs_review")
+            ):
+                result = {**result, "needs_review": True}
+            discovery_ok = _result_discovery_complete(result)
+
             if (
                 self._receipts[job_id]["kind"] == "si_acquisition"
                 and state == "INTERACTION_REQUIRED"
@@ -751,19 +871,63 @@ class TaskManager:
                 state = "FAILED"
             elif state == "SKIPPED_TOO_LARGE":
                 state = "PARTIAL"
+            elif state == "PERSISTENCE_INCOMPLETE":
+                state = "PARTIAL"
+            elif state == "NEEDS_REVIEW":
+                state = "PARTIAL" if _has_result_progress(result) else "FAILED"
+            elif state in _incomplete_si_tokens:
+                state = "PARTIAL" if _has_result_progress(result) else "FAILED"
+            elif state == "SI_NOT_FOUND":
+                if discovery_ok:
+                    state = "COMPLETED"
+                else:
+                    state = "PARTIAL" if _has_result_progress(result) else "FAILED"
             elif state == "ROLLED_BACK":
                 state = (
                     "COMPLETED"
                     if self._receipts[job_id]["kind"] == "rollback"
                     else "FAILED"
                 )
+            if state == "COMPLETED" and (
+                statuses
+                & ({"PERSISTENCE_INCOMPLETE", "NEEDS_REVIEW"} | _incomplete_si_tokens)
+                or needs_review
+                or not discovery_ok
+                or (isinstance(result, dict) and result.get("persistence_incomplete"))
+            ):
+                state = "PARTIAL" if _has_result_progress(result) else "FAILED"
             if state not in {"COMPLETED", "PARTIAL", "FAILED", "CANCELLED"}:
-                state = (
-                    "PARTIAL"
-                    if statuses & {"FAILED", "SKIPPED", "SKIPPED_TOO_LARGE", "PARTIAL"}
-                    else "COMPLETED"
-                )
-            self._update(job_id, status=state, result=result, finished_at=now())
+                if state in _incomplete_si_tokens:
+                    state = "PARTIAL" if _has_result_progress(result) else "FAILED"
+                else:
+                    state = (
+                        "PARTIAL"
+                        if (
+                            statuses
+                            & (
+                                {
+                                    "FAILED",
+                                    "SKIPPED",
+                                    "SKIPPED_TOO_LARGE",
+                                    "PARTIAL",
+                                    "PERSISTENCE_INCOMPLETE",
+                                    "NEEDS_REVIEW",
+                                }
+                                | _incomplete_si_tokens
+                            )
+                            or needs_review
+                            or not discovery_ok
+                        )
+                        else "COMPLETED"
+                    )
+            finish_updates: dict[str, Any] = {
+                "status": state,
+                "result": result,
+                "finished_at": now(),
+            }
+            if needs_review:
+                finish_updates["needs_review"] = True
+            self._update(job_id, **finish_updates)
         except TaskCancelled:
             with self._condition:
                 current_receipt = self._receipts[job_id]

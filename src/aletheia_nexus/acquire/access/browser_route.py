@@ -3099,6 +3099,7 @@ def _attempt_browser_route(
         final_url: str | None,
         evidence: tuple[str, ...] = (),
         error: str | None = None,
+        download_started: bool = False,
     ) -> BrowserAccessAttempt:
         """One result boundary preserves every delivery and access observation."""
         if (
@@ -3161,6 +3162,7 @@ def _attempt_browser_route(
             challenge_history=tuple(challenge_history),
             file_attempts=tuple(file_attempts),
             candidates_considered=len(file_attempts),
+            download_started=download_started,
             interaction_used=interaction_used,
             evidence=evidence,
             error=error,
@@ -3256,10 +3258,7 @@ def _attempt_browser_route(
                 return recover_pdf_endpoint(candidate)
         return None
 
-    def recover_pdf_endpoint(candidate: FullTextCandidate) -> BrowserAccessAttempt:
-        # HTTP clients can be challenged while the browser is already entitled.
-        # Navigate the observed endpoint once and use the normal visible
-        # challenge wait and native delivery, without another HTTP replay.
+    def close_route_captures() -> None:
         nonlocal control_capture, nav_capture
         closed_ids: set[int] = set()
         for active_capture in (control_capture, nav_capture):
@@ -3271,12 +3270,24 @@ def _attempt_browser_route(
                     pass
         control_capture = None
         nav_capture = None
-        capture = _create_download_capture(
-            _CdpDownloadCapture,
-            context,
-            output_dir,
-            page=page,
-            max_bytes=config.max_bytes,
+
+    def recover_pdf_endpoint(candidate: FullTextCandidate) -> BrowserAccessAttempt:
+        # HTTP clients can be challenged while the browser is already entitled.
+        # Navigate the observed endpoint once and use the normal visible
+        # challenge wait and native delivery, without another HTTP replay.
+        borrowed_capture = control_capture is not None and getattr(
+            control_capture, "active", False
+        )
+        capture = (
+            control_capture
+            if borrowed_capture
+            else _create_download_capture(
+                _CdpDownloadCapture,
+                context,
+                output_dir,
+                page=page,
+                max_bytes=config.max_bytes,
+            )
         )
         try:
             recovered = attempt_browser_route(
@@ -3300,7 +3311,8 @@ def _attempt_browser_route(
                 ),
             )
         finally:
-            capture.close()
+            if not borrowed_capture and capture is not None:
+                capture.close()
         merged = list(challenge_history)
         for report in recovered.challenge_history:
             _append_report(merged, report)
@@ -4209,6 +4221,65 @@ def _attempt_browser_route(
                     "Verified directly from authenticated browser response bytes",
                 ),
             )
+
+    # DOI/resolver links can land on the same CNKI record. A generic click
+    # misses attachment-only popups and may place an order more than once.
+    landing_host = urlsplit(str(page.url)).hostname or ""
+    if landing_host == "cnki.net" or landing_host.endswith(".cnki.net"):
+        from aletheia_nexus.acquire.access.cnki_provider import (
+            _status_for_result,
+            capture_cnki_landing,
+        )
+        from aletheia_nexus.acquire.access.cnki_runtime import (
+            CNKI_RATE_LIMITED,
+            CNKIFileError,
+            CNKIGate,
+            CNKIInteractionRequired,
+        )
+
+        close_route_captures()
+        gate = CNKIGate(config)
+        status = BrowserAttemptStatus.NO_FILE_CANDIDATES
+        detail_url = redact_url_for_record(page.url)
+        error = None
+        try:
+            if config.cnki_enabled:
+                captured = capture_cnki_landing(
+                    context,
+                    page,
+                    doi=source.doi,
+                    title=expected_title,
+                    output_dir=output_dir,
+                    config=config,
+                    gate=gate,
+                    started_at=started_at,
+                )
+                if captured is not None:
+                    file_attempts.append(captured)
+                    status = (
+                        _status_for_result(captured.result)
+                        if captured.result
+                        else BrowserAttemptStatus.RETRIEVAL_FAILED
+                    )
+        except CNKIInteractionRequired as exc:
+            _append_report(gate.history, exc.report)
+            status = _status_from_challenge(exc.report)
+            detail_url = redact_url_for_record(exc.page.url)
+            if CNKI_RATE_LIMITED in exc.report.evidence:
+                error = CNKI_RATE_LIMITED
+        except Exception as exc:
+            status = BrowserAttemptStatus.RETRIEVAL_FAILED
+            error = str(exc) if isinstance(exc, CNKIFileError) else type(exc).__name__
+        for report in gate.history:
+            _append_report(challenge_history, report)
+        interaction_used = interaction_used or gate.interaction_used
+        return finish_route(
+            status,
+            final_url=detail_url,
+            download_started=gate.download_started,
+            evidence=(*identity.evidence, "CNKI resolved detail route"),
+            error=error,
+        )
 
     candidates: list[FullTextCandidate] = []
     if source.url_type == CandidateUrlType.PDF:

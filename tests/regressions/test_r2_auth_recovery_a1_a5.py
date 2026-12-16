@@ -894,7 +894,9 @@ def test_a4_rediscovery_cancel_preserves_verified_deliveries_and_detects_tamperi
         )
     inv4 = json.loads(inv_path.read_text(encoding="utf-8"))
     assert len(inv4["entries"]) == 2
-    assert inv4["delivery"]["status"] == "COMPLETED"
+    assert inv4["delivery"]["status"] == "PARTIAL"
+    assert inv4["delivery"]["all_selected_candidates_delivered"] is False
+    assert inv4["delivery"]["verified_history_status"] == "COMPLETED"
     assert inv4["delivery"]["attempt_status"] == "CANCELLED"
     assert inv4["delivery"]["cancelled"] is True
     assert inv4["counts"]["unique_delivered_files"] == 2
@@ -916,7 +918,7 @@ def test_a4_rediscovery_cancel_preserves_verified_deliveries_and_detects_tamperi
 
 
 # ---------------------------------------------------------------------------
-# A5: Persistent .si-inventory.json write failure -> PARTIAL + TaskCancelled preserved + rebuild
+# A5: Persistent .si-inventory.json write failure -> PERSISTENCE_INCOMPLETE + TaskCancelled preserved + rebuild
 # ---------------------------------------------------------------------------
 
 
@@ -957,7 +959,8 @@ def test_a5_inventory_write_failure_downgrades_completed_preserves_cancel_and_re
         res = acquire_supplements(
             main, page_fetch=page_fetch, file_fetch=file_fetch, max_files=5
         )
-    assert res["status"] == "PARTIAL"
+    assert res["status"] == "PERSISTENCE_INCOMPLETE"
+    assert res["inventory_persisted"] is False
     assert res["inventory_path"] is None
     assert res["inventory_reconciled"] is False
     assert res["inventory_write_failed"] is True
@@ -1078,7 +1081,8 @@ def test_a4_a5_standalone_service_preserves_inventory_on_cancel_and_handles_writ
             page_fetch=pf,
             file_fetch=ff,
         )
-    assert res["status"] == "PARTIAL"
+    assert res["status"] == "PERSISTENCE_INCOMPLETE"
+    assert res["inventory_persisted"] is False
     assert res["inventory_path"] is None
     assert res["inventory_reconciled"] is False
     assert res["inventory_write_failed"] is True
@@ -1103,7 +1107,9 @@ def test_a4_a5_standalone_service_preserves_inventory_on_cancel_and_handles_writ
         )
     inv_after = json.loads(inv_path.read_text(encoding="utf-8"))
     assert len(inv_after["entries"]) == 2
-    assert inv_after["delivery"]["status"] == "COMPLETED"
+    assert inv_after["delivery"]["status"] == "PARTIAL"
+    assert inv_after["delivery"]["all_selected_candidates_delivered"] is False
+    assert inv_after["delivery"]["verified_history_status"] == "COMPLETED"
     assert inv_after["delivery"]["attempt_status"] == "CANCELLED"
     assert inv_after["delivery"]["cancelled"] is True
     assert inv_after["counts"]["unique_delivered_files"] == 2
@@ -1119,7 +1125,9 @@ def test_a4_a5_standalone_service_preserves_inventory_on_cancel_and_handles_writ
     current = skipped["inventory"]
     assert current["delivery"]["attempt_status"] == "INTERACTION_SKIPPED"
     assert current["counts"]["unique_delivered_files"] == 2
-    assert current["delivery"]["status"] == "COMPLETED"
+    assert current["delivery"]["status"] == "PARTIAL"
+    assert current["delivery"]["all_selected_candidates_delivered"] is False
+    assert current["delivery"]["verified_history_status"] == "COMPLETED"
     assert not current["delivery"].get("cancelled")
     assert current == json.loads(inv_path.read_text("utf-8"))
 
@@ -1256,14 +1264,23 @@ def test_ii4_relocated_attachment_resolves_without_mutating_immutable_receipt(
             p for p in ctx.library.scan()["items"] if p["pdf_path"] == str(pdf)
         )
         preview_ren = ctx.library.preview_rename([paper["id"]], "{title_original}")
-        ctx.library.execute_rename(preview_ren)
+        rename = ctx.library.execute_rename(preview_ren)
+        assert rename["status"] == "COMPLETED"
 
         # Immutable .attachment.json receipt bytes MUST NOT be mutated!
         receipt_after_bytes = sorted(
             rp.read_bytes()
             for rp in (pdf.parent / "SI" / "json").glob("*.attachment.json")
         )
-        assert receipt_after_bytes == sorted(receipt_before.values())
+        receipt_copies = [
+            m for m in rename["moves"] if m["role"] == "ATTACHMENT_RECORD"
+        ]
+        assert len(receipt_copies) == 2
+        for move in receipt_copies:
+            original = Path(move["source"])
+            assert original.read_bytes() == receipt_before[original.name]
+            assert Path(move["target"]).read_bytes() == receipt_before[original.name]
+        assert receipt_after_bytes == sorted(list(receipt_before.values()) * 2)
 
         # Live inventory path resolution resolves current_path via library SHA-256!
         resolved_inv = resolve_inventory_current_paths(

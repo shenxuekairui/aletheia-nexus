@@ -420,7 +420,12 @@ def _detail_dois(page) -> tuple[str, ...]:
 
 
 def _detail_identity(
-    page, *, doi: str, title: str, allow_translated_title: bool = False
+    page,
+    *,
+    doi: str,
+    title: str,
+    allow_translated_title: bool = False,
+    require_metadata: bool = False,
 ) -> tuple[bool, str]:
     """Reject contradictory detail metadata before spending an entitlement."""
     observed_dois = _detail_dois(page)
@@ -463,7 +468,7 @@ def _detail_identity(
         ):
             return True, "detail translated title; PDF identity required"
         return score >= 0.60, f"detail title similarity={score:.3f}"
-    return True, "detail metadata unavailable; PDF identity required"
+    return not require_metadata, "detail metadata unavailable; PDF identity required"
 
 
 def _pdf_control(page):
@@ -699,6 +704,7 @@ def _finalize_cnki_download(
     search_query=None,
     search_field=None,
     cross_language_result=False,
+    direct_detail=False,
     download_method=None,
     request_redirects=(),
     target_identity=None,
@@ -811,9 +817,11 @@ def _finalize_cnki_download(
                 "fetcher": "CNKIProvider",
                 "source_page_url": detail_url,
                 "access_method": "playwright_institution_auth",
-                "query_method": "title_with_optional_author_ranking",
+                "query_method": "direct_detail"
+                if direct_detail
+                else "title_with_optional_author_ranking",
                 "matched_result_title": matched_title,
-                "result_match_score": round(match_score, 4),
+                "result_match_score": None if direct_detail else round(match_score, 4),
                 "download_method": method,
                 "search_title": title,
                 "submitted_query": search_query,
@@ -822,7 +830,9 @@ def _finalize_cnki_download(
                 "doi_resolution_method": doi_origin,
             },
             access_evidence=(
-                "CNKI result selected by title/author metadata",
+                "CNKI article identity checked on the resolved detail page"
+                if direct_detail
+                else "CNKI result selected by title/author metadata",
                 "Explicit PDF download control used; CAJ links excluded",
             ),
             target_identity=target_identity,
@@ -836,6 +846,45 @@ def _finalize_cnki_download(
         )
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def capture_cnki_landing(
+    context, page, *, doi, title, output_dir, config, gate, started_at
+) -> BrowserFileAttempt | None:
+    """Use the provider's scoped native transaction on a resolver landing."""
+    gate.check(page)
+    control = _pdf_control(page)
+    if control is None:
+        return None
+    detail_url = validate_browser_network_url(page.url)
+    host = urlsplit(detail_url).hostname or ""
+    if host != "cnki.net" and not host.endswith(".cnki.net"):
+        return None
+    if not _detail_identity(page, doi=doi, title=title or "", require_metadata=True)[0]:
+        return None
+    observed = detail_bibliography(page, fallback_title=title or "")
+    downloaded, capture = _capture_download(
+        context, page, control, gate=gate, config=config, output_dir=output_dir
+    )
+    try:
+        # A fallback may consume the existing order once. It must never replay
+        # an unsaved download via another request or an alternate DOI route.
+        return _finalize_cnki_download(
+            downloaded,
+            doi=doi,
+            title=title or observed.title,
+            detail_url=detail_url,
+            output_dir=output_dir,
+            config=config,
+            started_at=started_at,
+            matched_title=observed.title,
+            match_score=None,
+            direct_detail=True,
+            doi_origin="caller_doi",
+            observed_identity=observed,
+        )
+    finally:
+        capture.close()
 
 
 def _transport_failure_code(exc: Exception) -> str:
@@ -1282,9 +1331,19 @@ class CNKIProvider(BaseBrowserProvider):
                         except Exception as exc:
                             if not gate.check(detail_page):
                                 raise exc
-                        gate.wait_ready(
-                            detail_page, stage="detail access initialization"
-                        )
+                        stage = "detail access initialization"
+                        try:
+                            gate.wait_ready(detail_page, stage=stage)
+                        except CNKIStageTimeout:
+                            # An authentication redirect may leave an empty shell.
+                            # Retry the read-only page once, before any PDF action.
+                            if (
+                                gate.history
+                                or gate.download_started
+                                or not gate.refresh_once(detail_page, stage=stage)
+                            ):
+                                raise
+                            gate.wait_ready(detail_page, stage=stage)
                         stage = "detail identity"
                         observed_identity = detail_bibliography(
                             detail_page, fallback_title=selected.title

@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 import math
@@ -256,14 +257,34 @@ def is_secondary_sso_bounce_url(url: str) -> bool:
     return bool(_SSO_BOUNCE_PATH_RE.search(parts.path or ""))
 
 
+def _is_cancellation_error(exc: BaseException) -> bool:
+    if isinstance(exc, (asyncio.CancelledError, KeyboardInterrupt, SystemExit)):
+        return True
+    return any(
+        cls.__name__ in {"TaskCancelled", "AcquisitionCancelledError"}
+        for cls in type(exc).__mro__
+    )
+
+
 def _bounded_cdp_call(session, method: str, *args) -> None:
     try:
         if getattr(session, "_impl_obj", None) is not None:
             bounded_read(session, method, *args, timeout=0.5)
         else:
             getattr(session, method)(*args)
-    except Exception:
-        pass
+    except BaseException as exc:
+        if _is_cancellation_error(exc):
+            raise
+        if isinstance(exc, (TimeoutError, OSError, EOFError, AttributeError)):
+            return
+        if type(exc).__name__ in {"TargetClosedError", "Error", "TimeoutError"} or any(
+            cls.__module__.startswith("playwright") and cls.__name__ == "Error"
+            for cls in type(exc).__mro__
+        ):
+            return
+        if isinstance(exc, RuntimeError):
+            return
+        raise
 
 
 def _is_allowed_browser_url(request_url: str, *, allow_fake_ip: bool = False) -> bool:
@@ -904,6 +925,7 @@ class BrowserSession:
         self._cdp_relay = None
         self._controlled_pages: set[int] = set()
         self._adopted_pages: set[int] = set()
+        self._controlled_page_refs: dict[int, object] = {}
         self._controlled_target_ids: set[str] = set()
         self._controlled_frame_ids: set[str] = set()
         self._pending_popup_tids: set[str] = set()
@@ -918,6 +940,7 @@ class BrowserSession:
         self._browser_fetch_enabled: bool = False
         self._browser_target_handlers: list[tuple[str, object]] = []
         self._context_listeners: list[tuple[str, object]] = []
+        self._browser_listeners: list[tuple[str, object]] = []
         self._page_listeners: dict[int, tuple[object, list[tuple[str, object]]]] = {}
         self._guard_handler = None
         self._runtime_selection: dict[str, Any] | None = None
@@ -1148,11 +1171,39 @@ class BrowserSession:
         except Exception:
             pass
 
+    def _is_page_or_context_closed(
+        self, page=None, *, target_closed: bool = False, browser=None
+    ) -> bool:
+        if target_closed or self._context_closed:
+            return True
+        effective_browser = browser if browser is not None else self._attached_browser
+        if effective_browser is not None:
+            is_connected = getattr(effective_browser, "is_connected", None)
+            if callable(is_connected):
+                try:
+                    if not is_connected():
+                        return True
+                except Exception:
+                    return True
+        if page is not None:
+            page_is_closed = getattr(page, "is_closed", None)
+            if callable(page_is_closed):
+                try:
+                    if page_is_closed():
+                        return True
+                except Exception:
+                    return True
+        return False
+
     def _register_controlled_page(self, page, *, adopted: bool = False) -> None:
         if page is None:
             return
+        if self._is_page_or_context_closed(page):
+            self._unregister_controlled_page(page, target_closed=True)
+            return
         pid = id(page)
         self._controlled_pages.add(pid)
+        self._controlled_page_refs[pid] = page
         if adopted:
             self._adopted_pages.add(pid)
         if pid not in self._page_listeners and callable(getattr(page, "on", None)):
@@ -1436,12 +1487,14 @@ class BrowserSession:
         if self._attached_external and pid not in self._page_fetch_sessions:
             self._install_page_request_guard(page)
 
-    def _unregister_controlled_page(self, page, *, target_closed=False) -> None:
+    def _unregister_controlled_page(self, page, *, target_closed: bool = False) -> None:
         if page is None:
             return
         pid = id(page)
+        is_closed = self._is_page_or_context_closed(page, target_closed=target_closed)
         self._controlled_pages.discard(pid)
         self._adopted_pages.discard(pid)
+        self._controlled_page_refs.pop(pid, None)
         self._page_network_pdfs.pop(pid, None)
         for attr_name in ("_an_capture_inline_pdf", "_an_set_focus_emulation"):
             if hasattr(page, attr_name):
@@ -1450,7 +1503,7 @@ class BrowserSession:
                 except Exception:
                     pass
         route_entry = self._page_route_handlers.pop(pid, None)
-        if route_entry is not None and not target_closed:
+        if route_entry is not None and not is_closed:
             target_page, guard = route_entry
             unroute = getattr(target_page, "unroute", None)
             if callable(unroute):
@@ -1463,15 +1516,16 @@ class BrowserSession:
             target_page, listeners = entry
             remove = getattr(target_page, "remove_listener", None)
             if callable(remove):
-                for event_name, callback in listeners:
+                ordered_listeners = sorted(
+                    listeners, key=lambda item: 0 if item[0] == "close" else 1
+                )
+                for event_name, callback in ordered_listeners:
                     try:
                         remove(event_name, callback)
                     except Exception:
                         pass
         fetch_session = self._page_fetch_sessions.pop(pid, None)
-        # The browser has already detached a destroyed target. Starting a CDP
-        # operation in its close callback races shutdown of the event loop.
-        if fetch_session is not None and not target_closed:
+        if fetch_session is not None and not is_closed:
             _bounded_cdp_call(fetch_session, "send", "Fetch.disable")
             _bounded_cdp_call(fetch_session, "send", "Network.disable")
             _bounded_cdp_call(fetch_session, "detach")
@@ -1498,6 +1552,20 @@ class BrowserSession:
             try:
                 context.on("page", on_page)
                 self._context_listeners.append(("page", on_page))
+            except Exception:
+                pass
+            try:
+                context.on("close", self._on_context_closed)
+                self._context_listeners.append(("close", self._on_context_closed))
+            except Exception:
+                pass
+
+        if browser is not None and callable(getattr(browser, "on", None)):
+            try:
+                browser.on("disconnected", self._on_context_closed)
+                self._browser_listeners.append(
+                    ("disconnected", self._on_context_closed)
+                )
             except Exception:
                 pass
 
@@ -1711,7 +1779,11 @@ class BrowserSession:
 
         self._popup_guard = close_guard
 
-    def _teardown_external_guards(self, context) -> None:
+    def _teardown_external_guards(self, context, *, browser=None) -> None:
+        effective_browser = browser if browser is not None else self._attached_browser
+        context_or_browser_closed = self._is_page_or_context_closed(
+            browser=effective_browser
+        )
         popup_guard = self._popup_guard
         self._popup_guard = None
         if callable(popup_guard):
@@ -1729,7 +1801,8 @@ class BrowserSession:
         guard_handler = self._guard_handler
         self._guard_handler = None
         if (
-            context is not None
+            not context_or_browser_closed
+            and context is not None
             and guard_handler is not None
             and callable(getattr(context, "unroute", None))
         ):
@@ -1738,43 +1811,47 @@ class BrowserSession:
             except Exception:
                 pass
 
-        for pid in list(self._page_route_handlers):
-            route_entry = self._page_route_handlers.pop(pid, None)
-            if route_entry is not None:
-                target_page, guard = route_entry
-                unroute = getattr(target_page, "unroute", None)
-                if callable(unroute):
-                    try:
-                        unroute("**/*", guard)
-                    except Exception:
-                        pass
+        tracked_pids = list(
+            dict.fromkeys(
+                [
+                    *self._controlled_page_refs.keys(),
+                    *self._page_listeners.keys(),
+                    *self._page_route_handlers.keys(),
+                    *self._page_fetch_sessions.keys(),
+                    *self._controlled_pages,
+                ]
+            )
+        )
+        for pid in tracked_pids:
+            page = self._controlled_page_refs.get(pid)
+            if page is None and pid in self._page_listeners:
+                page = self._page_listeners[pid][0]
+            if page is None and pid in self._page_route_handlers:
+                page = self._page_route_handlers[pid][0]
+            if page is not None:
+                self._unregister_controlled_page(
+                    page,
+                    target_closed=self._is_page_or_context_closed(
+                        page,
+                        target_closed=context_or_browser_closed,
+                        browser=effective_browser,
+                    ),
+                )
+            else:
+                self._controlled_pages.discard(pid)
+                self._adopted_pages.discard(pid)
+                self._page_network_pdfs.pop(pid, None)
+                fetch_session = self._page_fetch_sessions.pop(pid, None)
+                if fetch_session is not None and not context_or_browser_closed:
+                    _bounded_cdp_call(fetch_session, "send", "Fetch.disable")
+                    _bounded_cdp_call(fetch_session, "send", "Network.disable")
+                    _bounded_cdp_call(fetch_session, "detach")
 
+        self._controlled_page_refs.clear()
+        self._page_route_handlers.clear()
         self._page_network_pdfs.clear()
-
-        for pid in list(self._page_fetch_sessions):
-            fetch_session = self._page_fetch_sessions.pop(pid, None)
-            if fetch_session is not None:
-                _bounded_cdp_call(fetch_session, "send", "Fetch.disable")
-                _bounded_cdp_call(fetch_session, "send", "Network.disable")
-                _bounded_cdp_call(fetch_session, "detach")
-
-        for pid in list(self._page_listeners):
-            entry = self._page_listeners.pop(pid, None)
-            if entry is not None:
-                target_page, listeners = entry
-                for attr_name in ("_an_capture_inline_pdf", "_an_set_focus_emulation"):
-                    if hasattr(target_page, attr_name):
-                        try:
-                            delattr(target_page, attr_name)
-                        except Exception:
-                            pass
-                remove = getattr(target_page, "remove_listener", None)
-                if callable(remove):
-                    for event_name, callback in listeners:
-                        try:
-                            remove(event_name, callback)
-                        except Exception:
-                            pass
+        self._page_fetch_sessions.clear()
+        self._page_listeners.clear()
 
         if context is not None and callable(getattr(context, "remove_listener", None)):
             for event_name, callback in list(self._context_listeners):
@@ -1783,6 +1860,16 @@ class BrowserSession:
                 except Exception:
                     pass
         self._context_listeners.clear()
+
+        if effective_browser is not None and callable(
+            getattr(effective_browser, "remove_listener", None)
+        ):
+            for event_name, callback in list(self._browser_listeners):
+                try:
+                    effective_browser.remove_listener(event_name, callback)
+                except Exception:
+                    pass
+        self._browser_listeners.clear()
 
         target_session = self._browser_target_session
         self._browser_target_session = None
@@ -1798,12 +1885,16 @@ class BrowserSession:
                         remove(event_name, callback)
                     except Exception:
                         pass
-            if browser_fetch_enabled:
-                _bounded_cdp_call(target_session, "send", "Fetch.disable")
-            _bounded_cdp_call(
-                target_session, "send", "Target.setDiscoverTargets", {"discover": False}
-            )
-            _bounded_cdp_call(target_session, "detach")
+            if not context_or_browser_closed:
+                if browser_fetch_enabled:
+                    _bounded_cdp_call(target_session, "send", "Fetch.disable")
+                _bounded_cdp_call(
+                    target_session,
+                    "send",
+                    "Target.setDiscoverTargets",
+                    {"discover": False},
+                )
+                _bounded_cdp_call(target_session, "detach")
 
         self._controlled_pages.clear()
         self._adopted_pages.clear()
@@ -1906,13 +1997,14 @@ class BrowserSession:
                 # External CDP contexts MUST NOT install global context.route
                 # or browser-wide Fetch.enable or download hijackers; guards &
                 # event capture attach strictly per AN-owned/adopted page.
+                self._context_closed = False
                 self._blocked_unsafe_urls = []
                 self._guard_handler = None
                 self._setup_external_target_tracking(
                     browser, context, endpoint=endpoint
                 )
             except Exception as exc:
-                self._teardown_external_guards(context)
+                self._teardown_external_guards(context, browser=locals().get("browser"))
                 failure_diagnostic: dict[str, Any] | None = None
                 if not isinstance(exc, BrowserCapabilityUnavailable):
                     failure_diagnostic = connection_failure_diagnostic(
@@ -1954,6 +2046,7 @@ class BrowserSession:
             self._context = context
             self._attached_browser = browser
             self._attached_external = True
+            self._context_closed = False
             return context
 
         selected_launch, selection_meta = resolve_managed_browser_launch(
@@ -2027,6 +2120,18 @@ class BrowserSession:
         self._context_closed = False
         if hasattr(context, "on"):
             context.on("close", self._on_context_closed)
+            self._context_listeners.append(("close", self._on_context_closed))
+        managed_browser = getattr(context, "browser", None)
+        if managed_browser is not None and callable(
+            getattr(managed_browser, "on", None)
+        ):
+            try:
+                managed_browser.on("disconnected", self._on_context_closed)
+                self._browser_listeners.append(
+                    ("disconnected", self._on_context_closed)
+                )
+            except Exception:
+                pass
         return context
 
     def _on_context_closed(self, *_):
@@ -2057,26 +2162,35 @@ class BrowserSession:
         context = self._context
         manager = self._manager
         attached_external = self._attached_external
+        attached_browser = self._attached_browser
         normal_lease, self._normal_lease = self._normal_lease, None
         relay, self._cdp_relay = self._cdp_relay, None
-        self._context = None
-        self._manager = None
-        self._event_thread_id = None
-        self._attached_browser = None
-        self._attached_external = False
-        self._blocked_unsafe_urls = []
-        self._pdf_responses = []
-        self._downloads = []
-        self._pending_pages = {}
-        self._pending_hosts = {}
-        self._confirmed_article_pages = {}
-        self._connection_failure = None
 
         try:
-            self._teardown_external_guards(context)
+            self._teardown_external_guards(context, browser=attached_browser)
+        finally:
+            self._context = None
+            self._manager = None
+            self._event_thread_id = None
+            self._attached_browser = None
+            self._attached_external = False
+            self._blocked_unsafe_urls = []
+            self._pdf_responses = []
+            self._downloads = []
+            self._pending_pages = {}
+            self._pending_hosts = {}
+            self._confirmed_article_pages = {}
+            self._connection_failure = None
+
+        try:
             if context is not None and not attached_external:
                 try:
-                    context.close()
+                    if not self._context_closed:
+                        try:
+                            context.close()
+                        except Exception as exc:
+                            if type(exc).__name__ != "TargetClosedError":
+                                raise
                 finally:
                     if manager is not None:
                         manager.__exit__(None, None, None)
@@ -2227,13 +2341,18 @@ class BrowserSession:
                 retain_interaction(attempt, page, normalized_routes[0])
             else:
                 self._unregister_controlled_page(page)
-            if verified is not None or attempt.status in {
-                BrowserAttemptStatus.INTERACTION_REQUIRED,
-                BrowserAttemptStatus.ENTITLEMENT_REQUIRED,
-                BrowserAttemptStatus.ACCESS_DENIED,
-                BrowserAttemptStatus.UNSAFE_URL,
-                BrowserAttemptStatus.PAGE_MISMATCH,
-            }:
+            if (
+                verified is not None
+                or attempt.download_started
+                or attempt.status
+                in {
+                    BrowserAttemptStatus.INTERACTION_REQUIRED,
+                    BrowserAttemptStatus.ENTITLEMENT_REQUIRED,
+                    BrowserAttemptStatus.ACCESS_DENIED,
+                    BrowserAttemptStatus.UNSAFE_URL,
+                    BrowserAttemptStatus.PAGE_MISMATCH,
+                }
+            ):
                 return BrowserRecoveryResult(
                     doi=normalized_doi,
                     attempts=tuple(attempts),
@@ -2280,9 +2399,12 @@ class BrowserSession:
                 if preserve_interaction_page:
                     retain_interaction(attempt, page, source)
                 if not preserve_interaction_page:
-                    if not page.is_closed():
+                    already_closed = (
+                        callable(getattr(page, "is_closed", None)) and page.is_closed()
+                    )
+                    self._unregister_controlled_page(page, target_closed=already_closed)
+                    if not already_closed and not page.is_closed():
                         page.close()
-                    self._unregister_controlled_page(page)
                 self._blocked_unsafe_urls.clear()
                 self._pdf_responses.clear()
                 self._downloads.clear()
@@ -2304,7 +2426,11 @@ class BrowserSession:
             # recovery pass. Continuing through alternate resolver/publisher
             # routes after the user has closed or abandoned the challenge can
             # repeat the same prompt and may operate on an invalidated context.
-            if attempt.status == BrowserAttemptStatus.INTERACTION_REQUIRED:
+            # A CNKI order is a side effect even if no usable bytes arrived.
+            if (
+                attempt.download_started
+                or attempt.status == BrowserAttemptStatus.INTERACTION_REQUIRED
+            ):
                 break
 
         return BrowserRecoveryResult(
@@ -2434,12 +2560,21 @@ class BrowserSession:
                     and attempt.status == BrowserAttemptStatus.INTERACTION_REQUIRED
                 )
                 if page is not None and not preserve_interaction_page:
+                    already_closed = False
                     try:
-                        if not page.is_closed():
-                            page.close()
+                        already_closed = bool(
+                            callable(getattr(page, "is_closed", None))
+                            and page.is_closed()
+                        )
                     except Exception:
-                        pass
-                    self._unregister_controlled_page(page)
+                        already_closed = True
+                    self._unregister_controlled_page(page, target_closed=already_closed)
+                    if not already_closed:
+                        try:
+                            if not page.is_closed():
+                                page.close()
+                        except Exception:
+                            pass
             if target_closed:
                 # A fresh connection/context uses the same local profile. Never
                 # restart after a manual handoff or repeat an acquired download.

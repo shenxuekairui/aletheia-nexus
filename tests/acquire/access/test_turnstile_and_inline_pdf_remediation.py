@@ -10,8 +10,8 @@ import time
 from io import BytesIO
 from types import SimpleNamespace
 
+import pytest
 from pypdf import PdfWriter
-from websockets.sync.server import serve as ws_serve
 
 from aletheia_nexus.acquire.access import browser, browser_route
 from aletheia_nexus.acquire.access.browser_engine import downloads, launcher, runtime
@@ -108,6 +108,43 @@ def test_launcher_prefers_safe_installed_edge_or_chrome_over_portable_and_bundle
         executable_path=None,
     )
     assert selected2 == chrome_exe.resolve()
+
+
+@pytest.mark.parametrize("provisioned", [False, True])
+def test_linux_default_runtime_uses_provisioned_browser_before_unversioned_path(
+    monkeypatch, tmp_path, provisioned
+):
+    installed = tmp_path / "google-chrome"
+    portable = tmp_path / "chrome"
+    installed.touch()
+    if provisioned:
+        portable.touch()
+
+    def which(name):
+        return str(installed) if name == "google-chrome" else None
+
+    for module in (runtime, launcher):
+        monkeypatch.setattr(module, "os", SimpleNamespace(name="posix"))
+        monkeypatch.setattr(module, "sys", SimpleNamespace(platform="linux"))
+        monkeypatch.setattr(module, "shutil", SimpleNamespace(which=which))
+        monkeypatch.setattr(
+            module, "fixed_portable_browser", lambda: portable if provisioned else None
+        )
+
+    chromium = SimpleNamespace(executable_path=str(tmp_path / "bundled"))
+    assert (
+        launcher._executable(chromium, channel=None, executable_path=None)
+        == (portable if provisioned else installed).resolve()
+    )
+    assert browser._default_browser_channel() == (None if provisioned else "chrome")
+    assert (
+        launcher._executable(chromium, channel="chrome", executable_path=None)
+        == installed.resolve()
+    )
+    assert (
+        launcher._executable(chromium, channel=None, executable_path=installed)
+        == installed.resolve()
+    )
 
 
 def test_default_browser_channel_respects_safe_installed_browser_below_155(
@@ -512,6 +549,8 @@ def test_cdp_download_capture_ws_session_streams_5mib_inline_pdf_off_callback(
             else:
                 websocket.send(json.dumps({"id": msg_id, "result": {}}))
 
+    from websockets.sync.server import serve as ws_serve
+
     with ws_serve(ws_handler, "127.0.0.1", 0) as server:
         port = server.socket.getsockname()[1]
         srv_thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -816,7 +855,10 @@ def test_pdf_response_filters_reject_403_challenge_html_and_307_redirect(tmp_pat
     assert len(captured_pdfs) == 2
 
 
-def test_ws_fetch_worker_handles_attached_event_before_attach_reply(tmp_path):
+@pytest.mark.parametrize("allow_popups", [True, False])
+def test_ws_fetch_worker_handles_attached_event_before_attach_reply(
+    tmp_path, allow_popups
+):
     """Edge emits Target.attachedToTarget before Target.attachToTarget RPC reply."""
     detached_sids: list[str | None] = []
     fetch_enabled_sids: list[str | None] = []
@@ -859,12 +901,16 @@ def test_ws_fetch_worker_handles_attached_event_before_attach_reply(tmp_path):
             elif method == "Target.detachFromTarget":
                 detached_sids.append(params.get("sessionId"))
                 websocket.send(json.dumps({"id": msg_id, "result": {}}))
+            elif method == "Target.setAutoAttach" and not allow_popups:
+                websocket.send(json.dumps({"id": msg_id, "error": {"code": -1}}))
             elif method == "Fetch.enable":
                 fetch_enabled_sids.append(sid)
                 websocket.send(json.dumps({"id": msg_id, "result": {}}))
                 fetch_ready.set()
             else:
                 websocket.send(json.dumps({"id": msg_id, "result": {}}))
+
+    from websockets.sync.server import serve as ws_serve
 
     with ws_serve(ws_handler, "127.0.0.1", 0) as server:
         port = server.socket.getsockname()[1]
@@ -891,6 +937,7 @@ def test_ws_fetch_worker_handles_attached_event_before_attach_reply(tmp_path):
             try:
                 assert fetch_ready.wait(timeout=2.0)
                 assert cap._popup_watcher_close is not None
+                assert cap.popup_capture_ready is allow_popups
                 assert "ws-main-sid" in fetch_enabled_sids
                 assert "ws-main-sid" not in detached_sids
                 assert not any(m == "Fetch.enable" for m, _ in fetch_calls)

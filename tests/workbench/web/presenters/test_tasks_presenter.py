@@ -632,3 +632,869 @@ def test_lifecycle_controls_filtering_grouping_progress_and_lineage(tmp_path):
         assert det["lineage"]["resume_of"] == parent["id"]
         assert det["lineage"]["recovery_scope_label"] == "所选子集恢复"
         assert det["progress"]["total"] == 1
+
+
+def test_tasks_presenter_handles_persistence_incomplete_and_needs_review_attention_and_inventories():
+    from aletheia_nexus.workbench.web.presenters.tasks_presenter import (
+        ATTENTION_STATUSES,
+        extract_job_inventories,
+        group_tasks_for_queue,
+    )
+
+    assert "PERSISTENCE_INCOMPLETE" in ATTENTION_STATUSES
+    assert "NEEDS_REVIEW" in ATTENTION_STATUSES
+
+    for st in ("PERSISTENCE_INCOMPLETE", "NEEDS_REVIEW"):
+        ctrl = allowed_job_controls(
+            {"id": f"j-{st}", "kind": "acquisition", "status": st}
+        )
+        assert ctrl["retry_acq"] is True
+
+    pi_job = {
+        "id": "j-pi",
+        "kind": "acquisition",
+        "status": "PERSISTENCE_INCOMPLETE",
+        "result": {
+            "items": [
+                {
+                    "id": "p1",
+                    "request": {"doi": "10.1000/pi"},
+                    "status": "VERIFIED",
+                    "main_status": "VERIFIED",
+                    "si_status": "PERSISTENCE_INCOMPLETE",
+                    "supplements": {
+                        "status": "PERSISTENCE_INCOMPLETE",
+                        "inventory_persisted": False,
+                        "inventory_error": {
+                            "status": "SI_INVENTORY_WRITE_FAILED",
+                            "error": "PermissionError",
+                        },
+                        "inventory": {
+                            "doi": "10.1000/pi",
+                            "counts": {"unique_delivered_files": 1},
+                            "delivery": {
+                                "status": "COMPLETED",
+                                "persisted": False,
+                                "persistence_error": {
+                                    "status": "SI_INVENTORY_WRITE_FAILED",
+                                    "error": "PermissionError",
+                                },
+                            },
+                            "entries": [],
+                        },
+                    },
+                }
+            ]
+        },
+    }
+    nr_job = {"id": "j-nr", "kind": "acquisition", "status": "NEEDS_REVIEW"}
+    grouped = dict(group_tasks_for_queue([pi_job, nr_job]))
+    attention_ids = {j["id"] for j in grouped.get("需人工处理", [])}
+    assert {"j-pi", "j-nr"} <= attention_ids
+
+    ctx = SimpleNamespace(
+        jobs=SimpleNamespace(get=lambda jid: {}, control=lambda jid, act: {}),
+        library=SimpleNamespace(operations=lambda: []),
+        research=SimpleNamespace(history=lambda: []),
+    )
+    presenter = TasksPresenter(ctx)
+    assert {
+        j["id"]
+        for j in presenter.filter_jobs([pi_job, nr_job], status_filter="attention")
+    } == {"j-pi", "j-nr"}
+    invs = extract_job_inventories(pi_job)
+    assert len(invs) == 1
+    assert invs[0]["delivery"]["persisted"] is False
+    assert invs[0]["delivery"]["persistence_error"]["error"] == "PermissionError"
+
+
+def test_tasks_presenter_si_acquisition_controls_details_notices_and_malformed_inventory_resilience(
+    tmp_path,
+):
+    from aletheia_nexus.workbench.web.presenters.tasks_presenter import (
+        extract_job_inventories,
+    )
+
+    ctx = SimpleNamespace(
+        jobs=SimpleNamespace(get=lambda jid: {}, control=lambda jid, act: {}),
+        library=SimpleNamespace(operations=lambda: []),
+        research=SimpleNamespace(history=lambda: []),
+    )
+    p = TasksPresenter(ctx)
+
+    # 1. si_acquisition retry_acq allowed on all recoverable terminal/interrupted states
+    for st in (
+        "FAILED",
+        "PARTIAL",
+        "CANCELLED",
+        "INTERRUPTED",
+        "PERSISTENCE_INCOMPLETE",
+        "NEEDS_REVIEW",
+    ):
+        ctrl = allowed_job_controls(
+            {"id": f"si-{st}", "kind": "si_acquisition", "status": st}
+        )
+        assert ctrl["retry_acq"] is True
+        assert ctrl["refresh_acq"] is False
+    assert (
+        allowed_job_controls(
+            {"id": "si-ok", "kind": "si_acquisition", "status": "COMPLETED"}
+        )["retry_acq"]
+        is False
+    )
+
+    # 2. si_acquisition NEEDS_REVIEW notice must never mention "正文依据"
+    nr_job = {
+        "id": "si-nr",
+        "kind": "si_acquisition",
+        "status": "NEEDS_REVIEW",
+        "result": {
+            "needs_review": True,
+            "items": [
+                {
+                    "id": "10.1000/nr-si",
+                    "doi": "10.1000/nr-si",
+                    "status": "NEEDS_REVIEW",
+                    "reused_count": 1,
+                    "reason": "独立 SI 回执缺失，请人工核对。",
+                }
+            ],
+        },
+    }
+    nr_details = p.job_details(nr_job)
+    assert nr_details["needs_review"] is True
+    assert nr_details["needs_review_notice"] is not None
+    assert "正文依据" not in nr_details["needs_review_notice"]
+    assert "独立 SI" in nr_details["needs_review_notice"]
+
+    # 3. si_acquisition detail projection: inventory_rebuilt, needs_network, reused_count, resolved vs historical path
+    live_si_file = tmp_path / "si_live.csv"
+    live_si_file.write_text("k,v\n1,2\n", encoding="utf-8")
+    rebuilt_job = {
+        "id": "si-rebuilt",
+        "kind": "si_acquisition",
+        "status": "PARTIAL",
+        "parameters": {"recovery_scope": "inventory_repair"},
+        "result": {
+            "inventory_rebuilt": True,
+            "needs_network": True,
+            "reused_count": 2,
+            "saved_count": 0,
+            "items": [
+                {
+                    "id": "10.1000/rebuilt-si",
+                    "doi": "10.1000/rebuilt-si",
+                    "status": "PARTIAL",
+                    "inventory_rebuilt": True,
+                    "needs_network": True,
+                    "reused_count": 2,
+                    "saved_count": 0,
+                    "items": [
+                        {
+                            "status": "REUSED",
+                            "role": "SUPPLEMENT",
+                            "path": str(live_si_file),
+                            "historical_path": str(
+                                tmp_path / "old_dir" / "si_live.csv"
+                            ),
+                        }
+                    ],
+                }
+            ],
+        },
+    }
+    det = p.job_details(rebuilt_job)
+    assert det["inventory_rebuilt"] is True
+    assert det["needs_network"] is True
+    assert det["reused_count"] == 2
+    assert det["saved_count"] == 0
+    assert det["reused_summary"] == "其中 2 份复用已验证 SI"
+    assert det["rows"][0]["inventory_rebuilt"] is True
+    assert det["rows"][0]["needs_network"] is True
+    assert det["rows"][0]["reused_count"] == 2
+    att0 = det["attachment_rows"][0]
+    assert att0["resolved_path"] == str(live_si_file)
+    assert att0["historical_path"] == str(tmp_path / "old_dir" / "si_live.csv")
+
+    # 4. Malformed nested inventory types in extract_job_inventories never crash
+    malformed_job = {
+        "id": "si-bad-inv",
+        "kind": "si_acquisition",
+        "status": "FAILED",
+        "result": {
+            "items": [
+                {
+                    "doi": "10.1000/bad-inv",
+                    "status": "FAILED",
+                    "inventory": {
+                        "doi": ["bad"],
+                        "counts": ["bad"],
+                        "delivery": ["FAILED"],
+                        "entries": 2,
+                    },
+                },
+                {
+                    "doi": "10.1000/bad-entry-deliv",
+                    "status": "FAILED",
+                    "inventory": {
+                        "doi": "10.1000/bad-entry-deliv",
+                        "counts": {
+                            "discovered_candidates": "bad",
+                            "unique_delivered_files": ["x"],
+                        },
+                        "delivery": {"status": "FAILED"},
+                        "entries": [{"id": "e1", "delivery": ["FAILED"]}],
+                    },
+                },
+            ]
+        },
+    }
+    extracted = extract_job_inventories(malformed_job)
+    assert len(extracted) == 2
+
+    # 5. Non-list outer result.items / job.records / rec.result.items never crash
+    assert (
+        extract_job_inventories(
+            {"id": "bad-outer-1", "result": {"items": "not-a-list"}, "records": 123}
+        )
+        == []
+    )
+    assert extract_job_inventories(
+        {
+            "id": "bad-outer-2",
+            "result": None,
+            "records": [
+                {
+                    "item_id": "x",
+                    "result": {"items": {"bad": 1}, "inventory": {"doi": "10.1000/x"}},
+                }
+            ],
+        }
+    ) == [{"doi": "10.1000/x"}]
+
+
+def test_job_details_forwards_library_and_resolves_relocated_path(
+    monkeypatch, tmp_path
+):
+    """TasksPresenter.job_details passes ctx.library to attachment_rows and tolerates missing ctx.library."""
+    import inspect
+    from types import SimpleNamespace
+
+    from an_testkit.pdf import write_pdf
+    from an_testkit.workbench import workbench_app_context
+
+    import aletheia_nexus.workbench.web.presenters.tasks_presenter as tp_mod
+    from aletheia_nexus.workbench import task_view
+
+    # 1. Stub ctx without .library never raises AttributeError
+    presenter_no_lib = tp_mod.TasksPresenter(object())
+    det_no_lib = presenter_no_lib.job_details(
+        {"id": "job-no-lib", "kind": "si_acquisition", "status": "COMPLETED"}
+    )
+    assert det_no_lib["attachment_rows"] == []
+
+    # 2. Verify forwarding of ctx.library to attachment_rows(..., library=...)
+    captured: list[object] = []
+
+    def _fake_attachment_rows(job, *, library=None):
+        captured.append(library)
+        return [
+            {
+                "role": "SUPPLEMENT",
+                "filename": "relocated_si.pdf",
+                "historical_path": str(tmp_path / "old" / "relocated_si.pdf"),
+                "resolved_path": str(tmp_path / "new" / "relocated_si.pdf"),
+                "status_label": "已迁移至新路径",
+                "exists": True,
+            }
+        ]
+
+    sentinel_library = object()
+    monkeypatch.setattr(tp_mod, "attachment_rows", _fake_attachment_rows)
+    det_forwarded = tp_mod.TasksPresenter(
+        SimpleNamespace(library=sentinel_library)
+    ).job_details({"id": "job-fwd", "kind": "si_acquisition", "status": "COMPLETED"})
+    assert captured == [sentinel_library]
+    assert det_forwarded["attachment_rows"][0]["resolved_path"].endswith(
+        "relocated_si.pdf"
+    )
+
+    # 3. Real execute_rename integration when task_view.attachment_rows supports `library`
+    monkeypatch.undo()
+    if "library" in inspect.signature(task_view.attachment_rows).parameters:
+        with workbench_app_context(tmp_path / "real_reloc") as app_ctx:
+            ctx = app_ctx.raw_context
+            pdf_p = tmp_path / "paper.pdf"
+            si_p = tmp_path / "si_doc.pdf"
+            write_pdf(pdf_p, width=210, height=297)
+            write_pdf(si_p, width=105, height=105)
+            paper = ctx.library.import_pdf(
+                pdf_p, title="Reloc Paper", doi="10.1000/reloc"
+            )
+            ctx.library.import_attachment(paper["id"], si_p, role="SUPPLEMENT")
+            paper_after = ctx.library.get(paper["id"])
+            old_att = next(
+                att
+                for att in paper_after["attachments"]
+                if att.get("role") == "SUPPLEMENT"
+            )
+            old_si = old_att["path"]
+            preview = ctx.library.preview_rename(
+                [paper["id"]],
+                "{title_original}",
+                folder="relocated_folder",
+            )
+            ctx.library.execute_rename(preview)
+            job = {
+                "id": "job-reloc",
+                "kind": "si_acquisition",
+                "status": "COMPLETED",
+                "result": {
+                    "items": [
+                        {
+                            "doi": "10.1000/reloc",
+                            "paper_id": paper["id"],
+                            "items": [
+                                {
+                                    "status": "SAVED",
+                                    "role": "SUPPLEMENT",
+                                    "path": old_si,
+                                    "sha256": old_att.get("sha256"),
+                                }
+                            ],
+                        }
+                    ]
+                },
+            }
+            det_real = tp_mod.TasksPresenter(app_ctx.lease).job_details(job)
+            assert det_real["attachment_rows"]
+            assert "relocated_folder" in str(
+                det_real["attachment_rows"][0].get("resolved_path") or ""
+            )
+
+
+def test_tasks_presenter_job_details_live_evidence_on_completed_jobs_and_minimal_mock(
+    tmp_path,
+):
+    import hashlib
+    import json
+    from dataclasses import asdict
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from an_testkit.library import make_verified_paper
+    from an_testkit.workbench import wait_job, workbench_app_context
+
+    from aletheia_nexus.content.gate import sha256_file, validate_parser_input
+    from aletheia_nexus.core.paper_request import PaperRequest
+    from aletheia_nexus.services.supplement_inventory import (
+        reconcile_delivery,
+        reconcile_inventory,
+        record_delivery,
+        record_source,
+    )
+    from aletheia_nexus.services.supplements import _receipt_path
+
+    # 1. Minimal mock context with library=object() safely no-ops
+    stub_presenter = TasksPresenter(SimpleNamespace(library=object()))
+    stub_job = {"id": "stub-ok", "kind": "acquisition", "status": "COMPLETED"}
+    stub_det = stub_presenter.job_details(stub_job)
+    assert stub_det["controls"]["retry_acq"] is False
+    assert stub_det["needs_review"] is False
+    assert stub_det["live_evidence"]["checked"] is False
+    assert allowed_job_controls(stub_job)["retry_acq"] is False
+
+    # 2. Real standalone COMPLETED job: healthy -> post_missing -> post_sha -> post_receipt
+    with workbench_app_context(tmp_path / "standalone_live") as app_ctx:
+        ctx = app_ctx.raw_context
+        doi = "10.1000/live-recheck-standalone"
+        doi_hash = hashlib.sha256(doi.encode()).hexdigest()[:16]
+        doi_dir = ctx.library.root / "SI" / "independent" / doi_hash
+        json_dir = doi_dir / "json"
+        json_dir.mkdir(parents=True, exist_ok=True)
+        si_file = doi_dir / "a.csv"
+        orig_bytes = b"col,val\na,1\n"
+        si_file.write_bytes(orig_bytes)
+        fsha = sha256_file(si_file)
+        url = "https://example.org/files/a.csv?token=secret-token"
+        url_sha = hashlib.sha256(url.encode()).hexdigest()
+        rec_id = (
+            "si_"
+            + hashlib.sha256(f"{doi}:SUPPLEMENT:{url_sha}:{fsha}".encode()).hexdigest()[
+                :24
+            ]
+        )
+        rec_path = doi_dir / f"{rec_id}.standalone.json"
+        rec_payload = {
+            "schema": "aletheia-nexus/standalone-attachment-source/v1",
+            "id": rec_id,
+            "doi": doi,
+            "title": "Live Standalone",
+            "association_status": "DOI_ONLY",
+            "main_pdf": None,
+            "role": "SUPPLEMENT",
+            "sha256": fsha,
+            "file_name": "a.csv",
+            "source_url_sha256": url_sha,
+            "source_url": url,
+        }
+        rec_path.write_text(json.dumps(rec_payload), encoding="utf-8")
+
+        cand = {"role": "SUPPLEMENT", "url": url, "label": "a.csv"}
+        sources: list[dict] = []
+        record_source(
+            sources,
+            "article",
+            "official_article",
+            {"status": "DISCOVERED"},
+            items=[cand],
+        )
+        inv = reconcile_inventory(doi, sources, [cand])
+        delivs: list[dict] = []
+        record_delivery(
+            delivs,
+            cand,
+            {
+                "status": "SAVED",
+                "sha256": fsha,
+                "path": str(si_file),
+                "source_record": str(rec_path),
+            },
+        )
+        inv_payload = reconcile_delivery(inv, delivs)
+        inv_path = json_dir / f"{doi_hash}.si-inventory.json"
+        inv_path.write_text(json.dumps(inv_payload), encoding="utf-8")
+
+        job = ctx.jobs.submit(
+            "si_acquisition",
+            "Completed Standalone SI",
+            [{"doi": doi}],
+            lambda _t: {
+                "status": "COMPLETED",
+                "main_status": "NOT_REQUESTED",
+                "association_status": "DOI_ONLY",
+                "saved_count": 1,
+                "reused_count": 0,
+                "items": [
+                    {
+                        "doi": doi,
+                        "status": "COMPLETED",
+                        "main_status": "NOT_REQUESTED",
+                        "association_status": "DOI_ONLY",
+                        "saved_count": 1,
+                        "reused_count": 0,
+                        "inventory_path": str(inv_path),
+                        "inventory": inv_payload,
+                        "items": [
+                            {
+                                "status": "SAVED",
+                                "role": "SUPPLEMENT",
+                                "path": str(si_file),
+                                "sha256": fsha,
+                                "source_record": str(rec_path),
+                            }
+                        ],
+                    }
+                ],
+            },
+            parameters={"library": str(ctx.library.root), "requests": [{"doi": doi}]},
+        )
+        done = wait_job(ctx.jobs, job["id"])
+        tp = TasksPresenter(app_ctx.lease)
+
+        # Healthy state
+        healthy = tp.job_details(done)
+        assert healthy["live_evidence"]["checked"] is True
+        assert healthy["live_evidence"]["degraded"] is False
+        assert healthy["needs_review"] is False
+        assert healthy["controls"]["retry_acq"] is False
+
+        # Post-completion missing SI file
+        held_file = tmp_path / "held_a.csv"
+        si_file.rename(held_file)
+        det_missing = tp.job_details(done)
+        assert done["status"] == "COMPLETED"
+        assert det_missing["live_evidence"]["degraded"] is True
+        assert det_missing["needs_review"] is True
+        assert det_missing["controls"]["retry_acq"] is True
+        assert det_missing["needs_network"] is True
+        assert "正文依据" not in (det_missing["needs_review_notice"] or "")
+        assert "https://" not in json.dumps(
+            det_missing["live_evidence"], ensure_ascii=False
+        )
+        assert "secret-token" not in json.dumps(
+            det_missing["live_evidence"], ensure_ascii=False
+        )
+        assert det_missing["attachment_rows"][0]["exists"] is False
+        assert det_missing["attachment_rows"][0]["file_issue"] == "MISSING_FILE"
+
+        # Restore file, then modify bytes (FILE_CONFLICT)
+        held_file.rename(si_file)
+        si_file.write_bytes(b"col,val\nuser_edited,99\n")
+        det_sha = tp.job_details(done)
+        assert det_sha["live_evidence"]["degraded"] is True
+        assert det_sha["needs_review"] is True
+        assert det_sha["controls"]["retry_acq"] is True
+        assert det_sha["attachment_rows"][0]["evidence_issue"] in {
+            "FILE_CONFLICT",
+            "CORRUPT_FILE",
+        }
+
+        # Restore bytes, then delete receipt (MISSING_RECEIPT)
+        si_file.write_bytes(orig_bytes)
+        rec_path.unlink()
+        det_rc = tp.job_details(done)
+        assert det_rc["live_evidence"]["degraded"] is True
+        assert det_rc["needs_review"] is True
+        assert det_rc["controls"]["retry_acq"] is True
+
+    # 3. Real bound COMPLETED job: healthy -> post_missing SI -> tampered main PDF
+    with workbench_app_context(tmp_path / "bound_live") as app_ctx:
+        ctx = app_ctx.raw_context
+        paper = make_verified_paper(
+            ctx.library,
+            doi="10.1000/live-recheck-bound",
+            title="Live Bound Paper",
+            folder="催化",
+        )
+        pdf = Path(paper["pdf_path"])
+        gate = validate_parser_input(pdf)
+        req = PaperRequest(
+            doi="10.1000/live-recheck-bound", title="Live Bound Paper", folder="催化"
+        )
+
+        si_dir = pdf.parent / "SI"
+        si_json = si_dir / "json"
+        si_json.mkdir(parents=True, exist_ok=True)
+        bound_si = si_dir / f"{pdf.stem}__SI-01.csv"
+        bound_si.write_bytes(b"k,v\n1,2\n")
+        bound_sha = sha256_file(bound_si)
+        bound_rp = _receipt_path(bound_si)
+        bound_rp.write_text(
+            json.dumps(
+                {
+                    "schema": "aletheia-nexus/attachment-source/v1",
+                    "role": "SUPPLEMENT",
+                    "status": "SAVED",
+                    "sha256": bound_sha,
+                    "parent": {
+                        "article_id": gate.article_id,
+                        "pdf_sha256": gate.pdf_sha256,
+                        "sidecar_sha256": gate.sidecar_sha256,
+                        "doi": req.doi,
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        ctx.library.register_attachment(
+            pdf, bound_si, role="SUPPLEMENT", source_record=bound_rp
+        )
+
+        bcand = {
+            "role": "SUPPLEMENT",
+            "url": "https://example.org/si_1.csv",
+            "label": "SI-01.csv",
+        }
+        bsources: list[dict] = []
+        record_source(
+            bsources,
+            "article",
+            "official_article",
+            {"status": "DISCOVERED"},
+            items=[bcand],
+        )
+        binv = reconcile_inventory(req.doi, bsources, [bcand])
+        bdelivs: list[dict] = []
+        record_delivery(
+            bdelivs,
+            bcand,
+            {
+                "status": "SAVED",
+                "sha256": bound_sha,
+                "path": str(bound_si),
+                "source_record": str(bound_rp),
+            },
+        )
+        binv_payload = reconcile_delivery(binv, bdelivs)
+        binv_path = si_json / f"{pdf.stem}.si-inventory.json"
+        binv_path.write_text(json.dumps(binv_payload), encoding="utf-8")
+
+        bound_job = ctx.jobs.submit(
+            "acquisition",
+            "Completed Bound Job",
+            [asdict(req)],
+            lambda _t: {
+                "status": "COMPLETED",
+                "items": [
+                    {
+                        "request": asdict(req),
+                        "status": "VERIFIED",
+                        "main_status": "VERIFIED",
+                        "si_status": "COMPLETED",
+                        "pdf": str(pdf),
+                        "supplements": {
+                            "status": "COMPLETED",
+                            "inventory_path": str(binv_path),
+                            "inventory": binv_payload,
+                            "items": [
+                                {
+                                    "status": "SAVED",
+                                    "role": "SUPPLEMENT",
+                                    "path": str(bound_si),
+                                    "sha256": bound_sha,
+                                    "source_record": str(bound_rp),
+                                }
+                            ],
+                        },
+                    }
+                ],
+            },
+            parameters={
+                "library": str(ctx.library.root),
+                "requests": [asdict(req)],
+                "include_si": True,
+            },
+        )
+        bound_done = wait_job(ctx.jobs, bound_job["id"])
+        tp = TasksPresenter(app_ctx.lease)
+
+        b_healthy = tp.job_details(bound_done)
+        assert b_healthy["live_evidence"]["checked"] is True
+        assert b_healthy["live_evidence"]["degraded"] is False
+        assert b_healthy["needs_review"] is False
+        assert b_healthy["controls"]["retry_acq"] is False
+
+        # Delete SI file after completion -> degraded + retry_acq enabled
+        bound_si.unlink()
+        b_missing = tp.job_details(bound_done)
+        assert b_missing["live_evidence"]["degraded"] is True
+        assert b_missing["needs_review"] is True
+        assert b_missing["controls"]["retry_acq"] is True
+
+
+def test_extract_job_inventories_forwards_temp_diagnostics_to_si_inventory_summary():
+    from aletheia_nexus.workbench.web.presenters.si_inventory_presenter import (
+        summarize_si_inventory,
+    )
+    from aletheia_nexus.workbench.web.presenters.tasks_presenter import (
+        extract_job_inventories,
+    )
+
+    base_inv = {
+        "schema": "aletheia-nexus/supplement-inventory/v1",
+        "doi": "10.1000/temp-diag-forward",
+        "discovery": {"status": "CHECKED", "issues": []},
+        "delivery": {"status": "COMPLETED"},
+        "counts": {"discovered_candidates": 0, "unique_delivered_files": 0},
+        "sources": [],
+        "manifests": [],
+        "entries": [],
+    }
+    job = {
+        "id": "job-temp-diag",
+        "kind": "acquisition",
+        "status": "COMPLETED",
+        "result": {
+            "status": "COMPLETED",
+            "inventory": base_inv,
+            "diagnostics": [
+                {"status": "TEMP_CLEANUP_DEFERRED", "path": "C:/lib/SI/deferred.part"},
+            ],
+            "items": [
+                {
+                    "doi": "10.1000/temp-diag-forward",
+                    "supplements": {
+                        "status": "SI_NOT_FOUND",
+                        "inventory": base_inv,
+                        "diagnostics": [
+                            {
+                                "status": "FOREIGN_PART_RETAINED",
+                                "path": "C:/lib/SI/other_paper__SI-01.pdf.part",
+                            },
+                            {
+                                "status": "UNKNOWN_TEMP_ARTIFACT",
+                                "filename": "mystery.tmp",
+                            },
+                            {"status": "IGNORED_OTHER", "filename": "skip.txt"},
+                        ],
+                    },
+                }
+            ],
+        },
+    }
+
+    invs = extract_job_inventories(job)
+    assert len(invs) == 1
+    assert "temp_diagnostics" not in base_inv
+    forwarded = invs[0]["temp_diagnostics"]
+    assert {d["status"] for d in forwarded} == {
+        "FOREIGN_PART_RETAINED",
+        "UNKNOWN_TEMP_ARTIFACT",
+        "TEMP_CLEANUP_DEFERRED",
+    }
+
+    summary = summarize_si_inventory(invs[0])
+    assert summary["foreign_part_count"] == 3
+    assert {fp["code"] for fp in summary["foreign_parts"]} == {
+        "FOREIGN_PART_RETAINED",
+        "UNKNOWN_TEMP_ARTIFACT",
+        "TEMP_CLEANUP_DEFERRED",
+    }
+    assert {fp["filename"] for fp in summary["foreign_parts"]} == {
+        "other_paper__SI-01.pdf.part",
+        "mystery.tmp",
+        "deferred.part",
+    }
+
+
+def test_tasks_presenter_bound_paper_ids_si_acquisition_distinguished_from_standalone(
+    tmp_path,
+):
+    from pathlib import Path
+
+    from an_testkit.library import make_verified_paper
+    from an_testkit.workbench import wait_job, workbench_app_context
+
+    from aletheia_nexus.workbench.web.presenters.tasks_presenter import (
+        is_bound_paper_ids_si_job,
+    )
+
+    with workbench_app_context(tmp_path) as app_ctx:
+        ctx = app_ctx.raw_context
+        paper = make_verified_paper(
+            ctx.library,
+            doi="10.1000/bound-si-acq-ui",
+            title="Bound Library SI Job Paper",
+            folder="催化",
+        )
+        pid = paper["id"]
+        pdf = Path(paper["pdf_path"])
+
+        bound_nr_job = ctx.jobs.submit(
+            "si_acquisition",
+            "库内文献补取 SI（1 篇）",
+            [{"id": pid, "paper_id": pid, "doi": "10.1000/bound-si-acq-ui"}],
+            lambda _t: {
+                "status": "NEEDS_REVIEW",
+                "needs_review": True,
+                "binding_mode": "library_paper_id",
+                "items": [
+                    {
+                        "id": pid,
+                        "paper_id": pid,
+                        "doi": "10.1000/bound-si-acq-ui",
+                        "pdf_path": str(pdf),
+                        "status": "NEEDS_REVIEW",
+                        "needs_review": True,
+                        "reason": "库内绑定 SI 来源回执异常，请核对。",
+                    }
+                ],
+            },
+            parameters={
+                "library": str(ctx.library.root),
+                "paper_ids": [pid],
+                "binding_mode": "library_paper_id",
+            },
+        )
+        done_nr = wait_job(ctx.jobs, bound_nr_job["id"])
+        assert is_bound_paper_ids_si_job(done_nr) is True
+
+        tp = TasksPresenter(app_ctx.lease)
+        det_nr = tp.job_details(done_nr)
+        assert det_nr["is_bound_paper_ids"] is True
+        assert det_nr["is_standalone_si"] is False
+        assert det_nr["needs_review"] is True
+        assert "库内关联 SI" in (det_nr["needs_review_notice"] or "")
+        assert "独立 SI" not in (det_nr["needs_review_notice"] or "")
+        assert "NOT_REQUESTED" not in (det_nr["needs_review_notice"] or "")
+
+        # Completed bound paper_ids job whose bound main PDF later disappears
+        bound_ok_job = ctx.jobs.submit(
+            "si_acquisition",
+            "库内文献补取 SI（已完成）",
+            [{"id": pid, "paper_id": pid, "doi": "10.1000/bound-si-acq-ui"}],
+            lambda _t: {
+                "status": "SI_NOT_FOUND",
+                "binding_mode": "library_paper_id",
+                "items": [
+                    {
+                        "id": pid,
+                        "paper_id": pid,
+                        "doi": "10.1000/bound-si-acq-ui",
+                        "pdf_path": str(pdf),
+                        "status": "SI_NOT_FOUND",
+                        "supplements": {
+                            "status": "SI_NOT_FOUND",
+                            "inventory": {
+                                "discovery": {"status": "CHECKED", "issues": []}
+                            },
+                        },
+                    }
+                ],
+            },
+            parameters={
+                "library": str(ctx.library.root),
+                "paper_ids": [pid],
+            },
+        )
+        done_ok = wait_job(ctx.jobs, bound_ok_job["id"])
+        pdf.unlink()
+        det_deg = tp.job_details(done_ok)
+        assert det_deg["is_bound_paper_ids"] is True
+        assert det_deg["is_standalone_si"] is False
+        assert det_deg["live_evidence"]["degraded"] is True
+        assert det_deg["needs_review"] is True
+        assert det_deg["controls"]["retry_acq"] is True
+        assert "独立 SI" not in (det_deg["guidance"] or "")
+        assert "正文未请求" not in (det_deg["guidance"] or "")
+        assert "NOT_REQUESTED" not in (det_deg["guidance"] or "")
+        assert "独立 SI" not in (det_deg["stage_text"] or "")
+        assert "正文未请求" not in (det_deg["stage_text"] or "")
+        for r in det_deg["rows"]:
+            for k in ("phase", "reason", "detail", "message"):
+                val = str(r.get(k) or "")
+                assert "独立 SI" not in val
+                assert "正文未请求" not in val
+
+        # Guard: even if raw item text contains standalone phrasing, job_details sanitizes bound rows
+        raw_leak_bound = {
+            "id": "bound-leak-guard",
+            "kind": "si_acquisition",
+            "status": "COMPLETED",
+            "parameters": {"paper_ids": [pid]},
+            "result": {
+                "status": "SI_NOT_FOUND",
+                "items": [
+                    {
+                        "id": pid,
+                        "paper_id": pid,
+                        "status": "SI_NOT_FOUND",
+                        "phase": "独立 SI 获取",
+                        "reason": "正文未请求（NOT_REQUESTED），独立 SI 路线未见。",
+                    }
+                ],
+            },
+        }
+        det_guarded = tp.job_details(raw_leak_bound)
+        assert det_guarded["is_bound_paper_ids"] is True
+        assert "独立 SI" not in det_guarded["stage_text"]
+        for r in det_guarded["rows"]:
+            for k in ("phase", "reason", "detail", "message"):
+                val = str(r.get(k) or "")
+                assert "独立 SI" not in val
+                assert "正文未请求" not in val
+
+        # Contrast: true standalone DOI_ONLY job remains is_standalone_si=True
+        standalone_job = {
+            "id": "standalone-contrast",
+            "kind": "si_acquisition",
+            "status": "NEEDS_REVIEW",
+            "parameters": {"requests": [{"doi": "10.1000/standalone-only"}]},
+            "result": {"needs_review": True, "items": []},
+        }
+        assert is_bound_paper_ids_si_job(standalone_job) is False
+        det_sa = tp.job_details(standalone_job)
+        assert det_sa["is_bound_paper_ids"] is False
+        assert det_sa["is_standalone_si"] is True
+        assert "独立 SI" in (det_sa["needs_review_notice"] or "")

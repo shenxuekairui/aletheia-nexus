@@ -345,3 +345,261 @@ def test_excluded_peer_review_reconciles_matched_and_matched_all_excluded():
     )
     assert reconciled_excluded["manifests"][0]["status"] == "MATCHED_ALL_EXCLUDED"
     assert reconciled_excluded["manifests"][0]["excluded_count"] == 1
+
+
+def test_validate_inventory_payload_and_defensive_reconcile_rejects_malformed_types():
+    from aletheia_nexus.services.supplement_evidence import validate_inventory_payload
+    from aletheia_nexus.services.supplement_inventory import incomplete_discovery_errors
+
+    si = file()
+    inv = reconcile_inventory(DOI, source([si], expected=1), [si])
+    deliveries = []
+    record_delivery(deliveries, si, {"status": "SAVED", "sha256": "a" * 64})
+    valid_payload = reconcile_delivery(inv, deliveries)
+
+    ok_payload, errs = validate_inventory_payload(valid_payload, expected_doi=DOI)
+    assert ok_payload is not None and errs == []
+
+    # Backward-compatible minimal payload omitting optional fields
+    minimal = {
+        "schema": "aletheia-nexus/supplement-inventory/v1",
+        "doi": DOI,
+        "discovery": {"status": "CHECKED"},
+        "delivery": {"status": "COMPLETED", "all_selected_candidates_delivered": True},
+        "counts": {"unique_delivered_files": 1},
+        "entries": [
+            {
+                "id": "sic_1",
+                "role": "SUPPLEMENT",
+                "delivery": {"status": "SAVED", "sha256": "a" * 64},
+            }
+        ],
+    }
+    ok_min, min_errs = validate_inventory_payload(minimal, expected_doi=DOI)
+    assert ok_min is not None and min_errs == []
+
+    # Malformed nested structures, bool-as-int, count mismatch, coverage mismatch
+    mutations = [
+        [],
+        {**valid_payload, "schema": "wrong/v0"},
+        {**valid_payload, "doi": "10.1000/other"},
+        {**valid_payload, "discovery": ["CHECKED"]},
+        {**valid_payload, "discovery": {"status": "CHECKED", "issues": ["bad"]}},
+        {**valid_payload, "delivery": ["COMPLETED"]},
+        {**valid_payload, "counts": ["bad"]},
+        {
+            **valid_payload,
+            "counts": {**valid_payload["counts"], "unique_delivered_files": True},
+        },
+        {
+            **valid_payload,
+            "counts": {**valid_payload["counts"], "unique_delivered_files": 9},
+        },
+        {
+            **valid_payload,
+            "counts": {**valid_payload["counts"], "by_status": {"SAVED": False}},
+        },
+        {**valid_payload, "entries": 2},
+        {
+            **valid_payload,
+            "entries": [{"id": "x", "role": "SUPPLEMENT", "delivery": "SAVED"}],
+        },
+        {
+            **valid_payload,
+            "delivery": {
+                "status": "COMPLETED",
+                "all_selected_candidates_delivered": False,
+            },
+        },
+        {
+            **valid_payload,
+            "delivery": {
+                "status": "PARTIAL",
+                "all_selected_candidates_delivered": True,
+            },
+        },
+    ]
+    for bad in mutations:
+        res, bad_errs = validate_inventory_payload(bad, expected_doi=DOI)
+        assert res is None and bad_errs, f"Expected rejection for {bad!r}"
+
+    # Defensive incomplete_discovery_errors & reconcile_delivery
+    assert (
+        incomplete_discovery_errors({"sources": "bad"})[0]["status"]
+        == "DISCOVERY_INCOMPLETE"
+    )
+    assert (
+        incomplete_discovery_errors({"sources": [{"id": "s1", "attempts": "bad"}]})[0][
+            "status"
+        ]
+        == "DISCOVERY_INCOMPLETE"
+    )
+    with pytest.raises(ValueError):
+        reconcile_delivery(["not-a-dict"])
+    with pytest.raises(ValueError):
+        reconcile_delivery({**valid_payload, "entries": 2})
+
+    # Missing counts.unique_delivered_files rejected when entries non-empty or COMPLETED
+    no_udf_with_entries = {**minimal, "counts": {"discovered_candidates": 1}}
+    res_ne, errs_ne = validate_inventory_payload(no_udf_with_entries, expected_doi=DOI)
+    assert res_ne is None and any(
+        e["field"] == "counts.unique_delivered_files" for e in errs_ne
+    )
+
+    no_udf_completed = {
+        **minimal,
+        "counts": {"discovered_candidates": 0},
+        "entries": [],
+    }
+    res_comp, errs_comp = validate_inventory_payload(no_udf_completed, expected_doi=DOI)
+    assert res_comp is None and any(
+        e["field"] == "counts.unique_delivered_files" for e in errs_comp
+    )
+
+    # Non-dict delivery in inventory entries does not raise AttributeError when matching history without url_sha
+    reconciled_nondict = reconcile_delivery(
+        {
+            "doi": DOI,
+            "sources": [],
+            "manifests": [],
+            "discovery": {"issues": []},
+            "entries": [
+                {"id": "e1", "role": "SUPPLEMENT", "delivery": "CORRUPT_STR"},
+            ],
+        },
+        (),
+        verified_historical_deliveries=[
+            {
+                "candidate_id": "other",
+                "role": "SUPPLEMENT",
+                "sha256": "b" * 64,
+                "path": "/tmp/si.csv",
+                "source_record": "/tmp/si.csv.attachment.json",
+            }
+        ],
+    )
+    assert isinstance(reconciled_nondict, dict)
+
+
+def test_p1_01_discovery_completeness_helpers_and_unhandled_host_promotion():
+    from aletheia_nexus.services.supplement_evidence import (
+        discovery_allows_completion,
+        finalize_si_outcome,
+    )
+    from aletheia_nexus.services.supplement_pages import expand_supplement_pages
+    from aletheia_nexus.services.supplements import discover_attachments
+
+    # 1. attachment_host_not_covered must be promoted into UNHANDLED_ATTACHMENT errors alongside valid SI links
+    html = (
+        f'<meta name="citation_doi" content="{DOI}">'
+        '<a href="/files/valid_si.csv">Supplementary Data 1</a>'
+        '<a href="https://cdn-other.example.net/raw/si_extra.zip">Supplementary Data 2</a>'
+    )
+    discovered = discover_attachments(
+        html,
+        "https://www.nature.com/articles/s41586-024-00001-1",
+        doi=DOI,
+    )
+    assert len(discovered["items"]) == 1
+    assert any(
+        ex.get("reason") == "attachment_host_not_covered"
+        for ex in discovered["excluded"]
+    )
+    expanded = expand_supplement_pages(
+        discovered,
+        fetch=lambda *_a, **_k: None,
+        doi=DOI,
+        title=None,
+        timeout=5,
+    )
+    assert len(expanded["items"]) == 1
+    assert any(
+        err.get("status") == "UNHANDLED_ATTACHMENT"
+        and err.get("reason") == "attachment_host_not_covered"
+        for err in expanded["errors"]
+    )
+
+    # 2. reconcile_inventory propagates attempt_reason onto NOT_CHECKED and emits NO_SUCCESSFUL_CHECK
+    sources_empty: list[dict] = []
+    record_source(
+        sources_empty,
+        "article",
+        "official_article",
+        {
+            "page_url": "https://example.org/a",
+            "status": "NOT_CHECKED",
+            "reason": "EXPLICIT_PAGE_SCOPE",
+        },
+        transport="http",
+    )
+    inv_explicit_empty = reconcile_inventory(DOI, sources_empty, [])
+    assert inv_explicit_empty["discovery"]["status"] == "INCOMPLETE"
+    issue_reasons = {i.get("reason") for i in inv_explicit_empty["discovery"]["issues"]}
+    assert "NOT_CHECKED" in issue_reasons
+    assert "NO_SUCCESSFUL_CHECK" in issue_reasons
+    not_checked_issue = next(
+        i
+        for i in inv_explicit_empty["discovery"]["issues"]
+        if i.get("reason") == "NOT_CHECKED"
+    )
+    assert not_checked_issue["attempt_reason"] == "EXPLICIT_PAGE_SCOPE"
+    assert not discovery_allows_completion(
+        inv_explicit_empty["discovery"], sources=inv_explicit_empty["sources"]
+    )
+
+    # 3. Valid EXPLICIT_PAGE_SCOPE with CLEAR article source allows completion
+    sources_clear: list[dict] = []
+    record_source(
+        sources_clear,
+        "article",
+        "official_article",
+        {"page_url": "https://example.org/a", "status": "NOT_FOUND"},
+        transport="http",
+    )
+    record_source(
+        sources_clear,
+        "pmc",
+        "official_repository",
+        {
+            "page_url": "https://pmc.ncbi.nlm.nih.gov/articles/PMC1/",
+            "status": "NOT_CHECKED",
+            "reason": "EXPLICIT_PAGE_SCOPE",
+        },
+        transport="api",
+    )
+    inv_explicit_clear = reconcile_inventory(DOI, sources_clear, [])
+    assert discovery_allows_completion(
+        inv_explicit_clear["discovery"], sources=inv_explicit_clear["sources"]
+    )
+    assert (
+        finalize_si_outcome(
+            [],
+            [],
+            discovery=inv_explicit_clear["discovery"],
+            inventory=inv_explicit_clear,
+            inventory_persisted=True,
+        )
+        == "SI_NOT_FOUND"
+    )
+
+    # 4. finalize_si_outcome never returns COMPLETED/SI_NOT_FOUND when discovery is incomplete or errors exist
+    assert (
+        finalize_si_outcome(
+            [{"status": "SAVED", "role": "SUPPLEMENT"}],
+            [],
+            discovery=inv_explicit_empty["discovery"],
+            inventory=inv_explicit_empty,
+            inventory_persisted=True,
+        )
+        == "PARTIAL"
+    )
+    assert (
+        finalize_si_outcome(
+            [],
+            [{"status": "PAGE_FAILED"}],
+            discovery={"status": "INCOMPLETE", "issues": []},
+            inventory=inv_explicit_empty,
+            inventory_persisted=True,
+        )
+        == "FAILED"
+    )

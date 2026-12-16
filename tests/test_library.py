@@ -334,3 +334,298 @@ def test_malformed_labels_do_not_hide_verified_papers(tmp_path):
         json.dumps(record), encoding="utf-8"
     )
     assert not scan_library(tmp_path)["items"]
+
+
+def test_library_attachment_bindings_snapshot_and_register_attachment_json_validation(
+    tmp_path,
+):
+    from aletheia_nexus.content.local import register_local_pdf
+    from aletheia_nexus.core.artifact_paths import acquisition_sidecar_path
+    from aletheia_nexus.services.library import LibraryService
+
+    lib = LibraryService(tmp_path / "library")
+    src_pdf = Path(__file__).parents[1] / "benchmarks/v07_fixtures/native_article.pdf"
+    folder = lib.root / "分类"
+    folder.mkdir(parents=True, exist_ok=True)
+    main_pdf = folder / "paper.pdf"
+    main_pdf.write_bytes(src_pdf.read_bytes())
+    register_local_pdf(
+        main_pdf, output_dir=folder, title="Library Test", doi="10.1000/lib-test"
+    )
+    sidecar = acquisition_sidecar_path(main_pdf)
+    assert sidecar.is_file()
+    assert not list(folder.glob("*.part"))
+    assert not list((folder / "json").glob("*.part"))
+    sc_payload = json.loads(sidecar.read_text(encoding="utf-8"))
+    assert sc_payload["schema"] == "aletheia-nexus/local-document/v1"
+
+    lib.scan()
+    si_dir = folder / "SI"
+    si_json = si_dir / "json"
+    si_json.mkdir(parents=True, exist_ok=True)
+    si_file = si_dir / "paper__SI-01.csv"
+    si_file.write_text("k,v\n1,2\n", encoding="utf-8")
+
+    # Reject truncated 15-byte JSON, empty object, array JSON, and invalid UTF-8
+    truncated_rec = si_json / "paper__SI-01.csv.attachment.json"
+    truncated_rec.write_text('{\n  "schema": ', encoding="utf-8")
+    with pytest.raises(ValueError, match="valid non-empty JSON"):
+        lib.register_attachment(
+            main_pdf, si_file, role="SUPPLEMENT", source_record=truncated_rec
+        )
+
+    truncated_rec.write_text("{}", encoding="utf-8")
+    with pytest.raises(ValueError, match="non-empty JSON object"):
+        lib.register_attachment(
+            main_pdf, si_file, role="SUPPLEMENT", source_record=truncated_rec
+        )
+
+    truncated_rec.write_text("[]", encoding="utf-8")
+    with pytest.raises(ValueError, match="non-empty JSON object"):
+        lib.register_attachment(
+            main_pdf, si_file, role="SUPPLEMENT", source_record=truncated_rec
+        )
+
+    truncated_rec.write_bytes(b"\xff\xfe\x00")
+    with pytest.raises(ValueError, match="valid non-empty JSON"):
+        lib.register_attachment(
+            main_pdf, si_file, role="SUPPLEMENT", source_record=truncated_rec
+        )
+
+    # Valid receipt succeeds and snapshot returns isolated deep copy
+    truncated_rec.write_text(
+        json.dumps(
+            {
+                "schema": "aletheia-nexus/attachment-source/v1",
+                "role": "SUPPLEMENT",
+                "sha256": hashlib.sha256(si_file.read_bytes()).hexdigest(),
+            }
+        ),
+        encoding="utf-8",
+    )
+    reg = lib.register_attachment(
+        main_pdf, si_file, role="SUPPLEMENT", source_record=truncated_rec
+    )
+    snap = lib.attachment_bindings_snapshot()
+    assert reg["id"] in snap
+    snap[reg["id"]]["sha256"] = "mutated"
+    assert lib.attachment_bindings_snapshot()[reg["id"]]["sha256"] != "mutated"
+
+    # Corrupt library.json causes attachment_bindings_snapshot() to raise
+    lib.state_path.write_text("{", encoding="utf-8")
+    with pytest.raises((ValueError, json.JSONDecodeError)):
+        lib.attachment_bindings_snapshot()
+
+
+def test_r4_scan_and_get_verify_attachment_sha_receipt_and_inventory(tmp_path):
+    import hashlib
+
+    from an_testkit.library import make_verified_paper
+
+    from aletheia_nexus.content.gate import validate_parser_input
+    from aletheia_nexus.services.library import LibraryService
+
+    lib = LibraryService(tmp_path / "library")
+    paper = make_verified_paper(
+        lib, doi="10.1000/r4-lib-scan", title="Lib Scan Integrity", folder="测试"
+    )
+    main_pdf = Path(paper["pdf_path"])
+    main_meta = validate_parser_input(main_pdf)
+    si_dir = main_pdf.parent / "SI"
+    si_json = si_dir / "json"
+    si_json.mkdir(parents=True, exist_ok=True)
+    s1 = si_dir / f"{main_pdf.stem}__SI-01.csv"
+    s1.write_text("k,v\n1,2\n", encoding="utf-8")
+    rc1 = si_json / f"{s1.name}.attachment.json"
+    s1_sha = hashlib.sha256(s1.read_bytes()).hexdigest()
+    rc1.write_text(
+        json.dumps(
+            {
+                "schema": "aletheia-nexus/attachment-source/v1",
+                "role": "SUPPLEMENT",
+                "sha256": s1_sha,
+                "parent": {
+                    "doi": "10.1000/r4-lib-scan",
+                    "pdf_sha256": main_meta.pdf_sha256,
+                    "article_id": main_meta.article_id,
+                    "sidecar_sha256": main_meta.sidecar_sha256,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    lib.register_attachment(main_pdf, s1, role="SUPPLEMENT", source_record=rc1)
+    inv_path = si_json / f"{main_pdf.stem}.si-inventory.json"
+    inv_path.write_text(
+        json.dumps(
+            {
+                "schema": "aletheia-nexus/supplement-inventory/v1",
+                "doi": "10.1000/r4-lib-scan",
+                "parent_sha256": main_meta.pdf_sha256,
+                "discovery": {"status": "CHECKED", "issues": []},
+                "delivery": {
+                    "status": "COMPLETED",
+                    "all_selected_candidates_delivered": True,
+                },
+                "counts": {"discovered_candidates": 1, "unique_delivered_files": 1},
+                "entries": [
+                    {
+                        "id": "e1",
+                        "role": "SUPPLEMENT",
+                        "delivery": {
+                            "status": "SAVED",
+                            "path": str(s1),
+                            "sha256": s1_sha,
+                            "source_record": str(rc1),
+                        },
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    clean = lib.scan()
+    assert clean["warnings"] == []
+    row_clean = clean["items"][0]
+    assert row_clean["attachments"][0]["integrity_status"] == "VERIFIED"
+    assert row_clean["attachments"][0]["valid"] is True
+
+    # 1. CORRUPT_FILE
+    orig_bytes = s1.read_bytes()
+    s1.write_bytes(b"tampered,999\n")
+    targeted = lib.get(row_clean["id"])
+    assert targeted["attachments"][0]["integrity_status"] == "CORRUPT_FILE"
+    assert targeted["attachments"][0]["valid"] is False
+    corrupt_scan = lib.scan()
+    assert (
+        corrupt_scan["items"][0]["attachments"][0]["integrity_status"] == "CORRUPT_FILE"
+    )
+    assert corrupt_scan["items"][0]["attachments"][0]["valid"] is False
+    assert corrupt_scan["warnings"]
+
+    # 2. MISSING_FILE
+    s1.unlink()
+    miss_scan = lib.scan()
+    assert miss_scan["items"][0]["attachments"][0]["integrity_status"] == "MISSING_FILE"
+    assert miss_scan["items"][0]["attachments"][0]["valid"] is False
+
+    # 3. Restore file, test PARENT_MISMATCH receipt
+    s1.write_bytes(orig_bytes)
+    rec_data = json.loads(rc1.read_text("utf-8"))
+    rec_data["parent"]["doi"] = "10.1000/wrong-parent"
+    rc1.write_text(json.dumps(rec_data), encoding="utf-8")
+    parent_scan = lib.scan()
+    assert (
+        parent_scan["items"][0]["attachments"][0]["integrity_status"]
+        == "PARENT_MISMATCH"
+    )
+    assert parent_scan["items"][0]["attachments"][0]["valid"] is False
+
+    # 4. Restore receipt, test INVALID_INVENTORY
+    rec_data["parent"]["doi"] = "10.1000/r4-lib-scan"
+    rc1.write_text(json.dumps(rec_data), encoding="utf-8")
+    inv_path.write_text("{corrupt", encoding="utf-8")
+    inv_scan = lib.scan()
+    assert any("清单" in str(w.get("error") or "") for w in inv_scan["warnings"])
+
+
+def test_r4_challenger1_cross_folder_rename_relocates_attachment_receipt_and_rollback(
+    tmp_path,
+):
+    from an_testkit.library import make_verified_paper
+
+    from aletheia_nexus.content.gate import validate_parser_input
+    from aletheia_nexus.services.library import LibraryService, sha256_file
+    from aletheia_nexus.services.supplement_evidence import verify_bound_supplements
+
+    lib = LibraryService(tmp_path / "library")
+    paper = make_verified_paper(
+        lib, doi="10.1000/r4-cross-reloc", title="Cross Reloc", folder="src_dir"
+    )
+    old_pdf = Path(paper["pdf_path"])
+    main_meta = validate_parser_input(old_pdf)
+    old_si = old_pdf.parent / "SI" / f"{old_pdf.stem}__SI-01.csv"
+    old_si.parent.mkdir(parents=True, exist_ok=True)
+    old_si.write_text("a,b\n1,2\n", encoding="utf-8")
+    si_sha = sha256_file(old_si)
+    old_rc = old_pdf.parent / "SI" / "json" / f"{old_si.name}.attachment.json"
+    old_rc.parent.mkdir(parents=True, exist_ok=True)
+    old_rc.write_text(
+        json.dumps(
+            {
+                "schema": "aletheia-nexus/attachment-source/v1",
+                "role": "SUPPLEMENT",
+                "sha256": si_sha,
+                "parent": {
+                    "doi": "10.1000/r4-cross-reloc",
+                    "pdf_sha256": main_meta.pdf_sha256,
+                    "article_id": main_meta.article_id,
+                    "sidecar_sha256": main_meta.sidecar_sha256,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    before_rc_bytes = old_rc.read_bytes()
+    lib.register_attachment(old_pdf, old_si, role="SUPPLEMENT", source_record=old_rc)
+    old_inv = old_pdf.parent / "SI" / "json" / f"{old_pdf.stem}.si-inventory.json"
+    old_inv.write_text(
+        json.dumps(
+            {
+                "schema": "aletheia-nexus/supplement-inventory/v1",
+                "doi": "10.1000/r4-cross-reloc",
+                "parent_sha256": main_meta.pdf_sha256,
+                "discovery": {"status": "CHECKED", "issues": []},
+                "delivery": {
+                    "status": "COMPLETED",
+                    "all_selected_candidates_delivered": True,
+                },
+                "counts": {"discovered_candidates": 1, "unique_delivered_files": 1},
+                "sources": [{"id": "article", "status": "DISCOVERED"}],
+                "entries": [
+                    {
+                        "id": "e1",
+                        "role": "SUPPLEMENT",
+                        "delivery": {
+                            "status": "SAVED",
+                            "path": str(old_si),
+                            "sha256": si_sha,
+                            "source_record": str(old_rc),
+                        },
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    preview = lib.preview_rename([paper["id"]], "moved_paper", folder="dst_dir")
+    assert any(
+        m["role"] == "ATTACHMENT_RECORD" and m.get("preserve_source") is True
+        for m in preview["items"][0]["moves"]
+    )
+    exec_res = lib.execute_rename(preview)
+    assert exec_res["status"] == "COMPLETED"
+
+    moved_row = lib.scan(ids=[paper["id"]])["items"][0]
+    new_pdf = Path(moved_row["pdf_path"])
+    new_rc = Path(moved_row["attachments"][0]["source"])
+    assert new_rc.parent == new_pdf.parent / "SI" / "json"
+    assert new_rc.is_file() and new_rc.read_bytes() == before_rc_bytes
+    assert old_rc.is_file() and old_rc.read_bytes() == before_rc_bytes
+
+    # Cross-folder library=None check passes COMPLETE without relying on state["attachments"]!
+    ev_no_lib = verify_bound_supplements(
+        validate_parser_input(new_pdf),
+        {"status": "COMPLETED", "items": []},
+        library=None,
+        root=new_pdf.parent,
+    )
+    assert ev_no_lib["category"] == "COMPLETE", ev_no_lib
+
+    rb = lib.rollback(exec_res["id"])
+    assert rb["status"] == "ROLLED_BACK"
+    assert not new_rc.exists()
+    restored_row = lib.scan(ids=[paper["id"]])["items"][0]
+    assert Path(restored_row["attachments"][0]["source"]).resolve() == old_rc.resolve()

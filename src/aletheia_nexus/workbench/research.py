@@ -2600,6 +2600,22 @@ class WorkbenchResearch:
         ids = list(snapshot["papers"]) if ids is None else list(dict.fromkeys(ids))
         key = (tuple(ids), bool(include_si))
         session = self._search_session
+        # A newly invalid receipt can remove the attachment from the catalogue
+        # before the previous search session gets its normal integrity check.
+        if (
+            session is not None
+            and session["key"] == key
+            and session["tabular_si"]
+            and session["stamp"] != snapshot["signature"]
+            and session.get("tabular_stamp") != snapshot["tabular_signature"]
+        ):
+            for item in session["tabular_si"]:
+                for prefix in ("att", "receipt", "standalone"):
+                    path = item.get(f"{prefix}_path")
+                    expected = item.get(f"{prefix}_sha256")
+                    if path and expected and Path(path).is_file():
+                        if sha256_file(self.app.path(path)) != expected:
+                            raise ProcessingError("source_changed")
         if session is not None and (
             session["key"] != key
             or session["stamp"] != snapshot["signature"]

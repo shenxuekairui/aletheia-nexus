@@ -653,3 +653,68 @@ def test_request_gate_auto_ip_transition_is_not_manual_login(monkeypatch):
         browser.close()
     assert pdf.body == _pdf_bytes()
     assert len(requested) == 2 and not gate.interaction_used
+
+
+@pytest.mark.parametrize("valid", [True, False])
+def test_cnki_resolver_popup_has_one_owned_order(tmp_path, valid):
+    """A fallback resolver must not reissue an order even after invalid bytes."""
+    import json
+
+    from aletheia_nexus.acquire.access import BrowserSession
+    from aletheia_nexus.acquire.access.cnki_provider import _source_candidate
+
+    requests = []
+    body = _pdf_bytes() if valid else b"not a pdf"
+    detail = f"""<html><head><meta name="citation_doi" content="{_DOI}"></head>
+    <body><h1>{_TITLE}</h1><a id="pdfDown" target="_blank"
+    href="https://bar.cnki.net/bar/download/order">PDF下载</a></body></html>"""
+
+    def route_request(route):
+        path = urlsplit(route.request.url).path
+        requests.append(path)
+        if path in ("/detail", "/second"):
+            route.fulfill(content_type="text/html; charset=utf-8", body=detail)
+        elif path == "/bar/download/order":
+            route.fulfill(
+                content_type="application/pdf",
+                body=body,
+                headers={"Content-Disposition": "attachment; filename=article.pdf"},
+            )
+        else:
+            route.fulfill(status=404)
+
+    with BrowserSession(
+        BrowserAccessConfig(
+            headless=True,
+            interactive=False,
+            navigation_timeout=4,
+            poll_interval=0.05,
+            profile_root=tmp_path / "profiles",
+        )
+    ) as session:
+        context = session._ensure_started()
+        context.route("**/*", route_request)
+        unrelated = context.new_page()
+        result = session.acquire(
+            doi=_DOI,
+            routes=[
+                _source_candidate(_DOI, "https://kns.cnki.net/" + path)
+                for path in ("detail", "second")
+            ],
+            expected_title=_TITLE,
+            output_dir=tmp_path,
+        )
+        assert not unrelated.is_closed() and unrelated.url == "about:blank"
+    assert requests.count("/bar/download/order") == 1, (requests, result)
+    assert "/second" not in requests
+    assert len(result.attempts) == 1 and result.attempts[0].download_started
+    if valid:
+        assert result.verified_result is not None, result
+        assert result.verified_result.file_path.read_bytes() == body
+        record = json.loads(
+            result.verified_result.sidecar_path.read_text(encoding="utf-8")
+        )
+        assert record["access"]["query_method"] == "direct_detail"
+    else:
+        assert result.verified_result is None
+    assert not list((tmp_path / "_browser-downloads").rglob("*.part"))
