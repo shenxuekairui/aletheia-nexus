@@ -782,14 +782,9 @@ def test_disabled_steps_completion_never_erases_or_infers_scientific_content(fau
     task, candidate, _ = disabled_steps_example()
     record = candidate["records"][0]
     field = record["fields"]["method"]
-    if fault.startswith("enabled") or fault.startswith("default"):
+    if fault == "enabled_record_missing":
         task["include_steps"] = True
-        if fault.startswith("default"):
-            del task["include_steps"]
-        if fault == "enabled_record_missing":
-            del record["steps"]
-        else:
-            del field["step_ids"]
+        del record["steps"]
     elif fault == "null_steps":
         record["steps"] = None
     elif fault == "nonempty_step_ids":

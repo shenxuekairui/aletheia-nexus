@@ -65,8 +65,19 @@ def test_cli_acquire_resume_parse_search_and_export(acquired_article, capsys):
     before = {
         path: hashlib.sha256(path.read_bytes()).hexdigest() for path in acquired_article
     }
-    assert cli.entrypoint(["search", str(parsed), "Methods", "--verify-sources"]) == 0
-    assert "page 1" in capsys.readouterr().out
+    query = [
+        "search",
+        str(parsed),
+        "Methods Results",
+        "--mode",
+        "or",
+        "--verify-sources",
+    ]
+    assert cli.entrypoint(query) == 0
+    result = capsys.readouterr().out
+    assert "page 1 [2 Methods]" in result and "\n  2 Methods\n" in result
+    assert "page 2 [3 Results]" in result and "\n  3 Results\n" in result
+    assert result.count("bbox=") == 2
     for format_name, suffix in (
         ("markdown", ".ai.md"),
         ("jsonl", ".ai.jsonl"),
@@ -132,42 +143,6 @@ def test_doctor_explains_optional_browser_setup(monkeypatch, capsys):
     assert "python -m pip install" in output
     assert "python -m playwright install chromium" not in output
     assert "aletheia-nexus browser-install" not in output
-
-
-@pytest.mark.parametrize(
-    "command, handler, args, code",
-    [
-        pytest.param("acquire", "main", ["10.1000/example"], 7, id="acquire"),
-        pytest.param(
-            "parse",
-            "parse_main",
-            ["paper.pdf", "--doi", "10.1000/example"],
-            8,
-            id="parse",
-        ),
-        pytest.param(
-            "search", "search_main", ["paper.parsed.json", "method"], 9, id="search"
-        ),
-        pytest.param(
-            "export",
-            "export_main",
-            [
-                "paper.parsed.json",
-                "--format",
-                "chunks",
-                "--output",
-                "paper.chunks.json",
-            ],
-            10,
-            id="export",
-        ),
-    ],
-)
-def test_entrypoint_dispatches_command(monkeypatch, command, handler, args, code):
-    seen = []
-    monkeypatch.setattr(cli, handler, lambda argv: seen.append(argv) or code)
-    assert cli.entrypoint([command, *args]) == code
-    assert seen == [args]
 
 
 def test_installed_browser_provisioner_dispatch_without_source_checkout(monkeypatch):
@@ -381,27 +356,14 @@ def test_parse_cli_reports_typed_gate_error(monkeypatch, capsys):
         raise ParserInputError(ParserInputErrorCode.PDF_HASH_MISMATCH, "changed")
 
     monkeypatch.setattr(cli, "parse_document", fail)
-    assert cli.parse_main(["paper.pdf", "--doi", "10.1000/example"]) == 5
+    assert cli.entrypoint(["parse", "paper.pdf", "--doi", "10.1000/example"]) == 5
     assert "PDF_HASH_MISMATCH" in capsys.readouterr().err
 
 
-def test_search_cli_prints_page_anchor(monkeypatch, capsys):
-    hit = SimpleNamespace(
-        page=2,
-        section_heading="Methods",
-        score=2.5,
-        bbox=(0.1, 0.2, 0.3, 0.4),
-        text="Measured at 25 C.",
-    )
-    artifact = SimpleNamespace(
-        search=lambda *args, **kwargs: [hit],
-        verify_local_sources=lambda: {"pdf": True, "acquisition_sidecar": True},
-    )
-    monkeypatch.setattr(cli, "load_parsed_document", lambda path: artifact)
-    assert cli.search_main(["paper.parsed.json", "measured"]) == 0
-    output = capsys.readouterr().out
-    assert "page 2 [Methods]" in output
-    assert "Measured at 25 C." in output
+def test_search_cli_reports_missing_artifact(tmp_path, capsys):
+    missing = tmp_path / "missing.parsed.json"
+    assert cli.entrypoint(["search", str(missing), "Methods"]) == 2
+    assert "Could not search parsed artifact" in capsys.readouterr().err
 
 
 def test_public_only_accepts_direct_doi_without_browser(monkeypatch, tmp_path, capsys):

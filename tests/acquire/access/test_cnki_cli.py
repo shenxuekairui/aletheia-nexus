@@ -104,18 +104,42 @@ def test_batch_report_includes_safe_bibliographic_conflicts():
 @pytest.mark.parametrize(
     "options,keeps_open",
     [
-        ([], False),
-        (["--browser-launch-mode", "normal"], False),
-        (["--browser-launch-mode", "managed"], True),
-        (["--browser-launch-mode", "managed", "--no-keep-browser-open"], False),
-        (["--no-keep-browser-open"], False),
-        (["--non-interactive"], False),
-        (["--cdp-endpoint", "http://127.0.0.1:9222"], False),
-        (["--cnki-paper-interval", "8.5"], False),
-        (["--cnki-paper-interval", "0"], False),
-        (["--browser-use-system-proxy"], False),
-        (["--direct-connection"], False),
-        (["--browser-direct-connection"], False),
+        pytest.param([], False, id="auto"),
+        pytest.param(
+            [
+                "--browser-launch-mode",
+                "normal",
+                "--cnki-paper-interval",
+                "8.5",
+                "--browser-use-system-proxy",
+            ],
+            False,
+            id="normal-proxy",
+        ),
+        pytest.param(["--browser-launch-mode", "managed"], True, id="managed"),
+        pytest.param(
+            [
+                "--browser-launch-mode",
+                "managed",
+                "--no-keep-browser-open",
+                "--direct-connection",
+            ],
+            False,
+            id="managed-close",
+        ),
+        pytest.param(
+            [
+                "--browser-launch-mode",
+                "managed",
+                "--non-interactive",
+                "--browser-direct-connection",
+                "--cnki-paper-interval",
+                "0",
+            ],
+            False,
+            id="unattended",
+        ),
+        pytest.param(["--cdp-endpoint", "http://127.0.0.1:9222"], False, id="attached"),
     ],
 )
 def test_cli_owns_session_and_preserves_interactive_window(
@@ -155,6 +179,10 @@ def test_cli_owns_session_and_preserves_interactive_window(
             else "auto"
         )
         assert config.launch_mode == expected_mode
+        assert config.interactive is ("--non-interactive" not in options)
+        assert config.cdp_endpoint == (
+            "http://127.0.0.1:9222" if "--cdp-endpoint" in options else None
+        )
         assert config.cnki_paper_interval == (
             float(options[options.index("--cnki-paper-interval") + 1])
             if "--cnki-paper-interval" in options

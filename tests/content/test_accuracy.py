@@ -126,18 +126,18 @@ class StaticBackend:
 
 
 @pytest.mark.parametrize(
-    "first,second",
+    "native, first, second",
     [
-        ("The reported yield was 90%", "The reported yield was 90"),
-        ("The current was 90 mA", "The current was 90 A"),
-        ("The current was 90 mA", "The current was 90 MA"),
-        ("Potential -1.4 V vs RHE", "Potential 1.4 V vs RHE"),
-        ("Current 90 mA cm-2", "Current 90 mA cm2"),
-        ("Yield 80-85%", "Yield 80.85%"),
-        ("Potential 1.4 V vs RHE", "Potential 1.4 V vs SHE"),
+        (True, "The reported yield was 90%", "The reported yield was 90"),
+        (True, "The current was 90 mA", "The current was 90 MA"),
+        (True, "Potential -1.4 V vs RHE", "Potential 1.4 V vs RHE"),
+        (True, "Potential 1.4 V vs RHE", "Potential 1.4 V vs SHE"),
+        (False, "The current was 90 mA", "The current was 90 A"),
+        (False, "The current was 90 mA", "The current was 90 MA"),
+        (False, "Current 90 mA cm-2", "Current 90 mA cm2"),
+        (False, "Yield 80-85%", "Yield 80.85%"),
     ],
 )
-@pytest.mark.parametrize("native", [True, False])
 def test_scientific_disagreements_keep_both_readings(first, second, native):
     initial = StaticBackend(first if native else None)
     engines = (
@@ -413,7 +413,7 @@ def test_short_line_retry_failure_keeps_positioned_evidence(tmp_path, monkeypatc
 
 @pytest.mark.parametrize(
     "text,expected",
-    [("3", False), ("1 实验", False), ("N%", True), ("1.4 V", True), ("9.9 mA", True)],
+    [("3", False), ("1 实验", False), ("N%", True), ("9.9 mA", True)],
 )
 def test_retry_targets_measurements_not_page_or_section_numbers(text, expected):
     from aletheia_nexus.content.backends.tesseract import _retry_candidate

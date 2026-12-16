@@ -25,7 +25,11 @@ targets = [
   "tests/workbench/test_supplement_formats.py",
   "tests/workbench/test_revisions_service.py",
   "tests/workbench/web/presenters/test_search_research_results_settings.py",
-  "tests/processing/test_engine_results_export.py",
+  "tests/processing/test_engine_results_export.py::test_context_survives_run_and_offline_exports",
+  "tests/processing/test_engine_results_export.py::test_report_keeps_model_markup_literal_and_structured_value_unchanged",
+  "tests/processing/test_engine_results_export.py::test_invalid_model_references_and_confirmation_rejected",
+  "tests/processing/test_engine_results_export.py::test_corrections_and_human_revision_preserve_history",
+  "tests/processing/test_engine_results_export.py::test_assistant_revisions_revoke_confirmation_and_cannot_self_confirm",
   "tests/regressions/test_r1_01_02_backend.py",
   "tests/regressions/test_r1_03_rollback.py",
   "tests/regressions/test_r1_04_evidence_core.py",
@@ -35,7 +39,6 @@ targets = [
   "tests/regressions/test_r1_t10_core.py",
   # Keep focused boundary checks here. The changed rules below run the full
   # scope, migration, stdio and diagnostic export workflows for affected code.
-  "tests/regressions/test_r2_scope_and_tabular_authority.py::test_r2_p0_same_byte_different_parent_binding_and_stale_races_and_advanced_edits",
   "tests/regressions/test_r2_diagnostics_and_mirror_trust.py::test_r2_redact_sensitive_scrubs_bare_tokens_headers_cookies_and_proxy_creds",
   "tests/regressions/test_r2_diagnostics_and_mirror_trust.py::test_r2_linux_custom_mirror_rejects_self_attestation_without_explicit_sha256",
   "tests/regressions/test_r2_diagnostics_and_mirror_trust.py::test_r2_windows_custom_mirror_requires_authenticode_and_pe_version_without_explicit_sha256",
@@ -43,8 +46,19 @@ targets = [
   "tests/regressions/test_r2_migration_and_mcp_bind.py::test_relocate_values_schema_scoped_projection_preserves_narrative_and_unknown_fields",
   "tests/regressions/test_r2_migration_and_mcp_bind.py::test_workspace_migration_repro_preserves_narrative_fields_and_disk_bytes",
   "tests/regressions/test_r2_migration_and_mcp_bind.py::test_attach_standalone_supplement_rejects_reparse_points_without_side_effects",
-  "tests/regressions/test_r2_auth_recovery_a1_a5.py",
-  "tests/regressions/test_r3_evidence_export_integrity.py",
+  "tests/regressions/test_r2_auth_recovery_a1_a5.py::test_a1_standalone_si_bare_doi_and_url_keep_title_none_and_reject_real_mismatch",
+  "tests/regressions/test_r2_auth_recovery_a1_a5.py::test_a3_mixed_batch_keeps_mutated_paper_needs_review_while_valid_paper_retries_si_only",
+  "tests/regressions/test_r2_auth_recovery_a1_a5.py::test_a4_rediscovery_cancel_preserves_verified_deliveries_and_detects_tampering",
+  "tests/regressions/test_r2_auth_recovery_a1_a5.py::test_a5_inventory_write_failure_downgrades_completed_preserves_cancel_and_rebuilds",
+  "tests/regressions/test_r2_auth_recovery_a1_a5.py::test_a4_a5_standalone_service_preserves_inventory_on_cancel_and_handles_write_failure",
+  "tests/regressions/test_r2_auth_recovery_a1_a5.py::test_ii1_standalone_si_forwards_browser_timeout_when_allowed_and_disables_in_public_only",
+  "tests/regressions/test_r2_auth_recovery_a1_a5.py::test_ii3_file_limit_surfaces_clear_per_paper_total_hint",
+  "tests/regressions/test_r2_auth_recovery_a1_a5.py::test_runtime_mirror_cache_trust_rejects_self_reported_checksum_accepts_explicit_or_authenticode",
+  "tests/regressions/test_r2_auth_recovery_a1_a5.py::test_native_pdf_viewer_capability_distinguishes_headless_shell_and_full_chromium",
+  "tests/regressions/test_r3_evidence_export_integrity.py::test_r3_evidence_export_integrity_all_adversarial_and_stale_cases",
+  "tests/regressions/test_r3_evidence_export_integrity.py::test_r3_mixed_batch_atomic_fail_closed_and_pdf_library_verification",
+  "tests/regressions/test_r3_evidence_export_integrity.py::test_r3_adversarial_pdf_hit_unit_id_strip_and_malformed_pdf_hits",
+  "tests/regressions/test_r3_evidence_export_integrity.py::test_r3_cli_evidence_pack_with_corpus_root_verifies_without_tamper_bypass",
   "tests/regressions/test_r3_nicegui_upload_handlers.py",
 ]
 
@@ -190,6 +204,7 @@ targets = [
   "tests/regressions/test_r1_01_02_ui.py",
   "tests/regressions/test_r1_02_06_acquire_ui.py",
   "tests/regressions/test_r2_scope_and_tabular_authority.py",
+  "tests/regressions/test_r1_04_t10_integration.py::test_r1_t10_pre_s2_3a4e79e_tabular_result_compatibility",
 ]
 optional_globs = ["tests/regressions/test_r3_*.py"]
 
@@ -199,6 +214,7 @@ targets = [
   "tests/core",
   "tests/regressions/test_r1_04_t10_integration.py",
   "tests/regressions/test_r1_09_atomic_writes.py",
+  "tests/processing/test_engine_results_export.py",
 ]
 optional_globs = ["tests/regressions/test_r3_*.py"]
 
@@ -214,6 +230,8 @@ targets = [
   "tests/regressions/test_r1_09_atomic_writes.py",
   "tests/regressions/test_r2_diagnostics_and_mirror_trust.py",
   "tests/regressions/test_r2_scope_and_tabular_authority.py",
+  "tests/regressions/test_r1_04_t10_integration.py::test_r1_t10_pre_s2_3a4e79e_tabular_result_compatibility",
+  "tests/processing/test_engine_results_export.py",
 ]
 optional_globs = ["tests/regressions/test_r3_*.py"]
 
@@ -277,6 +295,7 @@ targets = [
   "tests/regressions/test_r1_04_t10_integration.py",
   "tests/regressions/test_r1_09_atomic_writes.py",
   "tests/regressions/test_r2_scope_and_tabular_authority.py",
+  "tests/processing/test_engine_results_export.py",
 ]
 optional_globs = ["tests/regressions/test_r3_*.py"]
 
@@ -287,6 +306,7 @@ targets = [
   "tests/test_schema_compatibility.py",
   "tests/regressions/test_r1_04_evidence_core.py",
   "tests/regressions/test_r2_scope_and_tabular_authority.py",
+  "tests/regressions/test_r1_04_t10_integration.py::test_r1_t10_pre_s2_3a4e79e_tabular_result_compatibility",
 ]
 optional_globs = ["tests/regressions/test_r3_*.py"]
 
@@ -363,6 +383,7 @@ targets = [
   "tests/regressions/test_r1_05_diagnostics.py",
   "tests/regressions/test_r1_06_browser_policy.py",
   "tests/regressions/test_r2_diagnostics_and_mirror_trust.py",
+  "tests/regressions/test_r2_auth_recovery_a1_a5.py",
 ]
 optional_globs = ["tests/regressions/test_r3_*.py"]
 
@@ -375,6 +396,7 @@ targets = [
   "tests/workbench/test_input_normalization.py",
   "tests/workbench/test_supplement_inventory.py",
   "tests/workbench/test_supplement_formats.py",
+  "tests/workbench/test_supplement_generic_coverage.py",
   "tests/workbench/test_standalone_supplements.py",
   "tests/workbench/test_supplements_browser.py",
   "tests/workbench/test_si_partial_cancel_and_timeout.py",
@@ -387,6 +409,7 @@ targets = [
   "tests/regressions/test_r1_s3_p2_longpath_perf.py",
   "tests/regressions/test_r2_auth_recovery_a1_a5.py",
   "tests/regressions/test_r2_migration_and_mcp_bind.py",
+  "tests/regressions/test_r2_scope_and_tabular_authority.py",
 ]
 optional_globs = ["tests/regressions/test_r3_*.py"]
 
@@ -454,6 +477,7 @@ targets = [
   "tests/regressions/test_r1_04_t10_integration.py",
   "tests/regressions/test_r1_t10_core.py",
   "tests/regressions/test_r2_scope_and_tabular_authority.py",
+  "tests/processing/test_engine_results_export.py",
 ]
 optional_globs = ["tests/regressions/test_r3_*.py"]
 
@@ -467,6 +491,7 @@ targets = [
   "tests/regressions/test_r1_04_t10_integration.py",
   "tests/regressions/test_r1_t10_core.py",
   "tests/regressions/test_r2_scope_and_tabular_authority.py",
+  "tests/processing/test_engine_results_export.py",
 ]
 optional_globs = ["tests/regressions/test_r3_*.py"]
 
@@ -558,6 +583,7 @@ targets = [
   "tests/regressions/test_r1_02_06_acquire_ui.py",
   "tests/regressions/test_r1_04_t10_integration.py",
   "tests/regressions/test_r1_06_library_ui.py",
+  "tests/regressions/test_r2_auth_recovery_a1_a5.py",
 ]
 optional_globs = ["tests/regressions/test_r3_*.py"]
 
@@ -593,6 +619,7 @@ targets = [
   "tests/regressions/test_r2_diagnostics_and_mirror_trust.py",
   "tests/regressions/test_r2_migration_and_mcp_bind.py",
   "tests/regressions/test_r2_scope_and_tabular_authority.py",
+  "tests/processing/test_engine_results_export.py",
 ]
 optional_globs = ["tests/regressions/test_r3_*.py"]
 
@@ -651,6 +678,7 @@ targets = [
   "tests/regressions/test_r2_migration_and_mcp_bind.py",
   "tests/workbench/test_storage_startup.py",
   "tests/workbench/test_ui_defaults.py",
+  "tests/regressions/test_r2_auth_recovery_a1_a5.py",
 ]
 optional_globs = ["tests/regressions/test_r3_*.py"]
 
@@ -664,6 +692,8 @@ targets = [
   "tests/regressions/test_r1_04_t10_integration.py",
   "tests/regressions/test_r2_migration_and_mcp_bind.py",
   "tests/regressions/test_r2_scope_and_tabular_authority.py",
+  "tests/processing/test_engine_results_export.py",
+  "tests/regressions/test_r2_auth_recovery_a1_a5.py",
 ]
 optional_globs = ["tests/regressions/test_r3_*.py"]
 
@@ -677,6 +707,7 @@ targets = [
   "tests/test_research_local_documents.py",
   "tests/regressions/test_r1_04_t10_integration.py",
   "tests/regressions/test_r2_scope_and_tabular_authority.py",
+  "tests/processing/test_engine_results_export.py",
 ]
 optional_globs = ["tests/regressions/test_r3_*.py"]
 
@@ -700,6 +731,8 @@ prefix = "src/aletheia_nexus/research_cli.py"
 targets = [
   "tests/test_research_cli.py",
   "tests/test_research_app.py",
+  "tests/processing/test_engine_results_export.py",
+  "tests/regressions/test_r3_evidence_export_integrity.py",
 ]
 
 [[changed.rules]]
@@ -724,6 +757,7 @@ targets = [
   "tests/workbench/test_storage_startup.py",
   "tests/regressions/test_r1_03_rollback.py",
   "tests/regressions/test_r2_migration_and_mcp_bind.py",
+  "tests/regressions/test_r2_auth_recovery_a1_a5.py",
 ]
 optional_globs = ["tests/regressions/test_r3_*.py"]
 
@@ -736,6 +770,7 @@ targets = [
   "tests/test_mcp_library.py",
   "tests/regressions/test_r1_03_rollback.py",
   "tests/regressions/test_r2_migration_and_mcp_bind.py",
+  "tests/regressions/test_r2_auth_recovery_a1_a5.py",
 ]
 optional_globs = ["tests/regressions/test_r3_*.py"]
 

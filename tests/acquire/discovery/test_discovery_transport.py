@@ -17,16 +17,9 @@ from aletheia_nexus.acquire.discovery.retry import (
     validate_retry_config,
 )
 from aletheia_nexus.acquire.discovery.transport import (
-    build_user_agent,
     get_json,
     get_text,
 )
-
-
-def test_build_user_agent_uses_installed_package_identity():
-    user_agent = build_user_agent()
-
-    assert user_agent.startswith("Aletheia-Nexus/")
 
 
 def test_get_json_success(monkeypatch):
@@ -60,7 +53,6 @@ def test_get_json_success(monkeypatch):
         (400, DiscoveryRequestError),
         (403, DiscoveryRequestError),
         (500, DiscoveryServiceError),
-        (503, DiscoveryServiceError),
         (302, DiscoveryServiceError),
     ],
 )

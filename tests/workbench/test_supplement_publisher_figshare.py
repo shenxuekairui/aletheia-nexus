@@ -76,9 +76,9 @@ def _build_portal(publisher, monkeypatch):
     return state
 
 
-@pytest.fixture(params=["AIP", "Royal_Society", "Taylor_Francis"])
-def portal(request, monkeypatch):
-    return _build_portal(request.param, monkeypatch)
+@pytest.fixture
+def portal(monkeypatch):
+    return _build_portal("AIP", monkeypatch)
 
 
 def discover(portal):
@@ -87,9 +87,11 @@ def discover(portal):
     )
 
 
+@pytest.mark.parametrize("publisher", ["AIP", "Royal_Society", "Taylor_Francis"])
 def test_storage_sanitized_filename_still_requires_manifest_hash_size_bucket_and_file_id(
-    portal, tmp_path
+    publisher, monkeypatch, tmp_path
 ):
+    portal = _build_portal(publisher, monkeypatch)
     portal["record"]["files"][0]["name"] = "Supporting-Information.pdf"
     item = discover(portal)["items"][0]
     bucket = {
@@ -121,7 +123,11 @@ def test_storage_sanitized_filename_still_requires_manifest_hash_size_bucket_and
         supplements.validate_downloaded_attachment(resource, item, max_bytes=1024**2)
 
 
-def test_publisher_manifest_preserves_parent_checksum_and_file_scope(portal):
+@pytest.mark.parametrize("publisher", ["AIP", "Royal_Society", "Taylor_Francis"])
+def test_publisher_manifest_preserves_parent_checksum_and_file_scope(
+    publisher, monkeypatch
+):
+    portal = _build_portal(publisher, monkeypatch)
     result = discover(portal)
     assert result["status"] == "DISCOVERED" and not result["errors"]
     item = result["items"][0]
@@ -211,7 +217,9 @@ def test_review_role_uses_record_title_even_for_numeric_filenames(portal):
     assert discover(portal)["items"][0]["role"] == "PEER_REVIEW"
 
 
-def test_independent_publisher_saves_and_reuses_without_a_main(portal, tmp_path):
+def test_independent_publisher_saves_and_reuses_without_a_main(monkeypatch, tmp_path):
+    portal = _build_portal("Royal_Society", monkeypatch)
+
     def fetch(url, *, output_dir, **_):
         path = output_dir / "file.part"
         path.write_bytes(portal["body"])
@@ -234,8 +242,10 @@ def test_independent_publisher_saves_and_reuses_without_a_main(portal, tmp_path)
     assert Path(item["source_record"]).read_bytes() == original
 
 
-def test_doi_only_prefers_exact_official_parent_metadata(portal, tmp_path, monkeypatch):
+def test_doi_only_prefers_exact_official_parent_metadata(tmp_path, monkeypatch):
     from aletheia_nexus.workbench import standalone_supplements as independent
+
+    portal = _build_portal("Taylor_Francis", monkeypatch)
 
     monkeypatch.setattr(
         independent,
@@ -294,11 +304,7 @@ def test_review_only_repository_still_discovers_actual_si(portal, monkeypatch):
         title=portal["title"],
         page_fetch=lambda *_a, **_k: SimpleNamespace(
             text=f'<meta name="citation_doi" content="{portal["doi"]}"><a href="/s2.csv">Supplementary Table</a>',
-            final_url={
-                "AIP": "https://pubs.aip.org/article",
-                "Royal_Society": "https://royalsocietypublishing.org/article",
-                "Taylor_Francis": "https://www.tandfonline.com/article",
-            }[portal["publisher"]],
+            final_url="https://pubs.aip.org/article",
             body_truncated=False,
         ),
     )

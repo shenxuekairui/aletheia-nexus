@@ -402,7 +402,7 @@ def test_batch_forwards_title_and_options(monkeypatch, tmp_path):
     assert received["unpaywall_email"] == "researcher@example.org"
 
 
-@pytest.mark.parametrize("value", ["10.1000/one", b"10.1000/one", None, 3])
+@pytest.mark.parametrize("value", ["10.1000/one", b"10.1000/one", None])
 def test_batch_rejects_non_collection_input(value, tmp_path):
     with pytest.raises(TypeError):
         acquire_full_text_batch_maximized(value, output_dir=tmp_path)

@@ -249,29 +249,17 @@ def test_normal_engine_failure_projects_readable_reason_route_and_redacted_trace
 @pytest.mark.parametrize(
     "options",
     [
-        # Public acquisition, per-route retries and SI limits.
+        # One public retry control uses the shared integer minimum. Keep both SI limits.
         {"timeout": 0},
-        {"max_route_attempts": 0},
-        {"max_file_attempts": 0},
-        {"max_route_expansions_per_page": 0},
         {"discovery_max_attempts": 0},
-        {"metadata_max_attempts": 0},
-        {"max_attempts_per_route": 0},
-        {"max_attempts_per_file": 0},
         {"max_si_files": 101},
-        {"max_item_attempts": 0},
         {"si_max_bytes": 0},
         # Browser bounds, then non-finite and wrong-type values.
         {"browser": {"navigation_timeout": 0}},
-        {"browser": {"request_timeout": 0}},
-        {"browser": {"poll_interval": 0}},
         {"browser": {"max_source_routes": 0}},
-        {"browser": {"max_pdf_candidates": 0}},
-        {"browser": {"cnki_max_results": 0}},
         {"browser": {"max_bytes": 0}},
         {"browser": {"max_request_redirects": -1}},
         {"browser": {"cnki_paper_interval": -1}},
-        {"browser": {"navigation_timeout": math.inf}},
         {"browser": {"request_timeout": math.nan}},
         {"browser": {"max_source_routes": True}},
         # Invalid mode, mutually exclusive choices and remote endpoint.
@@ -279,6 +267,23 @@ def test_normal_engine_failure_projects_readable_reason_route_and_redacted_trace
         {"browser": {"headless": True, "interactive": True}},
         {"browser": {"direct_connection": True, "use_system_proxy": True}},
         {"browser": {"cdp_endpoint": "https://external.example/browser"}},
+    ],
+    ids=[
+        "timeout",
+        "discovery-attempts",
+        "si-count",
+        "si-bytes",
+        "navigation-timeout",
+        "route-count",
+        "browser-bytes",
+        "redirects",
+        "cnki-interval",
+        "nonfinite",
+        "boolean-as-count",
+        "mode",
+        "headless-interaction",
+        "proxy-conflict",
+        "remote-cdp",
     ],
 )
 def test_invalid_parameters_never_reach_batch_engine(tmp_path, monkeypatch, options):

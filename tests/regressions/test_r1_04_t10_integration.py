@@ -988,6 +988,7 @@ def test_r1_t10_pre_s2_3a4e79e_tabular_result_compatibility(
 
         # 1) WorkbenchResearch.read_result
         ws_read = ws.read_result(str(legacy_path))
+        assert ws_read["artifact_id"] == legacy_3a["artifact_id"]
         assert ws_read["scientific_support"] == "not-verified"
         assert (
             ws_read["sources"][0]["tabular_sources"][0]["attachment_sha256"]

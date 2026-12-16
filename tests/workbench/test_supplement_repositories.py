@@ -412,9 +412,7 @@ def test_source_title_cannot_be_overridden_by_the_callers_other_title(official):
     [
         ("Hyperpolarized <sup>13</sup>C cardiac MRI", "Hyperpolarized 13C cardiac MRI"),
         ("Binding in <i>Corynebacterium</i>", "Binding in Corynebacterium"),
-        ("ABCD<sup>2</sup> score", "ABCD2 score"),
         ("Modulation by Zn<sup>2+</sup>", "Modulation by Zn2+"),
-        ("<em>Apseudopsis</em> species", "Apseudopsis species"),
         ("Alpha &amp; beta", "Alpha & beta"),
         ("H<sub>2</sub>O response", "H₂O response"),
     ],

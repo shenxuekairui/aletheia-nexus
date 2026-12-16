@@ -22,30 +22,48 @@ FIXTURES = Path(__file__).resolve().parents[2] / "benchmarks" / "v07_fixtures"
     "text,query,expected",
     [
         ("188.4%", "88.4", False),
-        ("87.33%", "7.3", False),
-        ("0.15 A cm-2", "5", False),
-        ("-1.4 V", "1.4", True),
         ("+1.4 V", "1.4", True),
-        ("-1.4 V", "+1.4", False),
-        ("1.4 V", "-1.4", False),
-        ("1.40 V", "1.4", False),
-        ("1.4e-3 V", "1.4", False),
-        ("1.4e-3 V", "3", False),
-        ("1.4e-3 V", "-3", False),
-        ("80-85%", "-85", False),
-        ("80-85%", "85", True),
         ("80–85%", "80 85", True),
-        ("− 1.4 V", "-1.4", True),
-        ("1.4e-3 V", "1.4e-3", True),
-        ("1.40 V", "1.40", True),
         ("88.4 %", "88.4%", True),
         ("产率为８８.４％", "88.4", True),
-        ("0.15 A cm−2", "0.15", True),
         ("Cu-PTFE 88.4%", "Cu-PTFE 88.4", True),
     ],
 )
 def test_numeric_search_preserves_whole_values_and_signs(text, query, expected):
     assert (match_score(text, query_terms(query)) is not None) == expected
+
+
+def test_numeric_search_rejects_partial_decimal():
+    text = "0.15 A cm−2"
+    assert match_score(text, query_terms("0.15")) is not None
+    assert match_score(text, query_terms("5")) is None
+
+
+def test_numeric_search_respects_explicit_signs():
+    text = "− 1.4 V"
+    assert match_score(text, query_terms("1.4")) is not None
+    assert match_score(text, query_terms("-1.4")) is not None
+    assert match_score(text, query_terms("+1.4")) is None
+
+
+def test_numeric_search_preserves_reported_precision():
+    text = "1.40 V"
+    assert match_score(text, query_terms("1.40")) is not None
+    assert match_score(text, query_terms("1.4")) is None
+
+
+def test_numeric_search_requires_a_whole_scientific_literal():
+    text = "1.4e-3 V"
+    assert match_score(text, query_terms("1.4e-3")) is not None
+    assert match_score(text, query_terms("1.4")) is None
+    assert match_score(text, query_terms("-3")) is None
+    assert match_score(text, query_terms("3")) is None
+
+
+def test_numeric_search_distinguishes_range_separator_from_minus():
+    text = "80-85%"
+    assert match_score(text, query_terms("-85")) is None
+    assert match_score(text, query_terms("85")) is not None
 
 
 def research_corpus(tmp_path):

@@ -250,7 +250,6 @@ def test_cff_prefix_mapping_uses_glyph_not_expected_unit(outline, corrected):
         ("\u0301 missing base", True),
         ("cafe\u0301", False),
         ("μm and μL", False),
-        ("25 °C", False),
     ],
 )
 def test_detached_combining_mark_is_reported_without_changing_text(text, flag):

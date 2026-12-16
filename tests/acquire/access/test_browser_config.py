@@ -10,7 +10,10 @@ def test_browser_profile_uses_dedicated_root(tmp_path):
         profile_name="cas-institution",
         profile_root=tmp_path,
     )
-    assert browser_profile_dir(config) == tmp_path / "cas-institution"
+    path = browser_profile_dir(config)
+    assert isinstance(path, Path)
+    assert path == tmp_path / "cas-institution"
+    assert not path.exists()
 
 
 def test_cnki_review_retention_must_be_boolean():
@@ -18,7 +21,7 @@ def test_cnki_review_retention_must_be_boolean():
         browser_profile_dir(BrowserAccessConfig(cnki_keep_unverified="yes"))
 
 
-@pytest.mark.parametrize("interval", [-1, True, "5", None, float("nan"), float("inf")])
+@pytest.mark.parametrize("interval", [-1, True, "5", float("nan"), float("inf")])
 def test_cnki_paper_interval_rejects_invalid_values(interval):
     with pytest.raises(ValueError, match="cnki_paper_interval"):
         browser_profile_dir(BrowserAccessConfig(cnki_paper_interval=interval))
@@ -32,16 +35,6 @@ def test_browser_profile_name_rejects_unsafe_paths(tmp_path, name):
     )
     with pytest.raises(ValueError):
         browser_profile_dir(config)
-
-
-def test_browser_profile_path_is_not_created_by_path_resolution(tmp_path):
-    config = BrowserAccessConfig(
-        profile_name="clean",
-        profile_root=tmp_path,
-    )
-    path = browser_profile_dir(config)
-    assert isinstance(path, Path)
-    assert not path.exists()
 
 
 def test_browser_interaction_callback_must_be_callable(tmp_path):

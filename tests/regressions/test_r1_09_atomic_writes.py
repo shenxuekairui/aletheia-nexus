@@ -52,9 +52,8 @@ def test_09_atomic_replace_reexported_and_headless_without_nicegui() -> None:
 @pytest.mark.parametrize(
     ("writer", "fail_attempts", "winerror"),
     [
-        ("atomic_replace", 1, 5),
-        ("atomic_replace", _MAX_REPLACE_ATTEMPTS - 1, 5),
-        ("atomic_replace", 1, 32),
+        # The public writers below already exercise first-retry success for
+        # both lock codes and the last permitted attempt for access denied.
         ("atomic_replace", _MAX_REPLACE_ATTEMPTS - 1, 32),
         ("atomic_write_text", 1, 32),
         ("atomic_write_bytes", _MAX_REPLACE_ATTEMPTS - 1, 5),
@@ -147,7 +146,6 @@ def test_09_posix_transient_errno_retries_and_succeeds(
 @pytest.mark.parametrize(
     ("writer", "winerror"),
     [
-        ("atomic_replace", 5),
         ("atomic_replace", 32),
         ("write_ai_export", 5),
         ("write_json", 32),
@@ -190,7 +188,9 @@ def test_09_persistent_windows_lock_exceeding_12_attempts_preserves_target_and_c
     assert len(sleeps) == 11
     assert sum(sleeps) == pytest.approx(0.325)
     assert target.read_bytes() == original_bytes
-    if writer != "atomic_replace":
+    if writer == "atomic_replace":
+        assert src.read_bytes() == b'{"new": true}\n'
+    else:
         assert list(tmp_path.glob("*.part")) == []
 
 

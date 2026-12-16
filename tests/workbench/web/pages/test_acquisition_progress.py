@@ -224,11 +224,17 @@ def _assert_no_raw_urls_or_internal_symbols(text: str) -> None:
         )
 
 
+# Main and paper-ID jobs share bound evidence. Independent SI has its own receipts.
 @pytest.mark.parametrize(
-    "mode", ["bound_acquisition", "bound_paper_ids", "standalone_si"]
-)
-@pytest.mark.parametrize(
-    "degradation", ["missing_file", "corrupt_sha", "missing_receipt"]
+    "degradation,mode",
+    [
+        ("missing_file", "bound_acquisition"),
+        ("corrupt_sha", "bound_paper_ids"),
+        ("missing_receipt", "bound_acquisition"),
+        ("missing_file", "standalone_si"),
+        ("corrupt_sha", "standalone_si"),
+        ("missing_receipt", "standalone_si"),
+    ],
 )
 def test_completed_jobs_surface_live_evidence_controls_after_disk_degradation(
     tmp_path, monkeypatch, mode: str, degradation: str

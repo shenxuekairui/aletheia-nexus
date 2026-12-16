@@ -62,8 +62,7 @@ def grid_page(*, scale=1, ruled=False, adjacent_prose=False):
     )
 
 
-@pytest.mark.parametrize("scale", [0.75, 1.6])
-@pytest.mark.parametrize("ruled", [False, True])
+@pytest.mark.parametrize("ruled, scale", [(False, 0.75), (True, 1.6)])
 def test_styled_caption_and_wide_header_keep_short_cells_in_their_column(scale, ruled):
     page = grid_page(scale=scale, ruled=ruled, adjacent_prose=ruled)
     prepared = _prepare_table_lines(page.lines, page.width, page.objects, page.height)

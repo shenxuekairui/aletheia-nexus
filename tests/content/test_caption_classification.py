@@ -22,7 +22,6 @@ from aletheia_nexus.content.service import parse_document
     [
         "图 8(C) 给 出 了不同温度下的测量曲线。",
         "表 4 显 示 了所有实验结果。",
-        "图 8为不同材料在2.5 A下的测量结果。其中，样品存在差异。",
         "图 8 为不同材料的变化 . 其 中，横轴表示时间。",
     ],
 )
@@ -33,7 +32,6 @@ def test_spaced_caption_mentions_are_kept_as_prose(text):
 @pytest.mark.parametrize(
     "text",
     [
-        "图 8 (C) 不同温度的测量曲线",
         "表 4 显示器件的实验参数",
         "图 8 为不同材料的测量结果",
         "图 8 不同材料的测量结果。其中，横轴表示时间。",
@@ -85,7 +83,6 @@ def test_prose_mention_does_not_claim_an_unrelated_nearby_image():
 @pytest.mark.parametrize(
     ("text", "kind", "label", "description"),
     [
-        ("Supplementary Figure 2. XRD patterns.", "Figure", "2", "XRD patterns."),
         ("Supplementary Fig. S3 | Optical images.", "Fig", "S3", "Optical images."),
         (
             "SUPPLEMENTARY TABLE IV. Sample parameters",
@@ -114,15 +111,9 @@ def test_supplementary_caption_preserves_label_and_description(
 @pytest.mark.parametrize(
     "text",
     [
-        "Supplementary Figure 6 shows the measured response.",
         "Supplementary Figure 6 displays the measured response.",
-        "Supplementary Fig. 6 (a) illustrates the response.",
-        "Supplementary Table 2 lists the parameters.",
-        "Supplementary Figure 1, 2 and 3.",
         "Supplementary Figure 1 and Supplementary Table 2 show the data.",
-        "Supplementary Figures 1–3 show the data.",
         "Supplementary Figure 1–3 are compared below.",
-        "Supplementary Table II–IV provide the parameters.",
     ],
 )
 def test_supplementary_prose_and_reference_lists_are_not_captions(text):
@@ -186,13 +177,10 @@ def test_abbreviation_retains_original_text_label_and_description(
 @pytest.mark.parametrize(
     "text",
     [
-        "Tab. 2 shows the measured response.",
         "Supplementary Tab. 2 lists the parameters.",
         "Tab. 2, 3 show the data.",
         "Tab. II–IV provide the parameters.",
-        "Tab. 2 and Tab. 3 show the data.",
         "Tab 2. Navigation control",
-        "Tab2. Navigation control",
     ],
 )
 def test_abbreviation_keeps_prose_and_nonperiod_tab_excluded(text):

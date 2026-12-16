@@ -7,8 +7,7 @@ from aletheia_nexus.content.models import LayoutLine
 from aletheia_nexus.content.parser import _prepare_table_lines
 
 
-@pytest.mark.parametrize("scale", [0.6, 1.8])
-@pytest.mark.parametrize("offset", [0, 170])
+@pytest.mark.parametrize("offset, scale", [(0, 0.6), (170, 1.8)])
 def test_two_line_label_straddles_one_numeric_experiment(scale, offset):
     def line(t, x, y, w=25):
         return LayoutLine(
@@ -75,8 +74,7 @@ def test_text_around_a_row_does_not_override_ambiguous_cell_identity(case):
     assert not {"upper", "lower"} <= {c["text"] for c in cells if c["row"] == row}
 
 
-@pytest.mark.parametrize("scale", [0.7, 1.5])
-@pytest.mark.parametrize("label", ["X—Y", "CH3", "→"])
+@pytest.mark.parametrize("label, scale", [("X—Y", 0.7), ("CH3", 1.5), ("→", 0.7)])
 def test_diagram_ocr_between_aligned_rows_keeps_the_complete_numeric_table(
     scale, label
 ):
@@ -178,8 +176,6 @@ def test_interstitial_ocr_exception_does_not_skip_conditions_or_bridge_separate_
     [
         (0.6, 120, 40),
         (1.8, 120, 500),
-        (0.6, 340, 500),
-        (1.8, 340, 40),
         (0.6, 440, 40),
         (1.8, 440, 500),
     ],

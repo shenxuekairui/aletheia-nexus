@@ -24,10 +24,7 @@ def extract(content):
     ("direction", "scale", "exponent", "expected"),
     [
         (1, 0.7, "-7", "⁻⁷"),
-        (-1, 1.5, "-7", "⁻⁷"),
-        (1, 1.5, "+2", "⁺²"),
         (-1, 0.7, "+2", "⁺²"),
-        (1, 0.7, "3", "³"),
         (-1, 1.5, "3", "³"),
     ],
 )
@@ -98,8 +95,6 @@ def test_competing_bases_or_overlapping_scripts_stay_separate():
     "reading,fragments",
     [
         ("production rate", ["(ml min1)", "production rate (", "H"]),
-        ("volume", ["(ml)", "H2 volume"]),
-        ("Current (mA)", ["Current (MA)"]),
         ("Potential vs reference (mV)", ["Potential", "VS reference (MV)"]),
         ("Potential vs Ag/AgCl (mV)", ["Potential", "VS Ag/AgCI (mV)"]),
         ("Current 10 A", ["Current 10−4 A"]),

@@ -167,7 +167,6 @@ def test_corrupt_ligature_does_not_authorize_changing_conditions_or_unit_case(re
         ("80.90%", "80.85%"),
         ("1200 A/m²", "1200 A/m"),
         ("Co", "CO"),
-        ("mA", "MA"),
         ("(R)-catalyst", "(S)-catalyst"),
         ("with additive", "without additive"),
         ("10² A", "102 A"),

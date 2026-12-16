@@ -66,14 +66,11 @@ def test_nested_unknown_null_trace_is_reversible_and_known_null_stays():
     assert restored == original
 
 
-@pytest.mark.parametrize(
-    "value", [False, 0, "", "unrequested scientific text", {}, [1]]
-)
-def test_nonnull_unknown_is_still_rejected(value):
-    module = provider
+def test_nonempty_scientific_extension_is_rejected_at_root():
     schema = contracts.obj({"literal": contracts.TEXT})
+    raw = {"literal": "preserved", "extension": "unrequested scientific text"}
     with pytest.raises(ValueError, match="unknown keys"):
-        module.project_response({"literal": "preserved", "extension": value}, schema)
+        provider.project_response(raw, schema)
 
 
 def test_open_object_null_and_missing_required_science_not_silently_fixed():

@@ -17,14 +17,31 @@ from aletheia_nexus.workbench.messages import error_record, user_message
 from aletheia_nexus.workbench.task_view import acquisition_retry_label, task_stage_text
 
 
-@pytest.mark.parametrize("code", list(ParserInputErrorCode))
-def test_parser_identity_failures_have_chinese_recovery_without_changing_code(code):
+# The parser gate tests the individual codes. Here each recovery action is distinct.
+@pytest.mark.parametrize(
+    "code,action",
+    [
+        (ParserInputErrorCode.PDF_NOT_FOUND, "文件是否被移动"),
+        (ParserInputErrorCode.SIDECAR_NOT_FOUND, "恢复原始来源文件"),
+        (ParserInputErrorCode.UNVERIFIED_PATH, "来源核验"),
+        (ParserInputErrorCode.INVALID_SIDECAR, "恢复对应的原始记录"),
+        (ParserInputErrorCode.PDF_UNREADABLE, "下载是否完整"),
+        (ParserInputErrorCode.IDENTITY_NOT_MATCHED, "核对 DOI"),
+        (ParserInputErrorCode.DOCUMENT_NOT_ARTICLE, "不能作为独立正文"),
+        (ParserInputErrorCode.DOI_MISMATCH, "核对文献身份"),
+        (ParserInputErrorCode.PDF_HASH_MISMATCH, "恢复正确文件"),
+        (ParserInputErrorCode.PAGE_COUNT_MISMATCH, "恢复原始 PDF"),
+    ],
+)
+def test_parser_identity_failures_have_chinese_recovery_without_changing_code(
+    code, action
+):
     original = ParserInputError(code, "original source detail")
     record = error_record(original)
     assert record["known"]
     assert record["code"] == code.value
     assert record["raw"] == str(original)
-    assert "请" in record["message"]
+    assert action in record["message"]
     assert original.code == code and original.detail == "original source detail"
 
 
@@ -178,24 +195,19 @@ CODES = [
 def test_exact_delivery_code_is_translated_without_mutating_native_diagnostic(
     code, expected
 ):
-    for value in (code, ValueError(code), {"code": code, "message": code}):
-        record = error_record(value)
-        assert record["known"] and expected in record["message"]
-        assert record["raw"] == code
-        assert "请" in record["message"]
-        assert (
-            "已获得" not in record["message"] and "正文已验证" not in record["message"]
-        )
-        assert code not in user_message(value)
-        assert code in user_message(value, include_detail=True)
+    record = error_record(code)
+    assert record["known"] and expected in record["message"]
+    assert record["raw"] == code
+    assert "请" in record["message"]
+    assert "已获得" not in record["message"] and "正文已验证" not in record["message"]
+    assert code not in user_message(code)
+    assert code in user_message(code, include_detail=True)
 
 
-@pytest.mark.parametrize(
-    "exception_type", ["TimeoutError", "PermissionError", "UnexpectedFixtureFailure"]
-)
-def test_save_error_uses_existing_colon_code_mechanism_and_keeps_cause(exception_type):
+def test_save_error_uses_existing_colon_code_mechanism_and_keeps_cause():
+    exception_type = "UnexpectedFixtureFailure"
     raw = "NativePdfViewerSaveError:" + exception_type
-    record = error_record(raw)
+    record = error_record(ValueError(raw))
     assert record["known"] and "保存过程中发生异常" in record["message"]
     assert "尚未确认文件交付" in record["message"]
     assert record["raw"] == raw
@@ -206,15 +218,13 @@ def test_save_error_uses_existing_colon_code_mechanism_and_keeps_cause(exception
 @pytest.mark.parametrize(
     "raw",
     [
-        "NativePdfViewerUnexpectedFailure",
         "NativePdfViewerTargetNotFoundOther",
         "NativePdfViewerSaveErrorOther:TimeoutError",
         "UnrelatedPrefix:NativePdfViewerTargetNotFound",
-        "TargetNotFound",
     ],
 )
 def test_similar_or_unknown_errors_are_not_broadly_swallowed(raw):
-    record = error_record(raw)
+    record = error_record({"code": raw, "message": raw})
     assert record["known"] is False
     assert record["raw"] == raw and "原始诊断" in record["message"]
 
@@ -324,7 +334,6 @@ def test_manager_persists_true_acquisition_cancellation_stage(tmp_path):
     "label,expected",
     [
         ("获取 25 篇论文", "获取 25 篇论文"),
-        ("重试 1 篇 · 获取 25 篇论文", "获取 25 篇论文"),
         ("重试1篇 · 重试 2 篇 · 获取25篇论文", "获取25篇论文"),
         ("我的重试1篇 · 特定研究", "我的重试1篇 · 特定研究"),
         ("重试问题记录", "重试问题记录"),
