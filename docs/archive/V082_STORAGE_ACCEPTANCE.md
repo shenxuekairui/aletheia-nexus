@@ -35,12 +35,12 @@
 
 | 项目 | 默认位置（未保存配置） | Windows 示例 |
 | --- | --- | --- |
-| 文库 | `~/.aletheia-nexus/library` | `C:\Users\carey\.aletheia-nexus\library` |
-| 索引 | `<文库>/.an-workbench` | `C:\Users\carey\.aletheia-nexus\library\.an-workbench` |
-| 工作区 | `~/.aletheia-nexus/workbench` | `C:\Users\carey\.aletheia-nexus\workbench` |
+| 文库 | `~/.aletheia-nexus/library` | `%USERPROFILE%\.aletheia-nexus\library` |
+| 索引 | `<文库>/.an-workbench` | `%USERPROFILE%\.aletheia-nexus\library\.an-workbench` |
+| 工作区 | `~/.aletheia-nexus/workbench` | `%USERPROFILE%\.aletheia-nexus\workbench` |
 | 路径配置 | `~/.aletheia-nexus/storage-paths.json` | 独立于工作区保存 |
 
-Linux/macOS 同样使用用户主目录，如 `/home/carey/.aletheia-nexus/workbench` 或 `/Users/carey/.aletheia-nexus/workbench`。
+Linux/macOS 同样使用用户主目录，如 `/home/<user>/.aletheia-nexus/workbench` 或 `/Users/<user>/.aletheia-nexus/workbench`。
 优先级为显式 CLI 参数 > 用户保存的位置 > 默认值。显式选择原目录会使用原副本，不会被历史迁移映射重定向。
 
 ```powershell
@@ -75,7 +75,7 @@ aletheia-nexus ui --library "D:\AN-Library" --library-state-dir "D:\AN-Index" --
 
 Windows Python 3.14.3，NiceGUI 3.18.0；验收进程 `IsUserAnAdmin() == False`。
 真实服务从 `C:\Windows\System32` 启动，HTTP 200，未指定工作区时使用隔离用户主目录。
-已验证默认路径在真实桌面 `C:\Users\carey\Desktop`、`D:\`、`F:\` 启动间保持一致，均为 HTTP 200；显式文库、索引和工作区均生效。
+已验证默认路径在真实桌面 `%USERPROFILE%\Desktop`、`D:\`、`F:\` 启动间保持一致，均为 HTTP 200；显式文库、索引和工作区均生效。
 wheel 在隔离安装目录报告 `aletheia-nexus 0.8.2`，UI/MCP 帮助正常；安装包的实际启动与 C→D 迁移测试 **2 passed**。
 wheel 内全部 223 个 Python 源文件与最终工作树逐字节一致。
 wheel SHA-256：`2285c1379f278441de1c72b635b8289715b36e69b433705d77bee5678d9150ec`。
@@ -103,8 +103,8 @@ git diff --check
 
 图形控制未完成实际视觉复核。自动打开的浏览器导航带跨站标记，被已有 loopback 保护拒绝；
 继续通过 Windows 图形工具访问时，工具因不能可靠确认当前浏览器 URL 而停止。
-遵循 [computer-use 技能](C:/Users/carey/.codex/plugins/cache/openai-bundled/computer-use/26.1021.31345/skills/computer-use/SKILL.md)
-引用的[停止规则](C:/Users/carey/.codex/plugins/cache/openai-bundled/computer-use/26.1021.31345/docs/guidance.md)：
+遵循 computer-use 技能
+引用的停止规则：
 “If Computer Use reports that the turn ended or that the user stopped Computer Use, stop issuing app input.”
 因此没有继续操作桌面或绕过访问保护。设置控件的两个选项、路径更新、打开目录回调和文件夹选择器已通过进程内交互测试；
 服务启动及迁移通过真实 Windows 进程和文件系统验证，未将这些结果表述为人工视觉验收。

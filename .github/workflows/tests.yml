@@ -123,6 +123,15 @@ jobs:
           python -m pip install build twine
           python -m build
           python -m twine check dist/*
+          # Check the source archive itself. A checkout can hide missing build inputs.
+          mkdir sdist-check
+          tar -xzf dist/*.tar.gz --strip-components=1 -C sdist-check
+          for input in uv.lock packaging/windows/{lock_requirements.py,tesseract_manifest.json} \
+                       scripts/run_tests.py tests/test_tiers.toml \
+                       benchmarks/user_20260923_20_with_titles.json \
+                       benchmarks/si_modules_20261202/{manifest,freeze}.json; do
+            cmp "$input" "sdist-check/$input"
+          done
           python -m venv smoke-venv
           smoke-venv/bin/python -m pip install pytest dist/*.whl
           smoke-venv/bin/python -m pip check

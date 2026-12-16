@@ -2,19 +2,29 @@
 
 [中文](USER_MANUAL.md) · Chinese is the primary document; this is its complete section-by-section English counterpart. Commands and example data are reproduced unchanged, including Chinese placeholders.
 
-This manual covers the **v0.8.2 source version**, including the graphical workbench, natural-language CLI, and local stdio MCP. Official release status is determined by [GitHub Releases](https://github.com/shenxuekairui/aletheia-nexus/releases) and [PyPI](https://pypi.org/project/aletheia-nexus/); a version number in source does not establish that a package has been uploaded.
+This manual covers the **v0.9.0**, including the graphical workbench, natural-language CLI, and local stdio MCP. Official release status is determined by [GitHub Releases](https://github.com/shenxuekairui/aletheia-nexus/releases) and [PyPI](https://pypi.org/project/aletheia-nexus/); a version number in source does not establish that a package has been uploaded.
 
 For everyday use, start with the [workbench manual](WORKBENCH_USER_GUIDE.en.md), [natural-language and MCP guide](V08_ENTRYPOINTS.en.md), and [v0.8 research-task guide](V08_USER_GUIDE.en.md). `research run/export/revise`, DeepSeek configuration, custom fields, original-page checking, result reuse, and revisions use the same research engine. New natural-language and workbench tasks default to reading sources before assembling results; saved tasks that omit the strategy retain the original direct-extraction behavior. Quality and release status are documented separately in the [scientific acceptance record](archive/V08_ACCEPTANCE.md), [ten-paper comparison](V08_TEN_PAPER_COMPARISON.en.md), [integrated release checks](archive/V08_RELEASE_ACCEPTANCE.en.md), and [v0.8 release notes](archive/RELEASE_NOTES_v0.8.1.en.md). Passing engineering tests does not confirm scientific content.
 
-Recommended Windows PowerShell launch after installation (for source use `python -m pip install -e ".[ui,mcp]"`):
+### First use on Windows
+
+Compare the installer SHA-256 with the digest for the same version on [GitHub Releases](https://github.com/shenxuekairui/aletheia-nexus/releases). Choose an empty directory for a fresh install. Keep the library, index and workspace outside the application directory. Open “溯光（Aletheia Nexus）” from the Start menu. The installer includes Python and uses a compatible Edge or Chrome browser. Complete any sign-in or verification yourself in the dedicated browser.
+
+Import a local PDF in “文献库” and open the original. Parse it, find a word in “科研检索” and return to the source page. For supplements alone, enter the DOI under “获取论文 → 独立 SI 获取池”. Check missing files and source warnings in “任务中心” before retrying.
+
+For the bundled CLI, open PowerShell in the installation directory and run `.\aletheia-nexus.cmd doctor`. MCP requires a separate Python installation.
+
+### Starting the Python workbench
+
+Use the following command after installing the `ui` extra. For a source checkout, first run `python -m pip install -e ".[ui,mcp]"` from the project root.
 
 ```powershell
-aletheia-nexus ui --library "$env:USERPROFILE\AN-Library" --workspace "$env:USERPROFILE\AN-Workspace"
+aletheia-nexus ui
 ```
 
-Visit `http://127.0.0.1:8080`. Restart the service after closing it; no reinstall is needed. Omitting locations uses saved preferences, then `.aletheia-nexus/library` and `.aletheia-nexus/workbench` under your home directory, independently of the launch directory and without administrator privileges. The index remains JSON under `<library>/.an-workbench`; `--library-state-dir` overrides it. Settings → Data storage management opens folders or switches them after verified copying or with an empty directory. Path preferences are independent of the workspace. On upgrade, first launch from the original directory or specify the old `--workspace`, then migrate using the UI. See [data storage management](WORKBENCH_USER_GUIDE.en.md#data-storage-management). MCP uses the same saved locations when path arguments are omitted.
+Visit `http://127.0.0.1:8080`. Restart the service after closing it; no reinstall is needed. Omitting locations uses saved preferences, then `.aletheia-nexus/library` and `.aletheia-nexus/workbench` under your home directory, independently of the launch directory and without administrator privileges. The index remains JSON under `<library>/.an-workbench`; `--library-state-dir` overrides it. “设置 → 三类目录与迁移” (Settings → Storage) opens folders or switches them after verified copying or with an empty directory. Path preferences are independent of the workspace. After upgrading, check all three paths before importing files. If a custom path is missing, start with the original `--library`, `--library-state-dir` or `--workspace` as needed. Select an empty destination only when moving data. See [data storage management](WORKBENCH_USER_GUIDE.en.md#data-storage-management). MCP uses the same saved locations when path arguments are omitted.
 
-The following acquisition, verification, parsing, and local-library CLI instructions are retained from **v0.7.2** for researchers obtaining, verifying, organizing, and parsing papers. AN connects DOI/bibliographic input to local PDFs and source records, then to searchable, exportable structured content. It supports papers without DOIs, local registration, PDF supplements, cross-paper search, and result-based export. See the [0.7.2 research workflow](archive/V072_RESEARCH_WORKFLOW.md) for routine operations and the [README](../README.en.md) for first use. The [v0.7.2 release notes](archive/RELEASE_NOTES_v0.7.2.md) and section 10 preserve their historical context; they are not the current v0.8 release gates.
+The following acquisition, verification, parsing, and local-library CLI instructions are retained from **v0.7.2** for researchers obtaining, verifying, organizing, and parsing papers. AN connects DOI/bibliographic input to local PDFs and source records, then to searchable, exportable structured content. It supports papers without DOIs, local registration, PDF supplements, cross-paper search, and result-based export. See the [0.7.2 research workflow](archive/V072_RESEARCH_WORKFLOW.md) for routine operations and the [README](../README.en.md) for first use. The [v0.7.2 release notes](archive/RELEASE_NOTES_v0.7.2.md) and section 10 preserve their historical context; they are not the current release gates.
 
 AN obtains files through public routes, authorized official APIs, and the user's own browser session wherever possible. A file is marked `VERIFIED` only after PDF structure, paper identity, and main-text role checks pass. AN does not provide subscriptions or enter passwords, MFA responses, or CAPTCHAs for the user.
 
@@ -22,7 +32,7 @@ See the [practical research acceptance report](archive/V072_PRACTICAL_ACCEPTANCE
 
 ## 1. Environment and installation
 
-Python 3.11 or later is required. Windows PowerShell example:
+Use Python 3.11 or later in a fresh virtual environment. Skip this section if you use the Windows installer. The following example uses Windows PowerShell.
 
 ```powershell
 python -m venv .venv
@@ -32,7 +42,7 @@ aletheia-nexus doctor
 aletheia-nexus acquire 10.1371/journal.pone.0310216 --public-only --output-dir downloads/first-paper
 ```
 
-Public HTTP routes do not require browser dependencies. A single DOI with `--public-only` is suitable for an initial trial; when external sources cannot supply a trustworthy main text, AN reports a non-success status. For interactive browser access, additionally run `python -m pip install "aletheia-nexus[browser]"` and `python -m playwright install chromium`. Developers can run `python -m pip install -e ".[dev,browser]"` from the repository root. A GitHub Release alone does not prove that PyPI upload succeeded; check the target version on PyPI. Keep output outside the repository to separate code and downloaded files. DOI services, metadata services, and publishers require network access; institutional access remains subject to publisher policy and the current account. The browser uses a separate persistent profile that may contain login state. Protect it as account information and do not commit or share it.
+Public HTTP routes do not require browser dependencies. A single DOI with `--public-only` is suitable for an initial trial; when external sources cannot supply a trustworthy main text, AN reports a non-success status. For interactive acquisition with a CLI-only installation, add `python -m pip install "aletheia-nexus[browser]"`. Run `aletheia-nexus doctor` to check for a compatible browser before downloading another one. Developers can run `python -m pip install -e ".[dev,browser]"` from the repository root. A GitHub Release alone does not prove that PyPI upload succeeded; check the target version on PyPI. Keep output outside the repository to separate code and downloaded files. DOI services, metadata services, and publishers require network access; institutional access remains subject to publisher policy and the current account. The browser uses a separate persistent profile that may contain login state. Protect it as account information and do not commit or share it.
 
 ## 2. Preparing a paper list
 

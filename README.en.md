@@ -33,7 +33,7 @@ Today, much of this context is scattered across browser tabs, download folders, 
 
 Main-text acquisition can also collect multiple SI files, including PDFs, spreadsheets, Word documents and archives. Saved attachments retain provenance; failures and truncation remain explicit. Generic page rules and publisher adapters depend on source access conditions. See the [workbench guide](docs/WORKBENCH_USER_GUIDE.en.md) and [SI implementation and observations](docs/SI_PUBLISHER_COVERAGE.en.md).
 
-The v0.8.2 source also lets you enter DOIs under “获取论文 → 单独获取 SI（无需正文）” (Acquire SI without the main text), or run `aletheia-nexus si acquire DOI --library "your-library-directory"`. Public SI is saved independently and can later be linked to an imported main paper by DOI. A subscription main text does not imply subscription-only SI. See [independent SI instructions](docs/WORKBENCH_USER_GUIDE.en.md#independent-si-without-the-main-text).
+For supplements alone, enter DOIs under “获取论文 → 独立 SI 获取池” or run `aletheia-nexus si acquire DOI --library "your-library-directory"`. Public SI is saved independently and can later be linked to an imported main paper by DOI. A subscription main text does not imply subscription-only SI. See [independent SI instructions](docs/WORKBENCH_USER_GUIDE.en.md#independent-si-without-the-main-text).
 
 Materials can accumulate through one continuous workflow:
 
@@ -61,20 +61,26 @@ All three entrypoints share core capabilities, provenance and results. Your mate
 
 ## Quick start
 
-Requires Python 3.11 or newer; a virtual environment is recommended. Install the release package and open the local workbench:
+### Windows installer
+
+1. Choose a [GitHub release](https://github.com/shenxuekairui/aletheia-nexus/releases) with a Windows x64 installer. Compare the SHA-256 digest with the one for that release, then run the installer. It includes Python, the workbench, Poppler and English and simplified Chinese OCR. It uses a compatible Edge or Chrome installation.
+2. Open “溯光（Aletheia Nexus）” from the Start menu. Import a local PDF in “文献库”, open it, parse it and look up a phrase from the paper in “科研检索”. These steps work without a model API key.
+3. Use “获取论文” to download papers or supplements. Complete any sign-in or verification in the dedicated browser opened by the app. Check saved files in “任务中心” before choosing which items to retry.
+
+Record the library, index and workspace locations before upgrading. To move them, use “设置 → 三类目录与迁移” and restart when prompted. See the [workbench guide](docs/WORKBENCH_USER_GUIDE.en.md#data-storage-management).
+
+### Python installation and MCP
+
+The Windows installer omits MCP. For MCP or other platforms, use a virtual environment with Python 3.11 or newer. Check the version on [PyPI](https://pypi.org/project/aletheia-nexus/). For a source checkout, replace the first line with `python -m pip install -e ".[ui,mcp]"` from the project root.
 
 ```powershell
 python -m pip install "aletheia-nexus[ui,mcp]>=0.9.0"
 aletheia-nexus --version
 aletheia-nexus doctor
-aletheia-nexus ui --library "$env:USERPROFILE\AN-Library" --workspace "$env:USERPROFILE\AN-Workspace"
+aletheia-nexus ui
 ```
 
-The PowerShell command opens `http://127.0.0.1:8080`. Run it again after stopping the service; no reinstall is needed. Omitting `--workspace` uses the saved location or `.aletheia-nexus/workbench` under your home directory, independently of the launch directory, without administrator privileges. The library also defaults to its saved or user-level location.
-
-v0.9.0 adds a lightweight Windows installer (`packaging/windows/`, bundling embedded Python 3.12, Poppler, and Tesseract without a 700 MB Chromium binary, supporting non-admin `/CURRENTUSER` installs and data-preserving upgrades/uninstalls), verified `.xlsx`/`.csv`/`.tsv` tabular SI cell citations, one-click sanitized diagnostic ZIP export and Chinese browser readiness diagnostics in `/settings`, one-click Library SI reacquisition, and `aletheia-nexus browser-install --proxy/--mirror-base-url/--sha256`. Storage management under Settings continues to support inspecting, migrating, or switching `library`, `library_state_dir`, and `workspace`; see [paths and migration](docs/WORKBENCH_USER_GUIDE.en.md#data-storage-management). To install from source, run `python -m pip install -e ".[ui,mcp]"` inside the cloned project directory.
-
-UI and MCP are optional dependencies. Configure browser binaries, Poppler or OCR engines according to environment diagnostics and the manual; installing the Playwright Python package does not provision every browser runtime. Check [PyPI](https://pypi.org/project/aletheia-nexus/) and [GitHub Releases](https://github.com/shenxuekairui/aletheia-nexus/releases) for published versions and files. Source progress does not establish publication status.
+The default address is `http://127.0.0.1:8080`. Running `aletheia-nexus ui` reuses saved locations. Check the environment report for any browser, PDF renderer or OCR tools needed by the Python installation.
 
 ### Start with a research request
 

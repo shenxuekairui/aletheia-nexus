@@ -1,13 +1,17 @@
 include README.md README.en.md CHANGELOG.md CONTRIBUTING.md SECURITY.md
 include CONTRIBUTING.en.md SECURITY.en.md CODE_OF_CONDUCT.md CODE_OF_CONDUCT.en.md
-include AGENTS.md AGENTS.en.md
+include AGENTS.md AGENTS.en.md uv.lock
+include scripts/run_tests.py tests/test_tiers.toml
+include .github/workflows/tests.yml .github/workflows/workbench.yml
 recursive-include docs *.md
 recursive-include examples *.json *.py
 recursive-include tests *.py *.json
 recursive-include benchmarks *.py *.ps1
 recursive-include packaging/windows *.ps1 *.iss *.cmd *.md
+include packaging/windows/lock_requirements.py packaging/windows/tesseract_manifest.json
 include benchmarks/README.md
-include benchmarks/user_20260923_20_frozen.json
+include benchmarks/user_20260923_20_frozen.json benchmarks/user_20260923_20_with_titles.json benchmarks/user_20260923_20.txt
+include benchmarks/si_modules_20261202/manifest.json benchmarks/si_modules_20261202/freeze.json
 recursive-include benchmarks/v07_fixtures *.json *.pdf *.md
 include benchmarks/v07_public_oa/manifest.json
 global-exclude *.pyc *.pyo

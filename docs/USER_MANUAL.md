@@ -2,7 +2,7 @@
 
 [English](USER_MANUAL.en.md) · 中文为主文档，英文逐节对照。
 
-本手册对应 **v0.8.2 源码版本**，包含图形工作台、自然语言 CLI 和本地 stdio MCP。
+本手册对应 **v0.9.0**，包含图形工作台、自然语言 CLI 和本地 stdio MCP。
 正式发行身份以 [GitHub Releases](https://github.com/shenxuekairui/aletheia-nexus/releases)及
 [PyPI 项目页](https://pypi.org/project/aletheia-nexus/)为准；源码中的版本号不代表包已上传。
 
@@ -14,24 +14,34 @@
 [十篇论文对照](V08_TEN_PAPER_COMPARISON.md)、[整合发布检查](archive/V08_RELEASE_ACCEPTANCE.md)和
 [v0.8 发布说明](archive/RELEASE_NOTES_v0.8.1.md)。工程测试通过不代表科研内容已获确认。
 
-安装与首次启动推荐使用以下 Windows PowerShell 命令（源码安装使用 `python -m pip install -e ".[ui,mcp]"`）：
+### Windows 安装包首次使用
+
+安装前核对 [GitHub Releases](https://github.com/shenxuekairui/aletheia-nexus/releases) 中同版本安装包的 SHA-256。首次安装选空目录，文库、索引和工作区保存在程序目录之外。安装后从开始菜单打开“溯光（Aletheia Nexus）”。工作台可使用本机兼容的 Edge 或 Chrome，无需另装 Python。登录或验证由本人在专用浏览器中完成。
+
+在“文献库”导入本地 PDF 并打开原文。解析后，到“科研检索”查找一个词并跳回原页。只需要附件时，可在“获取论文 → 独立 SI 获取池”输入 DOI。重试前在“任务中心”查看缺件与来源提示。
+
+若要使用随包命令行，在安装目录打开 PowerShell 并运行 `.\aletheia-nexus.cmd doctor`。MCP 需单独安装 Python 版。
+
+### Python 工作台启动
+
+已安装带 `ui` 的 Python 包后运行以下命令。从源码使用时，先在项目根目录执行 `python -m pip install -e ".[ui,mcp]"`。
 
 ```powershell
-aletheia-nexus ui --library "$env:USERPROFILE\AN-Library" --workspace "$env:USERPROFILE\AN-Workspace"
+aletheia-nexus ui
 ```
 
 访问 `http://127.0.0.1:8080`；关闭服务后重新运行启动命令，无需重新安装。
 省略工作区或文库参数时，优先读取用户保存位置，否则使用用户主目录中的 `.aletheia-nexus/workbench` 和 `.aletheia-nexus/library`，不依赖启动目录、不要求管理员权限。
 索引仍为 JSON，默认在文库的 `.an-workbench`，可用 `--library-state-dir` 单独指定。
-在“设置 → 数据存储管理”中可打开目录、选择新位置、保留原数据迁移或使用空目录；路径配置独立于工作区保存。
-升级用户首次应从原启动目录启动，或指定原 `--workspace`，再通过界面迁移。详细步骤见[数据存储管理](WORKBENCH_USER_GUIDE.md#数据存储管理)。MCP 省略路径时使用相同配置。
+在“设置 → 三类目录与迁移”中可打开目录、选择新位置、保留原数据迁移或使用空目录；路径配置独立于工作区保存。
+升级后先检查三个目录。若原有数据未显示，可用 `--library`、`--library-state-dir` 或 `--workspace` 指定原位置。只有需要搬移数据时才选择空目录作为迁移目标。详细步骤见[数据存储管理](WORKBENCH_USER_GUIDE.md#数据存储管理)。MCP 省略路径时使用相同配置。
 
 下文保留从 **v0.7.2** 延续的获取、核验、解析和本地文库 CLI，面向需要获取、核验、整理和解析文献的研究人员。
 AN 提供从 DOI/书目输入，到本地 PDF 与来源记录，再到可检索、可导出的结构化内容的工作流。
 支持无 DOI 文献、本地登记、PDF 补充材料、跨文献检索及按结果导出。
 科研日常操作见 [0.7.2 工作流程](archive/V072_RESEARCH_WORKFLOW.md)，首次使用建议先看
 [README](../README.md#快速开始)。[v0.7.2 发布说明](archive/RELEASE_NOTES_v0.7.2.md)和第 10 节保留历史版本语境，
-不作为 v0.8 当前发布门槛。
+仅用于查阅当时的工作流程。
 
 AN 尽可能使用公开路径、已授权的官方 API 和用户自己的浏览器会话获取文件；只有 PDF 结构、论文身份和正文角色通过检查，才标记为 `VERIFIED`。AN 不提供订阅权限，也不会代替用户输入密码、MFA 或验证码。
 
@@ -39,7 +49,7 @@ AN 尽可能使用公开路径、已授权的官方 API 和用户自己的浏览
 
 ## 1. 环境与安装
 
-要求 Python 3.11 或更高版本。Windows PowerShell 示例：
+使用 Windows 安装包可跳过本节。单独安装 Python 版需要 Python 3.11 或更高版本。以下示例在 Windows PowerShell 中创建独立环境。
 
 ```powershell
 python -m venv .venv
@@ -49,7 +59,7 @@ aletheia-nexus doctor
 aletheia-nexus acquire 10.1371/journal.pone.0310216 --public-only --output-dir downloads/first-paper
 ```
 
-公开 HTTP 路径无需浏览器依赖，单 DOI 的 `--public-only` 可以用于首次体验；外部来源不能提供可信正文时会如实返回非成功状态。需要交互式浏览器时，再执行 `python -m pip install "aletheia-nexus[browser]"` 和 `python -m playwright install chromium`。开发者从仓库根目录执行 `python -m pip install -e ".[dev,browser]"`。如果 PyPI 项目页尚未显示目标版本，不要误以为仅有 GitHub Release 就代表上传成功。正式使用时可将输出目录放在仓库外，以便代码与下载文件分开管理。需要联网访问 DOI、元数据服务和出版社；机构授权仍由出版社和当前账号决定。浏览器使用独立的持久配置目录，可能包含登录状态，应像账号资料一样保护，不要提交或分享。
+公开 HTTP 路径无需浏览器依赖，单 DOI 的 `--public-only` 可以用于首次体验；外部来源不能提供可信正文时会如实返回非成功状态。只安装基础 CLI 后若需交互式获取，运行 `python -m pip install "aletheia-nexus[browser]"`，再用 `aletheia-nexus doctor` 检查本机浏览器是否可用。开发者从仓库根目录执行 `python -m pip install -e ".[dev,browser]"`。如果 PyPI 项目页尚未显示目标版本，不要误以为仅有 GitHub Release 就代表上传成功。正式使用时可将输出目录放在仓库外，以便代码与下载文件分开管理。需要联网访问 DOI、元数据服务和出版社；机构授权仍由出版社和当前账号决定。浏览器使用独立的持久配置目录，可能包含登录状态，应像账号资料一样保护，不要提交或分享。
 
 ## 2. 准备文献清单
 

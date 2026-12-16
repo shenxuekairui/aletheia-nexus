@@ -33,7 +33,7 @@
 
 获取正文时可同时收集多份 SI，包括 PDF、表格、Word 和压缩包等；成功附件保留来源，失败或截断会单独提示。通用页面规则结合出版社适配，实际覆盖受来源访问条件影响。操作见[工作台手册](docs/WORKBENCH_USER_GUIDE.md)，实现与实测见[SI 获取能力](docs/SI_PUBLISHER_COVERAGE.md)。
 
-v0.8.2 源码还支持在“获取论文 → 单独获取 SI（无需正文）”输入 DOI，或运行 `aletheia-nexus si acquire DOI --library "你的文库目录"`。公开 SI 可独立于正文保存，之后按 DOI 关联已入库正文；非 OA 正文不代表 SI 也需要订阅。见[独立 SI 使用说明](docs/WORKBENCH_USER_GUIDE.md#无需正文独立获取-si)。
+只需要附件时，在“获取论文 → 独立 SI 获取池”输入 DOI，或运行 `aletheia-nexus si acquire DOI --library "你的文库目录"`。公开 SI 可独立于正文保存，之后按 DOI 关联已入库正文；非 OA 正文不代表 SI 也需要订阅。见[独立 SI 使用说明](docs/WORKBENCH_USER_GUIDE.md#无需正文独立获取-si)。
 
 材料可以沿一条连续的工作流积累：
 
@@ -61,20 +61,26 @@ v0.8.2 源码还支持在“获取论文 → 单独获取 SI（无需正文）�
 
 ## 快速开始
 
-需要 Python 3.11 或更新版本，建议使用虚拟环境。安装发布包后打开本地工作台：
+### Windows 安装包
+
+1. 在 [GitHub Releases](https://github.com/shenxuekairui/aletheia-nexus/releases) 选择附有 Windows x64 安装包的版本。核对同版 SHA-256，运行安装程序。安装包内含 Python、工作台、Poppler 和中英文 OCR，浏览器使用本机兼容的 Edge 或 Chrome。
+2. 从开始菜单打开“溯光（Aletheia Nexus）”。先在“文献库”导入一份本地 PDF，打开原文、解析，再到“科研检索”查找原文中的一句话。这个流程不需要模型密钥。
+3. 要下载论文或附件，进入“获取论文”。遇到机构登录或验证时，在溯光打开的专用浏览器中完成。下载有缺项时，在“任务中心”核对已保存文件，再选择要补取的项目。
+
+升级前记下当前文库、索引和工作区位置。要换目录，使用“设置 → 三类目录与迁移”，操作后按提示重启。详见[工作台手册](docs/WORKBENCH_USER_GUIDE.md#数据存储管理)。
+
+### Python 安装与 MCP
+
+Windows 安装包不含 MCP。需要 MCP 或使用其他系统时，建议在 Python 3.11 或更高版本的独立环境中安装。先在 [PyPI](https://pypi.org/project/aletheia-nexus/) 核对版本。若使用源码，在项目根目录将第一行换为 `python -m pip install -e ".[ui,mcp]"`。
 
 ```powershell
 python -m pip install "aletheia-nexus[ui,mcp]>=0.9.0"
 aletheia-nexus --version
 aletheia-nexus doctor
-aletheia-nexus ui --library "$env:USERPROFILE\AN-Library" --workspace "$env:USERPROFILE\AN-Workspace"
+aletheia-nexus ui
 ```
 
-浏览器默认打开 `http://127.0.0.1:8080`。关闭服务后再次运行启动命令即可，无需重新安装。省略 `--workspace` 时自动使用已保存位置或用户主目录下的 `.aletheia-nexus/workbench`，从 Windows System32、桌面或其他磁盘启动均可，无需管理员权限。文库省略时也使用已保存位置或用户级默认目录。
-
-v0.9.0 增加轻量级 Windows 安装包（`packaging/windows/`，内置嵌入式 Python 3.12、Poppler 与 Tesseract，不含 700 MB Chromium，支持非管理员 `/CURRENTUSER` 安装与升级/卸载不删用户数据）、Excel/CSV/TSV 表格型 SI 单元格溯源引用、`/settings` 一键导出脱敏诊断包与中文浏览器就绪诊断、“文献库”一键联网补抓 SI，以及 `aletheia-nexus browser-install --proxy/--mirror-base-url/--sha256` 镜像下载校验。工作台设置中的“数据存储管理”支持独立查看、打开和迁移文献库、JSON 索引、工作区目录，详情见[默认路径、升级与迁移说明](docs/WORKBENCH_USER_GUIDE.md#数据存储管理)。若从源码开始，在克隆的项目目录内使用 `python -m pip install -e ".[ui,mcp]"`。
-
-UI 和 MCP 为可选依赖。浏览器二进制、Poppler 或 OCR 引擎按环境诊断和使用手册另行配置；安装 Playwright Python 包不会自动准备所有浏览器运行时。已发布安装包的版本与文件请核对 [PyPI](https://pypi.org/project/aletheia-nexus/)和 [GitHub Releases](https://github.com/shenxuekairui/aletheia-nexus/releases)，不要将源码进展当作发行状态。
+工作台默认打开 `http://127.0.0.1:8080`。直接运行 `aletheia-nexus ui` 可沿用已保存的位置。Python 版的浏览器、PDF 渲染与 OCR 工具按环境诊断提示配置。
 
 ### 从一句科研需求开始
 

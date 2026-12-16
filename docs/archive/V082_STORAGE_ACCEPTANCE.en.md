@@ -33,7 +33,7 @@ Success updates displayed paths, prevents further session writes and requests a 
 | Workspace | `~/.aletheia-nexus/workbench` |
 | Independent path preferences | `~/.aletheia-nexus/storage-paths.json` |
 
-Examples: `C:\Users\carey\.aletheia-nexus\workbench`, `/home/carey/.aletheia-nexus/workbench`, `/Users/carey/.aletheia-nexus/workbench`.
+Examples: `%USERPROFILE%\.aletheia-nexus\workbench`, `/home/<user>/.aletheia-nexus/workbench`, `/Users/<user>/.aletheia-nexus/workbench`.
 Explicit CLI arguments override saved locations, which override defaults. Explicitly choosing an original copy is respected instead of following its historical move.
 
 ```powershell
@@ -66,7 +66,7 @@ Verified scenarios include:
 ## Windows and test results
 
 Windows, Python 3.14.3, NiceGUI 3.18.0. The acceptance process reports `IsUserAnAdmin() == False`.
-A real HTTP service starts from `C:\Windows\System32` with user-level paths. Actual `C:\Users\carey\Desktop`, `D:\`, and `F:\` launches return HTTP 200 with identical defaults; explicit paths are respected.
+A real HTTP service starts from `C:\Windows\System32` with user-level paths. Actual `%USERPROFILE%\Desktop`, `D:\`, and `F:\` launches return HTTP 200 with identical defaults; explicit paths are respected.
 The wheel installs into an isolated package directory, reports `aletheia-nexus 0.8.2`, and exposes UI/MCP help. Installed-wheel startup and C→D acceptance: **2 passed**.
 All 223 Python source files in the wheel match the final checkout byte for byte.
 Wheel SHA-256: `2285c1379f278441de1c72b635b8289715b36e69b433705d77bee5678d9150ec`.
@@ -93,8 +93,8 @@ Source and a local wheel do not establish publication; existing release history 
 
 Actual visual inspection was not completed. Tool-driven navigation carried a cross-site marker and was rejected by the existing loopback guard.
 Windows desktop control then stopped because it could not reliably determine the current browser URL.
-The [computer-use skill](C:/Users/carey/.codex/plugins/cache/openai-bundled/computer-use/26.1021.31345/skills/computer-use/SKILL.md)
-references the [stop rule](C:/Users/carey/.codex/plugins/cache/openai-bundled/computer-use/26.1021.31345/docs/guidance.md):
+The computer-use skill
+references the stop rule:
 “If Computer Use reports that the turn ended or that the user stopped Computer Use, stop issuing app input.”
 No further desktop input or protection bypass was attempted. In-process widget tests cover both options, displayed path updates, open-folder callbacks and folder selection.
 Actual Windows processes/filesystems cover startup and migration; these are not described as human visual acceptance.

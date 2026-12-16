@@ -3,21 +3,22 @@
 All notable engineering and product changes to **溯光 (Aletheia Nexus)** are documented in this file.
 Historical release snapshots and scientific evaluation boundary records remain in [`docs/RELEASE_HISTORY.md`](docs/RELEASE_HISTORY.md) ([English](docs/RELEASE_HISTORY.en.md)).
 
-## [Unreleased]
+## [0.9.0] - Unreleased
 
+### Fixed
+- Keep completed PDF downloads when the browser takes over. Report network or certificate errors separately from sign-in requests and stop prompting after the verification tab closes.
+- Recheck saved files before retrying a task. Preserve cleared selections and require an explicit choice before repeating an online lookup after local recovery.
+- Include Poppler character maps for Chinese documents. Check application-owned files before upgrading an existing Windows installation.
+- Include the dependency lock, Windows build inputs and test runner configuration in the Python source distribution.
 - Reject structurally empty MP4 and MOV attachments on acquisition and reuse.
 - Resolve verified standalone receipts after a recorded library move. Keep the old evidence immutable and show a restart screen after changing storage.
 - Distinguish unresolved source discovery from missing files and distinguish text, cell and byte limits in table coverage notices.
 - Validate custom browser paths without launching the selected program. Improve keyboard access to library status information.
-
-## [0.9.0] - 2026-12-14
-
-### Fixed
 - Mixed PDF and SI searches now retain stable result order across pages. The workbench invalidates stale results, guards empty scopes, shows skipped tables and supports checked, page and full-result exports with search coverage.
 - Library rows render a missing year as a dash and give parse badges more room.
 
 ### Added
-- **Lightweight Windows Installer (`packaging/windows/`)**: Added reproducible Inno Setup 6 build pipeline (`build_installer.ps1`, `aletheia-nexus.iss`, `launch_workbench.cmd`, `aletheia-nexus.cmd`) bundling embedded Python 3.12, `uv.lock`-pinned `aletheia-nexus[ui,ocr]` wheels, Poppler (`pdftoppm`), and Tesseract (`eng` + `chi_sim`), without bundling Chromium (~700 MB saved). Supports non-admin `/CURRENTUSER` and `/VERYSILENT` installs, Desktop/Start Menu shortcuts (`溯光（Aletheia Nexus）`), `[InstallDelete]` clean app-owned site-packages upgrades, and data-preserving upgrades/uninstalls (`library`, `library_state_dir`, `workspace` untouched).
+- **Windows installer**. A per-user installation includes Python 3.12, the workbench, Poppler and Tesseract with English and simplified Chinese OCR. It uses an existing compatible Edge or Chrome browser. Application files are tracked separately from the library, index and workspace.
 - **Optional Non-Blocking Release Check (`core/release_check.py`)**: Added fail-safe, offline-safe GitHub Releases version check with HTTPS + SSRF validation, zero telemetry/library data sent, and on-demand check action in `/settings`.
 - **Tabular SI Support & Authoritative Coordinate Citations (`WO-10`)**: Added `read_native_delimited` for verified `.csv` and `.tsv` attachments alongside `.xlsx` (`aletheia-nexus/native-source-grid/v1`), live verified on-disk cell index authority across planning/execution/verification/inspector/revisions/exports (blocking plan-copy value spoofing), and out-of-band `table_notices` warnings for oversized workbooks.
 - **MCP Standalone SI Inspection & Binding (`WO-11`)**: Exposed `list_standalone_supplements` and `attach_standalone_supplement` on the `--enable-acquisition` stdio MCP server, reusing the shared binding transaction with explicit confirmation, path/parent/receipt/SHA-256 verification, and idempotency.
