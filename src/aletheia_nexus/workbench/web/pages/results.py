@@ -689,6 +689,9 @@ def render_results_page(
             ui.label(
                 "选择 HTML 时嵌入本地原页，最多每份来源 6 页。无需模型调用。"
             ).classes("an-muted text-xs")
+            ui.label(
+                "原生结果包不含原始 PDF。导出文件可能包含本机路径和原文内容，请在分享前核对。"
+            ).classes("an-muted text-xs")
             output_area = ui.column().classes("w-full gap-2")
 
             def generate():

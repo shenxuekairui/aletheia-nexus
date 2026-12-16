@@ -29,6 +29,17 @@ from aletheia_nexus.workbench.web.presenters.tasks_presenter import (
 )
 
 
+def _job_status_chip(job, spec) -> None:
+    # Several job types share the acquisition status codes. Keep their
+    # actual task kind instead of calling an import or a study a download.
+    status_chip(
+        spec.dimension,
+        spec.code,
+        show_dimension=spec.dimension != "acquisition"
+        or job.get("kind") in {"acquisition", "acquire"},
+    )
+
+
 def render_tasks_page(app_ctx, query_params=None) -> None:
     """Render live task monitoring, safe controls, SI inventories, and rollback history."""
     from nicegui import ui
@@ -489,10 +500,7 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                                         ui.label(kind_lbl).classes(
                                             "an-queue-kind-pill shrink-0"
                                         )
-                                        status_chip(
-                                            card["status_spec"].dimension,
-                                            card["status_spec"].code,
-                                        )
+                                        _job_status_chip(j, card["status_spec"])
                                     ui.label(card["label"]).classes(
                                         "text-[13px] font-semibold leading-snug text-left line-clamp-2 w-full"
                                     )
@@ -574,10 +582,7 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                                         ui.label(details["stage_text"]).classes(
                                             "an-muted text-xs"
                                         )
-                                status_chip(
-                                    details["status_spec"].dimension,
-                                    details["status_spec"].code,
-                                )
+                                _job_status_chip(job_obj, details["status_spec"])
 
                             if details["status_spec"].code == "PREPARED":
                                 ui.button(

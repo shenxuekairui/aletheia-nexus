@@ -161,6 +161,19 @@ def test_installer_mirror_rejects_ssrf_after_dns_resolution(monkeypatch, resolve
         installer._validate_mirror_base_url("https://mirror.example.edu/cft")
 
 
+@pytest.fixture
+def archive_platform(monkeypatch):
+    # Transport tests use synthetic archives even on hosts without provisioning.
+    target = (
+        ("win64", "chrome-win64/chrome.exe")
+        if os.name == "nt"
+        else ("linux64", "chrome-linux64/chrome")
+    )
+    monkeypatch.setattr(installer, "_runtime_platform", lambda: target)
+    return target
+
+
+@pytest.mark.usefixtures("archive_platform")
 def test_installer_redirect_hop_ssrf_rejected_before_connecting(monkeypatch, tmp_path):
     mirror_base = "https://mirror.example.edu/cft"
 
@@ -200,8 +213,10 @@ def test_installer_redirect_hop_ssrf_rejected_before_connecting(monkeypatch, tmp
     assert visited == [f"{mirror_base}/last-known-good-versions-with-downloads.json"]
 
 
-def test_installer_mirror_fail_closed_and_sha256_verification(monkeypatch, tmp_path):
-    platform_name, binary_suffix = installer._runtime_platform()
+def test_installer_mirror_fail_closed_and_sha256_verification(
+    monkeypatch, tmp_path, archive_platform
+):
+    platform_name, binary_suffix = archive_platform
     mirror_base = "https://mirror.example.edu/cft"
     archive_url = f"{mirror_base}/155.0.2.3/{platform_name}/chrome-{platform_name}.zip"
     monkeypatch.setattr(
@@ -375,9 +390,9 @@ def test_installer_fake_ip_requires_opt_in_while_private_ips_remain_blocked(
 
 
 def test_installer_proxy_delegates_dns_while_blocking_literal_ssrf_and_redirects(
-    monkeypatch, tmp_path
+    monkeypatch, tmp_path, archive_platform
 ):
-    platform_name, binary_suffix = installer._runtime_platform()
+    platform_name, binary_suffix = archive_platform
     mirror_base = "https://mirror.example.edu/cft"
     archive_url = f"{mirror_base}/155.0.2.3/{platform_name}/chrome-{platform_name}.zip"
 
@@ -497,6 +512,7 @@ def _patch_httpx_mock(monkeypatch, handler):
     monkeypatch.setattr(installer.httpx, "Client", _client_factory)
 
 
+@pytest.mark.usefixtures("archive_platform")
 def test_installer_httpx_mock_transport_redirect_hop_ssrf_rejected(
     monkeypatch, tmp_path
 ):
@@ -529,10 +545,10 @@ def test_installer_httpx_mock_transport_redirect_hop_ssrf_rejected(
 
 @pytest.mark.parametrize("use_content_length", [True, False])
 def test_installer_httpx_mock_transport_rejects_oversize_archive(
-    monkeypatch, tmp_path, use_content_length
+    monkeypatch, tmp_path, archive_platform, use_content_length
 ):
     """P2-M3-01: Rejects archives exceeding _MAX_ARCHIVE via Content-Length or streamed body."""
-    platform_name, _ = installer._runtime_platform()
+    platform_name, _ = archive_platform
     mirror_base = "https://mirror.example.edu/cft"
     archive_url = f"{mirror_base}/155.0.2.3/{platform_name}/chrome-{platform_name}.zip"
 
@@ -583,10 +599,10 @@ def test_installer_httpx_mock_transport_rejects_oversize_archive(
 
 
 def test_installer_httpx_mock_transport_rejects_corrupted_zip_testzip(
-    monkeypatch, tmp_path
+    monkeypatch, tmp_path, archive_platform
 ):
     """P2-M3-01: Corrupted ZIP payload failing ZipFile.testzip() fails closed without leaving staging files."""
-    platform_name, binary_suffix = installer._runtime_platform()
+    platform_name, binary_suffix = archive_platform
     mirror_base = "https://mirror.example.edu/cft"
     archive_url = f"{mirror_base}/155.0.2.3/{platform_name}/chrome-{platform_name}.zip"
 
