@@ -2,7 +2,16 @@
 
 [中文主文档](WORKBENCH_USER_GUIDE.md) · English translation
 
-This guide covers the v0.8.2 source (updated 2026-11-02). Python 3.11 or later is supported; Windows is the primary acceptance platform.
+## Working with the v0.9 candidate
+
+- **Switching folders**　Wait for active writes to finish. Use Settings to move the library, library state or workspace. Check the paths on the restart screen, stop the workbench service and start it again. Reloading the tab cannot activate the new paths. Check originals, attachments and history before deciding whether to keep the old folders. The migration records the path mapping.
+- **Resuming attachments**　Verification covers the selected files. If other sources require login or still have unresolved links, select the item to continue discovery. Saving and parsing are separate operations. The video check inspects container and payload structure. Verify playback and scientific content separately.
+- **Unsearched tables**　Check which budget was exceeded. Byte, cell and evidence character limits are separate. For a character limit, split the table or reduce the number of sheets before attaching it again. Check unsearched data in the original before drawing conclusions.
+- **Custom browser**　The path check does not start a browser. On Windows choose the main executable of a trusted Edge or Chrome installation. Startup and session checks happen at runtime. Verify access with the site yourself. Keep blocked verification windows open and keep credentials out of feedback.
+
+## Basic operations and historical notes
+
+The following basic steps originated in the v0.8.2 guide. Follow the current candidate's interface where it differs. Python 3.11 or later is supported; Windows is the primary acceptance platform.
 GitHub Releases and the PyPI project page establish release identity; use the actual checked-out commit or installed package version. Engineering acceptance is documented in the [release acceptance record](archive/V08_RELEASE_ACCEPTANCE.en.md).
 Scientific extraction still has limitations in chart relationships, omissions, and condition assignment. Passing UI engineering checks does not establish scientific accuracy.
 The latest ten-paper workflow comparison, historical reuse, source review, and statistical boundaries are documented in the [scientific comparison report](V08_TEN_PAPER_COMPARISON.en.md).

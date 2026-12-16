@@ -3,6 +3,13 @@
 All notable engineering and product changes to **溯光 (Aletheia Nexus)** are documented in this file.
 Historical release snapshots and scientific evaluation boundary records remain in [`docs/RELEASE_HISTORY.md`](docs/RELEASE_HISTORY.md) ([English](docs/RELEASE_HISTORY.en.md)).
 
+## [Unreleased]
+
+- Reject structurally empty MP4 and MOV attachments on acquisition and reuse.
+- Resolve verified standalone receipts after a recorded library move. Keep the old evidence immutable and show a restart screen after changing storage.
+- Distinguish unresolved source discovery from missing files and distinguish text, cell and byte limits in table coverage notices.
+- Validate custom browser paths without launching the selected program. Improve keyboard access to library status information.
+
 ## [0.9.0] - 2026-12-14
 
 ### Fixed

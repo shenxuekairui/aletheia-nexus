@@ -33,7 +33,7 @@ from aletheia_nexus.core.artifact_paths import (
 from aletheia_nexus.core.identifiers.doi import normalize_doi
 from aletheia_nexus.core.organization import destination, filename_stem
 from aletheia_nexus.library import _labels, scan_library, update_tags
-from aletheia_nexus.workbench.title_rules import needs_chinese_title
+from aletheia_nexus.services.title_rules import needs_chinese_title
 
 from .scientific_text import scientific_filename_text
 from .settings import atomic_replace
@@ -310,12 +310,13 @@ class LibraryService:
     physical moves. Unknown references outside these roots cannot be audited.
     """
 
-    def __init__(self, root, state_dir=None, *, reference_roots=()):
+    def __init__(self, root, state_dir=None, *, reference_roots=(), relocations=None):
         self.root = Path(root).resolve()
         self.root.mkdir(parents=True, exist_ok=True)
         self.state_dir = Path(state_dir or self.root / ".an-workbench").resolve()
         self.state_dir.mkdir(parents=True, exist_ok=True)
         self.state_path = self.state_dir / "library.json"
+        self.relocations = dict(relocations or {})
         self.reference_roots = tuple(Path(p).resolve() for p in reference_roots)
         self._lock = RLock()
         self._catalog = None

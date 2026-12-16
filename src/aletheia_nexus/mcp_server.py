@@ -492,7 +492,11 @@ def main(argv: list[str] | None = None) -> int:
             network=args.enable_acquisition,
             relocations=preferences.relocations_for(paths),
         )
-        app.library = LibraryService(paths.library, paths.library_state_dir)
+        app.library = LibraryService(
+            paths.library,
+            paths.library_state_dir,
+            relocations=preferences.relocations_for(paths),
+        )
         app.storage_paths = paths.strings()
         create_server(app).run(transport="stdio")
         return 0

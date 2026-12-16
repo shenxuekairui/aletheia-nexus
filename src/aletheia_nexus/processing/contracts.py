@@ -186,6 +186,8 @@ TABLE_NOTICE = obj(
         "reason": TEXT,
         "available_sheets": array(TEXT),
         "detail": TEXT,
+        "observed": INTEGER,
+        "limit": INTEGER,
         "max_cells": INTEGER,
         "max_bytes": INTEGER,
     },

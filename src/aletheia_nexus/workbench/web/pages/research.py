@@ -19,6 +19,8 @@ from aletheia_nexus.workbench.web.presenters.research_presenter import (
     task_requires_extra_pages_consent,
 )
 
+from ..copy import table_limit_label
+
 
 def render_research_page(
     app_ctx, query_params=None, task_id: str | None = None
@@ -628,14 +630,7 @@ def render_research_page(
                         ).classes("font-semibold")
                         for notice in state["table_notices"]:
                             fname = str(notice.get("filename") or "未知表格")
-                            reason_code = str(notice.get("reason") or "")
-                            reason_txt = (
-                                "超出单元格上限"
-                                if reason_code == "max_cells_exceeded"
-                                else "超出文件体积上限"
-                                if reason_code == "max_bytes_exceeded"
-                                else reason_code or "体量超限"
-                            )
+                            reason_txt = table_limit_label(notice)
                             sheets = [
                                 str(s)
                                 for s in (notice.get("available_sheets") or [])

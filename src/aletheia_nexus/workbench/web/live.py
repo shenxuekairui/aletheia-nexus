@@ -89,6 +89,15 @@ class ClientSnapshotHub:
         if self.client is not None and getattr(self.client, "is_deleted", False):
             self.stop()
             return False
+        storage = getattr(self.ctx, "storage", None)
+        if storage is not None and storage.restart_required:
+            self.stop()
+            # Other open tabs must also abandon their previous lease.
+            if self.client is not None:
+                self.client.run_javascript("window.location.reload()")
+            return False
+        if storage is not None and storage.busy:
+            return False
         self._busy = True
         try:
             jobs = self.ctx.jobs.list()

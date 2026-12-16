@@ -8,7 +8,6 @@ import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
-from datetime import datetime, timezone
 from pathlib import Path
 from threading import Condition, Event, Lock, RLock
 from typing import Any
@@ -22,20 +21,14 @@ from aletheia_nexus.core.logging_utils import (
     sanitize_diagnostic_value,
     summarize_exception,
 )
+from aletheia_nexus.core.task_control import TaskCancelled as TaskCancelled
+from aletheia_nexus.core.task_control import now as now
+from aletheia_nexus.core.task_control import safe_data as safe_data
 from aletheia_nexus.research_app import _lock_job_owner
 
 from .settings import atomic_json, state_directory
 
 TERMINAL = {"COMPLETED", "PARTIAL", "FAILED", "CANCELLED", "INTERRUPTED"}
-
-
-def now() -> str:
-    return datetime.now(timezone.utc).isoformat()
-
-
-def safe_data(value):
-    """No raw exception/provider body or environment credential in task receipts."""
-    return redact_sensitive(value, max_str_len=None)
 
 
 def _archive_interaction(receipt, resolution, control=None):
@@ -203,10 +196,6 @@ def _project_cancelled_partial_result(receipt: dict) -> dict | None:
     if not projected_items:
         return None
     return {"status": "CANCELLED", "items": projected_items}
-
-
-class TaskCancelled(RuntimeError):
-    pass
 
 
 class TaskContext:

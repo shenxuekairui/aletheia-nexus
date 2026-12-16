@@ -2327,3 +2327,22 @@ body::before {
     animation: none !important;
   }
 }
+
+
+/* A narrow grid may scroll past all status columns. Keep the year and a
+   keyboard-accessible status summary on the title without changing row data. */
+.an-title-year { display: none; }
+.an-library-grid, .an-library-grid-auto { container-type: inline-size; }
+@container (max-width: 850px) {
+  .an-title-year {
+    display: inline-block;
+    font: 500 12px var(--an-font-mono);
+    margin-inline-end: 0.5rem;
+    color: var(--an-text-secondary);
+  }
+}
+.an-ag-grid .ag-cell-focus .an-status-chip,
+.an-ag-grid .ag-cell-focus .an-title-cell {
+  outline: 1px solid var(--an-primary);
+  outline-offset: -1px;
+}

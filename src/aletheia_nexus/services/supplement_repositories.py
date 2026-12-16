@@ -294,7 +294,7 @@ def discover_pmc_version_attachments(
         "version_prefix": prefix,
         "main_pdf_verified": source_record is not None,
     }
-    from aletheia_nexus.workbench.jobs import TaskCancelled
+    from aletheia_nexus.core.task_control import TaskCancelled
 
     def _check_cancelled() -> None:
         if (cancel_event is not None and cancel_event.is_set()) or (

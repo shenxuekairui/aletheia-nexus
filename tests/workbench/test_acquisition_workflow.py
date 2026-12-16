@@ -6,6 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from an_testkit.media import bmff_box, mp4_bytes
 from pypdf import PdfWriter
 
 from aletheia_nexus.workbench.acquisition_workflow import (
@@ -330,15 +331,8 @@ def test_chain_b_si_reacquisition_browser_transport_formats_inventory_and_recove
         compute_task_stages,
     )
 
-    def _bmff_box(box_type: bytes, payload: bytes) -> bytes:
-        return struct.pack(">I", 8 + len(payload)) + box_type + payload
-
-    valid_mp4 = (
-        _bmff_box(b"ftyp", b"isom\x00\x00\x02\x00isomiso2mp41")
-        + _bmff_box(b"moov", b"\x00" * 16)
-        + _bmff_box(b"mdat", b"\x00" * 16)
-    )
-    forged_ftyp_only_mp4 = _bmff_box(b"ftyp", b"isom\x00\x00\x02\x00isom")
+    valid_mp4 = mp4_bytes()
+    forged_ftyp_only_mp4 = bmff_box(b"ftyp", b"isom\x00\x00\x02\x00isom")
 
     def _rar5_vint(value: int) -> bytes:
         out = bytearray()
@@ -1029,7 +1023,6 @@ def test_reacquire_supplements_task_manager_rejects_legacy_corrupt_si_and_preser
 ):
     import hashlib
     import json
-    import struct
 
     from an_testkit.library import make_verified_paper
     from an_testkit.pdf import pdf_bytes
@@ -1041,14 +1034,7 @@ def test_reacquire_supplements_task_manager_rejects_legacy_corrupt_si_and_preser
         reacquire_supplements_for_papers,
     )
 
-    def _bmff_box(box_type: bytes, payload: bytes) -> bytes:
-        return struct.pack(">I", 8 + len(payload)) + box_type + payload
-
-    valid_mp4 = (
-        _bmff_box(b"ftyp", b"isom\x00\x00\x02\x00isomiso2mp41")
-        + _bmff_box(b"moov", b"\x00" * 16)
-        + _bmff_box(b"mdat", b"\x00" * 16)
-    )
+    valid_mp4 = mp4_bytes()
     valid_pdf = pdf_bytes(title="Valid Legacy PDF SI")
     legacy_bad_mp4 = b"AUDIT_SYNTHETIC_NOT_A_MOVIE"
     legacy_bad_rar = b"Rar!\x1a\x07\x01\x00"

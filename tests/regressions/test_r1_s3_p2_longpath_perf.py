@@ -318,11 +318,12 @@ def test_p2_m3_02_validate_custom_browser_executable_normalizes_relative_and_che
 ) -> None:
     bin_dir = tmp_path / "browsers" / "bin"
     bin_dir.mkdir(parents=True)
-    exe = bin_dir / "msedge.exe"
-    exe.write_bytes(b"MZ")
+    from an_testkit.browser_fakes import browser_path_fixture
+
+    exe = browser_path_fixture(bin_dir, monkeypatch)
 
     monkeypatch.chdir(tmp_path)
-    normalized = validate_custom_browser_executable("browsers/bin/msedge.exe")
+    normalized = validate_custom_browser_executable(f"browsers/bin/{exe.name}")
     assert normalized is not None
     assert Path(normalized).is_absolute()
     assert Path(normalized) == Path(os.path.abspath(exe))

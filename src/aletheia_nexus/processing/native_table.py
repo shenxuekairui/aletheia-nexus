@@ -41,10 +41,36 @@ CELL_COLUMNS = [
 class NativeTableLimitError(ValueError):
     """A complete source view exceeds an explicit resource budget."""
 
-    def __init__(self, message: str, *, available_sheets=(), reason: str | None = None):
+    def __init__(
+        self,
+        message: str,
+        *,
+        available_sheets=(),
+        reason: str | None = None,
+        observed: int | None = None,
+        limit: int | None = None,
+    ):
         super().__init__(message)
         self.available_sheets = list(available_sheets)
-        self.reason = reason
+        self.reason = reason or next(
+            (
+                f"max_{kind}_exceeded"
+                for kind in ("cells", "chars", "bytes")
+                if f"max_{kind}" in message
+            ),
+            "table_limit_exceeded",
+        )
+        self.observed = observed
+        self.limit = limit
+
+    def notice_fields(self) -> dict[str, Any]:
+        return dict(
+            reason=self.reason,
+            available_sheets=self.available_sheets,
+            detail=str(self),
+            observed=self.observed,
+            limit=self.limit,
+        )
 
 
 def _column_letters(index: int) -> str:
@@ -241,6 +267,8 @@ def read_native_xlsx(
                         "Selected XLSX parts exceed max_uncompressed_bytes; select fewer sheets or explicitly raise the limit; no view returned",
                         available_sheets=known_sheet_names,
                         reason="max_bytes_exceeded",
+                        observed=uncompressed_bytes,
+                        limit=max_uncompressed_bytes,
                     )
                 read_parts.add(part)
             return archive.read(part)
@@ -353,6 +381,8 @@ def read_native_xlsx(
                                 f"Selected XLSX sheets exceed max_cells={max_cells}; select fewer sheets; no partial view returned",
                                 available_sheets=known_sheet_names,
                                 reason="max_cells_exceeded",
+                                observed=total,
+                                limit=max_cells,
                             )
                         kind, literal, rich = (
                             cell.get("t", "n"),
@@ -502,7 +532,9 @@ def native_table_notes(view: dict, *, max_chars: int = 200_000) -> str:
             available_sheets=[
                 s["sheet"] for s in [*view["sheets"], *view["unselected_sheets"]]
             ],
-            reason="max_bytes_exceeded",
+            reason="max_chars_exceeded",
+            observed=len(text),
+            limit=max_chars,
         )
     return text
 
@@ -557,6 +589,8 @@ def read_native_delimited(
             f"Delimited table exceeds max_bytes={max_bytes}; no partial view returned",
             available_sheets=[sheet_name],
             reason="max_bytes_exceeded",
+            observed=st.st_size,
+            limit=max_bytes,
         )
     with path_obj.open("rb") as source:
         raw_bytes = source.read(max_bytes + 1)
@@ -565,6 +599,8 @@ def read_native_delimited(
             f"Delimited table exceeds max_bytes={max_bytes}; no partial view returned",
             available_sheets=[sheet_name],
             reason="max_bytes_exceeded",
+            observed=len(raw_bytes),
+            limit=max_bytes,
         )
     source_hash = hashlib.sha256(raw_bytes).hexdigest()
     text = raw_bytes.decode("utf-8-sig", errors="strict")
@@ -586,6 +622,8 @@ def read_native_delimited(
                         f"Delimited table exceeds max_cells={max_cells}; no partial view returned",
                         available_sheets=[sheet_name],
                         reason="max_cells_exceeded",
+                        observed=total_cells,
+                        limit=max_cells,
                     )
                 col_letter = _column_letters(col_idx)
                 row_cells.append(
@@ -713,7 +751,9 @@ def format_native_table_evidence(
                 s["sheet"]
                 for s in [*view.get("sheets", []), *view.get("unselected_sheets", [])]
             ],
-            reason="max_bytes_exceeded",
+            reason="max_chars_exceeded",
+            observed=len(text),
+            limit=max_chars,
         )
     return text
 
@@ -730,6 +770,8 @@ def make_table_notice(
     attachment_sha256: str | None = None,
     max_cells: int | None = None,
     max_bytes: int | None = None,
+    observed: int | None = None,
+    limit: int | None = None,
 ) -> dict[str, Any]:
     """Build a canonical limit/truncation notice for oversized or partial tables."""
     notice: dict[str, Any] = {
@@ -750,6 +792,8 @@ def make_table_notice(
         notice["max_cells"] = max_cells
     if max_bytes is not None:
         notice["max_bytes"] = max_bytes
+    if observed is not None and limit is not None:
+        notice.update(observed=observed, limit=limit)
     return notice
 
 

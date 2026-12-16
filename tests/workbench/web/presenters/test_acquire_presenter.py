@@ -624,8 +624,9 @@ def test_standalone_si_forwards_browser_session_and_validates_custom_browser_exe
         assert seen_opts[0].get("browser_session") is None
 
         # Custom browser.executable_path validation on submit & save_preset
-        fake_browser = tmp_path / "custom-edge.exe"
-        fake_browser.write_bytes(b"binary")
+        from an_testkit.browser_fakes import browser_path_fixture
+
+        fake_browser = browser_path_fixture(tmp_path, monkeypatch)
         prev = p.build_preview("10.1038/s41467-019-08805-x")
         bad_params = p.default_parameters()
         bad_params["browser"] = {

@@ -23,6 +23,8 @@ from aletheia_nexus.workbench.web.presenters.search_presenter import (
     hit_display_title,
 )
 
+from ..copy import table_limit_label
+
 
 def render_search_page(app_ctx, query_params=None) -> None:
     """Render keyword search, paper/evidence views, and right-hand direct context reader."""
@@ -428,11 +430,7 @@ def render_search_page(app_ctx, query_params=None) -> None:
                     "an-warn-banner"
                 )
             for notice in notices:
-                reason = notice.get("reason", "")
-                why = {
-                    "max_cells_exceeded": "单元格数量超限",
-                    "max_bytes_exceeded": "文件大小超限",
-                }.get(reason, reason or "表格无法读取")
+                why = table_limit_label(notice)
                 sheets = "、".join(str(x) for x in notice.get("available_sheets") or [])
                 ui.label(
                     f"未检索 {notice.get('filename') or '附件'} · {why}。"

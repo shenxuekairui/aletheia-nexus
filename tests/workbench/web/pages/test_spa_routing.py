@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-from types import SimpleNamespace
-
 import pytest
+from an_testkit.workbench import workbench_app_context
 
 from aletheia_nexus.workbench.web.router import (
     SPA_PAGE_PATHS,
@@ -32,14 +31,19 @@ def test_storage_lock_page_renders_without_crash(tmp_path):
     pytest.importorskip("nicegui")
     from nicegui import ui
 
+    from aletheia_nexus.storage_paths import PathPreferences
     from aletheia_nexus.workbench.web.shell import render_storage_lock_page
 
-    ctx = SimpleNamespace(
-        storage=SimpleNamespace(
-            busy=True,
-            restart_required=True,
-            current_data_dir=lambda: tmp_path,
-        )
-    )
-    with ui.column():
-        render_storage_lock_page(ctx)
+    with workbench_app_context(tmp_path) as app:
+        ctx = app.raw_context
+        ctx.storage.preferences = PathPreferences(tmp_path / "prefs")
+        destination = tmp_path / "new-library"
+        ctx.storage.change("library", destination)
+        assert ctx.storage.restart_required
+        with pytest.raises(ValueError, match="重新启动"):
+            _ = app.lease.library
+        with ui.column() as panel:
+            render_storage_lock_page(ctx)
+        labels = [el.text for el in panel.descendants() if isinstance(el, ui.label)]
+        assert any("重新启动" in text for text in labels)
+        assert any(str(destination.resolve()) in text for text in labels)

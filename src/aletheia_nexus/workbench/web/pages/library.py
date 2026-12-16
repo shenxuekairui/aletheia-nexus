@@ -1387,6 +1387,8 @@ def render_library_page(app_ctx, query_params=None) -> None:
                             compact_rows = len(result["grid_rows"]) <= 8
                             grid_options = {
                                 "columnDefs": result["column_defs"],
+                                "tooltipShowDelay": 300,
+                                "tooltipTrigger": "focus",
                                 "rowData": result["grid_rows"],
                                 "rowSelection": "multiple",
                                 "suppressRowClickSelection": True,

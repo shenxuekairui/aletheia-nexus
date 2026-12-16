@@ -8,9 +8,14 @@ from aletheia_nexus.acquire.access.browser import browser_profile_dir
 from aletheia_nexus.acquire.access.browser_engine.runtime import (
     fixed_installed_browser,
     fixed_portable_browser,
+    windows_browser_version,
 )
 from aletheia_nexus.acquire.access.models import BrowserAccessConfig
 from aletheia_nexus.core.logging_utils import is_reparse_point, redact_sensitive
+from aletheia_nexus.services.browser_policy import interactive_browser_options
+from aletheia_nexus.services.browser_policy import (
+    validate_browser_profile_policy as validate_browser_profile_policy,
+)
 
 from .acquisition import get_acquisition_defaults
 
@@ -34,15 +39,7 @@ def ui_acquisition_defaults():
         interaction_timeout=0.0,
         bulk_interval=1.0,
     )
-    values["browser"].update(
-        profile_name="human-handoff",
-        headless=False,
-        interactive=True,
-        launch_mode="auto",
-        channel=None,
-        use_system_proxy=None,
-        direct_connection=False,
-    )
+    values["browser"].update(interactive_browser_options())
     return values
 
 
@@ -53,60 +50,6 @@ def browser_access_allowed(parameters=None) -> bool:
     return bool(parameters.get("browser_enabled")) and not bool(
         parameters.get("public_only")
     )
-
-
-def validate_browser_profile_policy(
-    browser_config_or_name: BrowserAccessConfig | str | None,
-    *,
-    profile_root: str | Path | None = None,
-) -> Path:
-    """Validate selected browser profile name/root/path without silent fallback."""
-    if isinstance(browser_config_or_name, BrowserAccessConfig):
-        config = browser_config_or_name
-        raw_root = config.profile_root
-    else:
-        if (
-            not isinstance(browser_config_or_name, str)
-            or not browser_config_or_name.strip()
-        ):
-            raise ValueError(
-                "浏览器会话名称（profile_name）必须为非空字符串；不会静默回退到其他会话。"
-            )
-        raw_root = profile_root
-        if raw_root is not None and isinstance(raw_root, str) and not raw_root.strip():
-            raise ValueError("浏览器会话根目录（profile_root）不能为空白。")
-        config = BrowserAccessConfig(
-            profile_name=browser_config_or_name.strip(),
-            profile_root=raw_root,
-        )
-    if (
-        config.profile_root is not None
-        and isinstance(config.profile_root, str)
-        and not config.profile_root.strip()
-    ):
-        raise ValueError("浏览器会话根目录（profile_root）不能为空白。")
-    profile_dir = browser_profile_dir(config)
-    root_dir = profile_dir.parent
-    for part in (profile_dir, *profile_dir.parents):
-        try:
-            linked = is_reparse_point(part)
-        except OSError as exc:
-            raise ValueError(
-                f"无法检查浏览器会话路径安全性（{part}：{type(exc).__name__}）；不会静默回退到其他会话。"
-            ) from exc
-        if linked:
-            raise ValueError(
-                f"浏览器会话路径包含符号链接或目录联接（{part}），已拒绝使用且不会静默回退到其他会话。"
-            )
-    if root_dir.exists() and not root_dir.is_dir():
-        raise ValueError(
-            f"浏览器会话根目录不是有效目录（{root_dir}），请检查配置；不会静默回退到其他会话。"
-        )
-    if profile_dir.exists() and not profile_dir.is_dir():
-        raise ValueError(
-            f"浏览器会话路径不是目录（{profile_dir}），请检查或重新选择；不会静默回退到其他会话。"
-        )
-    return profile_dir
 
 
 def browser_profile_choices(browserconfig=None):
@@ -342,6 +285,27 @@ def validate_custom_browser_executable(raw_path: str | Path | None) -> str | Non
         raise ValueError(
             "指定的浏览器程序路径不存在或不是常规文件，请检查后重试，或留空以恢复自动检测。"
         )
+    if os.name == "nt":
+        if abs_candidate.suffix.lower() != ".exe" or not windows_browser_version(
+            abs_candidate, require_browser=True
+        ):
+            raise ValueError(
+                "无法确认这是 Edge 或 Chrome 浏览器程序，请选择浏览器的可执行文件。"
+            )
+    elif not os.access(abs_candidate, os.X_OK) or abs_candidate.name.casefold() not in {
+        "chrome",
+        "chromium",
+        "chromium-browser",
+        "google-chrome",
+        "google-chrome-stable",
+        "microsoft-edge",
+        "microsoft-edge-stable",
+        "msedge",
+        "google chrome",
+        "google chrome for testing",
+        "microsoft edge",
+    }:
+        raise ValueError("请选择可执行的 Edge、Chrome 或 Chromium 浏览器程序。")
     return str(abs_candidate)
 
 
@@ -417,9 +381,11 @@ def browser_readiness(parameters=None):
             "install_command": 'python -m pip install -e ".[ui]"',
         }
     if executable:
+        problem = "请指定有效的浏览器程序。"
         try:
             validated_exe = validate_custom_browser_executable(executable)
-        except ValueError:
+        except ValueError as exc:
+            problem = str(exc)
             validated_exe = None
         if validated_exe is None:
             return {
@@ -429,7 +395,7 @@ def browser_readiness(parameters=None):
                 "tone": "danger",
                 "detected_executable": None,
                 "dependency_installed": True,
-                "message": "指定的浏览器程序不存在（或路径包含符号链接/目录联接）。请修正程序路径，或清空该覆盖以恢复自动选择本机浏览器。",
+                "message": problem + "也可清空路径恢复自动选择。",
             }
     detected_exe, has_runtime = _detect_read_only_browser(executable)
     if browser.get("headless") or not browser.get("interactive", True):
@@ -446,10 +412,10 @@ def browser_readiness(parameters=None):
             ),
         }
     if executable:
-        status_label = "已指定自定义浏览器"
-        tone = "ok"
+        status_label = "已识别自定义浏览器，尚未启动验证"
+        tone = "warn"
     elif has_runtime:
-        status_label = "已就绪（检测到可用安全浏览器）"
+        status_label = "已检测到浏览器，运行状态与访问权限待核验"
         tone = "ok"
     else:
         status_label = "未检测到本机/便携安全浏览器"

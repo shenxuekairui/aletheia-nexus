@@ -56,7 +56,9 @@ def parse_version_tuple(version: str) -> tuple[int, int, int, int] | None:
     return (parts[0], parts[1], parts[2], parts[3])
 
 
-def windows_browser_version(path: Path) -> tuple[int, int, int, int] | None:
+def windows_browser_version(
+    path: Path, *, require_browser: bool = False
+) -> tuple[int, int, int, int] | None:
     """Read PE VS_FIXEDFILEINFO 4-part version; never execute a binary."""
     if os.name != "nt" or not path.is_file() or is_reparse_point(path):
         return None
@@ -92,6 +94,34 @@ def windows_browser_version(path: Path) -> tuple[int, int, int, int] | None:
         fixed = ctypes.string_at(value.value, 16)
         if int.from_bytes(fixed[:4], "little") != 0xFEEF04BD:
             return None
+        if require_browser:
+            # Read the executable's own metadata. Do not run a configured program
+            # (even with --version) just to paint the settings card.
+            if not api.VerQueryValueW(
+                data,
+                r"\VarFileInfo\Translation",
+                ctypes.byref(value),
+                ctypes.byref(length),
+            ):
+                return None
+            if not value.value or length.value < 4:
+                return None
+            translation = ctypes.string_at(value.value, 4)
+            lang, page = (
+                int.from_bytes(translation[i : i + 2], "little") for i in (0, 2)
+            )
+            field = rf"\StringFileInfo\{lang:04x}{page:04x}\OriginalFilename"
+            if not api.VerQueryValueW(
+                data, field, ctypes.byref(value), ctypes.byref(length)
+            ):
+                return None
+            if not value.value or not 1 <= length.value <= 256:
+                return None
+            original = (
+                ctypes.wstring_at(value.value, length.value).rstrip("\0").casefold()
+            )
+            if original not in {"msedge.exe", "chrome.exe", "chromium.exe"}:
+                return None
         ms = int.from_bytes(fixed[8:12], "little")
         ls = int.from_bytes(fixed[12:16], "little")
         return (ms >> 16, ms & 0xFFFF, ls >> 16, ls & 0xFFFF)

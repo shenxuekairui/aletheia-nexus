@@ -291,5 +291,8 @@ def test_format_native_table_evidence_respects_max_chars(workbook):
     assert "Small!B2=0.000" in evidence
     assert "Small!C3=0 [formula=A3+B3]" in evidence
     assert "Small!C5=[formula=shared; cache=missing]" in evidence
-    with pytest.raises(NativeTableLimitError, match="max_chars"):
+    with pytest.raises(NativeTableLimitError, match="max_chars") as chars:
         format_native_table_evidence(view, max_chars=20)
+    assert chars.value.reason == "max_chars_exceeded"
+    assert chars.value.observed == len(evidence)
+    assert chars.value.limit == 20

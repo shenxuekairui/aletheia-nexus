@@ -248,21 +248,6 @@ def _build_tabular_source_entry(material: dict, validated_tab: dict) -> dict:
     }
 
 
-def _table_notice(paper_id: str, filename: str, exc: NativeTableLimitError) -> dict:
-    reason = getattr(exc, "reason", None)
-    if reason not in {"max_cells_exceeded", "max_bytes_exceeded"}:
-        reason = (
-            "max_cells_exceeded" if "max_cells" in str(exc) else "max_bytes_exceeded"
-        )
-    return {
-        "paper_id": paper_id,
-        "filename": filename,
-        "reason": reason,
-        "available_sheets": list(exc.available_sheets),
-        "detail": str(exc),
-    }
-
-
 class _WorkbenchApplication(ResearchApplication):
     """Forward native, per-document progress without changing engine semantics."""
 
@@ -611,18 +596,7 @@ class WorkbenchResearch:
                                 ),
                                 filename=att_name,
                                 attachment_sha256=attachment.get("sha256"),
-                                reason=(
-                                    exc.reason
-                                    if getattr(exc, "reason", None)
-                                    in {"max_cells_exceeded", "max_bytes_exceeded"}
-                                    else (
-                                        "max_cells_exceeded"
-                                        if "max_cells" in str(exc)
-                                        else "max_bytes_exceeded"
-                                    )
-                                ),
-                                available_sheets=exc.available_sheets,
-                                detail=str(exc),
+                                **exc.notice_fields(),
                             )
                             article_entry["table_notices"].append(notice)
                             continue
@@ -1634,18 +1608,7 @@ class WorkbenchResearch:
                             ),
                             filename=att_name,
                             attachment_sha256=tab_att.get("sha256"),
-                            reason=(
-                                exc.reason
-                                if getattr(exc, "reason", None)
-                                in {"max_cells_exceeded", "max_bytes_exceeded"}
-                                else (
-                                    "max_cells_exceeded"
-                                    if "max_cells" in str(exc)
-                                    else "max_bytes_exceeded"
-                                )
-                            ),
-                            available_sheets=exc.available_sheets,
-                            detail=str(exc),
+                            **exc.notice_fields(),
                         )
                         if _out_table_notices is not None:
                             _out_table_notices.append(notice)
@@ -3730,9 +3693,7 @@ class WorkbenchResearch:
                         filename=selected_ts.get("attachment_filename")
                         or resolved_att.name,
                         attachment_sha256=selected_ts.get("attachment_sha256"),
-                        reason=exc.reason or "max_cells_exceeded",
-                        available_sheets=exc.available_sheets,
-                        detail=str(exc),
+                        **exc.notice_fields(),
                     )
                     status = "oversized"
             notices = list(selected_ts.get("table_notices") or [])

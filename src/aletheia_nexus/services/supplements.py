@@ -3066,7 +3066,7 @@ def _raise_if_cancelled(
     cancel_event=None,
     pump=None,
 ):
-    from aletheia_nexus.workbench.jobs import TaskCancelled
+    from aletheia_nexus.core.task_control import TaskCancelled
 
     if context is not None and callable(getattr(context, "checkpoint", None)):
         _call_checkpoint(context, pump=pump)
@@ -3442,7 +3442,7 @@ def discover_supplement_candidates(
                 break
             errors.extend(expanded["errors"])
         except Exception as exc:
-            from aletheia_nexus.workbench.jobs import TaskCancelled
+            from aletheia_nexus.core.task_control import TaskCancelled
 
             if isinstance(exc, (TaskCancelled, AcquisitionCancelledError)):
                 raise
@@ -3596,7 +3596,7 @@ def discover_supplement_candidates(
                     {"status": discovery["status"], "transport": "browser_existing_DOM"}
                 )
         except Exception as exc:
-            from aletheia_nexus.workbench.jobs import TaskCancelled
+            from aletheia_nexus.core.task_control import TaskCancelled
 
             if isinstance(exc, (TaskCancelled, AcquisitionCancelledError)):
                 raise
@@ -3738,7 +3738,7 @@ def acquire_supplements(
     except SIWaitStopped as exc:
         if exc.error is not None:
             if isinstance(exc.error, AcquisitionCancelledError):
-                from aletheia_nexus.workbench.jobs import TaskCancelled
+                from aletheia_nexus.core.task_control import TaskCancelled
 
                 tc = TaskCancelled(str(exc.error))
                 for attr in (
@@ -3760,7 +3760,7 @@ def acquire_supplements(
             "main_status_unchanged": True,
         }
     except AcquisitionCancelledError as exc:
-        from aletheia_nexus.workbench.jobs import TaskCancelled
+        from aletheia_nexus.core.task_control import TaskCancelled
 
         tc = TaskCancelled(str(exc))
         for attr in ("inventory_persisted", "si_persistence_error", "inventory"):
@@ -4463,7 +4463,7 @@ def _acquire_supplements(
         )
         discovery_state["discovery"] = discovery
     except BaseException as exc:
-        from aletheia_nexus.workbench.jobs import TaskCancelled
+        from aletheia_nexus.core.task_control import TaskCancelled
 
         inner_err = exc.error if isinstance(exc, SIWaitStopped) else exc
         if isinstance(exc, SIWaitStopped) and inner_err is None:
@@ -4638,7 +4638,7 @@ def _acquire_supplements(
                         # session does not require every file to use browser delivery.
                         resource, validation = retrieve_file(False)
                     except Exception as exc:
-                        from aletheia_nexus.workbench.jobs import TaskCancelled
+                        from aletheia_nexus.core.task_control import TaskCancelled
 
                         if isinstance(exc, (TaskCancelled, AcquisitionCancelledError)):
                             raise
@@ -5002,7 +5002,7 @@ def _acquire_supplements(
                     iteration_completed = True
                     break
                 except Exception as exc:
-                    from aletheia_nexus.workbench.jobs import TaskCancelled
+                    from aletheia_nexus.core.task_control import TaskCancelled
 
                     if isinstance(exc, (TaskCancelled, AcquisitionCancelledError)):
                         raise
@@ -5061,7 +5061,7 @@ def _acquire_supplements(
             current_attachment = None
         current_attachment = None
     except BaseException as exc:
-        from aletheia_nexus.workbench.jobs import TaskCancelled
+        from aletheia_nexus.core.task_control import TaskCancelled
 
         inner_err = exc.error if isinstance(exc, SIWaitStopped) else exc
         is_cancel = isinstance(inner_err, (TaskCancelled, AcquisitionCancelledError))

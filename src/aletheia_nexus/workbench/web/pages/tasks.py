@@ -136,7 +136,7 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                     if cov["manual_review_required"] and row.get("status") == "PARSED":
                         ui.label(
                             "状态说明：已完成全部物理页解析，局部内容待核对（覆盖率不代表全文内容绝对完整）。"
-                        ).classes("text-[var(--an-warn-fg,#9a6700)] font-medium")
+                        ).classes("text-[var(--an-accent-amber)] font-medium")
                     if cov["artifact_path"]:
                         ui.label(f"解析工件：{cov['artifact_path']}").classes(
                             "an-muted break-all an-mono text-[11px]"
@@ -167,7 +167,7 @@ def render_tasks_page(app_ctx, query_params=None) -> None:
                         ui.label(
                             ti["detail"]
                             or "模型返回结果未包含有效中文译名，已拒绝写入有效缓存；若为纯化学式/编号标题建议人工核对填写。"
-                        ).classes("text-[var(--an-warn-fg,#9a6700)] font-medium")
+                        ).classes("text-[var(--an-accent-amber)] font-medium")
                 else:
                     if row.get("reason"):
                         ui.label(row["reason"]).classes("font-medium")

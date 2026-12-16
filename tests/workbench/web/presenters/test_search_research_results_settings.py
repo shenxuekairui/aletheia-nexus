@@ -475,8 +475,9 @@ def test_settings_presenter_export_diagnostics_and_custom_browser_path_validatio
 
         # Put fake secret in env & failed task to verify redaction inside exported ZIP
         monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-secret-value-123456789")
-        fake_exe = tmp_path / "msedge.exe"
-        fake_exe.write_bytes(b"binary")
+        from an_testkit.browser_fakes import browser_path_fixture
+
+        fake_exe = browser_path_fixture(tmp_path, monkeypatch)
 
         # Validate custom browser.executable_path
         with pytest.raises(ValueError, match="不存在"):

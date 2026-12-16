@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
+from an_testkit.media import mp4_bytes
 from pypdf import PdfWriter
 
 from aletheia_nexus.content.gate import sha256_file, validate_parser_input
@@ -376,10 +377,36 @@ def test_relocated_library_keeps_standalone_receipts_and_can_bind(setup, tmp_pat
     import shutil
 
     library, service, options, _, _ = setup
-    service.acquire(DOI, **options)
+    from aletheia_nexus.services.supplement_evidence import (
+        verify_standalone_supplements,
+    )
+
+    original = service.acquire(DOI, **options)
     target = tmp_path / "new-drive-library"
     shutil.copytree(library.root, target)
-    moved = LibraryService(target)
+    moved = LibraryService(target, relocations={str(library.root): str(target)})
+    inventory = target / Path(original["inventory_path"]).relative_to(library.root)
+    frozen = inventory.read_bytes()
+    for old_available in (True, False):
+        if not old_available:
+            library.root.rename(tmp_path / "old-drive-offline")
+        outcome = verify_standalone_supplements(
+            DOI, library=moved, supplements_data=original
+        )
+        assert outcome["category"] == "COMPLETE", outcome["reason"]
+        assert not outcome["needs_network"] and outcome["verified_local_count"] == 2
+        assert inventory.read_bytes() == frozen
+    receipt = target / Path(original["items"][0]["source_record"]).relative_to(
+        library.root
+    )
+    saved = receipt.read_bytes()
+    forged = json.loads(saved)
+    forged["source_url_sha256"] = "0" * 64
+    receipt.write_text(json.dumps(forged), encoding="utf-8")
+    assert (
+        verify_standalone_supplements(DOI, library=moved)["category"] == "NEEDS_REVIEW"
+    )
+    receipt.write_bytes(saved)
     service = StandaloneSupplementService(moved)
     assert service.list()["pending"] == 2
     assert service.bind(main_paper(moved))["status"] == "COMPLETED"
@@ -838,11 +865,7 @@ def _standalone_bmff_box(box_type: bytes, payload: bytes) -> bytes:
 
 
 def _standalone_valid_mp4() -> bytes:
-    return (
-        _standalone_bmff_box(b"ftyp", b"isom\x00\x00\x02\x00isomiso2mp41")
-        + _standalone_bmff_box(b"moov", b"\x00" * 16)
-        + _standalone_bmff_box(b"mdat", b"\x00" * 16)
-    )
+    return mp4_bytes()
 
 
 def _standalone_valid_rar5() -> bytes:

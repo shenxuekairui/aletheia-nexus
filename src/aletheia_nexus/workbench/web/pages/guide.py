@@ -208,7 +208,7 @@ def render_guide_page(app_ctx) -> None:  # noqa: ARG001
                             "text-[14px] font-medium text-[var(--an-text-primary)] leading-relaxed pt-1"
                         )
                         with ui.column().classes(
-                            "gap-1.5 pl-3 pt-1 border-l-2 border-[#DCE6F5]"
+                            "gap-1.5 pl-3 pt-1 border-l-2 border-[var(--an-border-subtle)]"
                         ):
                             for bullet in topic["bullets"]:
                                 ui.label(bullet).classes(

@@ -172,36 +172,57 @@ def _detect_isobmff_ftyp(path: Path) -> bytes | None:
     return None
 
 
+def _bmff_boxes(handle, offset: int, end: int, budget: list[int]):
+    """Walk bounded box ranges without loading large media payloads."""
+    while offset < end:
+        if budget[0] <= 0:
+            raise ValueError("invalid_media_attachment")
+        budget[0] -= 1
+        length, kind, header = _read_bmff_box_header(handle, offset, end)
+        yield kind, offset, offset + header, offset + length
+        offset += length
+
+
 def validate_isobmff_container(path: Path) -> None:
-    """Validate ISO BMFF MP4/MOV top-level boxes (ftyp within 64B + moov/mdat)."""
+    """Check a self-contained MP4/MOV structure, not codec decodability."""
     path = Path(path)
-    file_size = path.stat().st_size
-    if file_size < 12:
-        raise ValueError("invalid_media_attachment")
-    offset = 0
-    has_ftyp = False
-    has_media_box = False
+    has_ftyp = has_movie = has_data = False
+    # Bound work across levels, not the file size. Fragmented files may have
+    # multiple mdat boxes, and the movie metadata can come last.
+    budget = [65_536]
     with path.open("rb") as handle:
-        for _ in range(4096):
-            if offset == file_size:
-                break
-            box_size, box_type, header_len = _read_bmff_box_header(
-                handle, offset, file_size
-            )
-            if box_type == b"ftyp":
-                if offset >= 64 or box_size < header_len + 4:
+        for kind, offset, start, end in _bmff_boxes(
+            handle, 0, path.stat().st_size, budget
+        ):
+            if kind == b"ftyp":
+                size = end - start
+                if has_ftyp or offset >= 64 or size < 8 or size % 4:
                     raise ValueError("invalid_media_attachment")
-                handle.seek(offset + header_len)
+                handle.seek(start)
                 brand = handle.read(4)
                 if not _is_printable_fourcc(brand) or brand == b"    ":
                     raise ValueError("invalid_media_attachment")
                 has_ftyp = True
-            elif box_type in {b"moov", b"mdat"}:
-                has_media_box = True
-            offset += box_size
-        else:
-            raise ValueError("invalid_media_attachment")
-    if not (has_ftyp and has_media_box):
+            elif kind == b"mdat":
+                has_data |= end > start
+            elif kind == b"moov":
+                header = track = False
+                for child, _, content, limit in _bmff_boxes(handle, start, end, budget):
+                    if child == b"mvhd":
+                        header = limit - content >= 100
+                    elif child == b"trak":
+                        fields = {
+                            tag
+                            for tag, _, pos, stop in _bmff_boxes(
+                                handle, content, limit, budget
+                            )
+                            if stop > pos
+                        }
+                        track |= {b"tkhd", b"mdia"} <= fields
+                if not header or not track:
+                    raise ValueError("invalid_media_attachment")
+                has_movie = True
+    if not (has_ftyp and has_movie and has_data):
         raise ValueError("invalid_media_attachment")
 
 

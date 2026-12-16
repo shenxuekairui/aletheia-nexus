@@ -241,7 +241,7 @@ class SupplementBrowserTransport:
             else getattr(self, "cancel_check", None)
         )
         if callable(check) and check():
-            from aletheia_nexus.workbench.jobs import TaskCancelled
+            from aletheia_nexus.core.task_control import TaskCancelled
 
             raise TaskCancelled("cancelled_during_si_browser")
 
@@ -334,7 +334,7 @@ class SupplementBrowserTransport:
             try:
                 self._close_owned_page(page)
             except Exception as exc:
-                from aletheia_nexus.workbench.jobs import TaskCancelled
+                from aletheia_nexus.core.task_control import TaskCancelled
 
                 if isinstance(exc, (TaskCancelled, AcquisitionCancelledError)):
                     raise
@@ -768,7 +768,7 @@ class SupplementBrowserTransport:
             except SupplementBrowserError:
                 raise
             except Exception as exc:
-                from aletheia_nexus.workbench.jobs import TaskCancelled
+                from aletheia_nexus.core.task_control import TaskCancelled
 
                 if isinstance(exc, (TaskCancelled, AcquisitionCancelledError)):
                     raise
@@ -1004,7 +1004,7 @@ class SupplementBrowserTransport:
                         )
                         self._check_cancelled(cancel_check)
                     except Exception as exc:
-                        from aletheia_nexus.workbench.jobs import TaskCancelled
+                        from aletheia_nexus.core.task_control import TaskCancelled
 
                         if isinstance(exc, (TaskCancelled, AcquisitionCancelledError)):
                             raise
@@ -1313,7 +1313,7 @@ class SupplementBrowserTransport:
             except SupplementBrowserError:
                 raise
             except Exception as exc:
-                from aletheia_nexus.workbench.jobs import TaskCancelled
+                from aletheia_nexus.core.task_control import TaskCancelled
 
                 if isinstance(exc, (TaskCancelled, AcquisitionCancelledError)):
                     raise
@@ -1557,7 +1557,7 @@ class SupplementBrowserTransport:
                     }
                 )
             except Exception as exc:
-                from aletheia_nexus.workbench.jobs import TaskCancelled
+                from aletheia_nexus.core.task_control import TaskCancelled
 
                 if isinstance(exc, (TaskCancelled, AcquisitionCancelledError)):
                     raise
@@ -1719,7 +1719,7 @@ class SupplementBrowserTransport:
             )
             return None
         except Exception as exc:
-            from aletheia_nexus.workbench.jobs import TaskCancelled
+            from aletheia_nexus.core.task_control import TaskCancelled
 
             if isinstance(exc, (TaskCancelled, AcquisitionCancelledError)):
                 raise
@@ -1837,7 +1837,7 @@ class SupplementBrowserTransport:
             )
             return None
         except Exception as exc:
-            from aletheia_nexus.workbench.jobs import TaskCancelled
+            from aletheia_nexus.core.task_control import TaskCancelled
 
             if isinstance(exc, (TaskCancelled, AcquisitionCancelledError)):
                 raise
@@ -2475,7 +2475,7 @@ class SupplementBrowserTransport:
                 )
                 self._check_cancelled(effective_cancel)
             except Exception as exc:
-                from aletheia_nexus.workbench.jobs import TaskCancelled
+                from aletheia_nexus.core.task_control import TaskCancelled
 
                 if isinstance(exc, (TaskCancelled, AcquisitionCancelledError)):
                     raise
@@ -3321,7 +3321,7 @@ class SupplementBrowserTransport:
             )
             return None
         except Exception as exc:
-            from aletheia_nexus.workbench.jobs import TaskCancelled
+            from aletheia_nexus.core.task_control import TaskCancelled
 
             if isinstance(exc, (TaskCancelled, AcquisitionCancelledError)):
                 raise
@@ -3417,7 +3417,7 @@ class SupplementBrowserTransport:
             )
             return None
         except Exception as exc:
-            from aletheia_nexus.workbench.jobs import TaskCancelled
+            from aletheia_nexus.core.task_control import TaskCancelled
 
             if isinstance(exc, (TaskCancelled, AcquisitionCancelledError)):
                 raise
@@ -3512,7 +3512,7 @@ class SupplementBrowserTransport:
             )
             return None
         except Exception as exc:
-            from aletheia_nexus.workbench.jobs import TaskCancelled
+            from aletheia_nexus.core.task_control import TaskCancelled
 
             if isinstance(exc, (TaskCancelled, AcquisitionCancelledError)):
                 raise

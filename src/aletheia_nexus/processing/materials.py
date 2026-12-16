@@ -519,9 +519,7 @@ def _normalize_tabular_source(
                             attachment_id=att_id,
                             filename=att_filename or att_path.name,
                             attachment_sha256=att_sha or None,
-                            reason=exc.reason or "max_bytes_exceeded",
-                            available_sheets=exc.available_sheets,
-                            detail=str(exc),
+                            **exc.notice_fields(),
                         )
                     )
         except NativeTableLimitError as exc:
@@ -537,9 +535,7 @@ def _normalize_tabular_source(
                     attachment_id=att_id,
                     filename=att_filename or att_path.name,
                     attachment_sha256=att_sha or None,
-                    reason=exc.reason or "max_cells_exceeded",
-                    available_sheets=exc.available_sheets,
-                    detail=str(exc),
+                    **exc.notice_fields(),
                 )
             )
     else:

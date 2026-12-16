@@ -1047,6 +1047,12 @@ def _standalone_si_recovery_preview(
                     "reason_code": str(ev.get("reason_code") or ""),
                     "evidence_issue": ev.get("evidence_issue"),
                     "evidence_status": ev.get("evidence_status"),
+                    **{
+                        key: value
+                        for key, value in ev.items()
+                        if key
+                        in {"delivery_status", "discovery_status", "discovery_reasons"}
+                    },
                     "resolved_inventory_path": ev.get("resolved_inventory_path"),
                     "resolved_items": ev.get("resolved_items") or [],
                     "conflict_count": conflict_count,
@@ -1447,6 +1453,12 @@ def recovery_preview(
                     "si_status": si_status,
                     "category": category,
                     "evidence_issue": evidence_issue,
+                    **{
+                        key: value
+                        for key, value in (si_check or {}).items()
+                        if key
+                        in {"delivery_status", "discovery_status", "discovery_reasons"}
+                    },
                     "resolved_inventory_path": resolved_inventory_path,
                     "supplements_status": supplements_data.get("status"),
                     "items": [

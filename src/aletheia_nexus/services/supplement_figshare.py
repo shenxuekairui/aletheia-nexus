@@ -419,7 +419,7 @@ def _discover_attachments(
             else "NOT_FOUND"
         )
     except Exception as exc:
-        from aletheia_nexus.workbench.jobs import TaskCancelled
+        from aletheia_nexus.core.task_control import TaskCancelled
 
         if isinstance(exc, (TaskCancelled, AcquisitionCancelledError)):
             raise

@@ -23,6 +23,7 @@ from aletheia_nexus.core.identifiers.doi import (
     normalize_doi,
 )
 from aletheia_nexus.core.organization import normalize_folder
+from aletheia_nexus.core.task_control import TaskCancelled, now, safe_data
 from aletheia_nexus.processing.contracts import (
     INTEGER,
     MODEL,
@@ -40,8 +41,7 @@ from aletheia_nexus.processing.provider import (
     ProcessingError,
     accounted_cost,
 )
-from aletheia_nexus.workbench.jobs import TaskCancelled, now, safe_data
-from aletheia_nexus.workbench.messages import user_message
+from aletheia_nexus.services.messages import user_message
 
 from .acquisition_input import build_input_preview, normalize_request, parse_text_input
 from .settings import atomic_json, state_directory

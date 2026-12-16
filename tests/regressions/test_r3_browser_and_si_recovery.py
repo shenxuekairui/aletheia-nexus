@@ -53,10 +53,6 @@ def _make_pdf_bytes(*, encrypt_password: str | None = None, pages: int = 1) -> b
     return buf.getvalue()
 
 
-def _bmff_box(box_type: bytes, payload: bytes) -> bytes:
-    return struct.pack(">I", 8 + len(payload)) + box_type + payload
-
-
 def _valid_rar5_bytes() -> bytes:
     def vint(value: int) -> bytes:
         out = bytearray()
@@ -732,11 +728,9 @@ def test_wo08_format_gates_forged_mp4_truncated_rar_and_encrypted_pdf(tmp_path):
         supplements_mod._validate_attachment(forged_mov, ".mov")
 
     valid_mp4 = tmp_path / "valid.mp4"
-    valid_mp4.write_bytes(
-        _bmff_box(b"ftyp", b"isom\x00\x00\x02\x00isomiso2mp41")
-        + _bmff_box(b"moov", b"\x00" * 16)
-        + _bmff_box(b"mdat", b"\x00" * 16)
-    )
+    from an_testkit.media import mp4_bytes
+
+    valid_mp4.write_bytes(mp4_bytes())
     assert supplements_mod._validate_attachment(valid_mp4, ".mp4")["parseable"] is False
 
     trunc_rar = tmp_path / "trunc.rar"

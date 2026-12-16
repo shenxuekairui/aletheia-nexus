@@ -228,8 +228,9 @@ def test_readiness_keeps_explicit_public_and_headless_preferences(monkeypatch):
 def test_browser_readiness_chinese_fields_and_custom_executable_validation(
     tmp_path, monkeypatch
 ):
-    fake_exe = tmp_path / "msedge.exe"
-    fake_exe.write_bytes(b"binary")
+    from an_testkit.browser_fakes import browser_path_fixture
+
+    fake_exe = browser_path_fixture(tmp_path, monkeypatch)
 
     monkeypatch.setattr(defaults, "find_spec", lambda _: object())
     monkeypatch.setattr(
@@ -261,6 +262,11 @@ def test_browser_readiness_chinese_fields_and_custom_executable_validation(
     assert len(disabled["actions"]) == 3
 
     # validate_custom_browser_executable accepts regular file, rejects missing/dir/symlink
+    for invalid in ("sample.txt", "notes.exe"):
+        path = tmp_path / invalid
+        path.write_bytes(b"not a browser")
+        with pytest.raises(ValueError, match="浏览器"):
+            defaults.validate_custom_browser_executable(path)
     assert defaults.validate_custom_browser_executable("") is None
     assert defaults.validate_custom_browser_executable(None) is None
     assert defaults.validate_custom_browser_executable(str(fake_exe)) == str(fake_exe)

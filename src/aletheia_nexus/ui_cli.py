@@ -101,7 +101,10 @@ def create_context(
             raise ValueError("请等待后台任务结束后再切换文献库")
         target.mkdir(parents=True, exist_ok=True)
         library = LibraryService(
-            target, state_dir or target / ".an-workbench", reference_roots=[workspace]
+            target,
+            state_dir or target / ".an-workbench",
+            reference_roots=[workspace],
+            relocations=relocations,
         )
         research = WorkbenchResearch(
             library,

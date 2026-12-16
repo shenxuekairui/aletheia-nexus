@@ -279,3 +279,23 @@ __all__ = [
     "fixture",
     "target",
 ]
+
+
+def browser_path_fixture(directory, monkeypatch):
+    """Project a browser identity for path wiring tests without launching a binary."""
+    import os
+
+    from aletheia_nexus.workbench import defaults
+
+    path = directory / ("msedge.exe" if os.name == "nt" else "chromium")
+    path.write_bytes(b"fixture")
+    path.chmod(0o755)
+    if os.name == "nt":
+        monkeypatch.setattr(
+            defaults,
+            "windows_browser_version",
+            lambda candidate, *, require_browser: (
+                (155, 0, 0, 0) if require_browser and candidate == path else None
+            ),
+        )
+    return path

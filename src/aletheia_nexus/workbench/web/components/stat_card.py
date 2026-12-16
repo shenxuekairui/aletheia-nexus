@@ -63,7 +63,7 @@ def stat_card(
                 offset = circ * (1.0 - pct / 100.0)
                 ui.html(
                     f'<svg width="34" height="34" viewBox="0 0 32 32" role="img" aria-label="解析覆盖 {pct}%">'
-                    '<circle cx="16" cy="16" r="12" fill="none" stroke="rgba(17,34,62,0.10)" stroke-width="2.8"/>'
+                    '<circle cx="16" cy="16" r="12" fill="none" stroke="var(--an-border-subtle)" stroke-width="2.8"/>'
                     f'<circle cx="16" cy="16" r="12" fill="none" stroke="{ring_color}" stroke-width="2.8" '
                     f'stroke-linecap="round" stroke-dasharray="{circ:.3f}" stroke-dashoffset="{offset:.2f}" '
                     'transform="rotate(-90 16 16)"/>'

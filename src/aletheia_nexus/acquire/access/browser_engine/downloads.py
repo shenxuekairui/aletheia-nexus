@@ -1900,7 +1900,7 @@ class CdpDownloadCapture:
         # Only an explicit save action opts into waiting for that first event;
         # passive delivery checks must still return immediately when idle.
         if callable(cancel_check) and cancel_check():
-            from aletheia_nexus.workbench.jobs import TaskCancelled
+            from aletheia_nexus.core.task_control import TaskCancelled
 
             raise TaskCancelled("cancelled_during_browser_download")
         self._drain_page_downloads()
@@ -1909,7 +1909,7 @@ class CdpDownloadCapture:
         deadline = time.monotonic() + max(0.0, timeout)
         while True:
             if callable(cancel_check) and cancel_check():
-                from aletheia_nexus.workbench.jobs import TaskCancelled
+                from aletheia_nexus.core.task_control import TaskCancelled
 
                 raise TaskCancelled("cancelled_during_browser_download")
             self._drain_page_downloads()
@@ -1970,7 +1970,7 @@ class CdpDownloadCapture:
     ) -> tuple[Path, str] | None:
         """Return a captured inline application/pdf file for this owned page."""
         if callable(cancel_check) and cancel_check():
-            from aletheia_nexus.workbench.jobs import TaskCancelled
+            from aletheia_nexus.core.task_control import TaskCancelled
 
             raise TaskCancelled("cancelled_during_browser_download")
         captures = getattr(self, "_inline_pdf_captures", None)
@@ -1980,7 +1980,7 @@ class CdpDownloadCapture:
         deadline = time.monotonic() + max(0.0, timeout)
         while True:
             if callable(cancel_check) and cancel_check():
-                from aletheia_nexus.workbench.jobs import TaskCancelled
+                from aletheia_nexus.core.task_control import TaskCancelled
 
                 raise TaskCancelled("cancelled_during_browser_download")
             with self._get_state_lock():

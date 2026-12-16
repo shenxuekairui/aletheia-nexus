@@ -82,10 +82,10 @@ def render_home_page(app_ctx) -> None:
     def _render_provenance_optics(*, is_empty: bool) -> None:
         # Integrated borderless architectural compass & workflow trace (non-duplicative of KPI strip)
         stages = (
-            ("#16529E", "获取", "/acquire"),
-            ("#5B43A6", "整理", "/library"),
-            ("#0B7E8C", "检索", "/search"),
-            ("#2B5920", "核对", "/results"),
+            ("var(--an-primary)", "获取", "/acquire"),
+            ("var(--an-accent-violet)", "整理", "/library"),
+            ("var(--an-accent-teal)", "检索", "/search"),
+            ("var(--an-dim-science-fg)", "核对", "/results"),
         )
         with ui.element("div").classes("an-hero-compass max-md:hidden"):
             ui.html(
@@ -93,28 +93,28 @@ def render_home_page(app_ctx) -> None:
                 'aria-label="溯光科研溯源坐标图形：从原始获取经过整理检索汇入可追溯核对">'
                 "<defs>"
                 '<linearGradient id="anBeamA" x1="28" y1="36" x2="156" y2="14" gradientUnits="userSpaceOnUse">'
-                '<stop offset="0" stop-color="#16529E" stop-opacity="0.72"/>'
-                '<stop offset="1" stop-color="#0B7E8C" stop-opacity="0.18"/>'
+                '<stop offset="0" stop-color="var(--an-primary)" stop-opacity="0.72"/>'
+                '<stop offset="1" stop-color="var(--an-accent-teal)" stop-opacity="0.18"/>'
                 "</linearGradient>"
                 '<linearGradient id="anBeamB" x1="28" y1="36" x2="156" y2="58" gradientUnits="userSpaceOnUse">'
-                '<stop offset="0" stop-color="#5B43A6" stop-opacity="0.58"/>'
-                '<stop offset="1" stop-color="#B85614" stop-opacity="0.20"/>'
+                '<stop offset="0" stop-color="var(--an-accent-violet)" stop-opacity="0.58"/>'
+                '<stop offset="1" stop-color="var(--an-accent-amber)" stop-opacity="0.20"/>'
                 "</linearGradient>"
                 "</defs>"
-                '<circle cx="32" cy="36" r="24" stroke="#16529E" stroke-opacity="0.12" stroke-width="1"/>'
-                '<circle cx="32" cy="36" r="15" stroke="#0B7E8C" stroke-opacity="0.22" stroke-width="1" stroke-dasharray="2.5 2.5"/>'
-                '<line x1="32" y1="6" x2="32" y2="66" stroke="#16529E" stroke-opacity="0.18" stroke-width="1"/>'
-                '<line x1="8" y1="36" x2="158" y2="36" stroke="#16529E" stroke-opacity="0.10" stroke-width="1" stroke-dasharray="2 3"/>'
+                '<circle cx="32" cy="36" r="24" stroke="var(--an-primary)" stroke-opacity="0.12" stroke-width="1"/>'
+                '<circle cx="32" cy="36" r="15" stroke="var(--an-accent-teal)" stroke-opacity="0.22" stroke-width="1" stroke-dasharray="2.5 2.5"/>'
+                '<line x1="32" y1="6" x2="32" y2="66" stroke="var(--an-primary)" stroke-opacity="0.18" stroke-width="1"/>'
+                '<line x1="8" y1="36" x2="158" y2="36" stroke="var(--an-primary)" stroke-opacity="0.10" stroke-width="1" stroke-dasharray="2 3"/>'
                 '<path d="M36 35 C66 35, 92 14, 152 14" stroke="url(#anBeamA)" stroke-width="1.8" stroke-linecap="round"/>'
-                '<path d="M36 36 C68 36, 98 28, 152 28" stroke="#5B43A6" stroke-opacity="0.48" stroke-width="1.5" stroke-linecap="round"/>'
-                '<path d="M36 37 C68 37, 98 44, 152 44" stroke="#0B7E8C" stroke-opacity="0.52" stroke-width="1.5" stroke-linecap="round"/>'
+                '<path d="M36 36 C68 36, 98 28, 152 28" stroke="var(--an-accent-violet)" stroke-opacity="0.48" stroke-width="1.5" stroke-linecap="round"/>'
+                '<path d="M36 37 C68 37, 98 44, 152 44" stroke="var(--an-accent-teal)" stroke-opacity="0.52" stroke-width="1.5" stroke-linecap="round"/>'
                 '<path d="M36 38 C66 38, 92 58, 152 58" stroke="url(#anBeamB)" stroke-width="1.7" stroke-linecap="round"/>'
-                '<circle cx="32" cy="36" r="4.5" fill="#16529E" fill-opacity="0.9"/>'
-                '<circle cx="32" cy="36" r="1.8" fill="#FFFFFF"/>'
-                '<circle cx="152" cy="14" r="2.6" fill="#16529E" fill-opacity="0.72"/>'
-                '<circle cx="152" cy="28" r="2.4" fill="#5B43A6" fill-opacity="0.65"/>'
-                '<circle cx="152" cy="44" r="2.4" fill="#0B7E8C" fill-opacity="0.68"/>'
-                '<circle cx="152" cy="58" r="2.6" fill="#2B5920" fill-opacity="0.68"/>'
+                '<circle cx="32" cy="36" r="4.5" fill="var(--an-primary)" fill-opacity="0.9"/>'
+                '<circle cx="32" cy="36" r="1.8" fill="var(--an-text-on-primary)"/>'
+                '<circle cx="152" cy="14" r="2.6" fill="var(--an-primary)" fill-opacity="0.72"/>'
+                '<circle cx="152" cy="28" r="2.4" fill="var(--an-accent-violet)" fill-opacity="0.65"/>'
+                '<circle cx="152" cy="44" r="2.4" fill="var(--an-accent-teal)" fill-opacity="0.68"/>'
+                '<circle cx="152" cy="58" r="2.6" fill="var(--an-dim-science-fg)" fill-opacity="0.68"/>'
                 "</svg>",
                 sanitize=False,
             )

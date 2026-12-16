@@ -114,11 +114,16 @@ def main(argv=None):
         command.add_argument("--library-state-dir", type=Path)
     args = parser.parse_args(argv)
     try:
-        paths = PathPreferences().resolve(
+        preferences = PathPreferences()
+        paths = preferences.resolve(
             library=args.library, library_state_dir=args.library_state_dir
         )
         service = StandaloneSupplementService(
-            LibraryService(paths.library, paths.library_state_dir)
+            LibraryService(
+                paths.library,
+                paths.library_state_dir,
+                relocations=preferences.relocations_for(paths),
+            )
         )
         if args.command == "acquire":
             if args.title and len(args.dois) != 1:

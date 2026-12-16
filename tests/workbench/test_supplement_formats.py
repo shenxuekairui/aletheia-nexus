@@ -11,6 +11,8 @@ from zipfile import ZipFile
 
 import httpx
 import pytest
+from an_testkit.media import bmff_box as _bmff_box
+from an_testkit.media import mp4_bytes
 from pypdf import PdfWriter
 
 from aletheia_nexus.content.errors import ParserInputError
@@ -63,17 +65,6 @@ def _corrupt_byte(data: bytes, index: int) -> bytes:
     buf = bytearray(data)
     buf[index] ^= 0xFF
     return bytes(buf)
-
-
-def _bmff_box(box_type: bytes, payload: bytes) -> bytes:
-    return struct.pack(">I", 8 + len(payload)) + box_type + payload
-
-
-def mp4_bytes(*, brand: bytes = b"isom", mdat_padding: int = 8) -> bytes:
-    ftyp = _bmff_box(b"ftyp", brand + struct.pack(">I", 512) + brand)
-    mdat = _bmff_box(b"mdat", b"\x00" * mdat_padding)
-    moov = _bmff_box(b"moov", b"\x00" * 8)
-    return ftyp + mdat + moov
 
 
 def archive(member):
@@ -229,6 +220,20 @@ def test_corrupted_rar5_crc_and_large_moov_at_end_mp4_gate(tmp_path):
     bad_path.write_bytes(bytes(bad_rar5))
     with pytest.raises(ValueError, match="invalid_compressed_attachment"):
         supplements._validate_attachment(bad_path, ".rar")
+
+    # Empty or header-only containers used to be saved and indefinitely reused.
+    ftyp = _bmff_box(b"ftyp", b"isom\x00\x00\x02\x00isom")
+    for invalid in (
+        _bmff_box(b"ftyp", b"isom") + _bmff_box(b"mdat", b""),
+        ftyp + _bmff_box(b"mdat", b""),
+        ftyp + _bmff_box(b"moov", b""),
+        ftyp + _bmff_box(b"moov", bytes(16)) + _bmff_box(b"mdat", bytes(16)),
+        mp4_bytes(mdat_padding=0),
+        mp4_bytes()[:-1],
+    ):
+        bad_path.write_bytes(invalid)
+        with pytest.raises(ValueError, match="invalid_media_attachment"):
+            supplements._validate_attachment(bad_path, ".mp4")
 
     large_mp4 = tmp_path / "large.mp4"
     large_mp4.write_bytes(mp4_bytes(mdat_padding=128 * 1024))

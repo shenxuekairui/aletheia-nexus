@@ -2237,10 +2237,31 @@ def verify_bound_supplements(
             "inventory_reconstructible": False,
         }
 
+    if (
+        not inv_checked_ok
+        and not truncated
+        and not inventory_issue
+        and not library_binding_missing
+        and valid_item_count > 0
+        and valid_item_count == len(unified)
+        and inv_delivery.get("status") == "COMPLETED"
+        and inv_delivery.get("all_selected_candidates_delivered") is True
+        and not inv_disc.get("truncated")
+    ):
+        return {
+            **_discovery_gap(inv_disc, valid_item_count),
+            "resolved_inventory_path": resolved_inventory_path,
+            "resolved_items": resolved_items,
+            "library_binding_missing": False,
+            "inventory_reconstructible": False,
+        }
+
     # Fallback: SI incomplete
     effective_si = (
         raw_si_status
-        if isinstance(raw_si_status, str) and raw_si_status
+        if isinstance(raw_si_status, str)
+        and raw_si_status
+        and raw_si_status != "COMPLETED"
         else ("PARTIAL" if valid_item_count > 0 else "NOT_ATTEMPTED")
     )
     return {
@@ -2264,6 +2285,44 @@ _CLEAR_SOURCE_STATUSES = frozenset({"DISCOVERED", "NOT_FOUND", "COMPLETED", "CLE
 _BOUNDED_EXCLUSION_REASONS = frozenset(
     {"ROLE_EXCLUDED", "PEER_REVIEW_EXCLUDED", "EXPLICITLY_EXCLUDED"}
 )
+
+
+def _discovery_gap(discovery: Mapping[str, Any], count: int) -> dict[str, Any]:
+    """The chosen attachments are verified. Further source discovery is opt-in."""
+    reasons = sorted(
+        {
+            issue["reason"]
+            for issue in discovery.get("issues") or ()
+            if isinstance(issue, dict)
+            and isinstance(issue.get("reason"), str)
+            and issue["reason"] not in _BOUNDED_EXCLUSION_REASONS
+            and issue.get("status") != "EXPLICITLY_EXCLUDED"
+        }
+    )
+    descriptions = {
+        "INTERACTION_REQUIRED": "部分来源需要人工验证",
+        "SOURCE_ERRORS": "部分来源访问失败",
+        "UNRESOLVED_LINKS": "仍有链接未解析",
+    }
+    detail = (
+        "、".join(descriptions[k] for k in reasons if k in descriptions)
+        or "其他来源尚未查完"
+    )
+    return {
+        "category": "SI_INCOMPLETE",
+        "si_status": "PARTIAL",
+        "selected": False,
+        "can_retry": True,
+        "needs_network": True,
+        "reason_code": "si_discovery_incomplete",
+        "evidence_issue": "DISCOVERY_INCOMPLETE",
+        "evidence_status": "PARTIAL",
+        "delivery_status": "VERIFIED",
+        "verified_local_count": count,
+        "discovery_status": "INCOMPLETE",
+        "discovery_reasons": reasons,
+        "reason": f"清单已选的 {count} 份附件及来源回执均已核验。{detail}。如需查找更多附件，请勾选后继续联网。",
+    }
 
 
 def discovery_allows_completion(
@@ -2588,6 +2647,74 @@ def _standalone_entry_matches_conflict(
     return False
 
 
+def _standalone_relocations(
+    entries: list[dict[str, Any]],
+    si_dir: Path,
+    doi: str,
+    root: Path,
+    moves: dict,
+) -> dict[str, dict]:
+    """Use recorded library moves only. Never open an old root to locate evidence."""
+    from aletheia_nexus.storage_paths import relocate_path
+
+    if not moves:
+        return {}
+    aliases: dict[str, dict] = {}
+    invalid: set[str] = set()
+    for entry in entries:
+        delivery = entry["delivery"]
+        sr, fp = delivery.get("source_record"), delivery.get("path")
+        if not _is_nonempty_str(sr) or not _is_nonempty_str(fp):
+            continue
+        old = Path(sr)
+        if old.parent == si_dir:
+            continue
+        key = _path_key(old)
+        try:
+            local = relocate_path(old, moves)
+        except ValueError:
+            invalid.add(key)
+            continue
+        if (
+            not old.is_absolute()
+            or ".." in old.parts
+            or local.parent != si_dir
+            or local.name != old.name
+            or Path(fp).parent != old.parent
+            or not all(
+                _is_nonempty_str(v)
+                for v in (
+                    entry.get("role"),
+                    delivery.get("sha256"),
+                    entry.get("source_url_sha256"),
+                )
+            )
+        ):
+            invalid.add(key)
+            continue
+        check = verify_attachment_receipt_file(
+            local,
+            expected_doi=doi,
+            expected_role=entry["role"],
+            expected_sha256=delivery["sha256"],
+            roots=(root,),
+            standalone=True,
+        )
+        data = check.get("data") or {}
+        if (
+            not check["valid"]
+            or data.get("file_name") != Path(fp).name
+            or local.name != f"{data.get('id')}.standalone.json"
+            or check.get("source_url_sha256") != entry["source_url_sha256"]
+            or (entry.get("id") and entry["id"] != data.get("candidate_id"))
+            or (key in aliases and aliases[key] != data)
+        ):
+            invalid.add(key)
+            continue
+        aliases[key] = data
+    return {key: value for key, value in aliases.items() if key not in invalid}
+
+
 def verify_standalone_supplements(
     doi: str,
     *,
@@ -2816,6 +2943,13 @@ def verify_standalone_supplements(
     disk_receipts: list[Path] = (
         sorted(si_dir.glob("*.standalone.json")) if si_dir_exists else []
     )
+    relocations = _standalone_relocations(
+        inv_delivered_entries,
+        si_dir,
+        norm_doi,
+        library_root,
+        getattr(library, "relocations", {}),
+    )
     expected_records: dict[str, dict[str, Any]] = {}
 
     def _add_expected_rec(
@@ -2830,6 +2964,17 @@ def verify_standalone_supplements(
             if source_record
             else f"missing:{file_path}:{role}:{sha256}"
         )
+        if key in relocations:
+            data = relocations[key]
+            if (
+                (sha256 and sha256 != data["sha256"])
+                or (role and role != data["role"])
+                or (file_path and Path(file_path).name != data["file_name"])
+            ):
+                source_record = None
+            else:
+                # The local record is already queued for the full byte check.
+                return
         if key not in expected_records:
             expected_records[key] = {
                 "source_record": source_record,
@@ -3408,7 +3553,35 @@ def verify_standalone_supplements(
             "needs_manual_review": False,
         }
 
+    if (
+        inv_payload is not None
+        and not inventory_issue
+        and not truncated
+        and not inv_disc.get("truncated")
+        and verified_count > 0
+        and verified_count == len(resolved_items)
+        and inv_delivery.get("status") == "COMPLETED"
+        and inv_delivery.get("all_selected_candidates_delivered") is True
+        and not _discovery_ok_for_completed(
+            inv_disc, sources=inv_payload.get("sources")
+        )
+    ):
+        return {
+            **_discovery_gap(inv_disc, verified_count),
+            "resolved_inventory_path": resolved_inventory_path,
+            "resolved_items": resolved_items,
+            "conflict_items": conflict_items,
+            "conflict_count": 0,
+            "saved_count": 0,
+            "reused_count": verified_count,
+            "inventory_exists": inventory_exists,
+            "inventory_reconstructible": False,
+            "local_repair_only": False,
+            "needs_manual_review": False,
+        }
     eff_si = raw_si_status or ("PARTIAL" if verified_count > 0 else "NOT_ATTEMPTED")
+    if eff_si == "COMPLETED":
+        eff_si = "PARTIAL"
     return {
         "category": "SI_INCOMPLETE",
         "si_status": eff_si,

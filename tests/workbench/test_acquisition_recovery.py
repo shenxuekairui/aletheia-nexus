@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from an_testkit.media import mp4_bytes
 from pypdf import PdfWriter
 
 from aletheia_nexus.content.gate import sha256_file, validate_parser_input
@@ -392,16 +393,8 @@ def test_checked_zero_si_is_complete_by_default_and_manually_recheckable(service
 
 
 def _recovery_valid_mp4() -> bytes:
-    import struct
 
-    def box(tag: bytes, payload: bytes) -> bytes:
-        return struct.pack(">I", 8 + len(payload)) + tag + payload
-
-    return (
-        box(b"ftyp", b"isom\x00\x00\x02\x00isomiso2mp41")
-        + box(b"moov", b"\x00" * 16)
-        + box(b"mdat", b"\x00" * 16)
-    )
+    return mp4_bytes()
 
 
 def _recovery_valid_rar5() -> bytes:

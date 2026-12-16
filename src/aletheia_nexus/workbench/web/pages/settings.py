@@ -898,7 +898,12 @@ def render_settings_page(app_ctx, query_params=None) -> None:
                                                 "存储路径切换已受理，请按提示重启工作台。",
                                                 type="warning",
                                             ),
-                                            ui.navigate.to("/"),
+                                            # The SPA holds a lease on the previous library.
+                                            # Re-enter via HTTP to render the storage lock page.
+                                            app_ctx.hub.stop(),
+                                            ui.run_javascript(
+                                                "window.location.replace('/')"
+                                            ),
                                         )
                                     ),
                                 ).props("outline dense color=primary")

@@ -11,7 +11,7 @@ import math
 import re
 import unicodedata
 import zipfile
-from dataclasses import asdict, fields
+from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -230,7 +230,7 @@ def _raise_if_cancelled(
     cancel_event=None,
     pump=None,
 ):
-    from aletheia_nexus.workbench.jobs import TaskCancelled
+    from aletheia_nexus.core.task_control import TaskCancelled
 
     if context is not None and callable(getattr(context, "checkpoint", None)):
         _call_checkpoint(context, pump=pump)
@@ -621,7 +621,7 @@ class StandaloneSupplementService:
         except SIWaitStopped as exc:
             if exc.error is not None:
                 if isinstance(exc.error, AcquisitionCancelledError):
-                    from aletheia_nexus.workbench.jobs import TaskCancelled
+                    from aletheia_nexus.core.task_control import TaskCancelled
 
                     tc = TaskCancelled(str(exc.error))
                     for attr in (
@@ -646,7 +646,7 @@ class StandaloneSupplementService:
                 "interaction_skipped": True,
             }
         except AcquisitionCancelledError as exc:
-            from aletheia_nexus.workbench.jobs import TaskCancelled
+            from aletheia_nexus.core.task_control import TaskCancelled
 
             tc = TaskCancelled(str(exc))
             for attr in ("inventory_persisted", "si_persistence_error", "inventory"):
@@ -1536,7 +1536,7 @@ class StandaloneSupplementService:
                 except ValueError:
                     raise
                 except Exception as exc:
-                    from aletheia_nexus.workbench.jobs import TaskCancelled
+                    from aletheia_nexus.core.task_control import TaskCancelled
 
                     if isinstance(
                         exc, (TaskCancelled, AcquisitionCancelledError, SIWaitStopped)
@@ -1558,7 +1558,7 @@ class StandaloneSupplementService:
             try:
                 prefix = (pmc_lookup or self._pmc_prefix)(doi, timeout)
             except Exception as exc:
-                from aletheia_nexus.workbench.jobs import TaskCancelled
+                from aletheia_nexus.core.task_control import TaskCancelled
 
                 if isinstance(
                     exc, (TaskCancelled, AcquisitionCancelledError, SIWaitStopped)
@@ -1807,7 +1807,7 @@ class StandaloneSupplementService:
                     )
                 discovery_state["discovery"] = discovery
         except BaseException as exc:
-            from aletheia_nexus.workbench.jobs import TaskCancelled
+            from aletheia_nexus.core.task_control import TaskCancelled
 
             inner_err = exc.error if isinstance(exc, SIWaitStopped) else exc
             if isinstance(exc, SIWaitStopped) and inner_err is None:
@@ -2030,7 +2030,9 @@ class StandaloneSupplementService:
                                 )
                                 break
                             except Exception as exc:
-                                from aletheia_nexus.workbench.jobs import TaskCancelled
+                                from aletheia_nexus.core.task_control import (
+                                    TaskCancelled,
+                                )
 
                                 if isinstance(
                                     exc, (TaskCancelled, AcquisitionCancelledError)
@@ -2393,7 +2395,7 @@ class StandaloneSupplementService:
                         current_recorded = True
                         iteration_completed = True
                     except Exception as exc:
-                        from aletheia_nexus.workbench.jobs import TaskCancelled
+                        from aletheia_nexus.core.task_control import TaskCancelled
 
                         if isinstance(exc, (TaskCancelled, AcquisitionCancelledError)):
                             raise
@@ -2444,7 +2446,7 @@ class StandaloneSupplementService:
                     break
             current_attachment = None
         except BaseException as exc:
-            from aletheia_nexus.workbench.jobs import TaskCancelled
+            from aletheia_nexus.core.task_control import TaskCancelled
 
             inner_err = exc.error if isinstance(exc, SIWaitStopped) else exc
             is_cancel = isinstance(
@@ -2973,8 +2975,8 @@ class StandaloneSupplementService:
         if use_browser:
             from aletheia_nexus.acquire.access.browser import BrowserSession
             from aletheia_nexus.acquire.access.models import BrowserAccessConfig
-            from aletheia_nexus.workbench.defaults import (
-                ui_acquisition_defaults,
+            from aletheia_nexus.services.browser_policy import (
+                interactive_browser_options,
                 validate_browser_profile_policy,
             )
 
@@ -2994,11 +2996,7 @@ class StandaloneSupplementService:
                         )
                     cfg = browser_config
                 else:
-                    valid_fields = {f.name for f in fields(BrowserAccessConfig)}
-                    defaults_browser = ui_acquisition_defaults()["browser"]
-                    browser_opts = {
-                        k: v for k, v in defaults_browser.items() if k in valid_fields
-                    }
+                    browser_opts = interactive_browser_options()
                     if browser_profile is not None:
                         browser_opts["profile_name"] = browser_profile
                     req_timeout = options.get("interaction_timeout")
@@ -3045,7 +3043,7 @@ class StandaloneSupplementService:
                         **acquire_options,
                     )
                 except Exception as exc:
-                    from aletheia_nexus.workbench.jobs import TaskCancelled
+                    from aletheia_nexus.core.task_control import TaskCancelled
 
                     if isinstance(exc, (TaskCancelled, AcquisitionCancelledError)):
                         cancel_exc = (
@@ -3681,7 +3679,7 @@ class StandaloneSupplementService:
                                 **acquire_opts,
                             )
                         except Exception as exc:
-                            from aletheia_nexus.workbench.jobs import TaskCancelled
+                            from aletheia_nexus.core.task_control import TaskCancelled
 
                             if isinstance(
                                 exc, (TaskCancelled, AcquisitionCancelledError)
@@ -3952,7 +3950,7 @@ class StandaloneSupplementService:
                                 **acquire_opts,
                             )
                         except Exception as exc:
-                            from aletheia_nexus.workbench.jobs import TaskCancelled
+                            from aletheia_nexus.core.task_control import TaskCancelled
 
                             if isinstance(
                                 exc, (TaskCancelled, AcquisitionCancelledError)
@@ -4085,7 +4083,7 @@ class StandaloneSupplementService:
                                 ),
                             }
             except Exception as exc:
-                from aletheia_nexus.workbench.jobs import TaskCancelled
+                from aletheia_nexus.core.task_control import TaskCancelled
 
                 if isinstance(exc, (TaskCancelled, AcquisitionCancelledError)):
                     cancel_exc = (
