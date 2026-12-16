@@ -1289,3 +1289,54 @@ def test_real_local_inline_pdf_after_article_fetch_denial_is_delivered_from_owne
                 }
             )
         )
+
+
+@pytest.mark.parametrize("failure", ["read_error", "late_certificate"])
+def test_article_technical_failure_never_requests_login(monkeypatch, failure):
+    from aletheia_nexus.acquire.access import browser_route
+
+    current = session({PAGE: {}, RESOLVER: {"final": PAGE}})
+    existing = Page(current._context, url=PAGE, html=HTML)
+    if failure == "read_error":
+        current._context.pages.append(existing)
+    adapter = SupplementBrowserTransport(
+        current, doi=DOI, interaction=SimpleNamespace(config=lambda c, *_: c)
+    )
+    failed = []
+
+    def gate(page, **_):
+        clear = ChallengeReport(ChallengeKind.NONE)
+        if failed:
+            return clear, (), False
+        failed.append(page)
+        if failure == "read_error":
+            report = ChallengeReport(
+                ChallengeKind.UNKNOWN, (browser_route._OBSERVATION_UNAVAILABLE,)
+            )
+            return report, (report,), False
+        page.html = "<title>Privacy error</title>"
+        return clear, (ChallengeReport(ChallengeKind.SSO), clear), True
+
+    monkeypatch.setattr(supplements_browser, "_resolve_page_challenge", gate)
+    monkeypatch.setattr(
+        browser_route,
+        "_page_snapshot",
+        lambda page: (
+            "Privacy error",
+            "chrome-error://chromewebdata/",
+            "NET::ERR_CERT_COMMON_NAME_INVALID",
+            "",
+        ),
+    )
+    result = adapter.page_fetch(PAGE)
+    assert result.text == HTML
+    assert not any(d.get("needs_manual_check") for d in adapter.diagnostics)
+    if failure == "late_certificate":
+        assert any(
+            d.get("error_code") == "ERR_CERT_COMMON_NAME_INVALID"
+            for d in adapter.diagnostics
+        )
+        assert failed[0].closed
+    else:
+        assert not existing.closed and not existing.gotos
+    adapter.close()

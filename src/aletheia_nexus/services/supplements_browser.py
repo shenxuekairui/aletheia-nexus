@@ -128,6 +128,16 @@ def _looks_like_pdf_url(url):
     return path.endswith(".pdf") or bool(re.search(r"/(?:e?pdf)(?:/|$)", path))
 
 
+def _record_article_read_error(report, gate):
+    """A technical failure cannot establish an interactive access gate."""
+    if _OBSERVATION_UNAVAILABLE not in report.evidence:
+        return False
+    gate.update(challenge=report.kind.value, reason="OBSERVATION_UNAVAILABLE")
+    if _BROWSER_ERROR_DOCUMENT in report.evidence:
+        gate.update(reason="BROWSER_NETWORK_ERROR", error_code=report.evidence[-1])
+    return True
+
+
 def _si_article_kind(page):
     """An optional institutional button is a subscription offer for SI discovery only."""
     report = _report_for_page(page)
@@ -511,6 +521,8 @@ class SupplementBrowserTransport:
             nonlocal observed, consecutive, returned
             if callable(getattr(self, "cancel_check", None)) and self.cancel_check():
                 return True
+            if _is_page_closed(page, self.session):
+                return returned is not None
             if current_public_si():
                 return True
             scan_deadline = time.monotonic() + 2
@@ -568,8 +580,23 @@ class SupplementBrowserTransport:
             completion_check=returned_article,
         )
         self._check_cancelled()
+        closed = _is_page_closed(page, self.session)
+        if closed:
+            self._retained_pages = [p for p in self._retained_pages if p is not page]
+            if human_wait and returned is None:
+                self.diagnostics.append(
+                    {
+                        "status": "BROWSER_ARTICLE_PAGE",
+                        "stage": "si_article_page",
+                        "reason": "INTERACTION_TAB_CLOSED",
+                        "page_retained": False,
+                        "needs_manual_check": False,
+                    }
+                )
+                raise SupplementBrowserError("browser_parent_page_not_available")
         if returned is not None:
-            self._retained_pages.append(page)
+            if not closed and not any(p is page for p in self._retained_pages):
+                self._retained_pages.append(page)
             self.diagnostics.append(
                 {
                     "status": "BROWSER_AUTH_RETURNED_IN_OTHER_TAB",
@@ -751,11 +778,8 @@ class SupplementBrowserTransport:
                             "challenge": report.kind.value,
                         }
                     )
-                    if _BROWSER_ERROR_DOCUMENT in report.evidence:
-                        self.diagnostics[-1].update(
-                            reason="BROWSER_NETWORK_ERROR",
-                            error_code=report.evidence[-1],
-                        )
+                    gate = self.diagnostics[-1]
+                    if _record_article_read_error(report, gate):
                         continue
                     if report.kind != ChallengeKind.NONE:
                         raise SupplementBrowserError(
@@ -775,6 +799,12 @@ class SupplementBrowserTransport:
                     html = self._settled_article_html(
                         page, html, deadline=deadline, max_bytes=max_bytes
                     )
+                    if (
+                        human_wait
+                        and html is None
+                        and _record_article_read_error(_report_for_page(page), gate)
+                    ):
+                        continue
                     if any(
                         r.kind
                         in {
@@ -1281,10 +1311,6 @@ class SupplementBrowserTransport:
                             }
                             for item in history
                         )
-                        if authentication_seen:
-                            # An auth redirect returning an article-shaped shell does
-                            # not justify closing the page before the user can finish.
-                            self._retained_pages.append(page)
                         gate = {
                             "status": "BROWSER_ARTICLE_PAGE",
                             "stage": "si_article_page",
@@ -1294,10 +1320,7 @@ class SupplementBrowserTransport:
                         }
                         self.diagnostics.append(gate)
                         if _BROWSER_ERROR_DOCUMENT in report.evidence:
-                            gate.update(
-                                reason="BROWSER_NETWORK_ERROR",
-                                error_code=report.evidence[-1],
-                            )
+                            _record_article_read_error(report, gate)
                             break
                         if report.kind in {
                             ChallengeKind.BOT_CHALLENGE,
@@ -1363,6 +1386,14 @@ class SupplementBrowserTransport:
                             or _is_page_closed(page, self.session)
                         ):
                             break
+                        # The cleared tab can navigate to a network error while
+                        # we wait for a DOI. Recheck before requesting login.
+                        if (
+                            human_wait
+                            and html is None
+                            and _record_article_read_error(_report_for_page(page), gate)
+                        ):
+                            break
                         if authentication_seen:
                             checked = (
                                 self._rendered_discovery(page, html)
@@ -1370,6 +1401,7 @@ class SupplementBrowserTransport:
                                 else {}
                             )
                             if checked.get("status") != "DISCOVERED":
+                                self._retained_pages.append(page)
                                 gate.update(
                                     page_retained=True,
                                     needs_manual_check=True,

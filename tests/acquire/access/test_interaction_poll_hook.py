@@ -285,3 +285,42 @@ def test_missing_hook_is_legacy_compatible_and_no_hook_field_is_required(monkeyp
     observe(monkeypatch, page)
     result, _, _ = browser_route._resolve_page_challenge(page, config=config)
     assert result.kind == ChallengeKind.NONE
+
+
+@pytest.mark.parametrize("scenario", ["unreadable", "closed", "closed_in_grace"])
+def test_technical_failure_never_starts_or_clears_login(monkeypatch, scenario):
+    unavailable = ChallengeReport(
+        ChallengeKind.UNKNOWN, (browser_route._OBSERVATION_UNAVAILABLE,)
+    )
+    page = Page([("https://identity.example/login", ChallengeKind.SSO)])
+    page.is_closed = lambda: len(page.waits) >= (4 if scenario == "unreadable" else 1)
+    observe(monkeypatch, page)
+    if scenario == "unreadable":
+        monkeypatch.setattr(browser_route, "_report_for_page", lambda p: unavailable)
+    prompts, resolutions = [], []
+    config = BrowserAccessConfig(
+        interactive=True,
+        auto_challenge_grace=0.01,
+        wait_for_interaction=True,
+        poll_interval=0.001,
+        interaction_callback=lambda report, url: prompts.append(report.kind),
+        interaction_poll_callback=lambda e, report, url: resolutions.append(
+            (e, report.kind)
+        ),
+    )
+    if scenario == "closed_in_grace":
+        result, history, used = browser_route._resolve_page_challenge(
+            page, config=config
+        )
+    else:
+        result, history, used = browser_route._resolve_external_auth_page(
+            page, source_host="publisher.example", config=config
+        )
+    if scenario == "closed":
+        assert prompts == [ChallengeKind.SSO] and used
+        assert resolutions[-1][0] == "resolved"
+        assert resolutions[-1][1] != ChallengeKind.NONE
+    else:
+        assert prompts == [] and not used
+        assert browser_route._OBSERVATION_UNAVAILABLE in result.evidence
+        assert history[-1] == result
