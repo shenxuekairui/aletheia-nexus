@@ -305,7 +305,7 @@ def test_r1_01_ui_si_off_reload_blocks_stale_then_rebuild_executes_cleanly(
                 assert any(
                     "当前计划已过期" in t or "原计划已失效" in t for t in labels1
                 )
-                assert not any("超出单元格上限" in t for t in labels1)
+                assert not any("单元格数量超限" in t for t in labels1)
 
                 # 2. Reload -> stale task must fail closed before provider
                 with ui.column() as c2:
@@ -450,7 +450,7 @@ def test_r1_01_ui_local_mode_hybrid_json_edit_a_to_b_and_async_races(
 
                     # Check table notice present for Paper A oversized CSV
                     assert any(
-                        "超出单元格上限" in (el.text or "")
+                        "单元格数量超限（至少 10,001，上限 10,000）" in (el.text or "")
                         for el in c.descendants()
                         if isinstance(el, ui.label)
                     )
@@ -535,7 +535,7 @@ def test_r1_01_ui_local_mode_hybrid_json_edit_a_to_b_and_async_races(
                     app_ctx.basket.set_ids([paper_b["id"]], mode="replace")
                     await asyncio.sleep(0.05)
                     assert not any(
-                        "超出单元格上限" in (el.text or "")
+                        "单元格数量超限" in (el.text or "")
                         for el in c.descendants()
                         if isinstance(el, ui.label)
                     )

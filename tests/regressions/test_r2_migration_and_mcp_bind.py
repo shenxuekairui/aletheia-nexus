@@ -1072,7 +1072,37 @@ def test_mcp_stdio_standalone_si_bind_e2e_security_idempotency_and_cross_entrypo
 
     asyncio.run(session_two())
 
-    # Fresh CLI LibraryService and fresh WorkbenchResearch see the exact same bound SIs
+    # Verify the actual CLI, including its option parsing, exit status and JSON.
+    # A fresh LibraryService alone would miss routing or state-directory errors.
+    from contextlib import redirect_stdout
+    from io import StringIO
+
+    from aletheia_nexus.cli import entrypoint
+
+    output = StringIO()
+    with redirect_stdout(output):
+        code = entrypoint(
+            [
+                "si",
+                "list",
+                "--library",
+                str(lib_root),
+                "--library-state-dir",
+                str(lib.state_dir),
+            ]
+        )
+    assert code == 0
+    listed = {item["id"]: item for item in json.loads(output.getvalue())["items"]}
+    for original in (pdf_si, csv_si):
+        entry = listed[original["id"]]
+        assert entry["doi"] == doi_a
+        assert entry["sha256"] == original["sha256"]
+        assert entry["bound_paper_ids"] == [paper_a_id]
+        assert entry["source_record_sha256"] == sha256_file(
+            Path(entry["source_record"])
+        )
+
+    # Reopen the library independently for workbench preparation.
     fresh_lib = LibraryService(lib_root)
     cli_paper = fresh_lib.get(paper_a_id)
     assert len(cli_paper["attachments"]) == 2
