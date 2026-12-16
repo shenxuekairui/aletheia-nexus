@@ -4,7 +4,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from aletheia_nexus.acquire.access.browser_engine.pages import new_background_page
+from aletheia_nexus.acquire.access import BrowserSession
+from aletheia_nexus.acquire.access.browser_engine import pages
+from aletheia_nexus.acquire.access.browser_engine.pages import (
+    BackgroundTabTimeout,
+    new_background_page,
+)
 
 
 @pytest.mark.parametrize("incognito", [False, True])
@@ -47,11 +52,16 @@ def test_background_creation_uses_exact_context_and_ignores_concurrent_user_tab(
     )
 
 
-def test_background_timeout_closes_only_created_target_and_never_uses_foreground_fallback():
+def test_background_timeout_closes_only_created_target_and_never_uses_foreground_fallback(
+    monkeypatch,
+):
     commands = []
+    confirmed = False
 
     def send(method, params=None):
         commands.append((method, params))
+        if method == "Target.closeTarget":
+            return {"success": confirmed}
         return {"targetId": "owned"} if method == "Target.createTarget" else {}
 
     control = SimpleNamespace(send=send, detach=lambda: None)
@@ -60,6 +70,23 @@ def test_background_timeout_closes_only_created_target_and_never_uses_foreground
         browser=SimpleNamespace(new_browser_cdp_session=lambda: control),
         new_page=lambda: pytest.fail("No foreground fallback"),
     )
+    # Simulate an immediate CDP timing failure, preserving the outer time budget.
+    monkeypatch.setattr(
+        pages,
+        "new_background_page",
+        lambda ctx, **_: new_background_page(ctx, timeout=0),
+    )
+    session = SimpleNamespace(
+        _ensure_started=lambda: context,
+        config=SimpleNamespace(navigation_timeout=30.0),
+        _context_closed=False,
+    )
+    close = ("Target.closeTarget", {"targetId": "owned"})
     with pytest.raises(RuntimeError, match="后台标签连接超时"):
-        new_background_page(context, timeout=0)
-    assert ("Target.closeTarget", {"targetId": "owned"}) in commands
+        BrowserSession.new_background_page(session)
+    assert commands.count(close) == 1
+    confirmed = True
+    commands.clear()
+    with pytest.raises(BackgroundTabTimeout):
+        BrowserSession.new_background_page(session)
+    assert commands.count(close) == 2

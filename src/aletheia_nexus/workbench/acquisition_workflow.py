@@ -668,6 +668,8 @@ def acquisition_worker(
             ):
                 from aletheia_nexus.content.gate import validate_parser_input
                 from aletheia_nexus.services.supplement_evidence import (
+                    clear_delivery_summary,
+                    verified_delivery_fields,
                     verify_bound_supplements,
                 )
 
@@ -739,6 +741,10 @@ def acquisition_worker(
                             root=getattr(ctx.library, "root", None)
                             or post_rename_source.pdf_path.parent,
                             include_si=True,
+                        )
+                        clear_delivery_summary(supp_after)
+                        supp_after.update(
+                            verified_delivery_fields(post_si_ev, supp_after)
                         )
                         if post_si_ev["category"] != "COMPLETE" and (
                             row.get("si_status") in {"COMPLETED", "SI_NOT_FOUND"}
@@ -1629,9 +1635,15 @@ def reacquire_supplements_for_papers(
                 context.progress(index, total, stage=BOUND_SI_STAGE, item=row)
             items.append(row)
 
-    from aletheia_nexus.services.supplement_evidence import verify_bound_supplements
+    from aletheia_nexus.services.supplement_evidence import (
+        clear_delivery_summary,
+        verified_delivery_fields,
+        verify_bound_supplements,
+        with_delivery_summary,
+    )
 
     for row in items:
+        clear_delivery_summary(row)
         orig_row_status = row.get("status")
         if orig_row_status not in {
             "COMPLETED",
@@ -1712,6 +1724,7 @@ def reacquire_supplements_for_papers(
                 root=getattr(ctx.library, "root", None) or main_cur.pdf_path.parent,
                 include_si=True,
             )
+            row.update(verified_delivery_fields(ev_cur, row))
             ev_issue_cur = ev_cur.get("evidence_issue")
             disk_degraded_cur = ev_issue_cur in {
                 "MISSING_FILE",
@@ -1877,19 +1890,21 @@ def reacquire_supplements_for_papers(
         warnings.append(
             f"已保存 {saved_count} 份 SI 附件与单件回执，但 {len(persistence_incomplete_items)} 篇论文的批次清单持久化未完成（{err_desc}）；恢复写入权限后可从恢复入口重建清单，无需重复下载。"
         )
-    return {
-        "status": overall,
-        "items": items,
-        "total": total,
-        "persistence_incomplete": bool(persistence_incomplete_items),
-        "needs_review": any(
-            item.get("status") == "NEEDS_REVIEW" or bool(item.get("needs_review"))
-            for item in items
-        ),
-        "warnings": warnings,
-        "main_status_unchanged": True,
-        "browser_used": use_browser,
-        "browser_profile": browser_config.profile_name
-        if use_browser and browser_config is not None
-        else None,
-    }
+    return with_delivery_summary(
+        {
+            "status": overall,
+            "items": items,
+            "total": total,
+            "persistence_incomplete": bool(persistence_incomplete_items),
+            "needs_review": any(
+                item.get("status") == "NEEDS_REVIEW" or bool(item.get("needs_review"))
+                for item in items
+            ),
+            "warnings": warnings,
+            "main_status_unchanged": True,
+            "browser_used": use_browser,
+            "browser_profile": browser_config.profile_name
+            if use_browser and browser_config is not None
+            else None,
+        }
+    )

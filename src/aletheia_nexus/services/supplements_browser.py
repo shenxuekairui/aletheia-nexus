@@ -42,6 +42,7 @@ from aletheia_nexus.acquire.access.browser_engine.viewer import (
     trigger_pdf_viewer_save,
 )
 from aletheia_nexus.acquire.access.browser_route import (
+    _OBSERVATION_UNAVAILABLE,
     _SAFE_INTERNAL_SCHEMES,
     _report_for_page,
     _resolve_page_challenge,
@@ -180,6 +181,20 @@ def _public_si_discovery(html, page_url, *, doi, title, visible_text, challenge)
     ):
         return result
     return None
+
+
+def _transient_document_read(exc: Exception) -> bool:
+    # Restrict retries to known page transitions. Never persist exception
+    # text, which can contain signed URLs and page data.
+    return type(exc).__name__ == "Error" and any(
+        marker in str(exc).lower()
+        for marker in (
+            "execution context was destroyed",
+            "page is navigating",
+            "cannot find context with specified id",
+            "frame was detached",
+        )
+    )
 
 
 def _is_page_closed(page, session=None) -> bool:
@@ -1151,154 +1166,229 @@ class SupplementBrowserTransport:
                         )
                 if str(page.url).startswith("about:") or page.is_closed():
                     continue
-                self._validate_url(str(page.url))
-                wait_started = time.monotonic()
-                report, history, human_wait, returned = self._resolve_article_challenge(
-                    page,
-                    deadline=deadline,
-                    max_bytes=max_bytes,
-                    return_host=(
-                        urlsplit(str(page.url)).hostname
-                        if urlsplit(candidate).hostname == "doi.org"
-                        else urlsplit(candidate).hostname
-                    ),
-                )
-                if human_wait:
-                    deadline += time.monotonic() - wait_started
-                if returned is not None:
-                    html = self._confirmed_html(
-                        returned, deadline=deadline, max_bytes=max_bytes
+
+                # A DOI redirect may replace the DOM between a clear challenge
+                # observation and page.content(). Observe the same owned tab again
+                # within the original budget. Never replay navigation or a handoff.
+                def wait_for_document(attempt, reason):
+                    if (
+                        attempt >= 2
+                        or blocked
+                        or pdf_targets
+                        or _is_page_closed(page, self.session)
+                        or any(p is page for p in self._retained_pages)
+                        or time.monotonic() >= deadline
+                    ):
+                        return False
+                    self._check_cancelled(cancel_check)
+                    self.diagnostics.append(
+                        {
+                            "status": "BROWSER_ARTICLE_OBSERVATION_RETRY",
+                            "reason": reason,
+                            "attempt": attempt + 2,
+                        }
                     )
-                    if html is None:
-                        raise SupplementBrowserError("attachment_interaction_required")
-                    return self._remember_page(
-                        returned,
-                        requested_url,
-                        html,
-                        transport="browser_authenticated_return_DOM",
-                        access_clear=True,
+                    delay = min(
+                        0.2 * (attempt + 1), max(0.0, deadline - time.monotonic())
                     )
-                authentication_seen = any(
-                    item.kind
-                    in {
-                        ChallengeKind.AUTHENTICATION,
-                        ChallengeKind.SSO,
-                        ChallengeKind.MFA,
-                    }
-                    for item in history
-                )
-                if authentication_seen:
-                    # An auth redirect returning an article-shaped shell does
-                    # not justify closing the page before the user can finish.
-                    self._retained_pages.append(page)
-                gate = {
-                    "status": "BROWSER_ARTICLE_PAGE",
-                    "stage": "si_article_page",
-                    "page": redact_url_for_record(str(page.url)),
-                    "challenge": report.kind.value,
-                    "page_retained": False,
-                }
-                self.diagnostics.append(gate)
-                if report.kind in {
-                    ChallengeKind.BOT_CHALLENGE,
-                    ChallengeKind.CAPTCHA,
-                    ChallengeKind.AUTHENTICATION,
-                    ChallengeKind.SSO,
-                    ChallengeKind.MFA,
-                }:
-                    self._retained_pages.append(page)
-                    gate.update(
-                        page_retained=True,
-                        needs_manual_check=True,
-                        message="查找补充材料的官方文章页已保留，需要人工登录或验证。完成后可继续或仅补取 SI。",
+                    if callable(getattr(page, "wait_for_timeout", None)):
+                        page.wait_for_timeout(delay * 1000)
+                    else:
+                        time.sleep(delay)
+                    self._check_cancelled(cancel_check)
+                    return not (
+                        blocked
+                        or pdf_targets
+                        or _is_page_closed(page, self.session)
+                        or time.monotonic() >= deadline
                     )
-                    raise SupplementBrowserError("attachment_interaction_required")
-                if report.kind == ChallengeKind.ACCESS_DENIED:
-                    raise SupplementBrowserError("attachment_access_denied")
-                if report.kind == ChallengeKind.ENTITLEMENT:
-                    if self.interaction is not None:
-                        self._retained_pages.append(page)
-                        gate.update(
-                            page_retained=True,
-                            needs_manual_check=True,
-                            message="页面提示访问权限不足，已保留供核对或使用合法机构登录；未取得附件。",
+
+                following = []
+                for attempt in range(3):
+                    human_wait = False
+                    try:
+                        self._validate_url(str(page.url))
+                        wait_started = time.monotonic()
+                        report, history, human_wait, returned = (
+                            self._resolve_article_challenge(
+                                page,
+                                deadline=deadline,
+                                max_bytes=max_bytes,
+                                return_host=(
+                                    urlsplit(str(page.url)).hostname
+                                    if urlsplit(candidate).hostname == "doi.org"
+                                    else urlsplit(candidate).hostname
+                                ),
+                            )
                         )
-                    raise SupplementBrowserError("attachment_entitlement_required")
-                if report.kind != ChallengeKind.NONE:
-                    continue
-                if response is not None and (
-                    response.headers.get("content-type", "").split(";", 1)[0].strip()
-                    == "application/pdf"
-                ):
-                    diagnostic["pdf_document_observed"] = True
-                    continue
-                html = self._confirmed_html(
-                    page, deadline=deadline, max_bytes=max_bytes
-                )
-                if html is not None:
-                    html = self._settled_article_html(
-                        page, html, deadline=deadline, max_bytes=max_bytes
-                    )
-                if authentication_seen:
-                    checked = (
-                        self._rendered_discovery(page, html) if html is not None else {}
-                    )
-                    if checked.get("status") != "DISCOVERED":
-                        gate.update(
-                            page_retained=True,
-                            needs_manual_check=True,
-                            identity="UNIQUE_DOI_CONFIRMED"
-                            if html is not None
-                            else "IDENTITY_NOT_CONFIRMED",
-                            reason="POST_AUTH_INVENTORY_UNCONFIRMED",
-                            message="登录跳转后尚未确认附件清单，页面已保留。请完成登录并返回文章后继续检查；未将此状态判为未发现 SI。",
+                        if human_wait:
+                            deadline += time.monotonic() - wait_started
+                        if returned is not None:
+                            html = self._confirmed_html(
+                                returned, deadline=deadline, max_bytes=max_bytes
+                            )
+                            if html is None:
+                                raise SupplementBrowserError(
+                                    "attachment_interaction_required"
+                                )
+                            return self._remember_page(
+                                returned,
+                                requested_url,
+                                html,
+                                transport="browser_authenticated_return_DOM",
+                                access_clear=True,
+                            )
+                        authentication_seen = any(
+                            item.kind
+                            in {
+                                ChallengeKind.AUTHENTICATION,
+                                ChallengeKind.SSO,
+                                ChallengeKind.MFA,
+                            }
+                            for item in history
                         )
-                        raise SupplementBrowserError("attachment_interaction_required")
-                if html is not None:
-                    if self._rendered_discovery(page, html)["status"] == "DISCOVERED":
-                        self._retained_pages = [
-                            p for p in self._retained_pages if p is not page
-                        ]
-                    gate["identity"] = "UNIQUE_DOI_CONFIRMED"
-                    return self._remember_page(
-                        page,
-                        requested_url,
-                        html,
-                        transport="browser_owned_article_DOM",
-                        http_status=getattr(response, "status", None),
-                        access_clear=True,
-                    )
-                gate["identity"] = "IDENTITY_NOT_CONFIRMED"
-                # An official DOI resolver can expose a genuine article route
-                # without scholarly metadata of its own. Follow only the core's
-                # explicit canonical/refresh/article signals, never arbitrary
-                # links, and still require unique DOI metadata at the final page.
-                following = self._article_expansions(
-                    page,
-                    deadline=deadline,
-                    max_bytes=max_bytes,
-                    http_status=getattr(response, "status", None),
-                )
-                if (
-                    human_wait
-                    and not following
-                    and any(
-                        item.kind
-                        in {ChallengeKind.BOT_CHALLENGE, ChallengeKind.CAPTCHA}
-                        for item in history
-                    )
-                ):
-                    # The widget disappeared, but the requested DOI has not
-                    # returned. Keep the original tab available for the reader.
-                    if not any(p is page for p in self._retained_pages):
-                        self._retained_pages.append(page)
-                    gate.update(
-                        page_retained=True,
-                        needs_manual_check=True,
-                        reason="POST_VERIFICATION_ARTICLE_UNCONFIRMED",
-                        message="验证后仍未确认目标论文。已保留页面，请在看到论文后继续检查。",
-                    )
-                    raise SupplementBrowserError("attachment_interaction_required")
+                        if authentication_seen:
+                            # An auth redirect returning an article-shaped shell does
+                            # not justify closing the page before the user can finish.
+                            self._retained_pages.append(page)
+                        gate = {
+                            "status": "BROWSER_ARTICLE_PAGE",
+                            "stage": "si_article_page",
+                            "page": redact_url_for_record(str(page.url)),
+                            "challenge": report.kind.value,
+                            "page_retained": False,
+                        }
+                        self.diagnostics.append(gate)
+                        if report.kind in {
+                            ChallengeKind.BOT_CHALLENGE,
+                            ChallengeKind.CAPTCHA,
+                            ChallengeKind.AUTHENTICATION,
+                            ChallengeKind.SSO,
+                            ChallengeKind.MFA,
+                        }:
+                            self._retained_pages.append(page)
+                            gate.update(
+                                page_retained=True,
+                                needs_manual_check=True,
+                                message="查找补充材料的官方文章页已保留，需要人工登录或验证。完成后可继续或仅补取 SI。",
+                            )
+                            raise SupplementBrowserError(
+                                "attachment_interaction_required"
+                            )
+                        if report.kind == ChallengeKind.ACCESS_DENIED:
+                            raise SupplementBrowserError("attachment_access_denied")
+                        if report.kind == ChallengeKind.ENTITLEMENT:
+                            if self.interaction is not None:
+                                self._retained_pages.append(page)
+                                gate.update(
+                                    page_retained=True,
+                                    needs_manual_check=True,
+                                    message="页面提示访问权限不足，已保留供核对或使用合法机构登录；未取得附件。",
+                                )
+                            raise SupplementBrowserError(
+                                "attachment_entitlement_required"
+                            )
+                        if (
+                            report.kind == ChallengeKind.UNKNOWN
+                            and not human_wait
+                            and _OBSERVATION_UNAVAILABLE in report.evidence
+                        ):
+                            if wait_for_document(attempt, "OBSERVATION_UNAVAILABLE"):
+                                continue
+                        if report.kind != ChallengeKind.NONE:
+                            break
+                        if response is not None and (
+                            response.headers.get("content-type", "")
+                            .split(";", 1)[0]
+                            .strip()
+                            == "application/pdf"
+                        ):
+                            diagnostic["pdf_document_observed"] = True
+                            break
+                        html = self._confirmed_html(
+                            page, deadline=deadline, max_bytes=max_bytes
+                        )
+                        if html is not None:
+                            html = self._settled_article_html(
+                                page, html, deadline=deadline, max_bytes=max_bytes
+                            )
+                        if authentication_seen:
+                            checked = (
+                                self._rendered_discovery(page, html)
+                                if html is not None
+                                else {}
+                            )
+                            if checked.get("status") != "DISCOVERED":
+                                gate.update(
+                                    page_retained=True,
+                                    needs_manual_check=True,
+                                    identity="UNIQUE_DOI_CONFIRMED"
+                                    if html is not None
+                                    else "IDENTITY_NOT_CONFIRMED",
+                                    reason="POST_AUTH_INVENTORY_UNCONFIRMED",
+                                    message="登录跳转后尚未确认附件清单，页面已保留。请完成登录并返回文章后继续检查；未将此状态判为未发现 SI。",
+                                )
+                                raise SupplementBrowserError(
+                                    "attachment_interaction_required"
+                                )
+                        if html is not None:
+                            if (
+                                self._rendered_discovery(page, html)["status"]
+                                == "DISCOVERED"
+                            ):
+                                self._retained_pages = [
+                                    p for p in self._retained_pages if p is not page
+                                ]
+                            gate["identity"] = "UNIQUE_DOI_CONFIRMED"
+                            return self._remember_page(
+                                page,
+                                requested_url,
+                                html,
+                                transport="browser_owned_article_DOM",
+                                http_status=getattr(response, "status", None),
+                                access_clear=True,
+                            )
+                        gate["identity"] = "IDENTITY_NOT_CONFIRMED"
+                        # An official DOI resolver can expose a genuine article route
+                        # without scholarly metadata of its own. Follow only the core's
+                        # explicit canonical/refresh/article signals, never arbitrary
+                        # links, and still require unique DOI metadata at the final page.
+                        following = self._article_expansions(
+                            page,
+                            deadline=deadline,
+                            max_bytes=max_bytes,
+                            http_status=getattr(response, "status", None),
+                        )
+                        if (
+                            human_wait
+                            and not following
+                            and any(
+                                item.kind
+                                in {ChallengeKind.BOT_CHALLENGE, ChallengeKind.CAPTCHA}
+                                for item in history
+                            )
+                        ):
+                            # The widget disappeared, but the requested DOI has not
+                            # returned. Keep the original tab available for the reader.
+                            if not any(p is page for p in self._retained_pages):
+                                self._retained_pages.append(page)
+                            gate.update(
+                                page_retained=True,
+                                needs_manual_check=True,
+                                reason="POST_VERIFICATION_ARTICLE_UNCONFIRMED",
+                                message="验证后仍未确认目标论文。已保留页面，请在看到论文后继续检查。",
+                            )
+                            raise SupplementBrowserError(
+                                "attachment_interaction_required"
+                            )
+                        break
+                    except Exception as exc:
+                        if (
+                            human_wait
+                            or not _transient_document_read(exc)
+                            or not wait_for_document(attempt, "DOCUMENT_CHANGED")
+                        ):
+                            raise
                 for target, method in reversed(following):
                     if target not in visited and target not in pending:
                         pending.insert(0, target)
@@ -1321,6 +1411,9 @@ class SupplementBrowserTransport:
                     {
                         "status": "BROWSER_ARTICLE_OBSERVATION_FAILED",
                         "error_type": type(exc).__name__,
+                        "reason": "DOCUMENT_CHANGED"
+                        if _transient_document_read(exc)
+                        else "OBSERVATION_ERROR",
                     }
                 )
             finally:

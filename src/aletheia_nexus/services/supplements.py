@@ -52,7 +52,9 @@ from .settings import atomic_json
 from .supplement_evidence import (
     discovery_allows_completion,
     finalize_si_outcome,
+    only_discovery_pending,
     validate_inventory_payload,
+    verified_delivery_fields,
     verify_attachment_receipt_file,
     verify_bound_supplements,
 )
@@ -5569,6 +5571,18 @@ def _acquire_supplements(
             result_payload["reason"] = post_ev["reason"]
         if post_ev.get("resolved_items"):
             result_payload["resolved_items"] = post_ev["resolved_items"]
+    if (
+        final_status == "PARTIAL"
+        and not needs_review_flag
+        and post_ev["category"] == "COMPLETE"
+        and inventory_persisted
+        and not truncated
+        and only_discovery_pending(reconciled_inventory)
+    ):
+        delivery = verify_bound_supplements(
+            main, result_payload, library=library, root=ev_root
+        )
+        result_payload.update(verified_delivery_fields(delivery, result_payload))
     return result_payload
 
 

@@ -5,6 +5,10 @@ from __future__ import annotations
 import time
 
 
+class BackgroundTabTimeout(RuntimeError):
+    """No navigation was issued and the exact unused target has been closed."""
+
+
 def new_background_page(context, *, timeout=5.0):
     """Use a correlated Chromium background target; never fall back to foreground.
 
@@ -56,7 +60,12 @@ def new_background_page(context, *, timeout=5.0):
                     created = None
                     return page
             if time.monotonic() >= deadline:
-                raise RuntimeError("AN 后台标签连接超时，未切换现有标签。")
+                message = "AN 后台标签连接超时，未切换现有标签。"
+                expired, created = created, None
+                closed = control.send("Target.closeTarget", {"targetId": expired})
+                if isinstance(closed, dict) and closed.get("success") is True:
+                    raise BackgroundTabTimeout(message)
+                raise RuntimeError(message)
             # CDP calls dispatch pending Playwright page events on this thread.
             control.send("Target.getTargetInfo", {"targetId": created})
             time.sleep(0.01)

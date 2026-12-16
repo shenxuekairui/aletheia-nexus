@@ -259,6 +259,20 @@ def test_workbench_acquisition_surfaces_not_found_and_access_restricted_403(
     assert result["items"][1]["status"] == "ACCESS_DENIED"
     assert result["items"][1]["reason_code"] == "ACCESS_RESTRICTED_403"
 
+    failed = MaximizedAcquisitionResult(
+        doi="10.1000/browser",
+        status=MaximizedAcquisitionStatus.ERROR,
+        base_result=None,
+        message="Browser recovery failed unexpectedly: RuntimeError",
+    )
+    row = acquisition._outcome(
+        BatchAcquisitionItem(
+            "10.1000/browser", "10.1000/browser", BatchItemStatus.ERROR, result=failed
+        )
+    )
+    assert row["reason_code"] == "BROWSER_RECOVERY_ERROR"
+    assert row["diagnostics"][-1]["message"] == "RuntimeError"
+
 
 def test_same_domain_deferred_gate_is_revisited_once_at_end_of_batch(
     tmp_path, monkeypatch

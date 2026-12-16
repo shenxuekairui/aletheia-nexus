@@ -31,8 +31,10 @@ from .supplement_evidence import (
     discovery_allows_completion,
     finalize_si_outcome,
     validate_inventory_payload,
+    verified_delivery_fields,
     verify_attachment_receipt_file,
     verify_standalone_supplements,
+    with_delivery_summary,
 )
 from .supplement_figshare import PUBLISHERS
 from .supplement_interaction import (
@@ -2780,7 +2782,7 @@ class StandaloneSupplementService:
                     final_status = "PARTIAL"
                 else:
                     final_status = "FAILED"
-        return {
+        result_payload = {
             "status": final_status,
             **inventory_result_fields(
                 reconciled_inventory, inventory_persisted, diagnostics
@@ -2822,6 +2824,8 @@ class StandaloneSupplementService:
                 for item in items
             ),
         }
+        result_payload.update(verified_delivery_fields(post_ev, result_payload))
+        return result_payload
 
     def rebuild_inventory(
         self,
@@ -3107,45 +3111,50 @@ class StandaloneSupplementService:
         any_discovery_incomplete = any(
             bool(item.get("discovery_incomplete")) for item in items
         )
-        return {
-            "status": "SI_NOT_FOUND"
-            if items
-            and all(item["status"] == "SI_NOT_FOUND" for item in items)
-            and not any_discovery_incomplete
-            else "COMPLETED"
-            if items
-            and complete == len(items)
-            and not has_persistence_incomplete
-            and not any_needs_review
-            and not any_discovery_incomplete
-            else "PARTIAL"
-            if (
-                saved
-                or has_persistence_incomplete
-                or complete > 0
-                or any(item.get("status") == "PARTIAL" for item in items)
-            )
-            else "INTERACTION_REQUIRED"
-            if any(item["status"] == "INTERACTION_REQUIRED" for item in items)
-            else "SKIPPED_TOO_LARGE"
-            if items and all(item["status"] == "SKIPPED_TOO_LARGE" for item in items)
-            else "NEEDS_REVIEW"
-            if items and all(item["status"] == "NEEDS_REVIEW" for item in items)
-            else "FAILED",
-            "items": items,
-            "persistence_incomplete": has_persistence_incomplete,
-            "needs_review": any_needs_review,
-            "discovery_incomplete": any_discovery_incomplete,
-            "reused_count": sum(int(it.get("reused_count") or 0) for it in items),
-            "saved_count": sum(int(it.get("saved_count") or 0) for it in items),
-            "conflict_count": sum(int(it.get("conflict_count") or 0) for it in items),
-            "main_status": "NOT_REQUESTED",
-            "association_status": "DOI_ONLY",
-            "network_access": True,
-            "model_calls": 0,
-            "browser_used": use_browser,
-            "browser_profile": active_profile,
-        }
+        return with_delivery_summary(
+            {
+                "status": "SI_NOT_FOUND"
+                if items
+                and all(item["status"] == "SI_NOT_FOUND" for item in items)
+                and not any_discovery_incomplete
+                else "COMPLETED"
+                if items
+                and complete == len(items)
+                and not has_persistence_incomplete
+                and not any_needs_review
+                and not any_discovery_incomplete
+                else "PARTIAL"
+                if (
+                    saved
+                    or has_persistence_incomplete
+                    or complete > 0
+                    or any(item.get("status") == "PARTIAL" for item in items)
+                )
+                else "INTERACTION_REQUIRED"
+                if any(item["status"] == "INTERACTION_REQUIRED" for item in items)
+                else "SKIPPED_TOO_LARGE"
+                if items
+                and all(item["status"] == "SKIPPED_TOO_LARGE" for item in items)
+                else "NEEDS_REVIEW"
+                if items and all(item["status"] == "NEEDS_REVIEW" for item in items)
+                else "FAILED",
+                "items": items,
+                "persistence_incomplete": has_persistence_incomplete,
+                "needs_review": any_needs_review,
+                "discovery_incomplete": any_discovery_incomplete,
+                "reused_count": sum(int(it.get("reused_count") or 0) for it in items),
+                "saved_count": sum(int(it.get("saved_count") or 0) for it in items),
+                "conflict_count": sum(
+                    int(it.get("conflict_count") or 0) for it in items
+                ),
+                "main_status": "NOT_REQUESTED",
+                "association_status": "DOI_ONLY",
+                "network_access": True,
+                "model_calls": 0,
+                "browser_used": use_browser,
+                "browser_profile": active_profile,
+            }
+        )
 
     def recover_many(
         self,
@@ -4175,28 +4184,34 @@ class StandaloneSupplementService:
         else:
             batch_status = "FAILED"
 
-        return {
-            "status": batch_status,
-            "items": items,
-            "persistence_incomplete": has_persistence_incomplete,
-            "reused_count": sum(int(it.get("reused_count") or 0) for it in items),
-            "saved_count": sum(int(it.get("saved_count") or 0) for it in items),
-            "conflict_count": sum(int(it.get("conflict_count") or 0) for it in items),
-            "inventory_rebuilt": any(bool(it.get("inventory_rebuilt")) for it in items),
-            "needs_network": any(bool(it.get("needs_network")) for it in items),
-            "needs_review": any_needs_review,
-            "discovery_incomplete": any_discovery_incomplete,
-            "association_status": "DOI_ONLY",
-            "main_status": "NOT_REQUESTED",
-            "network_access": any_network_used,
-            "browser_used": session is not None and not local_repair_only,
-            "browser_profile": getattr(
-                getattr(session, "config", None), "profile_name", None
-            )
-            if not local_repair_only
-            else None,
-            "model_calls": 0,
-        }
+        return with_delivery_summary(
+            {
+                "status": batch_status,
+                "items": items,
+                "persistence_incomplete": has_persistence_incomplete,
+                "reused_count": sum(int(it.get("reused_count") or 0) for it in items),
+                "saved_count": sum(int(it.get("saved_count") or 0) for it in items),
+                "conflict_count": sum(
+                    int(it.get("conflict_count") or 0) for it in items
+                ),
+                "inventory_rebuilt": any(
+                    bool(it.get("inventory_rebuilt")) for it in items
+                ),
+                "needs_network": any(bool(it.get("needs_network")) for it in items),
+                "needs_review": any_needs_review,
+                "discovery_incomplete": any_discovery_incomplete,
+                "association_status": "DOI_ONLY",
+                "main_status": "NOT_REQUESTED",
+                "network_access": any_network_used,
+                "browser_used": session is not None and not local_repair_only,
+                "browser_profile": getattr(
+                    getattr(session, "config", None), "profile_name", None
+                )
+                if not local_repair_only
+                else None,
+                "model_calls": 0,
+            }
+        )
 
     def _record_cancelled_to_context(
         self,

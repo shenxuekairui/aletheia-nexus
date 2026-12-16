@@ -778,11 +778,19 @@ class TaskManager:
             def _result_discovery_complete(res_obj: object) -> bool:
                 if not isinstance(res_obj, dict):
                     return True
-                if res_obj.get("discovery_incomplete"):
-                    return False
                 from aletheia_nexus.services.supplement_evidence import (
                     discovery_allows_completion,
+                    has_verified_selection,
                 )
+
+                if res_obj.get("discovery_incomplete") and not (
+                    res_obj.get("si_coverage_warning_count")
+                    and any(
+                        isinstance(it, dict) and has_verified_selection(it)
+                        for it in res_obj.get("items") or ()
+                    )
+                ):
+                    return False
 
                 top_inv = res_obj.get("inventory")
                 if isinstance(top_inv, dict) and isinstance(
@@ -792,6 +800,8 @@ class TaskManager:
                         return False
                 for it in res_obj.get("items") or ():
                     if not isinstance(it, dict):
+                        continue
+                    if has_verified_selection(it):
                         continue
                     if it.get("discovery_incomplete"):
                         return False
@@ -803,6 +813,11 @@ class TaskManager:
                             return False
                     it_supp = it.get("supplements")
                     if isinstance(it_supp, dict):
+                        if (
+                            has_verified_selection(it_supp)
+                            and it.get("si_task_status") == "COMPLETED"
+                        ):
+                            continue
                         if it_supp.get("discovery_incomplete"):
                             return False
                         supp_inv = it_supp.get("inventory")

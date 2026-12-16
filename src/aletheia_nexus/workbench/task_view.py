@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 
 from aletheia_nexus.content.schema import classify_parse_warning
 from aletheia_nexus.core.paper_request import normalize_doi
+from aletheia_nexus.services.supplement_evidence import has_verified_selection
 
 from .labels import status_label, value_label
 from .messages import error_record, user_message
@@ -864,6 +865,22 @@ def _connection_items(job):
     return list(latest.values())
 
 
+def _selection_notice(item: dict, *, standalone: bool) -> str:
+    """Only project an explicit, verified selection with no remaining delivery failures."""
+    if item.get("needs_review") or item.get("persistence_incomplete"):
+        return ""
+    if not standalone and (
+        (item.get("main_status") or item.get("status")) != "VERIFIED"
+        or item.get("si_status") != "PARTIAL"
+        or item.get("si_task_status") != "COMPLETED"
+    ):
+        return ""
+    result = item if standalone else item.get("supplements")
+    if not isinstance(result, dict) or not has_verified_selection(result):
+        return ""
+    return sanitize_ordinary_text(result.get("coverage_notice"), allow_empty=True)
+
+
 def browser_connection_summaries(job: dict) -> list[dict]:
     """Safe, grouped recovery cards; no raw messages, actions, URLs or IDs.
 
@@ -894,6 +911,8 @@ def browser_connection_summaries(job: dict) -> list[dict]:
 
     groups: dict[tuple, dict] = {}
     for index, item in enumerate(_connection_items(job)):
+        if _selection_notice(item, standalone=independent_si):
+            continue
         if independent_si:
             state = item.get("status")
             si_only = state in (_SI_INCOMPLETE | {"BROWSER_UNAVAILABLE"})
@@ -1159,6 +1178,13 @@ def task_rows(job: dict) -> list[dict]:
             if si_acq_item
             else item.get("main_status") or item.get("status", "UNKNOWN")
         )
+        # Keep strict results in the original receipt, including rejected source routes.
+        coverage_note = _selection_notice(item, standalone=si_acq_item)
+        if coverage_note:
+            if si_acq_item:
+                state = "COMPLETED"
+            else:
+                item = {**item, "si_status": "COMPLETED"}
         main_conn_diags, si_conn_diags = _connection_diagnostics_by_stage(
             item, independent_si=si_acq_item
         )
@@ -1221,7 +1247,7 @@ def task_rows(job: dict) -> list[dict]:
                     or entry.get("reason") == "FILE_CONFLICT"
                 )
             )
-            discovery_inc = bool(item.get("discovery_incomplete"))
+            discovery_inc = bool(item.get("discovery_incomplete") or coverage_note)
             si_label = "关联 SI" if bound_paper_ids_si else "独立 SI"
             main_tail = "（未重下正文）" if bound_paper_ids_si else "正文未请求。"
             if state == "NEEDS_REVIEW":
@@ -1259,6 +1285,9 @@ def task_rows(job: dict) -> list[dict]:
             next_step = sanitize_ordinary_text(item.get("next_step"), allow_empty=True)
             if next_step and next_step not in reason:
                 reason = f"{reason} 下一步：{next_step}"
+            if coverage_note:
+                reason = f"{coverage_note} {main_tail}"
+                needs_network = False
             if oversized:
                 reason += f" {oversized} 份文件过大，未下载；可调高单文件上限后重试。"
             if reference_only:
@@ -1312,7 +1341,9 @@ def task_rows(job: dict) -> list[dict]:
                 )
             else:
                 reason = connection_reason or "正文已取得并通过来源身份核验。"
-            if (
+            if coverage_note:
+                reason += " " + coverage_note
+            elif (
                 not connection_reason
                 and item.get("si_status") == "PERSISTENCE_INCOMPLETE"
             ):
@@ -1354,6 +1385,11 @@ def task_rows(job: dict) -> list[dict]:
             state=state,
             si_status=str(item.get("si_status") or "NOT_REQUESTED"),
         )
+        if coverage_note and si_acq_item:
+            # The only remaining errors concern coverage. Keep their full records
+            # in expert diagnostics and show the per-paper notice here.
+            historical_notes.extend(errors_list)
+            errors_list = []
         raw_detail_str = str(item.get("detail") or "").strip()
         safe_detail = (
             raw_detail_str
@@ -1387,6 +1423,7 @@ def task_rows(job: dict) -> list[dict]:
                 "display_status": display_status,
                 "status_dimension": _task_status_dimension(kind, state),
                 "si_status": raw_si_status,
+                "coverage_notice": coverage_note,
                 "phase": item.get("phase") or value_label(job.get("kind")),
                 "source": source
                 if isinstance(source, str)
@@ -1812,8 +1849,10 @@ def attachment_rows(job: dict, *, library=None) -> list[dict]:
             if isinstance(inv_obj, dict)
             else []
         )
+        coverage_note = _selection_notice(paper, standalone=independent_si)
         if (
-            supplements.get("truncated")
+            coverage_note
+            or supplements.get("truncated")
             or supplements.get("errors")
             or persisted_false
             or file_limit_entries
@@ -1831,6 +1870,9 @@ def attachment_rows(job: dict, *, library=None) -> list[dict]:
                     f"已保存 {delivered_count} 份附件与单件回执，但 .si-inventory.json 持久化未完成；"
                     "恢复写入权限后可从恢复入口重建清单，无需重复下载。"
                 )
+            elif coverage_note:
+                cov_status = "DISCOVERY_INCOMPLETE"
+                cov_reason = coverage_note
             elif (
                 independent_si
                 and paper.get("inventory_rebuilt")

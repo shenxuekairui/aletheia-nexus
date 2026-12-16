@@ -32,6 +32,68 @@ def test_independent_si_rows_show_si_outcome_and_doi_without_fabricating_article
         assert "1 份附件" in row["reason"] and "正文未请求" in row["reason"]
         assert job == before
 
+    # A failed extra source is not a failed file. All three entry points must
+    # tell the same story and preserve the strict receipt for inspection.
+    notice = "所选附件已核验，部分来源未核完。"
+    selected = {
+        **paper,
+        "items": [{"status": "SAVED", "role": "SUPPLEMENT", "path": "a.csv"}],
+        "errors": [{"status": "PAGE_FAILED"}],
+        "inventory_persisted": True,
+        "inventory": {
+            "delivery": {
+                "status": "COMPLETED",
+                "all_selected_candidates_delivered": True,
+            },
+            "discovery": {
+                "status": "INCOMPLETE",
+                "issues": [{"reason": "SOURCE_ERRORS"}],
+            },
+            "entries": [{"role": "SUPPLEMENT", "delivery": {"status": "SAVED"}}],
+        },
+        "delivery_status": "VERIFIED",
+        "discovery_status": "INCOMPLETE",
+        "task_status": "COMPLETED",
+        "coverage_notice": notice,
+        "needs_network": True,
+    }
+    for kind, data, main in [
+        ("si_acquisition", selected, "COMPLETED"),
+        ("si_acquisition", {**selected, "paper_id": "paper_1"}, "COMPLETED"),
+        (
+            "acquisition",
+            {
+                "status": "VERIFIED",
+                "si_status": "PARTIAL",
+                "si_task_status": "COMPLETED",
+                "supplements": selected,
+            },
+            "VERIFIED",
+        ),
+    ]:
+        job = {"kind": kind, "result": {"items": [data]}}
+        before = deepcopy(job)
+        row = task_rows(job)[0]
+        assert row["status"] == main and row["si_status"] == "COMPLETED"
+        assert (
+            notice in row["reason"]
+            and not row["errors"]
+            and not row.get("needs_network")
+        )
+        if data.get("paper_id"):
+            assert "未重下正文" in row["reason"] and "正文未请求" not in row["reason"]
+        assert attachment_rows(job)[-1]["status"] == "DISCOVERY_INCOMPLETE"
+        assert job == before
+    for adverse in [
+        {"items": paper["items"]},
+        {"inventory_persisted": False},
+        {"needs_review": True},
+        {"truncated": True},
+        {"conflict_count": 1},
+    ]:
+        job = {"kind": "si_acquisition", "result": {"items": [{**selected, **adverse}]}}
+        assert task_rows(job)[0]["si_status"] != "COMPLETED"
+
 
 def test_oversized_si_has_dedicated_visible_file_status_and_size_reason():
     job = {

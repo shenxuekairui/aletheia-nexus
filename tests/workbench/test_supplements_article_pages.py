@@ -294,7 +294,9 @@ def test_auth_return_in_another_tab_requires_exact_doi_and_four_clear_observatio
 
 
 @pytest.mark.parametrize("old_main_closed", [False, True])
-def test_missing_or_closed_main_page_uses_owned_article_lifecycle(old_main_closed):
+def test_missing_or_closed_main_page_uses_owned_article_lifecycle(
+    old_main_closed, monkeypatch
+):
     current = session({PAGE: {}})
     unrelated = Page(
         current._context,
@@ -307,7 +309,48 @@ def test_missing_or_closed_main_page_uses_owned_article_lifecycle(old_main_close
             Page(current._context, url=PAGE, html=HTML, closed=True)
         )
     adapter = supplements_browser.SupplementBrowserTransport(current, doi=DOI)
+    if old_main_closed:
+        # The publisher tab is initially unreadable, then replaces the DOM
+        # mid-read. The unrelated tab must not consume the injected failure.
+        read = supplements_browser.bounded_read
+        resolve = supplements_browser._resolve_page_challenge
+        waits = []
+        monkeypatch.setattr(
+            Page, "wait_for_timeout", lambda p, ms: waits.append(ms), raising=False
+        )
+
+        def initially_unknown(page, **kwargs):
+            if not waits:
+                unavailable = ChallengeReport(
+                    ChallengeKind.UNKNOWN,
+                    (supplements_browser._OBSERVATION_UNAVAILABLE,),
+                )
+                return unavailable, (unavailable,), False
+            return resolve(page, **kwargs)
+
+        monkeypatch.setattr(
+            supplements_browser, "_resolve_page_challenge", initially_unknown
+        )
+
+        class Error(Exception):
+            pass
+
+        failures = ["Execution context was destroyed"]
+
+        def transitioning(page, operation, *args, **kwargs):
+            if operation == "content" and page in current._context.created and failures:
+                raise Error(failures.pop())
+            return read(page, operation, *args, **kwargs)
+
+        monkeypatch.setattr(supplements_browser, "bounded_read", transitioning)
     found = adapter.page_fetch(PAGE)
+    if old_main_closed:
+        assert not failures and len(waits) == 2
+        assert [
+            d["reason"]
+            for d in adapter.diagnostics
+            if d["status"] == "BROWSER_ARTICLE_OBSERVATION_RETRY"
+        ] == ["OBSERVATION_UNAVAILABLE", "DOCUMENT_CHANGED"]
     owned = current._context.created[0]
     assert found.transport == "browser_owned_article_DOM"
     assert found.text == HTML and not owned.closed

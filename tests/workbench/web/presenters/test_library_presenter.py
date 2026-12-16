@@ -635,6 +635,39 @@ def test_library_presenter_si_reconciliation_semantics_and_missing_jobs_guard(tm
         assert det_deliv["si_inventory_summary"]["unique_delivered_files"] == 2
         assert "MATCHED ≠ 整篇已穷尽" in det_deliv["si_completeness_notice"]
 
+        # With incomplete source discovery every selected identity must still be
+        # accounted for, including in the presence of a valid but unrelated file.
+        inv = _build_inv("10.1000/si-deliv", candidate_statuses=("SAVED", "REUSED"))
+        inv["discovery"] = {
+            "status": "INCOMPLETE",
+            "issues": [{"source": "publisher:html", "reason": "SOURCE_ERRORS"}],
+        }
+        pdf = Path_from_row(r_deliv["pdf_path"])
+        (pdf.parent / "SI" / "json" / f"{pdf.stem}.si-inventory.json").write_text(
+            json.dumps(inv), encoding="utf-8"
+        )
+        selected = [
+            {
+                "role": "SUPPLEMENT",
+                "sha256": str(i) * 64,
+                "integrity_status": "VERIFIED",
+                "exists": True,
+                "source_status": "PRESENT",
+                "valid": True,
+            }
+            for i in range(2)
+        ]
+        checked_row = {**r_deliv, "si_count": 2, "attachments": selected}
+        verified = reconcile_paper_si_status(checked_row)
+        assert (
+            verified["code"] == "MAIN_LINKED"
+            and "来源未核完" in verified["custom_label"]
+        )
+        selected[-1]["sha256"] = "f" * 64
+        assert reconcile_paper_si_status(checked_row)["code"] == "PARTIAL"
+        selected[0]["integrity_status"] = "CORRUPT_FILE"
+        assert reconcile_paper_si_status(checked_row)["code"] == "NEEDS_REVIEW"
+
         # Job-receipt reconciliation for waiting human, paused, running, queued & multi-paper isolation
         wait_res = reconcile_paper_si_status(
             {"id": r_unreq["id"], "doi": "10.1000/si-unreq", "si_count": 0},

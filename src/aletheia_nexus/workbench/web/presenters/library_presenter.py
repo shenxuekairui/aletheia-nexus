@@ -11,7 +11,10 @@ from urllib.parse import urlencode
 from aletheia_nexus.acquire.access.browser import browser_profile_dir
 from aletheia_nexus.acquire.access.models import BrowserAccessConfig
 from aletheia_nexus.core.artifact_paths import find_json_path
-from aletheia_nexus.services.supplement_evidence import validate_inventory_payload
+from aletheia_nexus.services.supplement_evidence import (
+    only_discovery_pending,
+    validate_inventory_payload,
+)
 from aletheia_nexus.workbench.acquisition_workflow import (
     reacquire_supplements_for_papers,
 )
@@ -533,6 +536,33 @@ def _match_job_for_paper(
     return None
 
 
+def _all_deliveries_verified(inventory: dict, attachments: list[dict]) -> bool:
+    """A verified subset must not hide an unregistered or missing file."""
+    identities = {
+        (a["role"], a["sha256"])
+        for a in attachments
+        if a.get("integrity_status") == "VERIFIED"
+        and a.get("source_status") == "PRESENT"
+        and a.get("valid") is True
+        and a.get("exists") is True
+        and isinstance(a.get("role"), str)
+        and isinstance(a.get("sha256"), str)
+        and a.get("sha256")
+    }
+    for entry in inventory["entries"]:
+        delivery = entry["delivery"]
+        if delivery["status"] in {"SAVED", "REUSED"}:
+            role = entry.get("role")
+            digest = delivery.get("sha256")
+            if (
+                not isinstance(role, str)
+                or not isinstance(digest, str)
+                or (role, digest) not in identities
+            ):
+                return False
+    return bool(identities)
+
+
 def reconcile_paper_si_status(
     row: dict[str, Any],
     *,
@@ -702,6 +732,7 @@ def reconcile_paper_si_status(
             )
         else:
             has_unresolved = False
+            has_entry_issue = False
             if inv_summary is not None:
                 entries = _safe_entries(raw_inventory)
                 has_entry_issue = any(
@@ -737,7 +768,23 @@ def reconcile_paper_si_status(
             }:
                 has_unresolved = True
 
-            if has_unresolved:
+            if (
+                inv_valid
+                and inv_summary is not None
+                and disk_inventory
+                and only_discovery_pending(disk_inventory)
+                and not has_entry_issue
+                and not inv_summary["skipped_too_large_count"]
+                and not any(
+                    m["status_spec"].code == "MISMATCH"
+                    for m in inv_summary["manifest_rows"]
+                )
+                and _all_deliveries_verified(disk_inventory, variant_attachments)
+            ):
+                code = "MAIN_LINKED"
+                custom_label = f"已交付 {si_total} 份，来源未核完"
+                completeness_notice = "已核验所选附件。部分来源未核完，可按需继续查找。"
+            elif has_unresolved:
                 code = "PARTIAL"
                 custom_label = f"部分交付 ({si_total} 份)"
             else:

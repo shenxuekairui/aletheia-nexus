@@ -152,6 +152,29 @@ def resolve_standalone_browser_choices(
     return browser_profile_choices(cfg or None)
 
 
+def _coverage_only(row: dict) -> bool:
+    return (
+        row.get("category") == "SI_INCOMPLETE"
+        and row.get("si_task_status") == "COMPLETED"
+        and row.get("evidence_issue") == "DISCOVERY_INCOMPLETE"
+        and not row.get("file_limit_count")
+        and not row.get("conflict_count")
+        and not row.get("needs_manual_review")
+    )
+
+
+def _can_repair_inventory(row: dict) -> bool:
+    return bool(
+        row.get("can_retry")
+        and not _coverage_only(row)
+        and (
+            row.get("local_repair_only")
+            or row.get("inventory_rebuilt_needed")
+            or int(row.get("verified_local_count") or 0) > 0
+        )
+    )
+
+
 def open_recovery_dialog(
     presenter,
     job_id: str,
@@ -173,7 +196,9 @@ def open_recovery_dialog(
         ),
     }
     selected: set[str] = {
-        r["id"] for r in dlg_state["rows"] if r.get("selected") and r.get("can_retry")
+        r["id"]
+        for r in dlg_state["rows"]
+        if r.get("selected") and r.get("can_retry") and not _coverage_only(r)
     }
     source_job_id = str(preview.get("source_job_id") or job_id)
     lineage_root_id = str(preview.get("lineage_root_id") or source_job_id)
@@ -228,15 +253,7 @@ def open_recovery_dialog(
     }
     local_repair_cb: Any = None
     force_recheck_cb: Any = None
-    can_offer_local_repair = any(
-        r.get("can_retry")
-        and (
-            r.get("local_repair_only")
-            or r.get("inventory_rebuilt_needed")
-            or int(r.get("verified_local_count") or 0) > 0
-        )
-        for r in dlg_state["rows"]
-    )
+    can_offer_local_repair = any(_can_repair_inventory(r) for r in dlg_state["rows"])
     can_offer_force_recheck = not dlg_state["has_needs_review"] and any(
         r.get("category") == "COMPLETE" for r in dlg_state["rows"]
     )
@@ -360,6 +377,13 @@ def open_recovery_dialog(
                             ui.label(
                                 "存在需要重新核对的条目，已禁止自动重下正文。请先恢复原文件后重新打开预览；如确需放弃旧文件并从来源重新下载正文，请点击下方“强制重新获取（忽略缓存）”。"
                             ).classes("an-warn-banner w-full text-xs")
+                    elif any(_coverage_only(r) for r in cur_rows) and all(
+                        _coverage_only(r) or r.get("category") == "COMPLETE"
+                        for r in cur_rows
+                    ):
+                        ui.label(
+                            "所选附件已核验，无需补取。如需继续检查来源，可手动勾选论文。"
+                        ).classes("an-muted w-full text-xs")
                     else:
                         ui.label(
                             "当前未选择任何可重试条目；请至少勾选一条后再提交恢复任务。"
@@ -403,6 +427,9 @@ def open_recovery_dialog(
                     rid = r["id"]
                     cat = r["category"]
                     label_txt, tone = cat_map.get(cat, (cat, "neutral"))
+                    coverage_only = _coverage_only(r)
+                    if coverage_only:
+                        label_txt, tone = "已核验所选附件，可继续查找", "neutral"
                     item_diags = format_resolved_item_diagnostics(r)
                     with ui.row().classes(
                         "w-full items-center justify-between gap-2 py-1.5 px-2 border-b border-[var(--an-border-subtle)] text-xs"
@@ -450,7 +477,9 @@ def open_recovery_dialog(
                                 )
                                 rem_c = int(r.get("remaining_count") or 0)
                                 net_txt = (
-                                    "仅本地重建清单（无需联网）"
+                                    "仅继续查找时联网"
+                                    if coverage_only
+                                    else "仅本地重建清单（无需联网）"
                                     if si_state["local_repair_only"]
                                     and r.get("local_repair_only")
                                     else (
@@ -465,7 +494,9 @@ def open_recovery_dialog(
                                     else ""
                                 )
                                 row_scope_txt = (
-                                    "人工核对/已完成"
+                                    "已核验所选附件"
+                                    if coverage_only
+                                    else "人工核对/已完成"
                                     if not r.get("can_retry")
                                     else (
                                         "仅重建本地 SI 清单"
@@ -502,7 +533,12 @@ def open_recovery_dialog(
                                 r.get("si_status")
                                 and r.get("si_status") != "NOT_REQUESTED"
                             ):
-                                status_chip("supplement", r.get("si_status"))
+                                status_chip(
+                                    "supplement",
+                                    "COMPLETED"
+                                    if coverage_only
+                                    else r.get("si_status"),
+                                )
 
         def select_scope(mode: str):
             cur_rows = dlg_state["rows"]
@@ -518,6 +554,8 @@ def open_recovery_dialog(
             for r in cur_rows:
                 if not r.get("can_retry"):
                     continue
+                if _coverage_only(r) and mode in {"si_only", "inventory_repair"}:
+                    continue
                 if mode == "si_only" and (
                     r["category"] == "SI_INCOMPLETE"
                     or (
@@ -532,11 +570,7 @@ def open_recovery_dialog(
                     "NOT_STARTED",
                 }:
                     selected.add(r["id"])
-                elif mode == "inventory_repair" and (
-                    r.get("local_repair_only")
-                    or r.get("inventory_rebuilt_needed")
-                    or int(r.get("verified_local_count") or 0) > 0
-                ):
+                elif mode == "inventory_repair" and _can_repair_inventory(r):
                     selected.add(r["id"])
                 elif mode == "all":
                     selected.add(r["id"])
@@ -573,6 +607,7 @@ def open_recovery_dialog(
                     r["id"]
                     for r in new_rows
                     if r.get("can_retry")
+                    and not _coverage_only(r)
                     and (
                         r.get("selected")
                         or (
@@ -598,13 +633,7 @@ def open_recovery_dialog(
                     si_state["_syncing_cb"] = False
             if local_repair_cb is not None:
                 new_can_offer_local_repair = any(
-                    r.get("can_retry")
-                    and (
-                        r.get("local_repair_only")
-                        or r.get("inventory_rebuilt_needed")
-                        or int(r.get("verified_local_count") or 0) > 0
-                    )
-                    for r in new_rows
+                    _can_repair_inventory(r) for r in new_rows
                 )
                 si_state["_syncing_cb"] = True
                 try:

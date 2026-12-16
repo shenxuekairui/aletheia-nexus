@@ -2572,6 +2572,7 @@ def test_r4_standalone_option1_conflict_convergence_restored_missing_and_temp_re
     }
     run1 = svc.acquire(doi_opt1, **opts)
     assert run1["status"] == "PARTIAL"
+    assert run1.get("task_status") != "COMPLETED"
     assert run1["saved_count"] == 1 and run1["reused_count"] == 0
     a_path = Path(next(i["path"] for i in run1["items"] if i.get("status") == "SAVED"))
     a_path.write_bytes(b"user_keep_me\n")
@@ -2581,6 +2582,7 @@ def test_r4_standalone_option1_conflict_convergence_restored_missing_and_temp_re
     run2 = svc.acquire(doi_opt1, **opts)
     assert run2["status"] == "PARTIAL"
     assert run2["main_status"] == "NOT_REQUESTED"
+    assert run2.get("task_status") != "COMPLETED"
     assert run2["saved_count"] == 1 and run2["reused_count"] == 0
     assert run2["conflict_count"] == 1 and run2["needs_review"] is True
     assert a_path.read_bytes() == b"user_keep_me\n"

@@ -827,6 +827,10 @@ class TasksPresenter:
         si_needs_network = bool(result_dict.get("needs_network")) or any(
             bool(r.get("needs_network")) for r in rows
         )
+        if st == "COMPLETED" and any(r.get("coverage_notice") for r in rows):
+            # Network access is optional for further source discovery. Current
+            # disk damage detected below still requires an explicit recovery.
+            si_needs_network = any(bool(r.get("needs_network")) for r in rows)
         si_reused_count = (
             int(result_dict["reused_count"])
             if type(result_dict.get("reused_count")) is int
@@ -897,7 +901,12 @@ class TasksPresenter:
                 safe_issues: list[dict[str, Any]] = []
                 for iss in ev_report.get("issues") or ():
                     if isinstance(iss, dict):
-                        code = str(iss.get("code") or iss.get("issue") or "DEGRADED")
+                        code = str(
+                            iss.get("code")
+                            or iss.get("issue")
+                            or iss.get("evidence_issue")
+                            or "DEGRADED"
+                        )
                         raw_msg = iss.get("message") or iss.get("reason") or ""
                         msg = sanitize_ordinary_text(
                             raw_msg,

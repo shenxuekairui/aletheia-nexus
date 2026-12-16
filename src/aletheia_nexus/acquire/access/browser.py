@@ -1903,11 +1903,21 @@ class BrowserSession:
         self._pending_popup_tids.clear()
 
     def new_background_page(self):
-        from .browser_engine.pages import new_background_page
+        from .browser_engine.pages import BackgroundTabTimeout, new_background_page
 
-        page = new_background_page(
-            self._ensure_started(), timeout=min(5.0, self.config.navigation_timeout)
-        )
+        context = self._ensure_started()
+        deadline = time.monotonic() + self.config.navigation_timeout
+        try:
+            page = new_background_page(
+                context, timeout=min(5.0, self.config.navigation_timeout)
+            )
+        except BackgroundTabTimeout:
+            # Retry once only when the unused target was positively closed.
+            # A failed route or a started download must never be replayed here.
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or self._context_closed:
+                raise
+            page = new_background_page(context, timeout=min(5.0, remaining))
         self._register_controlled_page(page)
         return page
 
@@ -2404,7 +2414,13 @@ class BrowserSession:
                     )
                     self._unregister_controlled_page(page, target_closed=already_closed)
                     if not already_closed and not page.is_closed():
-                        page.close()
+                        try:
+                            page.close()
+                        except Exception as exc:
+                            # An auto-closing document can disappear between the
+                            # checks above and close(). Preserve the actual attempt.
+                            if _is_cancellation_error(exc) or not page.is_closed():
+                                raise
                 self._blocked_unsafe_urls.clear()
                 self._pdf_responses.clear()
                 self._downloads.clear()

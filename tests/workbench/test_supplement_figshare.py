@@ -607,4 +607,33 @@ def test_article_page_failure_with_figshare_items_marks_discovery_incomplete_and
     result = supplements.acquire_supplements(main, file_fetch=download)
     assert result["status"] == "PARTIAL"
     assert result["inventory"]["discovery"]["status"] == "INCOMPLETE"
+    from aletheia_nexus.services.supplement_evidence import (
+        has_verified_selection,
+        with_delivery_summary,
+    )
+
+    assert has_verified_selection(result), (
+        result.get("task_status"),
+        result["inventory"]["discovery"],
+        result["errors"],
+    )
+    batch = with_delivery_summary(
+        {
+            "status": "PARTIAL",
+            "needs_review": False,
+            "persistence_incomplete": False,
+            "items": [result],
+        }
+    )
+    assert batch["status"] == "COMPLETED" and batch["strict_status"] == "PARTIAL"
+    assert batch["si_coverage_warning_count"] == 1
+    for change in (
+        {"truncated": True},
+        {"inventory_persisted": False},
+        {"needs_review": True},
+        {"errors": [{"status": "FILE_CONFLICT"}]},
+        {"inventory": {**result["inventory"], "manifests": [{"status": "MISMATCH"}]}},
+        {"items": [*result["items"], {"status": "FAILED"}]},
+    ):
+        assert not has_verified_selection({**result, **change})
     assert any(err.get("status") == "PAGE_FAILED" for err in result["errors"])

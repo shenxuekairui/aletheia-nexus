@@ -700,6 +700,7 @@ def _standalone_si_recovery_preview(
                             "si_evidence_snapshot": si_snapshot,
                         },
                         "si_status": str(si_check["si_status"]),
+                        "si_task_status": si_check.get("task_status"),
                         "folder": norm_folder,
                         "tags": [],
                         "pdf": str(source.pdf_path),
@@ -1038,6 +1039,7 @@ def _standalone_si_recovery_preview(
                     "main_binding": None,
                     "association_status": "DOI_ONLY",
                     "si_status": str(ev["si_status"]),
+                    "si_task_status": ev.get("task_status"),
                     "folder": "",
                     "tags": [],
                     "pdf": None,
@@ -1513,6 +1515,9 @@ def recovery_preview(
                     "si_status": si_status
                     if options["include_si"]
                     else "NOT_REQUESTED",
+                    "si_task_status": (si_check or {}).get("task_status")
+                    if options["include_si"]
+                    else None,
                     "folder": "" if folder == "." else folder,
                     "tags": list(request.tags),
                     "pdf": str(source.pdf_path) if source else None,

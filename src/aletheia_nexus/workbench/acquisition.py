@@ -48,7 +48,11 @@ from aletheia_nexus.core.urls import redact_url_for_record
 from aletheia_nexus.services.acquisition_input import (
     normalize_request as normalize_request,
 )
-from aletheia_nexus.services.supplement_evidence import verify_bound_supplements
+from aletheia_nexus.services.supplement_evidence import (
+    clear_delivery_summary,
+    verified_delivery_fields,
+    verify_bound_supplements,
+)
 from aletheia_nexus.services.supplement_interaction import _browser_session_label
 
 
@@ -253,6 +257,25 @@ def _outcome(item) -> dict:
                 error=file.error,
             )
             details[-1]["method"] = _diagnostic_text(file.method)
+    # Recovery can fail before any browser attempts are returned.
+    recovery_error = (
+        re.fullmatch(
+            r"Browser recovery failed unexpectedly: ([a-zA-Z_]\w{0,79})",
+            str(getattr(result, "message", "") or ""),
+        )
+        if status == "ERROR"
+        else None
+    )
+    if recovery_error:
+        append(
+            "浏览器恢复",
+            SimpleNamespace(
+                status="ERROR",
+                error="BROWSER_RECOVERY_ERROR",
+                message=recovery_error.group(1),
+            ),
+            source_kind="浏览器来源",
+        )
     latest = details[-1] if details else {}
     error = _diagnostic_text(item.error)
     # Earlier routes may have failed before a later verified delivery. Retain
@@ -278,6 +301,9 @@ def _outcome(item) -> dict:
         reason = (
             "本次公共来源路线或文件候选预算已用尽；尚不能判断所有可用来源都已尝试。"
         )
+    if recovery_error:
+        code = "BROWSER_RECOVERY_ERROR"
+        reason = "浏览器恢复时发生异常，未能核验正文。请检查专用浏览器是否仍可用，稍后只重试这一篇。"
     if code:
         translated = error_record({"code": code, "message": code})
         if translated["known"]:
@@ -2391,6 +2417,7 @@ class AcquisitionService:
                 row["phase"] = "需要重新核对"
                 continue
 
+            row.pop("si_task_status", None)
             orig_si_status = row.get("si_status")
             if options["include_si"] and orig_si_status not in {
                 None,
@@ -2425,6 +2452,18 @@ class AcquisitionService:
                             root=ev_root,
                             include_si=True,
                         )
+                        # Recompute after readback. A stale completion flag must not
+                        # survive an in-flight change to a file, binding or receipt.
+                        clear_delivery_summary(supp)
+                        delivery_fields = verified_delivery_fields(si_ev, supp)
+                        if (
+                            delivery_fields
+                            and orig_si_status == "PARTIAL"
+                            and not row.get("needs_review")
+                        ):
+                            supp.update(delivery_fields)
+                            row["phase"] = "所选附件已核验，部分来源未核完"
+                            row["si_task_status"] = "COMPLETED"
                         ev_issue = si_ev.get("evidence_issue")
                         disk_degraded_issue = ev_issue in {
                             "MISSING_FILE",
@@ -2574,11 +2613,16 @@ class AcquisitionService:
             if row.get("si_status") == "PERSISTENCE_INCOMPLETE"
             or (row.get("supplements") or {}).get("inventory_persisted") is False
         ]
+        coverage_warnings = sum(
+            row.get("status") == "VERIFIED" and row.get("si_task_status") == "COMPLETED"
+            for row in items
+        )
         incomplete_si = [
             row["id"]
             for row in items
             if options["include_si"]
             and row["status"] == "VERIFIED"
+            and row.get("si_task_status") != "COMPLETED"
             and (
                 row.get("si_status") not in {"COMPLETED", "SI_NOT_FOUND"}
                 or (row.get("supplements") or {}).get("truncated", False)
@@ -2604,7 +2648,8 @@ class AcquisitionService:
         if recovery_scope == "si_only":
             all_si_complete = len(items) == len(prepared) and all(
                 row.get("status") == "VERIFIED"
-                and row.get("si_status") in {"COMPLETED", "SI_NOT_FOUND"}
+                and (row.get("si_task_status") or row.get("si_status"))
+                in {"COMPLETED", "SI_NOT_FOUND"}
                 and not (row.get("supplements") or {}).get("truncated", False)
                 and (row.get("supplements") or {}).get("inventory_persisted")
                 is not False
@@ -2627,6 +2672,10 @@ class AcquisitionService:
                 else "FAILED"
             )
         warnings: list[str] = []
+        if coverage_warnings:
+            warnings.append(
+                f"{coverage_warnings} 篇已取得并核验所选附件，部分来源未核完。可按需继续查找。"
+            )
         if persistence_incomplete_items:
             saved_files = 0
             err_types: list[str] = []
@@ -2667,6 +2716,10 @@ class AcquisitionService:
             "total": len(prepared),
             "success": successes,
             "si_incomplete_count": len(incomplete_si),
+            "si_coverage_warning_count": coverage_warnings,
+            "strict_status": "PARTIAL"
+            if coverage_warnings and batch_status == "COMPLETED"
+            else batch_status,
             "needs_review": needs_review,
             "persistence_incomplete": bool(persistence_incomplete_items),
             "recovery_scope": recovery_scope,
