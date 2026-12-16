@@ -62,6 +62,10 @@ $PopplerSha256 = "7a6f256a0ddf7536182246a5733331bf4677cbcc34f4663774947ad34556c8
 $ChiSimUrl = "https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/main/chi_sim.traineddata"
 $ChiSimSha256 = "a5fcb6f0db1e1d6d8522f39db4e848f05984669172e584e8d76b6b3141e1f730"
 
+$SetuptoolsVersion = "84.2.1"
+$SetuptoolsWheel = Join-Path $BuildToolsDir "setuptools-$SetuptoolsVersion-py3-none-any.whl"
+$SetuptoolsSha256 = "ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2"
+
 function Resolve-BuildPython {
     if (Get-Command py -ErrorAction SilentlyContinue) {
         foreach ($ver in @("-3.14", "-3.13", "-3.12", "-3.11")) {
@@ -136,6 +140,46 @@ function Assert-FileSha256 {
     if ($actual -ne $ExpectedSha256.ToLowerInvariant()) {
         throw "SHA-256 mismatch for ${Path}: expected $ExpectedSha256, got $actual"
     }
+}
+
+function Assert-BuildBackend {
+    # pip's --find-links sees every package in this directory. Never let a
+    # different wheel or source archive compete with the verified backend.
+    Assert-FileSha256 -Path $SetuptoolsWheel -ExpectedSha256 $SetuptoolsSha256
+    $other = Get-ChildItem -LiteralPath $BuildToolsDir -File -Force |
+        Where-Object { $_.FullName -ne $SetuptoolsWheel }
+    if ($other) {
+        throw "Use a dedicated build-tools cache containing only $SetuptoolsWheel"
+    }
+}
+
+function Copy-ThirdPartyNotices {
+    param([string]$PopplerRootDir, [string]$Stage)
+    $noticeDir = Join-Path $Stage "third-party"
+    $dataDir = Join-Path $noticeDir "poppler-data"
+    New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
+    foreach ($file in "COPYING", "COPYING.adobe", "COPYING.gpl2") {
+        Copy-Item -LiteralPath (Join-Path $PopplerRootDir "share\poppler\$file") -Destination $dataDir
+    }
+    Copy-Item -LiteralPath $TesseractManifestPath -Destination $noticeDir
+    $locked = Get-Content -LiteralPath $WheelhouseLockJson -Raw -Encoding UTF8 | ConvertFrom-Json
+    # Do not export arbitrary mirror URLs or query parameters from future locks.
+    $sources = @(
+        "Embedded Python $PythonEmbedVersion  $PythonEmbedUrl  SHA256 $PythonEmbedSha256"
+        "See python/LICENSE.txt."
+        "Poppler $PopplerTag  $PopplerUrl  SHA256 $PopplerSha256"
+        "poppler-data/COPYING* are the archive's data notices only."
+        "They do not cover all Poppler binaries or bundled DLLs."
+        "Tesseract and chi_sim sources, hashes and redistribution notes are in tesseract_manifest.json."
+        "See tesseract/doc/LICENSE and tesseract/doc/AUTHORS."
+        "Build backend only: https://pypi.org/project/setuptools/$SetuptoolsVersion/  SHA256 $SetuptoolsSha256"
+        "Runtime wheels (uv.lock SHA256 $($locked.uv_lock_sha256))"
+        "See python/Lib/site-packages for the distributions' included notices."
+    )
+    foreach ($pkg in $locked.packages) {
+        $sources += "$($pkg.wheel_filename)  https://pypi.org/project/$($pkg.name)/$($pkg.version)/  SHA256 $($pkg.wheel_sha256)"
+    }
+    $sources | Set-Content -LiteralPath (Join-Path $noticeDir "SOURCES.txt") -Encoding UTF8
 }
 
 function Ensure-VerifiedAsset {
@@ -228,6 +272,19 @@ Invoke-LockHelper -BuildPy $BuildPy -HelperArgs @(
     "--chi-sim-file", $ChiSimFile
 )
 
+# Check the cached build backend before staging or running any backend code.
+if (-not (Test-Path -LiteralPath $SetuptoolsWheel) -and -not $SkipDownload) {
+    $dlBuildToolArgs = @() + $BuildPy.PipPrefix + @(
+        "download", "--only-binary=:all:", "--no-deps",
+        "--dest", $BuildToolsDir, "setuptools==$SetuptoolsVersion"
+    )
+    & $BuildPy.Exe @dlBuildToolArgs
+    if ($LASTEXITCODE -ne 0) {
+        throw "Failed to cache setuptools $SetuptoolsVersion in $BuildToolsDir"
+    }
+}
+Assert-BuildBackend
+
 # Clean staging
 if (Test-Path -LiteralPath $StagingDir) {
     Remove-Item -LiteralPath $StagingDir -Recurse -Force
@@ -259,44 +316,11 @@ Invoke-LockHelper -BuildPy $BuildPy -HelperArgs @(
 
 # Build local aletheia-nexus wheel cleanly (offline-capable via cached build-tools)
 Get-ChildItem -LiteralPath $WheelDir -Filter "aletheia_nexus-*.whl" -ErrorAction SilentlyContinue | Remove-Item -Force
-$SetuptoolsWheels = Get-ChildItem -LiteralPath $BuildToolsDir -Filter "setuptools-*.whl" -ErrorAction SilentlyContinue
-if (-not $SetuptoolsWheels -and -not $SkipDownload) {
-    $dlBuildToolArgs = @() + $BuildPy.PipPrefix + @(
-        "download",
-        "--only-binary=:all:",
-        "--dest", $BuildToolsDir,
-        "setuptools>=77"
-    )
-    & $BuildPy.Exe @dlBuildToolArgs
-    if ($LASTEXITCODE -ne 0) {
-        throw "Failed to cache setuptools build tool in $BuildToolsDir"
-    }
-    $SetuptoolsWheels = Get-ChildItem -LiteralPath $BuildToolsDir -Filter "setuptools-*.whl" -ErrorAction SilentlyContinue
-}
-
-if ($SetuptoolsWheels) {
-    $buildWheelArgs = @() + $BuildPy.PipPrefix + @(
-        "wheel", "--no-deps", "--no-index", "--find-links", $BuildToolsDir,
-        "--wheel-dir", $WheelDir, $RepoRoot
-    )
-} else {
-    $hasSetuptools = $false
-    try {
-        $checkArgs = @() + $BuildPy.PythonPrefix + @("-c", "import setuptools")
-        & $BuildPy.Exe @checkArgs 2>$null | Out-Null
-        if ($LASTEXITCODE -eq 0) { $hasSetuptools = $true }
-    } catch {}
-    if (-not $hasSetuptools) {
-        if ($SkipDownload) {
-            throw "SkipDownload specified, but no cached setuptools wheel exists in $BuildToolsDir and setuptools is not installed."
-        }
-        throw "Failed to locate setuptools build backend."
-    }
-    $buildWheelArgs = @() + $BuildPy.PipPrefix + @(
-        "wheel", "--no-deps", "--no-build-isolation", "--wheel-dir", $WheelDir, $RepoRoot
-    )
-}
-
+Assert-BuildBackend
+$buildWheelArgs = @() + $BuildPy.PipPrefix + @(
+    "--isolated", "--no-cache-dir", "wheel", "--no-deps", "--no-index",
+    "--find-links", $BuildToolsDir, "--wheel-dir", $WheelDir, $RepoRoot
+)
 & $BuildPy.Exe @buildWheelArgs
 if ($LASTEXITCODE -ne 0) {
     throw "Failed to build aletheia-nexus wheel"
@@ -408,6 +432,7 @@ if (-not $PopplerRoot -or -not (Test-Path -LiteralPath (Join-Path $PopplerRoot.F
 $PopplerStage = Join-Path $StagingDir "poppler"
 New-Item -ItemType Directory -Force -Path (Join-Path $PopplerStage "Library\bin") | Out-Null
 Copy-Item -Path (Join-Path $PopplerRoot.FullName "Library\bin\*") -Destination (Join-Path $PopplerStage "Library\bin") -Recurse -Force
+Copy-ThirdPartyNotices -PopplerRootDir $PopplerRoot.FullName -Stage $StagingDir
 Remove-Item -LiteralPath $PopplerExtract -Recurse -Force
 
 # 4. Stage manifest-pinned Tesseract runtime (tesseract.exe + DLLs + eng/osd/chi_sim + configs + Apache-2.0 LICENSE/AUTHORS)

@@ -9,8 +9,10 @@
 - **与 `uv.lock` 严格一致的 `aletheia-nexus[ui,ocr]` 依赖**：通过 `packaging/windows/lock_requirements.py` 按 `cp312` / `win_amd64` 平台标记直接从 `uv.lock` 解析全部依赖与 SHA-256 摘要，清理 `$OutDir\wheelhouse` 中的陈旧或漂移 wheel，并使用 `pip download/install --require-hashes --no-deps` 严格校验后离线安装（绝不修改 `uv.lock`）。
 - **Poppler（`v26.09.0-0`）**：`pdftoppm.exe` 与运行时 DLL（在 `build_installer.ps1` 中固定 SHA-256）。
 - **Tesseract OCR（`5.4.0.20240606`，UB-Mannheim Windows 分发版，Apache-2.0）**：`tesseract.exe`、全部 51 个运行时 DLL、`eng.traineddata`、`osd.traineddata`、`configs`、`tessconfigs`、再分发许可 `doc/LICENSE` 与 `doc/AUTHORS` 均由 `packaging/windows/tesseract_manifest.json` 固定版本、文件大小与 SHA-256（拒绝任何未锁定额外 DLL 或摘要偏差）；`chi_sim.traineddata`（`tessdata_fast`）另行校验固定 SHA-256。
-- **构建工具缓存**：在线构建时将 `setuptools` wheel 缓存至 `<AssetCacheDir>\build-tools`，以便后续 `-SkipDownload` 离线构建通过 `--no-index --find-links` 离线编译项目 wheel。
+- 构建后端固定为 PyPI 的 [setuptools 84.2.1](https://pypi.org/project/setuptools/84.2.1/)。在 `<AssetCacheDir>\build-tools` 中只放 `setuptools-84.2.1-py3-none-any.whl`。脚本在使用前核对 SHA-256，缓存缺失时在线模式下载指定版本，离线模式停止。摘要不符或混有其他文件时请改用仅含正确文件的独立缓存。构建不回退到宿主 setuptools。
 - **不捆绑浏览器内核**：默认复用本机兼容的 Edge/Chrome（`>=155`），或由用户按需执行 `aletheia-nexus.cmd browser-install [--proxy URL] [--mirror-base-url URL]`。
+
+安装目录中的 `third-party/SOURCES.txt` 列出上游项目、版本和摘要。`third-party/tesseract_manifest.json` 保留 OCR 来源与再分发说明。`third-party/poppler-data/COPYING*` 原样保留压缩包中数据文件的说明。发布前仍需单独核对 Poppler 二进制及随附 DLL 的再分发条件。
 
 ## 构建命令
 在仓库根目录运行 PowerShell：

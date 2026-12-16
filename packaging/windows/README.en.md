@@ -9,8 +9,10 @@ This directory contains the reproducible Inno Setup 6 build and dependency-pinni
 - **`uv.lock`-pinned `aletheia-nexus[ui,ocr]` wheels**: `packaging/windows/lock_requirements.py` resolves all `cp312`/`win_amd64` runtime and transitive dependencies directly from `uv.lock` with SHA-256 digests, purges stale or drifted wheels from `$OutDir\wheelhouse`, and runs `pip download` / `pip install --no-index --require-hashes --no-deps` (never mutating `uv.lock`).
 - **Poppler (`v26.09.0-0`)**: `pdftoppm.exe` and runtime DLLs (SHA-256 pinned in `build_installer.ps1`).
 - **Tesseract OCR (`5.4.0.20240606`, UB-Mannheim Windows build, Apache-2.0)**: `tesseract.exe`, all 51 runtime DLLs, `eng.traineddata`, `osd.traineddata`, `configs`, `tessconfigs`, and redistribution notices (`doc/LICENSE`, `doc/AUTHORS`) are pinned by exact version, size, and SHA-256 in `packaging/windows/tesseract_manifest.json` (any unpinned extra DLL or hash mismatch fails the build); `chi_sim.traineddata` (`tessdata_fast`) is verified against its pinned SHA-256.
-- **Offline Build Tools Cache**: Online builds cache `setuptools` under `<AssetCacheDir>\build-tools` so subsequent `-SkipDownload` builds compile the local `aletheia-nexus` wheel via `--no-index --find-links`.
+- The build backend is [setuptools 84.2.1](https://pypi.org/project/setuptools/84.2.1/). Keep only `setuptools-84.2.1-py3-none-any.whl` in `<AssetCacheDir>\build-tools`. The script checks its SHA-256 before use. A missing wheel is downloaded in online mode and stops an offline build. Use a dedicated cache if the digest differs or the directory contains other files. Host setuptools is never used as a fallback.
 - **Browser Runtime Omitted Intentionally**: Does **not** bundle the ~700 MB Chromium archive. Installed instances automatically reuse compatible system Edge/Chrome (`>=155`), or users can run `aletheia-nexus.cmd browser-install [--proxy URL] [--mirror-base-url URL]`.
+
+Installed `third-party/SOURCES.txt` lists upstream projects, versions and hashes. `third-party/tesseract_manifest.json` preserves OCR sources and redistribution notes. `third-party/poppler-data/COPYING*` retains the original data notices from the Poppler archive. Review the redistribution terms of the Poppler binaries and bundled DLLs separately before distribution.
 
 ## Build Command
 Run from the repository root (PowerShell):
