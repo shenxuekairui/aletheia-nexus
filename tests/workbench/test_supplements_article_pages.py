@@ -227,6 +227,26 @@ def test_late_attachment_controls_are_observed_before_empty_result(monkeypatch):
     )
     assert clock[0] == 0.5
 
+    # The verification widget can disappear before the new document has
+    # published its DOI. A document that never confirms must stay unverified.
+    monkeypatch.setattr(supplements_browser, "bounded_read", lambda *a, **k: "loading")
+    returned = iter([None, HTML])
+    monkeypatch.setattr(adapter, "_confirmed_html", lambda *_a, **_k: next(returned))
+    assert (
+        adapter._settled_article_html(page, None, deadline=5, max_bytes=10000) == HTML
+    )
+    monkeypatch.setattr(adapter, "_confirmed_html", lambda *_a, **_k: None)
+    assert (
+        adapter._settled_article_html(page, None, deadline=1.5, max_bytes=10000) is None
+    )
+    assert clock[0] <= 1.501
+
+    monkeypatch.setattr(supplements_browser, "bounded_read", lambda *a, **k: "complete")
+    monkeypatch.setattr(adapter, "_confirmed_html", lambda *_a, **_k: HTML)
+    assert (
+        adapter._settled_article_html(page, None, deadline=2, max_bytes=10000) == HTML
+    )
+
 
 def test_auth_page_is_retained_before_callback_control_signal(monkeypatch):
     from aletheia_nexus.workbench.supplement_interaction import SIWaitStopped
@@ -343,7 +363,29 @@ def test_missing_or_closed_main_page_uses_owned_article_lifecycle(
             return read(page, operation, *args, **kwargs)
 
         monkeypatch.setattr(supplements_browser, "bounded_read", transitioning)
-    found = adapter.page_fetch(PAGE)
+    else:
+        # A blocked page resource can delay DOMContentLoaded even after the
+        # correct DOI and link are present. Keep time for the actual DOM read.
+        clock = [0.0]
+        original_goto = Page.goto
+        read = supplements_browser.bounded_read
+        monkeypatch.setattr(
+            supplements_browser, "time", SimpleNamespace(monotonic=lambda: clock[0])
+        )
+
+        def slow_navigation(page, url, **kwargs):
+            original_goto(page, url, **kwargs)
+            clock[0] += kwargs["timeout"] / 1000
+            raise TimeoutError("waiting for DOMContentLoaded")
+
+        def bounded(page, operation, *args, **kwargs):
+            if page in current._context.created and kwargs["timeout"] < 0.1:
+                raise TimeoutError("no read budget")
+            return read(page, operation, *args, **kwargs)
+
+        monkeypatch.setattr(Page, "goto", slow_navigation)
+        monkeypatch.setattr(supplements_browser, "bounded_read", bounded)
+    found = adapter.page_fetch(PAGE, timeout=10)
     if old_main_closed:
         assert not failures and len(waits) == 2
         assert [

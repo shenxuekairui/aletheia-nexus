@@ -590,7 +590,30 @@ class SupplementBrowserTransport:
         if getattr(page, "_impl_obj", None) is None:
             return html
         end = min(deadline, time.monotonic() + 5.0)
+        # The verification widget may disappear before the new document has
+        # its DOI. Observe only this loading tab, without replaying the handoff.
+        while html is None:
+            self._check_cancelled()
+            remaining = end - time.monotonic()
+            if remaining <= 0:
+                return None
+            ready = bounded_read(
+                page, "evaluate", "document.readyState", timeout=min(remaining, 2.0)
+            )
+            remaining = end - time.monotonic()
+            if remaining <= 0:
+                return None
+            if ready != "loading":
+                # The DOM can finish parsing between the two reads.
+                html = self._confirmed_html(page, deadline=end, max_bytes=max_bytes)
+                break
+            page.wait_for_timeout(min(250, remaining * 1000))
+            self._check_cancelled()
+            if time.monotonic() >= end:
+                return None
+            html = self._confirmed_html(page, deadline=end, max_bytes=max_bytes)
         while html is not None:
+            self._check_cancelled()
             discovery = self._rendered_discovery(page, html)
             if discovery["status"] == "DISCOVERED":
                 return html
@@ -740,7 +763,7 @@ class SupplementBrowserTransport:
                     html = self._confirmed_html(
                         page, deadline=deadline, max_bytes=max_bytes
                     )
-                    if html is None:
+                    if html is None and not human_wait:
                         continue
                     html = self._settled_article_html(
                         page, html, deadline=deadline, max_bytes=max_bytes
@@ -1008,12 +1031,16 @@ class SupplementBrowserTransport:
                 response, error_type, error_code = None, None, None
                 try:
                     try:
+                        remaining = max(0.01, deadline - time.monotonic())
+                        # Slow resources can delay DOMContentLoaded after a useful
+                        # document has arrived. Keep time for the identity check.
+                        reserve = 0.0 if allow_download else min(5.0, remaining / 4)
                         response = page.goto(
                             candidate,
                             wait_until="domcontentloaded",
                             timeout=min(
                                 self.session.config.navigation_timeout,
-                                max(0.01, deadline - time.monotonic()),
+                                remaining - reserve,
                             )
                             * 1000,
                         )
@@ -1308,10 +1335,20 @@ class SupplementBrowserTransport:
                         html = self._confirmed_html(
                             page, deadline=deadline, max_bytes=max_bytes
                         )
-                        if html is not None:
+                        if (
+                            html is not None
+                            or human_wait
+                            or error_type == "TimeoutError"
+                        ):
                             html = self._settled_article_html(
                                 page, html, deadline=deadline, max_bytes=max_bytes
                             )
+                        if (
+                            blocked
+                            or pdf_targets
+                            or _is_page_closed(page, self.session)
+                        ):
+                            break
                         if authentication_seen:
                             checked = (
                                 self._rendered_discovery(page, html)
