@@ -293,7 +293,8 @@ def test_reacquire_supplements_for_papers_runs_real_task_manager_and_preserves_m
         assert (sha256_file(p1_pdf), p1_sidecar.read_bytes()) == before_p1
         validate_parser_input(p1_pdf)
         stages = {s["name"]: s for s in compute_task_stages(done)}
-        assert stages["正文"]["pct"] == 0 and stages["正文"]["state"] == "未请求"
+        assert stages["正文"]["pct"] == 0 and stages["正文"]["state"] == "不重下正文"
+        assert stages["解析"]["state"] == "未请求"
         assert stages["SI"]["tone"] == "warn"
         assert stages["翻译命名"]["pct"] == 0 and stages["解析"]["pct"] == 0
 
