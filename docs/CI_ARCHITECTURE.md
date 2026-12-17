@@ -143,15 +143,31 @@ add expensive integration matrices only to the full tier. Publisher-network
 tests remain outside automatic CI because authentication, entitlements and
 rate limits are environment-dependent.
 
-## v0.6.1 package publishing
+## Package publishing
 
-`.github/workflows/publish-pypi.yml` is separate from ordinary Tests and runs
-only when a non-prerelease GitHub Release is published. It rejects a tag that
+`.github/workflows/publish-pypi.yml` runs automatically for a published, stable
+GitHub Release. The test environment installs both the dev and UI extras.
+The clean-wheel smoke check still installs only the core package and pytest.
+The workflow rejects a tag that
 does not match `pyproject.toml` exactly, reruns deterministic tests, builds and
 checks the sdist/wheel, and smokes the wheel's installed CLI in a clean virtual
 environment. A separate `pypi` environment job receives only OIDC
-`id-token: write` and uploads through PyPI Trusted Publishing; no long-lived
+`id-token: write` and uploads through PyPI Trusted Publishing. No long-lived
 PyPI secret is stored in GitHub. The PyPI account owner must register the
 matching pending/trusted publisher before the first upload, and should protect
 the `pypi` environment and release tags. Publishing a GitHub Release is not a
 substitute for checking the complete Tests workflow on the final commit.
+
+### Retrying a failed PyPI build
+
+Check PyPI for the target version before retrying. If the release workflow
+itself needs a fix, merge and verify the fix on `main`. Leave the published
+tag unchanged. Create an annotated `vX.Y.Z-pypi-retry.N` tag on the corrected
+main commit, using a positive attempt number. Dispatch `publish-pypi.yml`
+on that tag. No additional GitHub Release is needed.
+
+The retry verifies that the original `vX.Y.Z` is a published stable release
+and an ancestor of the workflow commit on main. It checks out that exact
+release before checking the version, testing and building. The same
+`pypi` environment and owner review apply. Confirm both PyPI downloads
+match the approved build artifact after publishing.

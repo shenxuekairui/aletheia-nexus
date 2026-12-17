@@ -3,13 +3,17 @@ name: Publish to PyPI
 on:
   release:
     types: [published]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
   build:
-    if: ${{ !github.event.release.prerelease }}
+    if: >-
+      (github.event_name == 'release' && !github.event.release.prerelease) ||
+      (github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' &&
+       contains(github.ref_name, '-pypi-retry.'))
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
@@ -25,23 +29,48 @@ jobs:
         run: |
           git fetch --no-tags origin main
           git merge-base --is-ancestor HEAD origin/main
-      - name: Verify release tag matches package version
+      - name: Verify published source and package version
         env:
+          GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
           python - <<'PY'
+          import json
           import os
+          import re
+          import subprocess
           import tomllib
           from pathlib import Path
 
+          tag = os.environ.get('RELEASE_TAG', '')
+          if os.environ['GITHUB_EVENT_NAME'] == 'workflow_dispatch':
+              # A retry tag carries the repaired workflow. Only the original,
+              # published release tag supplies the sources for the packages.
+              retry = re.fullmatch(r'(v[0-9]+\.[0-9]+\.[0-9]+)-pypi-retry\.[1-9][0-9]*',
+                                   os.environ['GITHUB_REF_NAME'])
+              if not retry:
+                  raise SystemExit('Expected vX.Y.Z-pypi-retry.N')
+              tag = retry[1]
+              release = json.loads(subprocess.check_output([
+                  'gh', 'release', 'view', tag, '--repo', os.environ['GITHUB_REPOSITORY'],
+                  '--json', 'tagName,isDraft,isPrerelease',
+              ]))
+              if release['tagName'] != tag or release['isDraft'] or release['isPrerelease']:
+                  raise SystemExit('Retry requires a published, stable GitHub release')
+              source = subprocess.check_output(
+                  ['git', 'rev-parse', '--verify', f'refs/tags/{tag}^{{commit}}'], text=True
+              ).strip()
+              subprocess.run(['git', 'merge-base', '--is-ancestor', source, 'HEAD'], check=True)
+              subprocess.run(['git', 'checkout', '--detach', source], check=True)
+              print(f'Building published {tag} from {source}')
+
           version = tomllib.loads(Path('pyproject.toml').read_text())['project']['version']
-          tag = os.environ['RELEASE_TAG']
           if tag != f'v{version}' or '.dev' in version:
               raise SystemExit(f'Release tag {tag!r} does not match final version {version!r}')
           PY
       - name: Test and build distributions
         run: |
-          python -m pip install ".[dev]" build twine
+          python -m pip install ".[dev,ui]" build twine
           python -m pytest -q
           python -m build
           python -m twine check dist/*
